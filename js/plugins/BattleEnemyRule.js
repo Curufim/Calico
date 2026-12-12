@@ -1,0 +1,747 @@
+/*:
+ * @plugindesc v1.0 Enemy AI rule parser, preset loader (/enemyai/), condition registry & target selector.
+ * @author
+ *
+ * @param Preset Folder
+ * @desc Relative path inside project root for AI preset JSON files.
+ * @default enemyai
+ *
+ * @help
+ * BattleEnemyRule.js
+ * ===================================
+ * Loads JSON presets from /<Preset Folder>/<profile_name>.json at boot,
+ * reads <ai_profile: profile_name> from enemy database notes, parses
+ * priority-ordered IF / USE / ON rules, evaluates conditions, checks
+ * action usability, and resolves targets.
+ *
+ * Load order:
+ *   BattleEngine.js -> BattleEnemyRule.js -> BattleEnemyAI.js
+ *
+ * Enemy Note Tag:
+ *   <ai_profile: berserker_pack>
+ *
+ * Rule Syntax (IF, USE, ON uppercase; condition & target lowercase):
+ *   IF <condition> USE <action> ON <target>
+ *   (ON <target> is optional when self/untargeted or matched via condition)
+ *
+ * Conditions:
+ *   turn <op> N            (<, >, <=, >=, = ; 1-based turn count for this enemy)
+ *   self hp <op> P         (<, >, <=, >=, = ; HP percentage 1-100)
+ *   self status = X        (State ID X on acting enemy)
+ *   1 foe present / 2 foe present / 3 foe present   (alive $gameParty count)
+ *   1 ally present / 2 ally present / 3 ally present (alive $gameTroop count)
+ *   foe:status = X         (any alive $gameParty with state X -> matchedTargets)
+ *   ally:status = X        (any alive $gameTroop with state X -> matchedTargets)
+ *   foe: undead            (any alive $gameParty undead -> matchedTargets)
+ *   always                 (always true)
+ *
+ * Target Selectors (ON <target>, default pool = alive $gameParty unless noted):
+ *   highest hp / lowest hp
+ *   highest max hp / lowest max hp
+ *   highest mp / lowest mp
+ *   highest max mp / lowest max mp
+ *   highest magick power / lowest magick power
+ *   highest agility / lowest agility
+ *   highest defense / lowest defense
+ *   foe: undead
+ *   self
+ *   random
+ *   target                 (from context.matchedTargets; random tie-break)
+ *
+ * Public API (window.BattleEnemyRule):
+ *   getProfileNameForEnemy(enemy)
+ *   getProfileForEnemy(enemy)
+ *   parseRuleLine(line)
+ *   parseActionSpec(text)
+ *   evaluateCondition(rule, context)
+ *   isActionUsable(enemy, action, rule, context)
+ *   resolveTargets(enemy, rule, action, context)
+ *   registerCondition(nameOrPattern, fn)
+ *   registerTargetSelector(name, fn)
+ */
+(function() {
+    'use strict';
+
+    var params = PluginManager.parameters('BattleEnemyRule');
+    var PRESET_FOLDER = String(params['Preset Folder'] || 'enemyai').replace(/^\/+|\/+$/g, '');
+
+    var _presetCache = Object.create(null);
+    var _booted = false;
+
+    // ================================================================
+    // File / Preset Loading & Caching (/enemyai/<profile>.json)
+    // ================================================================
+    function isNwjs() {
+        return typeof require === 'function' && typeof process === 'object' &&
+            process.versions && !!process.versions['nw'];
+    }
+
+    function getProjectRootPath() {
+        if (!isNwjs()) return './';
+        try {
+            var path = require('path');
+            if (typeof window !== 'undefined' && window.location && window.location.pathname) {
+                var p = decodeURIComponent(window.location.pathname);
+                if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1);
+                var dir = path.dirname(p);
+                if (dir && dir !== '.') return dir;
+            }
+            return process.cwd();
+        } catch (e) {
+            return './';
+        }
+    }
+
+    function getPresetFilePath(profileName) {
+        var clean = String(profileName || '').trim().replace(/\.json$/i, '');
+        if (!clean || /[^A-Za-z0-9_\-\/]/.test(clean)) return '';
+        if (isNwjs()) {
+            try {
+                var path = require('path');
+                return path.join(getProjectRootPath(), PRESET_FOLDER, clean + '.json');
+            } catch (e) {
+                return './' + PRESET_FOLDER + '/' + clean + '.json';
+            }
+        }
+        return './' + PRESET_FOLDER + '/' + clean + '.json';
+    }
+
+    function stripJsonComments(rawText) {
+        if (!rawText) return '';
+        return String(rawText)
+            .replace(/^\uFEFF/, '')
+            .replace(/\/\*[\s\S]*?\*\//g, '')
+            .replace(/(^|[^:\\])\/\/.*$/gm, '$1');
+    }
+
+    function readJsonFileSync(filePath) {
+        if (!filePath) return null;
+        if (isNwjs()) {
+            try {
+                var fs = require('fs');
+                if (!fs.existsSync(filePath)) return null;
+                var content = fs.readFileSync(filePath, 'utf8');
+                return JSON.parse(stripJsonComments(content));
+            } catch (err) {
+                console.warn('[BattleEnemyRule] Failed reading preset "' + filePath + '":', err.message);
+                return null;
+            }
+        } else {
+            try {
+                var xhr = new XMLHttpRequest();
+                xhr.open('GET', filePath, false);
+                xhr.overrideMimeType('application/json');
+                xhr.send();
+                if (xhr.status === 200 || xhr.status === 0) {
+                    return JSON.parse(stripJsonComments(xhr.responseText));
+                }
+            } catch (err2) {
+                console.warn('[BattleEnemyRule] Failed XHR preset "' + filePath + '":', err2.message);
+            }
+            return null;
+        }
+    }
+
+    function listPresetFilesInFolder() {
+        var names = [];
+        if (!isNwjs()) return names;
+        try {
+            var fs = require('fs');
+            var path = require('path');
+            var folderPath = path.join(getProjectRootPath(), PRESET_FOLDER);
+            if (!fs.existsSync(folderPath)) return names;
+            var entries = fs.readdirSync(folderPath);
+            for (var i = 0; i < entries.length; i++) {
+                var file = entries[i];
+                if (/\.json$/i.test(file)) {
+                    names.push(file.replace(/\.json$/i, ''));
+                }
+            }
+        } catch (e) {
+            console.warn('[BattleEnemyRule] Could not scan preset folder "' + PRESET_FOLDER + '":', e.message);
+        }
+        return names;
+    }
+
+    // ================================================================
+    // Action & Rule Parser (IF, USE, ON uppercase; rules/targets lowercase)
+    // ================================================================
+    function parseActionSpec(rawActionText) {
+        if (!rawActionText) return null;
+        var text = String(rawActionText).trim();
+        if (!text) return null;
+
+        // Strip leading "USE " if present (e.g., fallback "USE attack ON random")
+        text = text.replace(/^USE\s+/, '').trim();
+        // Remove trailing " ON <target>" if someone passed a full clause
+        text = text.replace(/\s+ON\s+[\s\S]*$/, '').trim();
+
+        var lower = text.toLowerCase();
+        if (lower === 'attack' || lower === 'basic_attack' || lower === 'default') {
+            return { type: 'attack', mpCost: 0, tpCost: 0 };
+        }
+        if (lower === 'flee' || lower === 'escape') {
+            return { type: 'flee', mpCost: 0, tpCost: 0 };
+        }
+
+        var skillMatch = lower.match(/^skill\s*(\d+)$/);
+        if (skillMatch) {
+            var sid = Number(skillMatch[1]);
+            if (sid > 0) {
+                return { type: 'skill', skillId: sid, mpCost: 0, tpCost: 0 };
+            }
+        }
+
+        console.warn('[BattleEnemyRule] Unrecognized action token "' + text + '", defaulting to attack.');
+        return { type: 'attack', mpCost: 0, tpCost: 0 };
+    }
+
+    function parseRuleLine(rawLine) {
+        if (!rawLine || typeof rawLine !== 'string') return null;
+        var line = rawLine.trim();
+        if (!line) return null;
+
+        // Strict keyword casing: IF, USE, ON must be uppercase
+        var m = line.match(/^IF\s+(.+?)\s+USE\s+(.+?)(?:\s+ON\s+(.+))?$/);
+        if (!m) {
+            console.warn('[BattleEnemyRule] Invalid rule syntax (IF/USE/ON must be UPPERCASE, condition/target lowercase): "' + line + '"');
+            return null;
+        }
+
+        var conditionText = m[1].trim();
+        var actionText    = m[2].trim();
+        var targetText    = m[3] ? m[3].trim() : null;
+
+        if (conditionText !== conditionText.toLowerCase()) {
+            console.warn('[BattleEnemyRule] Condition must be lowercase: "' + conditionText + '"');
+            return null;
+        }
+        if (targetText !== null && targetText !== targetText.toLowerCase()) {
+            console.warn('[BattleEnemyRule] Target must be lowercase: "' + targetText + '"');
+            return null;
+        }
+
+        var action = parseActionSpec(actionText);
+        if (!action) return null;
+
+        return {
+            raw:           line,
+            conditionText: conditionText,
+            actionText:    actionText,
+            action:        action,
+            targetText:    targetText
+        };
+    }
+
+    function parseFallbackSpec(rawFallback) {
+        if (!rawFallback) {
+            return {
+                raw:           'USE attack ON random',
+                conditionText: 'always',
+                actionText:    'attack',
+                action:        { type: 'attack', mpCost: 0, tpCost: 0 },
+                targetText:    'random'
+            };
+        }
+
+        if (typeof rawFallback === 'object' && rawFallback.action) {
+            return {
+                raw:           rawFallback.raw || 'fallback',
+                conditionText: 'always',
+                actionText:    rawFallback.actionText || '',
+                action:        rawFallback.action,
+                targetText:    rawFallback.targetText || 'random'
+            };
+        }
+
+        var text = String(rawFallback).trim();
+        if (/^IF\s+/i.test(text)) {
+            var parsedRule = parseRuleLine(text);
+            if (parsedRule) return parsedRule;
+        }
+
+        var targetText = null;
+        var onMatch = text.match(/\s+ON\s+(.+)$/);
+        if (onMatch) {
+            targetText = onMatch[1].trim();
+            if (targetText !== targetText.toLowerCase()) {
+                console.warn('[BattleEnemyRule] Fallback target must be lowercase: "' + targetText + '"');
+                targetText = targetText.toLowerCase();
+            }
+            text = text.replace(/\s+ON\s+.+$/, '').trim();
+        }
+
+        var action = parseActionSpec(text);
+        return {
+            raw:           rawFallback,
+            conditionText: 'always',
+            actionText:    text,
+            action:        action || { type: 'attack', mpCost: 0, tpCost: 0 },
+            targetText:    targetText || 'random'
+        };
+    }
+
+    function normalizePresetData(profileName, rawData) {
+        var rules = [];
+        var rawRules = (rawData && Array.isArray(rawData.rules)) ? rawData.rules : [];
+        for (var i = 0; i < rawRules.length; i++) {
+            var r = parseRuleLine(rawRules[i]);
+            if (r) rules.push(r);
+        }
+        return {
+            name:     (rawData && rawData.name) ? String(rawData.name) : profileName,
+            rules:    rules,
+            fallback: parseFallbackSpec(rawData ? rawData.fallback : null)
+        };
+    }
+
+    function loadPreset(profileName) {
+        var key = String(profileName || '').trim().replace(/\.json$/i, '');
+        if (!key) return null;
+        if (_presetCache[key]) return _presetCache[key];
+
+        var filePath = getPresetFilePath(key);
+        var json = readJsonFileSync(filePath);
+        if (!json) {
+            console.warn('[BattleEnemyRule] Preset "' + key + '" not found at "' + filePath + '".');
+            return null;
+        }
+
+        var normalized = normalizePresetData(key, json);
+        _presetCache[key] = normalized;
+        return normalized;
+    }
+
+    function preloadAllPresets() {
+        var discovered = listPresetFilesInFolder();
+        for (var i = 0; i < discovered.length; i++) {
+            loadPreset(discovered[i]);
+        }
+        if ($dataEnemies) {
+            for (var eId = 1; eId < $dataEnemies.length; eId++) {
+                var enemyObj = $dataEnemies[eId];
+                var pName = extractProfileNameFromNote(enemyObj ? enemyObj.note : '');
+                if (pName && !_presetCache[pName]) {
+                    loadPreset(pName);
+                }
+            }
+        }
+    }
+
+    function extractProfileNameFromNote(note) {
+        if (!note) return null;
+        var m = String(note).match(/<ai_profile:\s*([^>\r\n]+)>/i);
+        return m ? m[1].trim() : null;
+    }
+
+    function getProfileNameForEnemy(enemy) {
+        if (!enemy || !enemy.enemy) return null;
+        var dbEnemy = enemy.enemy();
+        return extractProfileNameFromNote(dbEnemy ? dbEnemy.note : '');
+    }
+
+    function getProfileForEnemy(enemy) {
+        var name = getProfileNameForEnemy(enemy);
+        if (!name) return null;
+        return loadPreset(name);
+    }
+
+    // ================================================================
+    // Comparison & Battler Helpers
+    // ================================================================
+    function compareValues(actual, op, expected) {
+        switch (op) {
+            case '<':  return actual < expected;
+            case '<=': return actual <= expected;
+            case '>':  return actual > expected;
+            case '>=': return actual >= expected;
+            case '=':
+            case '==': return actual === expected;
+            default:   return false;
+        }
+    }
+
+    function isBattlerAlive(b) {
+        if (!b) return false;
+        if (b.hasFled && b.hasFled()) return false;
+        if (b.isActiveCombatant) return b.isActiveCombatant();
+        return !!(b.isAlive && b.isAlive());
+    }
+
+    function isBattlerUndead(b) {
+        if (!b) return false;
+        if (typeof b.isUndead === 'function') return !!b.isUndead();
+        var note = '';
+        if (b.isEnemy && b.isEnemy() && b.enemy) {
+            note = b.enemy().note || '';
+        } else if (b.isActor && b.isActor() && b.actor) {
+            note = b.actor().note || '';
+        }
+        return /\$undead(?![\w:])/i.test(note);
+    }
+
+    function getContextAllies(context) {
+        if (context && Array.isArray(context.allies)) {
+            return context.allies.filter(isBattlerAlive);
+        }
+        if (!$gameTroop || !$gameTroop.members) return [];
+        return $gameTroop.members().filter(isBattlerAlive);
+    }
+
+    function getContextFoes(context) {
+        if (context && Array.isArray(context.foes)) {
+            return context.foes.filter(isBattlerAlive);
+        }
+        if (!$gameParty || !$gameParty.battleMembers) return [];
+        return $gameParty.battleMembers().filter(isBattlerAlive);
+    }
+
+    function pickRandomElement(arr) {
+        if (!arr || arr.length === 0) return null;
+        return arr[Math.floor(Math.random() * arr.length)];
+    }
+
+    // ================================================================
+    // Preprogrammed Condition Evaluators
+    // ================================================================
+    var CONDITION_EVALUATORS = [
+        {
+            name: 'always',
+            regex: /^always$/,
+            evalFn: function() {
+                return true;
+            }
+        },
+        {
+            name: 'turn',
+            regex: /^turn\s*(<=|>=|<|>|=)\s*(-?\d+)$/,
+            evalFn: function(match, context) {
+                var op = match[1];
+                var n = Number(match[2]);
+                var turn = 0;
+                if (context && typeof context.turnCount === 'number') {
+                    turn = context.turnCount;
+                } else if (context && context.self) {
+                    if (typeof context.self._aiTurnCount === 'number') {
+                        turn = context.self._aiTurnCount;
+                    } else if (typeof context.self.battleTurnCount === 'function') {
+                        turn = context.self.battleTurnCount();
+                    }
+                }
+                return compareValues(turn, op, n);
+            }
+        },
+        {
+            name: 'self hp',
+            regex: /^self\s+hp\s*(<=|>=|<|>|=)\s*(\d+(?:\.\d+)?)$/,
+            evalFn: function(match, context) {
+                var self = context ? context.self : null;
+                if (!self || !self.mhp || self.mhp <= 0) return false;
+                var op = match[1];
+                var pct = Number(match[2]);
+                var currentPct = (self.hp / self.mhp) * 100;
+                return compareValues(currentPct, op, pct);
+            }
+        },
+        {
+            name: 'self status',
+            regex: /^self\s+status\s*=\s*(\d+)$/,
+            evalFn: function(match, context) {
+                var self = context ? context.self : null;
+                if (!self || !self.isStateAffected) return false;
+                var stateId = Number(match[1]);
+                return !!self.isStateAffected(stateId);
+            }
+        },
+        {
+            name: 'foe present',
+            regex: /^([123])\s+foe\s+present$/,
+            evalFn: function(match, context) {
+                var expectedCount = Number(match[1]);
+                var foes = getContextFoes(context);
+                return foes.length === expectedCount;
+            }
+        },
+        {
+            name: 'ally present',
+            regex: /^([123])\s+ally\s+present$/,
+            evalFn: function(match, context) {
+                var expectedCount = Number(match[1]);
+                var allies = getContextAllies(context);
+                return allies.length === expectedCount;
+            }
+        },
+        {
+            name: 'foe:status',
+            regex: /^foe:status\s*=\s*(\d+)$/,
+            evalFn: function(match, context) {
+                var stateId = Number(match[1]);
+                var foes = getContextFoes(context);
+                var matched = foes.filter(function(f) {
+                    return !!(f && f.isStateAffected && f.isStateAffected(stateId));
+                });
+                if (matched.length > 0) {
+                    if (context) context.matchedTargets = matched.slice();
+                    return true;
+                }
+                return false;
+            }
+        },
+        {
+            name: 'ally:status',
+            regex: /^ally:status\s*=\s*(\d+)$/,
+            evalFn: function(match, context) {
+                var stateId = Number(match[1]);
+                var allies = getContextAllies(context);
+                var matched = allies.filter(function(a) {
+                    return !!(a && a.isStateAffected && a.isStateAffected(stateId));
+                });
+                if (matched.length > 0) {
+                    if (context) context.matchedTargets = matched.slice();
+                    return true;
+                }
+                return false;
+            }
+        },
+        {
+            name: 'foe: undead',
+            regex: /^foe:\s*undead$/,
+            evalFn: function(match, context) {
+                var foes = getContextFoes(context);
+                var matched = foes.filter(function(f) {
+                    return isBattlerUndead(f);
+                });
+                if (matched.length > 0) {
+                    if (context) context.matchedTargets = matched.slice();
+                    return true;
+                }
+                return false;
+            }
+        }
+    ];
+
+    function registerCondition(regexOrName, evalFn) {
+        if (typeof evalFn !== 'function') return;
+        var re = (regexOrName instanceof RegExp)
+            ? regexOrName
+            : new RegExp('^' + String(regexOrName).trim() + '$');
+        CONDITION_EVALUATORS.unshift({
+            name: String(regexOrName),
+            regex: re,
+            evalFn: evalFn
+        });
+    }
+
+    function evaluateCondition(rule, context) {
+        if (!rule) return false;
+        var text = String(rule.conditionText || '').trim();
+        if (!text) return false;
+
+        for (var i = 0; i < CONDITION_EVALUATORS.length; i++) {
+            var entry = CONDITION_EVALUATORS[i];
+            var m = text.match(entry.regex);
+            if (m) {
+                return !!entry.evalFn(m, context || {});
+            }
+        }
+
+        console.warn('[BattleEnemyRule] Unknown condition "' + text + '".');
+        return false;
+    }
+
+    // ================================================================
+    // Preprogrammed Target Selectors (ON <target>)
+    // ================================================================
+    function selectExtremumByStat(pool, statGetter, mode) {
+        if (!pool || pool.length === 0) return null;
+        var bestVal = null;
+        var candidates = [];
+
+        for (var i = 0; i < pool.length; i++) {
+            var b = pool[i];
+            if (!b) continue;
+            var val = statGetter(b);
+            if (typeof val !== 'number' || isNaN(val)) val = 0;
+
+            if (bestVal === null) {
+                bestVal = val;
+                candidates = [b];
+            } else if ((mode === 'highest' && val > bestVal) || (mode === 'lowest' && val < bestVal)) {
+                bestVal = val;
+                candidates = [b];
+            } else if (val === bestVal) {
+                candidates.push(b);
+            }
+        }
+
+        return pickRandomElement(candidates);
+    }
+
+    var STAT_SELECTORS = {
+        'highest hp':           { stat: function(b) { return b.hp; },  mode: 'highest' },
+        'lowest hp':            { stat: function(b) { return b.hp; },  mode: 'lowest'  },
+        'highest max hp':       { stat: function(b) { return b.mhp; }, mode: 'highest' },
+        'lowest max hp':        { stat: function(b) { return b.mhp; }, mode: 'lowest'  },
+        'highest mp':           { stat: function(b) { return b.mp; },  mode: 'highest' },
+        'lowest mp':            { stat: function(b) { return b.mp; },  mode: 'lowest'  },
+        'highest max mp':       { stat: function(b) { return b.mmp; }, mode: 'highest' },
+        'lowest max mp':        { stat: function(b) { return b.mmp; }, mode: 'lowest'  },
+        'highest magick power': { stat: function(b) { return b.mat; }, mode: 'highest' },
+        'lowest magick power':  { stat: function(b) { return b.mat; }, mode: 'lowest'  },
+        'highest agility':      { stat: function(b) { return b.agi; }, mode: 'highest' },
+        'lowest agility':       { stat: function(b) { return b.agi; }, mode: 'lowest'  },
+        'highest defense':      { stat: function(b) { return b.def; }, mode: 'highest' },
+        'lowest defense':       { stat: function(b) { return b.def; }, mode: 'lowest'  }
+    };
+
+    var CUSTOM_TARGET_SELECTORS = Object.create(null);
+
+    function registerTargetSelector(selectorName, fn) {
+        if (!selectorName || typeof fn !== 'function') return;
+        CUSTOM_TARGET_SELECTORS[String(selectorName).trim().toLowerCase()] = fn;
+    }
+
+    function resolveTargets(enemy, rule, action, context) {
+        var ctx = context || {};
+        var act = action || (rule ? rule.action : null) || { type: 'attack' };
+
+        if (act.type === 'flee') {
+            return enemy ? [enemy] : [];
+        }
+
+        var foes = getContextFoes(ctx);
+        var selector = (rule && rule.targetText) ? String(rule.targetText).trim().toLowerCase() : '';
+
+        if (!selector) {
+            if (ctx.matchedTargets && ctx.matchedTargets.length > 0) {
+                var validMatched = ctx.matchedTargets.filter(isBattlerAlive);
+                if (validMatched.length > 0) return [pickRandomElement(validMatched)];
+            }
+            if (act.type === 'skill' && act.skillId && $dataSkills[act.skillId]) {
+                var sk = $dataSkills[act.skillId];
+                if (sk.scope === 11) {
+                    return enemy ? [enemy] : [];
+                }
+                if (sk.scope === 7 || sk.scope === 8 || sk.scope === 9 || sk.scope === 10) {
+                    var allies = getContextAllies(ctx);
+                    return allies.length > 0 ? [allies[0]] : [];
+                }
+            }
+            var defaultPick = pickRandomElement(foes);
+            return defaultPick ? [defaultPick] : [];
+        }
+
+        if (CUSTOM_TARGET_SELECTORS[selector]) {
+            var customRes = CUSTOM_TARGET_SELECTORS[selector](enemy, rule, act, ctx);
+            if (Array.isArray(customRes)) return customRes.filter(isBattlerAlive);
+            return customRes ? [customRes] : [];
+        }
+
+        if (selector === 'self') {
+            return isBattlerAlive(enemy) ? [enemy] : [];
+        }
+
+        if (selector === 'random') {
+            var randFoe = pickRandomElement(foes);
+            return randFoe ? [randFoe] : [];
+        }
+
+        if (selector === 'foe: undead' || selector === 'foe:undead') {
+            var undeadFoes = foes.filter(function(f) { return isBattlerUndead(f); });
+            var pickedUndead = pickRandomElement(undeadFoes);
+            return pickedUndead ? [pickedUndead] : [];
+        }
+
+        if (selector === 'target') {
+            if (ctx.matchedTargets && ctx.matchedTargets.length > 0) {
+                var validPool = ctx.matchedTargets.filter(isBattlerAlive);
+                if (validPool.length > 0) {
+                    return [pickRandomElement(validPool)];
+                }
+            }
+            var fallbackFoe = pickRandomElement(foes);
+            return fallbackFoe ? [fallbackFoe] : [];
+        }
+
+        if (STAT_SELECTORS[selector]) {
+            var spec = STAT_SELECTORS[selector];
+            var statPick = selectExtremumByStat(foes, spec.stat, spec.mode);
+            return statPick ? [statPick] : [];
+        }
+
+        console.warn('[BattleEnemyRule] Unknown target selector "' + selector + '", falling back to random foe.');
+        var anyFoe = pickRandomElement(foes);
+        return anyFoe ? [anyFoe] : [];
+    }
+
+    // ================================================================
+    // Action Usability Check (Zero-MP Enemy Model)
+    // ================================================================
+    function isActionUsable(enemy, action, rule, context) {
+        if (!enemy || !isBattlerAlive(enemy)) return false;
+        if (!action) return false;
+
+        if (action.type === 'flee') {
+            return true;
+        }
+
+        if (action.type === 'skill') {
+            var sid = Number(action.skillId) || 0;
+            var skill = sid > 0 ? $dataSkills[sid] : null;
+            if (!skill) return false;
+
+            // Enemies do not spend or get gated by MP
+            if (typeof enemy.isSkillSealed === 'function' && enemy.isSkillSealed(skill.id)) {
+                return false;
+            }
+            if (typeof enemy.isSkillTypeSealed === 'function' && enemy.isSkillTypeSealed(skill.stypeId)) {
+                return false;
+            }
+            if (typeof enemy.isRestricted === 'function' && enemy.isRestricted()) {
+                return false;
+            }
+        } else if (action.type === 'attack') {
+            if (typeof enemy.isRestricted === 'function' && enemy.isRestricted()) {
+                return false;
+            }
+        }
+
+        var targets = resolveTargets(enemy, rule, action, context);
+        return Array.isArray(targets) && targets.length > 0;
+    }
+
+    // ================================================================
+    // Boot Hook
+    // ================================================================
+    var _Scene_Boot_loadSystemImages = Scene_Boot.prototype.loadSystemImages;
+    Scene_Boot.prototype.loadSystemImages = function() {
+        _Scene_Boot_loadSystemImages.call(this);
+        if (!_booted) {
+            _booted = true;
+            preloadAllPresets();
+        }
+    };
+
+    var _Scene_Boot_start = Scene_Boot.prototype.start;
+    Scene_Boot.prototype.start = function() {
+        _Scene_Boot_start.call(this);
+        if (!_booted) {
+            _booted = true;
+            preloadAllPresets();
+        }
+    };
+
+    window.BattleEnemyRule = {
+        getProfileNameForEnemy: getProfileNameForEnemy,
+        getProfileForEnemy:     getProfileForEnemy,
+        loadPreset:             loadPreset,
+        preloadAllPresets:      preloadAllPresets,
+        parseRuleLine:          parseRuleLine,
+        parseActionSpec:        parseActionSpec,
+        evaluateCondition:      evaluateCondition,
+        isActionUsable:         isActionUsable,
+        resolveTargets:         resolveTargets,
+        registerCondition:      registerCondition,
+        registerTargetSelector: registerTargetSelector
+    };
+})();

@@ -1,0 +1,497 @@
+/*:
+ * @plugindesc v2.1 Ally melee dash-to-target, distance fade, afterimage echoes, and flipped return dash. Requires BattleEngine.
+ * @author
+ *
+ * @help
+ * BattleDashFX.js
+ * ===============
+ * Handles ally melee presentation (basic attacks and skills tagged $melee
+ * in their skill note): smooth dash toward target stopping X pixels away,
+ * fade from X/2 to X pixels, trailing afterimage echoes, action/animation/
+ * damage trigger on arrival, and return dash using BattleSprite's 'dashing'
+ * state flipped toward formation. Ranged skills/attacks default to ranged
+ * (no dash FX). Items use their own animation.
+ * Hit-stop stays in BattleEngine.js.
+ */
+(function() {
+    'use strict';
+
+    // ================================================================
+    // Customization — Dash Distance, Speed, Fade & Afterimage Echoes
+    // ================================================================
+    var DASH_STOP_DISTANCE       = 80;      // Stop X pixels away from target sprite
+    var DASH_STOP_OFFSET_Y       = 0;       // Optional vertical offset at stop point
+    var DASH_OUT_FRAMES          = 36;      // Smooth, unhurried outbound dash duration (frames)
+    var DASH_RETURN_FRAMES       = 24;      // Smooth, unhurried return dash duration (frames)
+    var DASH_POST_ANIM_WAIT      = 4;       // Brief settle after anim/popups spawn before return
+
+    var DASH_ECHO_MAX_COUNT      = 5;
+    var DASH_ECHO_STEP_FRAMES    = 3;
+    var DASH_ECHO_BASE_OPACITY   = 200;
+    var DASH_ECHO_TINT_COLOR     = '#9be7ff';
+
+    var _dashEchoTintCache = {};
+    function getDashEchoBitmap(srcBmp, frameRect, tintHex) {
+        if (!srcBmp || !srcBmp.isReady() || !frameRect || frameRect.width <= 0 || frameRect.height <= 0) {
+            return null;
+        }
+        var fw = Math.max(1, Math.round(frameRect.width));
+        var fh = Math.max(1, Math.round(frameRect.height));
+        var sx = Math.max(0, Math.floor(frameRect.x));
+        var sy = Math.max(0, Math.floor(frameRect.y));
+        var key = (srcBmp._url || (srcBmp._canvas && srcBmp._canvas.toDataURL().slice(0, 48)) || 'bmp') +
+            '|' + sx + ',' + sy + ',' + fw + 'x' + fh + '|' + tintHex;
+        if (_dashEchoTintCache[key]) return _dashEchoTintCache[key];
+
+        var bmp = new Bitmap(fw, fh);
+        var ctx = bmp._context;
+        ctx.drawImage(srcBmp._canvas, sx, sy, fw, fh, 0, 0, fw, fh);
+        try {
+            ctx.globalCompositeOperation = 'source-atop';
+            ctx.fillStyle = tintHex || DASH_ECHO_TINT_COLOR;
+            ctx.globalAlpha = 0.45;
+            ctx.fillRect(0, 0, fw, fh);
+            ctx.globalAlpha = 1.0;
+            ctx.globalCompositeOperation = 'source-over';
+        } catch (e) {
+            // Fallback to raw frame copy if canvas operation fails
+        }
+        bmp._setDirty();
+        _dashEchoTintCache[key] = bmp;
+        return bmp;
+    }
+
+    function _getActionSkillObject(action, attacker) {
+        if (!action || typeof $dataSkills === 'undefined') return null;
+        if (action.type === 'item') return null;
+        if (action.type === 'skill' && action.skillId) {
+            return $dataSkills[action.skillId] || null;
+        }
+        if (action.type === 'attack') {
+            var atkSkillId = (attacker && attacker.attackSkillId) ? attacker.attackSkillId() : 1;
+            return $dataSkills[atkSkillId] || null;
+        }
+        return null;
+    }
+
+    // Defaults to ranged ($ranged) when neither tag is present.
+    // Items never use BattleDashFX.
+    function _isAllyMeleeDashAction(action, attacker) {
+        if (!action || !attacker) return false;
+        if (!attacker.isActor || !attacker.isActor()) return false;
+        if (action.type !== 'attack' && action.type !== 'skill') return false;
+
+        var skill = _getActionSkillObject(action, attacker);
+        var note = (skill && skill.note) ? String(skill.note) : '';
+        var hasMelee = /\$melee\b/i.test(note);
+        var hasRanged = /\$ranged\b/i.test(note);
+
+        if (hasRanged && !hasMelee) return false;
+        return hasMelee;
+    }
+
+    function _easeInOutSine(t) {
+        var c = t < 0 ? 0 : (t > 1 ? 1 : t);
+        return -(Math.cos(Math.PI * c) - 1) / 2;
+    }
+
+    function _computeStopGoal(actorSpr, targetSpr) {
+        var startX = actorSpr._targetX;
+        var startY = actorSpr._targetY;
+        if (!targetSpr) {
+            return { x: startX + 140, y: startY };
+        }
+        var dx = targetSpr.x - startX;
+        var dy = targetSpr.y - startY;
+        var dist = Math.hypot(dx, dy);
+        var stopDist = Math.max(0, DASH_STOP_DISTANCE);
+
+        if (dist <= stopDist || dist === 0) {
+            return {
+                x: startX,
+                y: startY + DASH_STOP_OFFSET_Y
+            };
+        }
+
+        var ratio = (dist - stopDist) / dist;
+        return {
+            x: startX + dx * ratio,
+            y: startY + dy * ratio + DASH_STOP_OFFSET_Y
+        };
+    }
+
+    // ================================================================
+    // Sprite_BattlerSV Dash & Afterimage Methods
+    // ================================================================
+    var _BDF_Sprite_BattlerSV_init = Sprite_BattlerSV.prototype.initialize;
+    Sprite_BattlerSV.prototype.initialize = function(battler, isEnemy) {
+        _BDF_Sprite_BattlerSV_init.call(this, battler, isEnemy);
+        this._dashPhase = null;
+        this._dashTimer = 0;
+        this._dashDuration = 0;
+        this._dashStartX = 0;
+        this._dashStartY = 0;
+        this._dashGoalX = 0;
+        this._dashGoalY = 0;
+        this._dashFadeAlpha = 255;
+        this._dashFlipActive = false;
+        this._dashEchoSprites = [];
+        this._dashHistory = [];
+        this._dashEchoFrameTick = 0;
+    };
+
+    Sprite_BattlerSV.prototype._ensureDashEchoSprites = function() {
+        if (!this.parent) return;
+        if (this._dashEchoSprites.length > 0 && this._dashEchoSprites[0].parent === this.parent) {
+            return;
+        }
+        this._clearDashEchoSprites();
+        var myIdx = this.parent.children.indexOf(this);
+        for (var i = 0; i < DASH_ECHO_MAX_COUNT; i++) {
+            var echo = new Sprite();
+            echo.anchor.x = this.anchor.x;
+            echo.anchor.y = this.anchor.y;
+            echo.visible = false;
+            echo.opacity = 0;
+            if (myIdx >= 0) {
+                this.parent.addChildAt(echo, myIdx);
+            } else {
+                this.parent.addChild(echo);
+            }
+            this._dashEchoSprites.push(echo);
+        }
+    };
+
+    Sprite_BattlerSV.prototype._clearDashEchoSprites = function() {
+        for (var i = 0; i < this._dashEchoSprites.length; i++) {
+            var e = this._dashEchoSprites[i];
+            if (e && e.parent) {
+                e.parent.removeChild(e);
+            }
+        }
+        this._dashEchoSprites = [];
+        this._dashHistory = [];
+        this._dashEchoFrameTick = 0;
+    };
+
+    Sprite_BattlerSV.prototype.startBasicAttackDashOut = function(goalX, goalY, frames) {
+        this._dashPhase = 'dash_out';
+        this._dashTimer = 0;
+        this._dashDuration = Math.max(1, frames || DASH_OUT_FRAMES);
+        this._dashStartX = this._targetX;
+        this._dashStartY = this._targetY;
+        this._dashGoalX = (goalX != null) ? goalX : this._targetX;
+        this._dashGoalY = (goalY != null) ? goalY : this._targetY;
+        this._dashOffsetX = 0;
+        this._dashOffsetY = 0;
+        this._dashFadeAlpha = 255;
+        this._dashFlipActive = false;
+        this._clearDashEchoSprites();
+        if (typeof this.playState === 'function') {
+            this.playState('dashing');
+        }
+    };
+
+    Sprite_BattlerSV.prototype.setBasicAttackAtGoal = function(goalX, goalY) {
+        this._dashPhase = 'at_goal';
+        this._dashTimer = 0;
+        this._dashDuration = 0;
+        this._dashGoalX = (goalX != null) ? goalX : this._targetX;
+        this._dashGoalY = (goalY != null) ? goalY : this._targetY;
+        this._dashOffsetX = this._dashGoalX - this._targetX;
+        this._dashOffsetY = this._dashGoalY - this._targetY;
+        this._dashFadeAlpha = 0;
+        this._dashFlipActive = false;
+    };
+
+    Sprite_BattlerSV.prototype.startBasicAttackDashReturn = function(frames) {
+        this._dashPhase = 'dash_return';
+        this._dashTimer = 0;
+        this._dashDuration = Math.max(1, frames || DASH_RETURN_FRAMES);
+        this._dashStartX = this._targetX + (this._dashOffsetX || 0);
+        this._dashStartY = this._targetY + (this._dashOffsetY || 0);
+        this._dashFadeAlpha = 255;
+        this._dashFlipActive = true;
+        this._clearDashEchoSprites();
+        if (typeof this.playState === 'function') {
+            this._oneShotPlaying = false;
+            this.playState('dashing');
+        }
+    };
+
+    Sprite_BattlerSV.prototype.cancelBasicAttackAnim = function() {
+        this._dashPhase = null;
+        this._dashTimer = 0;
+        this._dashDuration = 0;
+        this._dashOffsetX = 0;
+        this._dashOffsetY = 0;
+        this._dashFadeAlpha = 255;
+        this._dashFlipActive = false;
+        this._clearDashEchoSprites();
+    };
+
+    Sprite_BattlerSV.prototype._updateDashFx = function() {
+        var dashDone = false;
+        var goalOffX = this._dashGoalX - this._targetX;
+        var goalOffY = this._dashGoalY - this._targetY;
+        var totalTravel = Math.hypot(goalOffX, goalOffY);
+        var halfDist = totalTravel * 0.5;
+
+        if (this._dashPhase === 'dash_out') {
+            this._dashTimer++;
+            var pOut = Math.min(1, this._dashTimer / Math.max(1, this._dashDuration));
+            var easedOut = _easeInOutSine(pOut);
+
+            this._dashOffsetX = goalOffX * easedOut;
+            this._dashOffsetY = goalOffY * easedOut;
+
+            var traveled = Math.hypot(this._dashOffsetX, this._dashOffsetY);
+            if (totalTravel <= 0.001) {
+                this._dashFadeAlpha = Math.round(255 * (1 - easedOut));
+            } else if (traveled <= halfDist) {
+                this._dashFadeAlpha = 255;
+            } else {
+                var fadeSpan = Math.max(0.001, totalTravel - halfDist);
+                var fadeRatio = Math.max(0, Math.min(1, (traveled - halfDist) / fadeSpan));
+                this._dashFadeAlpha = Math.round(255 * (1 - fadeRatio));
+            }
+            this._dashFlipActive = false;
+            if (this._dashTimer >= this._dashDuration) {
+                this._dashOffsetX = goalOffX;
+                this._dashOffsetY = goalOffY;
+                this._dashFadeAlpha = 0;
+                this._dashPhase = 'at_goal';
+            }
+        } else if (this._dashPhase === 'at_goal') {
+            this._dashOffsetX = goalOffX;
+            this._dashOffsetY = goalOffY;
+            this._dashFadeAlpha = 0;
+        } else if (this._dashPhase === 'dash_return') {
+            this._dashTimer++;
+            var pRet = Math.min(1, this._dashTimer / Math.max(1, this._dashDuration));
+            var easedRet = _easeInOutSine(pRet);
+
+            var fromOffX = this._dashStartX - this._targetX;
+            var fromOffY = this._dashStartY - this._targetY;
+            this._dashOffsetX = fromOffX * (1 - easedRet);
+            this._dashOffsetY = fromOffY * (1 - easedRet);
+            this._dashFadeAlpha = 255;
+
+            if (this._dashTimer >= this._dashDuration) {
+                this._dashPhase = null;
+                this._dashOffsetX = 0;
+                this._dashOffsetY = 0;
+                this._dashFadeAlpha = 255;
+                this._dashFlipActive = false;
+                dashDone = true;
+            }
+        } else {
+            this._dashOffsetX = 0;
+            this._dashOffsetY = 0;
+            this._dashFadeAlpha = 255;
+            this._dashFlipActive = false;
+        }
+
+        return dashDone;
+    };
+
+    Sprite_BattlerSV.prototype._updateDashEchoes = function(curX, curY) {
+        var isMovingDash = (this._dashPhase === 'dash_out' || this._dashPhase === 'dash_return');
+        var actorOpacityFactor = (this.opacity != null) ? (this.opacity / 255) : 1;
+        var distFromOrigin = Math.hypot(curX - this._targetX, curY - this._targetY);
+
+        if (!this._dashEchoSprites || this._dashEchoSprites.length === 0) {
+            if (isMovingDash && actorOpacityFactor > 0.03 && distFromOrigin > 8) {
+                this._ensureDashEchoSprites();
+            } else {
+                return;
+            }
+        }
+
+        this._dashEchoFrameTick++;
+        if (isMovingDash && actorOpacityFactor > 0.03 && distFromOrigin > 8 &&
+            this._dashEchoFrameTick % Math.max(1, DASH_ECHO_STEP_FRAMES) === 0) {
+            var srcBmp = this._usePlaceholder ? this._placeholderBitmap : this.bitmap;
+            var echoBmp = getDashEchoBitmap(srcBmp, this._frame, DASH_ECHO_TINT_COLOR);
+            if (echoBmp) {
+                // Reuse oldest/inactive echo sprite without shifting other echoes
+                var targetEcho = null;
+                var oldestAge = -1;
+                for (var i = 0; i < this._dashEchoSprites.length; i++) {
+                    var cand = this._dashEchoSprites[i];
+                    if (!cand._snap) {
+                        targetEcho = cand;
+                        break;
+                    }
+                    if (cand._snap.age > oldestAge) {
+                        oldestAge = cand._snap.age;
+                        targetEcho = cand;
+                    }
+                }
+                if (targetEcho) {
+                    targetEcho._snap = {
+                        x: curX,
+                        y: curY,
+                        scaleX: this.scale.x,
+                        scaleY: this.scale.y,
+                        bitmap: echoBmp,
+                        age: 0,
+                        spawnOpacity: actorOpacityFactor
+                    };
+                }
+            }
+        }
+
+        var maxEchoAge = Math.max(1, DASH_ECHO_MAX_COUNT * Math.max(1, DASH_ECHO_STEP_FRAMES));
+        var anyVisible = false;
+
+        for (var eIdx = 0; eIdx < this._dashEchoSprites.length; eIdx++) {
+            var eSpr = this._dashEchoSprites[eIdx];
+            var snap = eSpr._snap;
+            if (!snap || !snap.bitmap) {
+                eSpr.visible = false;
+                eSpr.opacity = 0;
+                continue;
+            }
+
+            snap.age++;
+            if (snap.age >= maxEchoAge) {
+                eSpr._snap = null;
+                eSpr.visible = false;
+                eSpr.opacity = 0;
+                continue;
+            }
+
+            var lifeRatio = 1 - (snap.age / maxEchoAge);
+            var fade = lifeRatio * (snap.spawnOpacity != null ? snap.spawnOpacity : 1);
+            var outOpacity = Math.round(DASH_ECHO_BASE_OPACITY * fade);
+
+            if (outOpacity <= 2) {
+                eSpr.visible = false;
+                eSpr.opacity = 0;
+            } else {
+                eSpr.bitmap = snap.bitmap;
+                eSpr.x = snap.x;
+                eSpr.y = snap.y;
+                eSpr.scale.x = snap.scaleX;
+                eSpr.scale.y = snap.scaleY;
+                eSpr.visible = true;
+                eSpr.opacity = Math.max(0, Math.min(255, outOpacity));
+                anyVisible = true;
+            }
+        }
+
+        if (!isMovingDash && !anyVisible) {
+            this._clearDashEchoSprites();
+        }
+    };
+
+    // ================================================================
+    // Scene_Battle Melee Dash Integration
+    // ================================================================
+    var _BDF_Scene_Battle_resetActionState = Scene_Battle.prototype._resetActionState;
+    Scene_Battle.prototype._resetActionState = function() {
+        _BDF_Scene_Battle_resetActionState.call(this);
+        this._basicDashState = null;
+        if (this._battlerSprites) {
+            for (var i = 0; i < this._battlerSprites.length; i++) {
+                if (this._battlerSprites[i] && this._battlerSprites[i].cancelBasicAttackAnim) {
+                    this._battlerSprites[i].cancelBasicAttackAnim();
+                }
+            }
+        }
+    };
+
+    Scene_Battle.prototype._updateDashResolve = function() {
+        var action = this._pendingAction;
+        var attacker = this._currentBattler;
+        if (!_isAllyMeleeDashAction(action, attacker)) {
+            return false;
+        }
+
+        var actorSpr = this._spriteFor(attacker);
+        if (!actorSpr) {
+            return false;
+        }
+
+        var primaryTarget = (action.targets && action.targets.length > 0)
+            ? action.targets[0]
+            : (action.target || this._autoPickTarget(attacker, action));
+        var targetSpr = primaryTarget ? this._spriteFor(primaryTarget) : null;
+        var goal = _computeStopGoal(actorSpr, targetSpr);
+
+        if (!this._basicDashState) {
+            this._basicDashState = {
+                phase: 'dash_out',
+                timer: 0,
+                actionTriggered: false,
+                postAnimTimer: 0
+            };
+            this._actionStarted = true;
+            this._multiHitElapsedFrames = 0;
+            this._hitQueue = [];
+            actorSpr.startBasicAttackDashOut(goal.x, goal.y, DASH_OUT_FRAMES);
+            return true;
+        }
+
+        var st = this._basicDashState;
+        st.timer++;
+
+        if (st.phase === 'dash_out') {
+            if (st.timer >= DASH_OUT_FRAMES) {
+                st.phase = 'action_wait';
+                st.timer = 0;
+                st.postAnimTimer = 0;
+                actorSpr.setBasicAttackAtGoal(goal.x, goal.y);
+                if (!st.actionTriggered) {
+                    st.actionTriggered = true;
+                    this._beginAction(action);
+                }
+            }
+            return true;
+        }
+
+        if (st.phase === 'action_wait') {
+            this._multiHitElapsedFrames = (this._multiHitElapsedFrames || 0) + 1;
+            if (this._hitQueue && this._hitQueue.length > 0) {
+                while (this._hitQueue.length > 0 && this._hitQueue[0].triggerFrame <= this._multiHitElapsedFrames) {
+                    var nextHit = this._hitQueue.shift();
+                    this._fireHit(nextHit);
+                }
+            }
+
+            var hitsPending = this._hitQueue && this._hitQueue.length > 0;
+            var animsPlaying = this._isAnyBattleAnimPlaying ? this._isAnyBattleAnimPlaying() : false;
+            var pastMinFrames = this._multiHitElapsedFrames >= 12;
+
+            if (!hitsPending && !animsPlaying && pastMinFrames) {
+                st.postAnimTimer++;
+            } else {
+                st.postAnimTimer = 0;
+            }
+
+            if (st.postAnimTimer >= DASH_POST_ANIM_WAIT) {
+                st.phase = 'dash_return';
+                st.timer = 0;
+                actorSpr.startBasicAttackDashReturn(DASH_RETURN_FRAMES);
+            }
+            return true;
+        }
+
+        if (st.phase === 'dash_return') {
+            if (st.timer >= DASH_RETURN_FRAMES) {
+                st.phase = 'done';
+                actorSpr.cancelBasicAttackAnim();
+                this._basicDashState = null;
+                this._resolveTimer = null;
+                this._multiHitElapsedFrames = 0;
+                this._actionStarted = false;
+                this._pendingAction = null;
+                this.finishTurn();
+            }
+            return true;
+        }
+
+        return false;
+    };
+})();

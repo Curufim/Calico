@@ -1,0 +1,20 @@
+{
+  "name": "<profile_name>",
+  "rules": [
+    "IF 1 ally present USE flee",
+    "IF self hp <= <percent_1_to_100> USE skill <heal_skill_id> ON self",
+    "IF self status = <state_id> USE skill <cleanse_skill_id> ON self",
+    "IF turn = <turn_number> USE skill <special_skill_id> ON random",
+    "IF foe:status = <state_id> USE skill <exploit_skill_id> ON target",
+    "IF ally:status = <state_id> USE skill <support_skill_id> ON target",
+    "IF foe: undead USE skill <anti_undead_or_heal_skill_id> ON target",
+    "IF 1 foe present USE skill <duel_skill_id> ON <target_selector>",
+    "IF 2 foe present USE skill <skill_id> ON <target_selector>",
+    "IF 3 foe present USE skill <aoe_skill_id> ON random",
+    "IF 2 ally present USE skill <combo_skill_id> ON <target_selector>",
+    "IF 3 ally present USE skill <pack_skill_id> ON <target_selector>",
+    "IF self hp > <percent_1_to_100> USE skill <primary_skill_id> ON <target_selector>",
+    "IF always USE attack ON <target_selector>"
+  ],
+  "fallback": "USE attack ON random"
+}

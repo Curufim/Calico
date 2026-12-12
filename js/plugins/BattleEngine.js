@@ -1,0 +1,2856 @@
+/*:
+ * @plugindesc v2.7 Core battle engine: CTB turn flow, action resolution, damage/heal execution, multi-hit queues, hit-stop, $magical cast hold, Flee/Escape action, battler simulation & DB animation FX bridge.
+ * @author
+ *
+ * @param Idle Frame Frames
+ * @desc Frames per idle animation frame.
+ * @default 30
+ *
+ * @param Flip Party
+ * @desc Party sprite X scale. -1 flips (default).
+ * @default -1
+ *
+ * @param Flip Enemy
+ * @desc Enemy sprite X scale. -1 flips (default).
+ * @default -1
+ *
+ * @param Charge Base
+ * @desc Charge fill constant. Higher = slower turns. Frame count to fill = Charge Base / agi.
+ * @default 3000
+ *
+ * @param Enemy Gauge Width
+ * @desc Width of enemy charge gauge.
+ * @default 66
+ *
+ * @param Gauge Height
+ * @desc Height of the charge gauge in pixels.
+ * @default 10
+ *
+ * @param Gauge Skew
+ * @desc Horizontal skew of the gauge parallelogram in pixels.
+ * @default 5
+ *
+ * @param Gauge Offset Y
+ * @desc Distance below the battler's feet to place the gauge.
+ * @default 18
+ *
+ * @param Ally Ready SE
+ * @desc SE filename played when an ally gauge fills. Leave empty to disable.
+ * @default
+ *
+ * @param Enemy Ready SE
+ * @desc SE filename played when an enemy gauge fills. Leave empty to disable.
+ * @default
+ *
+ * @param Base Critical Rate
+ * @desc Default critical hit chance (percent 0-100). Can be overridden per actor/enemy with $critrate.
+ * @default 10
+ *
+ * @help
+ * BattleEngine.js
+ * ===================================
+ * Core combat rules, CTB turn flow, action execution, damage/heal formulas,
+ * multi-hit queues, hit-stop micro-freeze, $magical cast hold, Flee/Escape,
+ * battler/field simulation, and ParticleCore/ParticleBeams animation bridge.
+ *
+ * Note tags:
+ *   $undead              - Marks actor/enemy as undead; reverses HP healing into damage.
+ *   $magical             - Skill tag: plays sprite 'casting' row + DB animation #0001,
+ *                          waits for both to finish (+ MAGICAL_POST_CAST_EXTRA_DELAY),
+ *                          then runs the action animation/damage.
+ *   $fx:preset_name      - Skill/item tag: spawns ParticleCore preset during DB animation.
+ *   $fxframe:4           - Skill/item tag: delays $fx spawn until DB animation frame 4.
+ *   $fxtravel:[caster,target] - Skill/item tag: moves $fx from caster anchor to target anchor.
+ *   $fxanchor:hand,chest - Optional skill/item tag: sets origin and target anchor names.
+ *
+ * Companion modules:
+ *   BattleUI.js        - HUD, diamond menu, submenus, ally highlight/dim
+ *   BattleCamera.js    - Camera zoom/pan/impulse & CRT transitions
+ *   BattleStatus.js    - Status effects, turn ticks, silence/sleep/style rules
+ *   BattleDamage.js    - Hit/graze/crit style rolls, popups & combo counter
+ *   BattleDeathAnim.js - Intro slide & KO/death animations
+ *   BattleDashFX.js    - Ally basic attack wipe/dash & afterimages
+ *   BattleSprite.js    - 8-column state-based SV animation system
+ *   BattleTarget.js    - Target selection & cursor controller
+ *   BattleEnemyRule.js - Enemy AI rules, conditions & target selectors
+ *   BattleEnemyAI.js   - Enemy AI turn execution & flee handling
+ *   ParticleCore.js    - Core particle pool, presets & emitters
+ *   ParticleBeams.js   - Beam trajectories & battler anchor resolution
+ */
+(function() {
+    'use strict';
+
+    var params = PluginManager.parameters('BattleEngine');
+    var IDLE_FRAME_DURATION = Number(params['Idle Frame Frames']   || 60);
+    var FLIP_PARTY          = Number(params['Flip Party']          || -1);
+    var FLIP_ENEMY          = Number(params['Flip Enemy']          || -1);
+    var CTB_CHARGE_BASE     = Number(params['Charge Base']         || 16000);
+    var ENEMY_GAUGE_WIDTH   = Number(params['Enemy Gauge Width']   || 77);
+    var GAUGE_HEIGHT        = Number(params['Gauge Height']        || 8);
+    var GAUGE_SKEW          = Number(params['Gauge Skew']          || 5);
+    var GAUGE_OFFSET_Y      = Number(params['Gauge Offset Y']      || 18);
+    var ALLY_READY_SE       = String(params['Ally Ready SE']       || '');
+    var ENEMY_READY_SE      = String(params['Enemy Ready SE']      || '');
+    var BASE_CRIT_RATE      = Math.max(0, Math.min(1, Number(params['Base Critical Rate'] || 10) / 100));
+
+    // ================================================================
+    // Customization — Enemy Action Gauge, Animations, Shake & Hit-Stop
+    // ================================================================
+    var ENEMY_ACTION_DIR            = 'img/battle/';
+    var ENEMY_ACTION_EMPTY_FILE     = 'action_bar_empty';
+    var ENEMY_ACTION_FULL_FILE      = 'action_bar_full';
+    var ENEMY_ACTION_NATIVE_W       = Math.round(97 * 0.8);
+    var ENEMY_ACTION_NATIVE_H       = Math.max(4, Math.round(8 * 0.8));
+    var ENEMY_ACTION_SCALE          = 0.8;
+    var ENEMY_ACTION_OFFSET_Y       = GAUGE_OFFSET_Y;
+    var ENEMY_ACTION_LERP_SPEED     = 0.22;
+    var ENEMY_ACTION_EPSILON        = 0.001;
+    var ENEMY_ACTION_TIP_COLOR      = '#fff3a1';
+    var ENEMY_ACTION_TIP_WIDTH      = 2;
+    var ENEMY_ACTION_PARTICLE_COLOR = '#ffcc44';
+    var ENEMY_ACTION_PARTICLE_COUNT = 6;
+    var ENEMY_ACTION_PARTICLE_LIFE  = 22;
+    var ENEMY_ACTION_MOTE_INTERVAL  = 16;
+    var ENEMY_ACTION_MOTE_LIFE      = 26;
+
+    var ENABLE_DB_ANIMATIONS             = true;
+    var DEFAULT_ATTACK_ANIM_ID           = 1;
+    var MAX_ACTION_WAIT_FRAMES           = 90;
+    var MAGICAL_CAST_ANIM_ID             = 1;
+    // Extra frames added after both DB #0001 and sprite 'casting' finish before _beginAction
+    var MAGICAL_POST_CAST_EXTRA_DELAY    = 0;
+    var MAGICAL_CAST_SAFETY_MAX_FRAMES   = 240;
+
+    // Database Animation <-> ParticleCore Bridge Settings
+    var ENABLE_ANIM_PARTICLES            = true;
+    var ANIM_PARTICLE_DEBUG              = false;
+    var DEFAULT_TRAVEL_ARC_HEIGHT        = 0;
+    var ANIM_ID_PARTICLE_PRESETS         = {};
+    var ELEMENT_PARTICLE_PRESETS         = {
+        fire:     null,
+        water:    null,
+        earth:    null,
+        air:      null,
+        physical: null
+    };
+
+    var DAMAGE_SHAKE_DURATION  = 30;
+    var DAMAGE_SHAKE_INTENSITY = 6;
+    var MULTIHIT_SHAKE_DECAY   = 0.85;
+
+    var ELEMENT_GRADIENTS = {
+        fire:     ['#DC143C', '#e34234'],
+        water:    ['#4169E1', '#87CEEB'],
+        earth:    ['#D27D2D', '#7B3F00'],
+        air:      ['#DCDCDC', '#C0C0C0'],
+        physical: ['#708090', '#71797E']
+    };
+    var SPECIAL_GRADIENT = ['#fdda0d', '#f4b330'];
+    var SPECIAL_GRAD_ROT_SPEED = 0.045;
+
+    // Hit-Stop Micro-Freeze (Crits, Heavy Hits, Multi-Hit Finishers)
+    var HITSTOP_CRIT_FRAMES     = 4;
+    var HITSTOP_HEAVY_FRAMES    = 3;
+    var HITSTOP_FINISHER_FRAMES = 0;
+    var HITSTOP_MAX_FRAMES      = 8;
+
+    // ================================================================
+    // Note Tags, Damage Style & Action Helpers
+    // ================================================================
+    function normalizeNoteText(note) {
+        return note ? String(note).replace(/\r\n/g, '\n') : '';
+    }
+
+    function noteTagValue(note, tag) {
+        if (!note) return null;
+        var re = new RegExp('\\$' + tag + ':([^\\s]+)', 'i');
+        var m = normalizeNoteText(note).match(re);
+        return m ? m[1] : null;
+    }
+
+    function noteTagFlag(note, tag) {
+        if (!note) return false;
+        var re = new RegExp('\\$' + tag + '(?![\\w:])', 'i');
+        return re.test(normalizeNoteText(note));
+    }
+
+    function isMagicalSkillAction(action) {
+        if (!action || action.type !== 'skill' || !action.skillId) return false;
+        if (typeof $dataSkills === 'undefined' || !$dataSkills[action.skillId]) return false;
+        var note = normalizeNoteText($dataSkills[action.skillId].note);
+        return /\$magical\b/i.test(note);
+    }
+
+    function getBattlerNoteRaw(battler) {
+        if (!battler) return '';
+        if (battler.isEnemy && battler.isEnemy() && typeof $dataEnemies !== 'undefined' && $dataEnemies[battler._enemyId]) {
+            return $dataEnemies[battler._enemyId].note || '';
+        }
+        if (battler.isActor && battler.isActor() && typeof $dataActors !== 'undefined' && $dataActors[battler._actorId]) {
+            return $dataActors[battler._actorId].note || '';
+        }
+        return '';
+    }
+
+    function getBattlerNoteValue(battler, tag, defaultValue) {
+        var note = getBattlerNoteRaw(battler);
+        if (!note) return defaultValue;
+        var re = new RegExp('\\$' + tag + ':(\\d+(?:\\.\\d+)?)', 'i');
+        var m = normalizeNoteText(note).match(re);
+        return m ? Number(m[1]) : defaultValue;
+    }
+
+    function getHitRate(attacker, target) {
+        var override = getBattlerNoteValue(attacker, 'hitrate', null);
+        if (override != null) return Math.max(0, Math.min(1, override / 100));
+        return Math.max(0, Math.min(1, attacker.hit - target.eva));
+    }
+
+    function getCritRate(attacker) {
+        var override = getBattlerNoteValue(attacker, 'critrate', null);
+        if (override != null) return Math.max(0, Math.min(1, override / 100));
+        return BASE_CRIT_RATE;
+    }
+
+    function rollDamageStyle(attacker, target) {
+        if (window.BattleEngine && BattleEngine.forceStyle) return BattleEngine.forceStyle;
+        if (window.BattleStatus && BattleStatus.getForcedDamageStyle) {
+            var statusForced = BattleStatus.getForcedDamageStyle(attacker);
+            if (statusForced) return statusForced;
+        }
+        var hitRate  = getHitRate(attacker, target);
+        var critRate = getCritRate(attacker);
+        var roll = Math.random();
+        if (roll < critRate) return 'crit';
+        if (roll < hitRate)  return 'hit';
+        return 'graze';
+    }
+
+    function styleMultiplier(style) {
+        if (style === 'crit')  return 1.25;
+        if (style === 'graze') return 0.75;
+        return 1.0;
+    }
+
+    function getSkillTpCost(skill) {
+        if (!skill || !skill.note) return 0;
+        var m = normalizeNoteText(skill.note).match(/\$lb:([123])/i);
+        if (!m) return 0;
+        return Number(m[1]) * 333;
+    }
+
+    function normalizeElementName(raw) {
+        var e = String(raw || '').toLowerCase().trim();
+        if (ELEMENT_GRADIENTS[e]) return e;
+        return 'physical';
+    }
+
+    function getSkillElement(skill) {
+        if (!skill || !skill.note) return 'physical';
+        var m = normalizeNoteText(skill.note).match(/\$element:([a-z]+)/i);
+        return normalizeElementName(m ? m[1] : 'physical');
+    }
+
+    function getItemElement(item) {
+        if (!item || !item.note) return 'physical';
+        var m = normalizeNoteText(item.note).match(/\$element:([a-z]+)/i);
+        return normalizeElementName(m ? m[1] : 'physical');
+    }
+
+    function getBattlerAttackElement(battler) {
+        var note = getBattlerNoteRaw(battler);
+        var m = normalizeNoteText(note).match(/\$element:([a-z]+)/i);
+        return normalizeElementName(m ? m[1] : 'physical');
+    }
+
+    function isSpecialSkill(skill) {
+        return !!(skill && skill.note && /\$lb:[123]/i.test(normalizeNoteText(skill.note)));
+    }
+
+    function getActionDatabaseObject(action, attacker) {
+        if (!action) return null;
+        if (action.type === 'skill' && action.skillId && typeof $dataSkills !== 'undefined') {
+            return $dataSkills[action.skillId] || null;
+        }
+        if (action.type === 'item' && action.itemId && typeof $dataItems !== 'undefined') {
+            return $dataItems[action.itemId] || null;
+        }
+        if (typeof $dataSkills !== 'undefined') {
+            var atkSkillId = (attacker && attacker.attackSkillId) ? attacker.attackSkillId() : 1;
+            return $dataSkills[atkSkillId] || null;
+        }
+        return null;
+    }
+
+    function getActionScope(action, attacker) {
+        var obj = getActionDatabaseObject(action, attacker);
+        return obj ? (obj.scope || 1) : 1;
+    }
+
+    function isAllTargetScope(scope) {
+        return scope === 2 || scope === 8 || scope === 10;
+    }
+
+    function isAllyTargetScope(scope) {
+        return scope === 7 || scope === 8 || scope === 9 || scope === 10 || scope === 11;
+    }
+
+    function getActionCategory(action, attacker) {
+        if (action && (action.type === 'flee' || action.type === 'escape')) return 'flee';
+        var obj = getActionDatabaseObject(action, attacker);
+        var dmgType = (obj && obj.damage) ? obj.damage.type : 1;
+        var scope = obj ? (obj.scope || 1) : 1;
+        if ((scope === 9 || scope === 10) && dmgType === 3) return 'revive';
+        if (dmgType === 3 || dmgType === 4) return 'heal';
+        if (dmgType === 0 && isAllyTargetScope(scope)) return 'buff';
+        return 'damage';
+    }
+
+    function getActionAnimationId(action, attacker) {
+        var obj = getActionDatabaseObject(action, attacker);
+        var animId = obj ? obj.animationId : -1;
+        if (animId < 0 && attacker && attacker.attackAnimationId) {
+            animId = attacker.attackAnimationId();
+        }
+        if (!animId || animId <= 0) {
+            return DEFAULT_ATTACK_ANIM_ID;
+        }
+        return animId;
+    }
+
+    function getAnimationFrameStep() {
+        return 2;
+    }
+
+    function getActionHitStopOverride(action, attacker) {
+        var dbObj = getActionDatabaseObject(action, attacker);
+        if (!dbObj || !dbObj.note) return undefined;
+        var note = normalizeNoteText(dbObj.note);
+        if (/\$nohitstop\b/i.test(note)) return 0;
+        var m = note.match(/\$hitstop:\s*(\d+)/i);
+        if (m) {
+            return Math.max(0, Math.min(HITSTOP_MAX_FRAMES, Number(m[1])));
+        }
+        return undefined;
+    }
+
+    function restoreMapAudioAfterBattle() {
+        if (typeof AudioManager === 'undefined') return;
+        if (AudioManager.stopMe) AudioManager.stopMe();
+        if (AudioManager.stopBgm) AudioManager.stopBgm();
+        if (AudioManager.stopBgs) AudioManager.stopBgs();
+
+        var mapBgm = BattleManager._mapBgm;
+        if ((!mapBgm || !mapBgm.name) && typeof $dataMap !== 'undefined' && $dataMap && $dataMap.bgm && $dataMap.bgm.name) {
+            mapBgm = $dataMap.bgm;
+        }
+        if (mapBgm && mapBgm.name && AudioManager.playBgm) {
+            AudioManager.playBgm({
+                name: mapBgm.name,
+                volume: mapBgm.volume != null ? mapBgm.volume : 90,
+                pitch: mapBgm.pitch != null ? mapBgm.pitch : 100,
+                pan: mapBgm.pan != null ? mapBgm.pan : 0
+            }, mapBgm.pos || 0);
+        }
+        if (BattleManager._mapBgs && BattleManager._mapBgs.name && AudioManager.playBgs) {
+            AudioManager.playBgs(BattleManager._mapBgs, BattleManager._mapBgs.pos || 0);
+        }
+    }
+
+    // ================================================================
+    // Battler Turn Count, Undead Hook & Standard RPG Maker MV Flee/Escape
+    // ================================================================
+    Game_BattlerBase.prototype.isUndead = function() {
+        var note = getBattlerNoteRaw(this);
+        return noteTagFlag(note, 'undead');
+    };
+
+    Game_BattlerBase.prototype.hasFled = function() {
+        return !!this._fled;
+    };
+
+    Game_BattlerBase.prototype.isActiveCombatant = function() {
+        return this.isAlive() && !this.hasFled();
+    };
+
+    Game_BattlerBase.prototype.battleTurnCount = function() {
+        return this._battleTurnCount || 0;
+    };
+
+    Game_BattlerBase.prototype.incrementBattleTurnCount = function() {
+        this._battleTurnCount = (this._battleTurnCount || 0) + 1;
+        return this._battleTurnCount;
+    };
+
+    Game_BattlerBase.prototype.resetBattleTurnCount = function() {
+        this._battleTurnCount = 0;
+    };
+
+    function computeStandardEscapeSuccess(runnerAgi, opponentAgi, escapeBonus) {
+        if (BattleManager._escapeRatio == null) {
+            var partyAgi = Math.max(1, runnerAgi || 1);
+            var troopAgi = Math.max(1, opponentAgi || 1);
+            var ratio = (0.5 * partyAgi) / troopAgi;
+            var bonus = Number(escapeBonus != null ? escapeBonus : (BattleManager._escapeBonus || 0));
+            BattleManager._escapeRatio = Math.max(0.1, Math.min(0.95, ratio + bonus));
+        }
+        var ok = Math.random() < BattleManager._escapeRatio;
+        if (!ok) {
+            BattleManager._escapeRatio = Math.min(0.95, BattleManager._escapeRatio + 0.1);
+        }
+        return ok;
+    }
+
+    Game_Actor.prototype.fleeBattle = function() {
+        var partyAgi = ($gameParty && $gameParty.agility) ? $gameParty.agility() : (this.agi || 1);
+        var troopAgi = ($gameTroop && $gameTroop.agility) ? $gameTroop.agility() : 1;
+        return computeStandardEscapeSuccess(partyAgi, troopAgi, BattleManager._escapeBonus || 0);
+    };
+
+    Game_Enemy.prototype.fleeBattle = function() {
+        if (this._fled) return true;
+        var enemyAgi = this.agi || 1;
+        var partyAgi = ($gameParty && $gameParty.agility) ? $gameParty.agility() : 1;
+        var chance = Math.max(0.15, Math.min(0.9, (0.5 * enemyAgi) / Math.max(1, partyAgi) + 0.25));
+        if (Math.random() > chance) {
+            return false;
+        }
+        this._fled = true;
+        this._charge = 0;
+        this.clearStates();
+        return true;
+    };
+
+    var _Game_Enemy_isAlive = Game_Enemy.prototype.isAlive;
+    Game_Enemy.prototype.isAlive = function() {
+        if (this._fled) return false;
+        return _Game_Enemy_isAlive.call(this);
+    };
+
+    var _Game_Enemy_exp = Game_Enemy.prototype.exp;
+    Game_Enemy.prototype.exp = function() {
+        if (this._fled) return 0;
+        return _Game_Enemy_exp.call(this);
+    };
+
+    var _Game_Enemy_gold = Game_Enemy.prototype.gold;
+    Game_Enemy.prototype.gold = function() {
+        if (this._fled) return 0;
+        return _Game_Enemy_gold.call(this);
+    };
+
+    var _Game_Enemy_makeDropItems = Game_Enemy.prototype.makeDropItems;
+    Game_Enemy.prototype.makeDropItems = function() {
+        if (this._fled) return [];
+        return _Game_Enemy_makeDropItems.call(this);
+    };
+
+    // ================================================================
+    // Actor / Enemy Note Caches & Group TP Hooks
+    // ================================================================
+    Game_Enemy.prototype._ensureSvCache = function() {
+        if (this._svCache) return;
+        var note = (this.enemy && this.enemy().note) ? this.enemy().note : '';
+        var posStr = noteTagValue(note, 'svpos');
+        var pos = null;
+        if (posStr) {
+            var p = posStr.split(',');
+            if (p.length === 2 && !isNaN(Number(p[0])) && !isNaN(Number(p[1]))) {
+                pos = { x: Number(p[0]), y: Number(p[1]) };
+            }
+        }
+        this._svCache = {
+            svName:   noteTagValue(note, 'sv'),
+            svScale:  Number(noteTagValue(note, 'svscale') || 1),
+            svPos:    pos,
+            svMirror: noteTagFlag(note, 'svmirror'),
+            svRows:   Number(noteTagValue(note, 'svrows') || 0) || null,
+            svCols:   Number(noteTagValue(note, 'svcols') || 0) || null
+        };
+    };
+    Game_Enemy.prototype.svSpriteName = function() { this._ensureSvCache(); return this._svCache.svName; };
+    Game_Enemy.prototype.svScale      = function() { this._ensureSvCache(); return this._svCache.svScale; };
+    Game_Enemy.prototype.svCustomPos  = function() { this._ensureSvCache(); return this._svCache.svPos; };
+    Game_Enemy.prototype.svMirror     = function() { this._ensureSvCache(); return this._svCache.svMirror; };
+    Game_Enemy.prototype.svRows       = function() { this._ensureSvCache(); return this._svCache.svRows; };
+    Game_Enemy.prototype.svCols       = function() { this._ensureSvCache(); return this._svCache.svCols; };
+
+    Game_Actor.prototype._ensureSvCache = function() {
+        if (this._svCache) return;
+        var note = (typeof $dataActors !== 'undefined' && $dataActors[this._actorId])
+            ? ($dataActors[this._actorId].note || '')
+            : '';
+        this._svCache = {
+            svRows: Number(noteTagValue(note, 'svrows') || 0) || null,
+            svCols: Number(noteTagValue(note, 'svcols') || 0) || null
+        };
+    };
+    Game_Actor.prototype.svRows = function() { this._ensureSvCache(); return this._svCache.svRows; };
+    Game_Actor.prototype.svCols = function() { this._ensureSvCache(); return this._svCache.svCols; };
+
+    Game_Party.prototype.groupTp = function() { return this._groupTp || 0; };
+    Game_Party.prototype.gainGroupTp = function(n) {
+        this._groupTp = Math.max(0, Math.min(999, (this._groupTp || 0) + n));
+    };
+    Game_Party.prototype.resetGroupTp = function() { this._groupTp = 0; };
+
+    var _Game_Actor_gainHp = Game_Actor.prototype.gainHp;
+    Game_Actor.prototype.gainHp = function(value) {
+        var before = this._hp;
+        _Game_Actor_gainHp.call(this, value);
+        var healed = this._hp - before;
+        if (healed > 0 && typeof Scene_Battle === 'function' &&
+            SceneManager._scene instanceof Scene_Battle) {
+            $gameParty.gainGroupTp(1);
+        }
+    };
+
+    var _Game_Interpreter_pluginCommand = Game_Interpreter.prototype.pluginCommand;
+    Game_Interpreter.prototype.pluginCommand = function(command, args) {
+        _Game_Interpreter_pluginCommand.call(this, command, args);
+        var cmd = String(command).toLowerCase();
+        if (cmd !== 'settp' && cmd !== 'tp') return;
+        var v = String(args[0] || '').toLowerCase();
+        var points = 0;
+        if (v === 'full' || v === '3') points = 999;
+        else if (v === '1') points = 333;
+        else if (v === '2') points = 666;
+        else points = Math.max(0, Math.min(999, Number(v) || 0));
+
+        $gameParty._pendingStartTp = points;
+        if (typeof Scene_Battle === 'function' && SceneManager._scene instanceof Scene_Battle) {
+            $gameParty._groupTp = points;
+        }
+    };
+
+    // ================================================================
+    // Formation Coordinates (960x540 base, cached screen scale)
+    // ================================================================
+    var PARTY_FORMATIONS = {
+        1: [[215, 290]],
+        2: [[225, 260], [195, 325]],
+        3: [[260, 280], [200, 280], [140, 280]],
+        4: [[245, 225], [220, 275], [195, 325], [170, 375]]
+    };
+
+    var ENEMY_FORMATIONS = {
+        1: [[715, 290]],
+        2: [[590, 240], [660, 320]],
+        3: [[695, 240], [720, 298], [745, 356]],
+        4: [[685, 225], [710, 275], [735, 325], [760, 375]],
+        5: [[680, 220], [705, 264], [730, 308], [755, 352], [780, 396]]
+    };
+
+    var _cachedScreenScale = { w: 0, h: 0, sx: 1, sy: 1 };
+    function getScreenScale() {
+        var gw = Graphics.width || 960;
+        var gh = Graphics.height || 540;
+        if (_cachedScreenScale.w !== gw || _cachedScreenScale.h !== gh) {
+            _cachedScreenScale.w = gw;
+            _cachedScreenScale.h = gh;
+            _cachedScreenScale.sx = gw / 960;
+            _cachedScreenScale.sy = gh / 540;
+        }
+        return _cachedScreenScale;
+    }
+
+    function formationPos(isActor, index, total) {
+        var table = isActor ? PARTY_FORMATIONS : ENEMY_FORMATIONS;
+        var count = Math.max(1, total || 1);
+        var row = table[count];
+        if (!row) {
+            var keys = Object.keys(table).map(Number).sort(function(a, b) { return a - b; });
+            for (var k = keys.length - 1; k >= 0; k--) {
+                if (table[keys[k]] && index < table[keys[k]].length) {
+                    row = table[keys[k]];
+                    break;
+                }
+            }
+        }
+        var basePt = (row && row[index])
+            ? { x: row[index][0], y: row[index][1] }
+            : (isActor
+                ? { x: 215 - (index % 2) * 20, y: 245 + index * 52 }
+                : { x: 715 + (index % 2) * 20, y: 245 + index * 52 });
+
+        var sc = getScreenScale();
+        return {
+            x: Math.round(basePt.x * sc.sx),
+            y: Math.round(basePt.y * sc.sy)
+        };
+    }
+
+    // ================================================================
+    // BattleCTB – per-battler charge accumulation & active turn lock
+    // ================================================================
+    function BattleCTB() { this.initialize.apply(this, arguments); }
+    BattleCTB.prototype.initialize = function() {
+        this._battlers = [];
+        this._active = null;
+    };
+
+    BattleCTB.prototype.setup = function() {
+        this._battlers = $gameParty.battleMembers().concat($gameTroop.members());
+        this._battlers.forEach(function(b) {
+            b._charge = 0;
+            b._fled = false;
+            b._battleTurnCount = 0;
+            b._chargeJitter = 1 + (Math.random() - 0.5) * 0.3;
+        });
+        this._active = null;
+    };
+
+    BattleCTB.prototype.chargeRate = function(battler) {
+        return (battler.agi / CTB_CHARGE_BASE) * (battler._chargeJitter || 1);
+    };
+
+    BattleCTB.prototype.update = function() {
+        if (this._active) {
+            if (!this._active.isActiveCombatant || !this._active.isActiveCombatant()) {
+                this.consume(this._active);
+            } else {
+                return this._active;
+            }
+        }
+        var ready = null;
+        for (var i = 0; i < this._battlers.length; i++) {
+            var b = this._battlers[i];
+            if (!b.isActiveCombatant || !b.isActiveCombatant()) {
+                b._charge = 0;
+                continue;
+            }
+            b._charge = Math.min(1.0, (b._charge || 0) + this.chargeRate(b));
+            if (b._charge >= 1.0 && !ready) ready = b;
+        }
+        if (ready) {
+            this._active = ready;
+            if (ready.incrementBattleTurnCount) {
+                ready.incrementBattleTurnCount();
+            }
+        }
+        return this._active;
+    };
+
+    BattleCTB.prototype.consume = function(battler) {
+        if (battler) battler._charge = 0;
+        if (this._active === battler) this._active = null;
+    };
+
+    BattleCTB.prototype.chargeOf = function(battler) {
+        return battler._charge || 0;
+    };
+
+    // ================================================================
+    // BattleManager – turn state, combo bridge & announcements
+    // ================================================================
+    var _BM_setup = BattleManager.setup;
+    BattleManager.setup = function(troopId, canEscape, canLose) {
+        if (this.saveBgmAndBgs) this.saveBgmAndBgs();
+        _BM_setup.call(this, troopId, canEscape, canLose);
+        this._ctb = new BattleCTB();
+        this._escapeRatio = null;
+        this._escapeBonus = 0;
+    };
+    Object.defineProperty(BattleManager, 'ctb', {
+        get: function() { return this._ctb; },
+        configurable: true
+    });
+
+    BattleManager.comboState = function() {
+        if (window.BattleDamage && typeof window.BattleDamage.comboState === 'function') {
+            var s = window.BattleDamage.comboState();
+            if (s) {
+                return {
+                    total: typeof s.totalDamage === 'number' ? s.totalDamage : (s.total || 0),
+                    totalDamage: typeof s.totalDamage === 'number' ? s.totalDamage : (s.total || 0),
+                    hits: s.hits || 0,
+                    active: !!s.active
+                };
+            }
+        }
+        return { total: 0, totalDamage: 0, hits: 0, active: false };
+    };
+
+    BattleManager._announcement = { name: '', action: '', timer: 0 };
+
+    BattleManager.currentBattler = function() {
+        var scene = SceneManager._scene;
+        return (scene && scene._currentBattler) || null;
+    };
+    BattleManager.announce = function(name, action) {
+        this._announcement.name = name;
+        this._announcement.action = action;
+        this._announcement.timer = 120;
+    };
+    BattleManager.announcement = function() { return this._announcement; };
+    BattleManager.updateAnnouncement = function() {
+        if (this._announcement.timer > 0) this._announcement.timer--;
+    };
+
+    BattleManager._introRevealDone = true;
+    BattleManager.isIntroRevealDone = function() {
+        return this._introRevealDone !== false;
+    };
+    BattleManager.setIntroRevealDone = function(done) {
+        this._introRevealDone = !!done;
+    };
+
+    BattleManager.startBattle = function() {
+        this._phase = 'start';
+        this._escapeRatio = null;
+        this._escapeBonus = 0;
+        $gameSystem.onBattleStart();
+        $gameParty.onBattleStart();
+        $gameTroop.onBattleStart();
+        $gameParty.resetGroupTp();
+        if ($gameParty._pendingStartTp) {
+            $gameParty._groupTp = Math.min(999, $gameParty._pendingStartTp);
+            $gameParty._pendingStartTp = 0;
+        }
+        if (window.BattleDamage && BattleDamage.resetCombo) {
+            BattleDamage.resetCombo();
+        }
+        if (!this._ctb) this._ctb = new BattleCTB();
+        this._ctb.setup();
+    };
+
+    BattleManager.isBusy = function() { return false; };
+
+    // ================================================================
+    // BattleField – container for battlefield entities
+    // ================================================================
+    function BattleField() { this.initialize.apply(this, arguments); }
+    BattleField.prototype = Object.create(Sprite.prototype);
+    BattleField.prototype.constructor = BattleField;
+
+    BattleField.prototype.initialize = function() {
+        Sprite.prototype.initialize.call(this);
+        this.x = 0;
+        this.y = 0;
+        this.scale.x = 1;
+        this.scale.y = 1;
+    };
+
+    BattleField.prototype.update = function() {
+        Sprite.prototype.update.call(this);
+        for (var i = 0; i < this.children.length; i++) {
+            var child = this.children[i];
+            if (child && child.update) child.update();
+        }
+    };
+
+    // ================================================================
+    // Sprite_BattlerSV – battler frames, idle & hit shake
+    // ================================================================
+    function Sprite_BattlerSV() { this.initialize.apply(this, arguments); }
+    Sprite_BattlerSV.prototype = Object.create(Sprite.prototype);
+    Sprite_BattlerSV.prototype.constructor = Sprite_BattlerSV;
+
+    Sprite_BattlerSV.prototype.initialize = function(battler, isEnemy) {
+        this._animationSprites = [];
+        Sprite.prototype.initialize.call(this);
+        this._battler = battler;
+        this._isEnemy = isEnemy;
+        this._frameCount = Math.floor(Math.random() * IDLE_FRAME_DURATION);
+        this._pattern = 0;
+        this._row = 1;
+        this._flashTimer = 0;
+        this._shakeTimer = 0;
+        this._shakeDuration = DAMAGE_SHAKE_DURATION;
+        this._shakeIntensity = DAMAGE_SHAKE_INTENSITY;
+        this._shakeOffsetX = 0;
+        this._shakeOffsetY = 0;
+        this._dashOffsetX = 0;
+        this._dashOffsetY = 0;
+        this._cachedFrameSize = null;
+        this._lastFrameKey = '';
+        this.anchor.x = 0.5;
+        this.anchor.y = 1;
+        this._loadBitmap();
+        this._setupPosition();
+    };
+
+    Sprite_BattlerSV.prototype._spriteName = function() {
+        if (this._isEnemy) return this._battler.svSpriteName();
+        return this._battler.battlerName();
+    };
+
+    Sprite_BattlerSV.prototype._loadBitmap = function() {
+        var name = this._spriteName();
+        if (!name) {
+            this._usePlaceholder = true;
+            this._drawPlaceholder();
+            return;
+        }
+        this.bitmap = ImageManager.loadSvActor(name);
+        if (this._isEnemy) {
+            var s = this._battler.svScale();
+            var flip = this._battler.svMirror() ? 1 : FLIP_ENEMY;
+            this._baseScaleX = s * flip;
+            this._baseScaleY = s;
+        } else {
+            this._baseScaleX = FLIP_PARTY;
+            this._baseScaleY = 1;
+        }
+        this.scale.x = this._baseScaleX;
+        this.scale.y = this._baseScaleY;
+    };
+
+    Sprite_BattlerSV.prototype._computeFrameSize = function() {
+        if (!this.bitmap || !this.bitmap.isReady()) return null;
+        if (this._cachedFrameSize) return this._cachedFrameSize;
+        var w = this.bitmap.width, h = this.bitmap.height;
+        if (w === 0 || h === 0) return null;
+        var cols = (this._battler.svCols ? this._battler.svCols() : null) || 9;
+        var rows = (this._battler.svRows ? this._battler.svRows() : null);
+        if (!rows) rows = Math.round((h / w) * cols);
+        rows = Math.max(1, Math.min(24, rows));
+        this._cachedFrameSize = { fw: w / cols, fh: h / rows };
+        return this._cachedFrameSize;
+    };
+
+    Sprite_BattlerSV.prototype._updateFrame = function() {
+        if (!this.bitmap || !this.bitmap.isReady() || this._usePlaceholder) return;
+        var fs = this._computeFrameSize();
+        if (!fs) return;
+        var key = this._pattern + ':' + this._row + ':' + fs.fw + ':' + fs.fh;
+        if (this._lastFrameKey === key) return;
+        this._lastFrameKey = key;
+        this.setFrame(this._pattern * fs.fw, this._row * fs.fh, fs.fw, fs.fh);
+    };
+
+    Sprite_BattlerSV.prototype._setupPosition = function() {
+        var pos = null;
+        if (this._isEnemy) pos = this._battler.svCustomPos();
+        if (pos) { this.x = this._targetX = pos.x; this.y = this._targetY = pos.y; return; }
+        var p;
+        if (this._isEnemy) {
+            p = formationPos(false, this._battler.index(), $gameTroop.members().length);
+        } else {
+            p = formationPos(true, this._battler.index(), $gameParty.battleMembers().length);
+        }
+        this.x = this._targetX = p.x;
+        this.y = this._targetY = p.y;
+    };
+
+    Sprite_BattlerSV.prototype.flashDamage = function() {
+        this._flashTimer = 15;
+    };
+
+    Sprite_BattlerSV.prototype.shakeDamage = function(intensity, duration) {
+        this._shakeIntensity = intensity != null ? intensity : DAMAGE_SHAKE_INTENSITY;
+        this._shakeDuration = duration != null ? duration : DAMAGE_SHAKE_DURATION;
+        this._shakeTimer = this._shakeDuration;
+    };
+
+    Sprite_BattlerSV.prototype.hideForFlee = function() {
+        this.visible = false;
+        this.opacity = 0;
+        this._flashTimer = 0;
+        this._shakeTimer = 0;
+    };
+
+    Sprite_BattlerSV.prototype.update = function() {
+        Sprite.prototype.update.call(this);
+        if (this._battler && this._battler.hasFled && this._battler.hasFled()) {
+            this.visible = false;
+            this.opacity = 0;
+            return;
+        }
+        if (!this._battler.isDead()) {
+            this._updateFrame();
+            this._frameCount++;
+            if (this._frameCount >= IDLE_FRAME_DURATION) {
+                this._frameCount = 0;
+                this._pattern = (this._pattern + 1) % 3;
+            }
+        }
+
+        if (this._baseScaleX != null) {
+            this.scale.x = this._baseScaleX;
+            this.scale.y = this._baseScaleY;
+        }
+
+        var dashDone = this._updateDashFx ? this._updateDashFx() : false;
+
+        var basePosX = this._targetX + (this._dashOffsetX || 0);
+        var basePosY = this._targetY + (this._dashOffsetY || 0);
+
+        if (this._shakeTimer > 0) {
+            this._shakeTimer--;
+            var progress = this._shakeDuration > 0 ? (this._shakeTimer / this._shakeDuration) : 0;
+            var amp = this._shakeIntensity * progress;
+            this._shakeOffsetX = Math.sin(this._shakeTimer * 2.4) * amp;
+            this._shakeOffsetY = Math.cos(this._shakeTimer * 3.1) * (amp * 0.35);
+        } else {
+            this._shakeOffsetX = 0;
+            this._shakeOffsetY = 0;
+        }
+
+        this.x = basePosX + this._shakeOffsetX;
+        this.y = basePosY + this._shakeOffsetY;
+
+        if (this._updateDashEchoes) {
+            this._updateDashEchoes(this.x, this.y);
+        }
+
+        if (this._dashPhase === 'hidden') {
+            this.opacity = 0;
+        } else if (this._dashPhase === 'wipe_out' || this._dashPhase === 'wipe_in' || dashDone) {
+            this.opacity = 255;
+        } else if (this._flashTimer > 0) {
+            this._flashTimer--;
+            this.opacity = (this._flashTimer % 4 < 2) ? 128 : 255;
+        } else if (this._battler.isDead()) {
+            this.opacity = 100;
+        } else if (!this._allyDimState || !this._allyDimState.wasDimmed) {
+            this.opacity = 255;
+        }
+    };
+
+    Sprite_BattlerSV.prototype._drawPlaceholder = function() {
+        if (this._placeholderBitmap) return;
+        var bmp = new Bitmap(120, 160);
+        bmp.fillRect(0, 0, 120, 160, 'rgba(160, 60, 60, 0.9)');
+        bmp.textColor = '#ffffff';
+        bmp.fontSize = 14;
+        bmp.drawText(this._battler.name(), 0, 60, 120, 20, 'center');
+        bmp.fontSize = 10;
+        bmp.drawText('(no $sv)', 0, 80, 120, 20, 'center');
+        this.bitmap = bmp;
+        this._placeholderBitmap = true;
+    };
+
+    Sprite_BattlerSV.prototype.reviveFromDeath = function() {
+        this._deathStarted = false;
+        this._deathFinished = false;
+        if (this._deathEffect) {
+            if (this._deathEffect.parent) this._deathEffect.parent.removeChild(this._deathEffect);
+            this._deathEffect._done = true;
+            this._deathEffect = null;
+        }
+        this.opacity = 255;
+        this.visible = true;
+        if (this.setBlendColor) this.setBlendColor([0, 0, 0, 0]);
+        this._flashTimer = 0;
+        this._shakeTimer = 0;
+        this._shakeOffsetX = 0;
+        this._shakeOffsetY = 0;
+        this._dashOffsetX = 0;
+        this._dashOffsetY = 0;
+        if (this._baseScaleX != null) {
+            this.scale.x = this._baseScaleX;
+            this.scale.y = this._baseScaleY;
+        }
+        if (this._allyDimState) {
+            this._allyDimState.wasDimmed = false;
+        }
+        this.tint = 0xFFFFFF;
+    };
+
+    // ================================================================
+    // Sprite_ChargeGauge – enemy action gauge & ready particles
+    // ================================================================
+    var _enemyActionBmpCache = {};
+    function loadEnemyActionBitmap(filename) {
+        if (!filename) return null;
+        if (_enemyActionBmpCache[filename]) return _enemyActionBmpCache[filename];
+        var bmp = ImageManager.loadBitmap(ENEMY_ACTION_DIR, filename, 0, true);
+        _enemyActionBmpCache[filename] = bmp;
+        return bmp;
+    }
+
+    var ENEMY_ACTION_EMPTY_BMP = loadEnemyActionBitmap(ENEMY_ACTION_EMPTY_FILE);
+    var ENEMY_ACTION_FULL_BMP  = loadEnemyActionBitmap(ENEMY_ACTION_FULL_FILE);
+
+    function Sprite_ChargeGauge() { this.initialize.apply(this, arguments); }
+    Sprite_ChargeGauge.prototype = Object.create(Sprite.prototype);
+    Sprite_ChargeGauge.prototype.constructor = Sprite_ChargeGauge;
+
+    Sprite_ChargeGauge.prototype.initialize = function(battler, battlerSprite) {
+        Sprite.prototype.initialize.call(this);
+        this._battler = battler;
+        this._battlerSprite = battlerSprite;
+        this.anchor.x = 0.5;
+        this.anchor.y = 0;
+
+        var initialRatio = this._getTargetRatio();
+        this._displayRatio = initialRatio;
+        this._lastClipW = -1;
+        this._wasFull = initialRatio >= 1.0;
+        this._moteTimer = 0;
+        this._particles = [];
+        this._particleBmp = null;
+        this._tipBmp = null;
+
+        var scaledW = Math.round(ENEMY_ACTION_NATIVE_W * ENEMY_ACTION_SCALE);
+        var scaledH = Math.max(4, Math.round(ENEMY_ACTION_NATIVE_H * ENEMY_ACTION_SCALE));
+        this._barWidth = scaledW;
+        this._barHeight = scaledH;
+
+        this._bgSprite = new Sprite(ENEMY_ACTION_EMPTY_BMP);
+        this._bgSprite.scale.x = ENEMY_ACTION_SCALE;
+        this._bgSprite.scale.y = ENEMY_ACTION_SCALE;
+        this._bgSprite.x = -scaledW * 0.5;
+        this.addChild(this._bgSprite);
+
+        this._fillSprite = new Sprite(ENEMY_ACTION_FULL_BMP);
+        this._fillSprite.scale.x = ENEMY_ACTION_SCALE;
+        this._fillSprite.scale.y = ENEMY_ACTION_SCALE;
+        this._fillSprite.x = -scaledW * 0.5;
+        this._fillSprite.visible = false;
+        this.addChild(this._fillSprite);
+
+        this._tipSprite = new Sprite(this._getTipBitmap());
+        this._tipSprite.scale.x = ENEMY_ACTION_SCALE;
+        this._tipSprite.scale.y = ENEMY_ACTION_SCALE;
+        this._tipSprite.visible = false;
+        this.addChild(this._tipSprite);
+
+        this._fxContainer = new Sprite();
+        this._fxContainer.x = -scaledW * 0.5;
+        this.addChild(this._fxContainer);
+    };
+
+    Sprite_ChargeGauge.prototype._getTipBitmap = function() {
+        if (!this._tipBmp) {
+            this._tipBmp = new Bitmap(ENEMY_ACTION_TIP_WIDTH, ENEMY_ACTION_NATIVE_H);
+            this._tipBmp.fillRect(0, 0, ENEMY_ACTION_TIP_WIDTH, ENEMY_ACTION_NATIVE_H, ENEMY_ACTION_TIP_COLOR);
+        }
+        return this._tipBmp;
+    };
+
+    Sprite_ChargeGauge.prototype._getParticleBitmap = function() {
+        if (!this._particleBmp) {
+            this._particleBmp = new Bitmap(3, 3);
+            this._particleBmp.fillRect(0, 0, 3, 3, ENEMY_ACTION_PARTICLE_COLOR);
+        }
+        return this._particleBmp;
+    };
+
+    Sprite_ChargeGauge.prototype._getTargetRatio = function() {
+        if (!this._battler || (this._battler.hasFled && this._battler.hasFled())) return 0;
+        return Math.max(0, Math.min(1, this._battler._charge || 0));
+    };
+
+    Sprite_ChargeGauge.prototype._spawnParticles = function(count, speedYMin, speedYMax, life) {
+        var bmp = this._getParticleBitmap();
+        for (var i = 0; i < count; i++) {
+            var pSpr = new Sprite(bmp);
+            pSpr.x = count === 1
+                ? Math.random() * this._barWidth
+                : (i / Math.max(1, count - 1)) * this._barWidth;
+            pSpr.y = this._barHeight * 0.5;
+            this._fxContainer.addChild(pSpr);
+            this._particles.push({
+                sprite: pSpr,
+                vx: (Math.random() - 0.5) * 1.1,
+                vy: speedYMin - Math.random() * (speedYMax - speedYMin),
+                life: 0,
+                maxLife: life
+            });
+        }
+    };
+
+    Sprite_ChargeGauge.prototype._updateParticles = function() {
+        for (var i = this._particles.length - 1; i >= 0; i--) {
+            var p = this._particles[i];
+            p.life++;
+            p.sprite.x += p.vx;
+            p.sprite.y += p.vy;
+            p.sprite.opacity = Math.max(0, Math.floor(255 * (1 - p.life / p.maxLife)));
+            if (p.life >= p.maxLife) {
+                this._fxContainer.removeChild(p.sprite);
+                this._particles.splice(i, 1);
+            }
+        }
+    };
+
+    Sprite_ChargeGauge.prototype.update = function() {
+        Sprite.prototype.update.call(this);
+
+        if (this._battler && this._battler.hasFled && this._battler.hasFled()) {
+            this.visible = false;
+            return;
+        }
+
+        var targetRatio = this._getTargetRatio();
+        var diff = targetRatio - this._displayRatio;
+        if (Math.abs(diff) <= ENEMY_ACTION_EPSILON) {
+            this._displayRatio = targetRatio;
+        } else {
+            this._displayRatio += diff * ENEMY_ACTION_LERP_SPEED;
+        }
+
+        var fullBmp = ENEMY_ACTION_FULL_BMP;
+        var srcW = (fullBmp && fullBmp.isReady() && fullBmp.width > 0) ? fullBmp.width : ENEMY_ACTION_NATIVE_W;
+        var srcH = (fullBmp && fullBmp.isReady() && fullBmp.height > 0) ? fullBmp.height : ENEMY_ACTION_NATIVE_H;
+        var clipW = Math.floor(srcW * this._displayRatio);
+
+        if (clipW !== this._lastClipW) {
+            this._lastClipW = clipW;
+            if (clipW > 0) {
+                this._fillSprite.setFrame(0, 0, clipW, srcH);
+                this._fillSprite.visible = true;
+            } else {
+                this._fillSprite.visible = false;
+            }
+        }
+
+        var scaledFillW = this._displayRatio * this._barWidth;
+        var tipScaledW = ENEMY_ACTION_TIP_WIDTH * ENEMY_ACTION_SCALE;
+        if (clipW > 0 && this._displayRatio < 1.0) {
+            this._tipSprite.scale.x = ENEMY_ACTION_SCALE;
+            this._tipSprite.scale.y = ENEMY_ACTION_SCALE;
+            this._tipSprite.x = -this._barWidth * 0.5 + Math.max(0, scaledFillW - tipScaledW);
+            this._tipSprite.visible = true;
+        } else {
+            this._tipSprite.visible = false;
+        }
+
+        var isFull = targetRatio >= 1.0;
+        if (isFull && !this._wasFull) {
+            var isAlly = this._battler.isActor && this._battler.isActor();
+            var seName = isAlly ? ALLY_READY_SE : ENEMY_READY_SE;
+            if (seName) {
+                AudioManager.playSe({ name: seName, volume: 90, pitch: 100, pan: 0 });
+            }
+            this._spawnParticles(ENEMY_ACTION_PARTICLE_COUNT, 0.7, 1.8, ENEMY_ACTION_PARTICLE_LIFE);
+            this._moteTimer = 0;
+        } else if (isFull) {
+            this._moteTimer++;
+            if (this._moteTimer >= ENEMY_ACTION_MOTE_INTERVAL) {
+                this._moteTimer = 0;
+                this._spawnParticles(1, 0.4, 0.9, ENEMY_ACTION_MOTE_LIFE);
+            }
+        } else {
+            this._moteTimer = 0;
+        }
+        this._wasFull = isFull;
+        this._updateParticles();
+
+        if (this._battlerSprite) {
+            this.x = this._battlerSprite.x;
+            this.y = this._battlerSprite.y + ENEMY_ACTION_OFFSET_Y;
+            this.visible = this._battlerSprite.visible && this._battler.isAlive();
+        }
+    };
+
+    // ================================================================
+    // Scene_Battle – core turn flow, action execution & hit-stop
+    // ================================================================
+    function Scene_Battle() { this.initialize.apply(this, arguments); }
+    Scene_Battle.prototype = Object.create(Scene_Base.prototype);
+    Scene_Battle.prototype.constructor = Scene_Battle;
+
+    Scene_Battle.prototype.initialize = function() {
+        Scene_Base.prototype.initialize.call(this);
+        this._phase = 'init';
+        this._battlerSprites = [];
+        this._gaugeSprites = [];
+        this._currentBattler = null;
+        this._pendingAction = null;
+        this._endResult = null;
+        this._enemyThinkTimer = null;
+        this._resolveTimer = null;
+        this._chargeDelayTimer = 0;
+        this._actionStarted = false;
+        this._hitQueue = [];
+        this._multiHitElapsedFrames = 0;
+        this._multiHitMaxFrames = MAX_ACTION_WAIT_FRAMES;
+        this._hitStopFrames = 0;
+        this._activeBattleAnims = [];
+        this._animFxJobs = [];
+        this._magicalCastState = null;
+        this._fleeSucceeded = false;
+        this._backScaleCache = { w: 0, h: 0 };
+    };
+
+    Scene_Battle.prototype.create = function() {
+        Scene_Base.prototype.create.call(this);
+        this.createBattleField();
+        this.createBattlerSprites();
+        this.createCommandWindow();
+        this._phase = 'start';
+    };
+
+    Scene_Battle.prototype.createBattleField = function() {
+        this._battleField = new BattleField();
+        this.addChild(this._battleField);
+        var b1 = this._battlebackName(1);
+        var b2 = this._battlebackName(2);
+        if (b1) {
+            this._back1Sprite = new Sprite(ImageManager.loadBattleback1(b1));
+            this._battleField.addChild(this._back1Sprite);
+        }
+        if (b2) {
+            this._back2Sprite = new Sprite(ImageManager.loadBattleback2(b2));
+            this._battleField.addChild(this._back2Sprite);
+        }
+        if (!b1 && !b2) {
+            var bmp = new Bitmap(Graphics.width, Graphics.height);
+            bmp.fillRect(0, 0, Graphics.width, Graphics.height, '#223');
+            this._back1Sprite = new Sprite(bmp);
+            this._battleField.addChild(this._back1Sprite);
+        }
+    };
+
+    Scene_Battle.prototype._battlebackName = function(slot) {
+        if (BattleManager.isBattleTest && BattleManager.isBattleTest()) {
+            return slot === 1 ? $dataSystem.battleback1Name : $dataSystem.battleback2Name;
+        }
+        var troop = $gameTroop.troop();
+        if (troop) {
+            var n = slot === 1 ? troop.battleback1Name : troop.battleback2Name;
+            if (n) return n;
+        }
+        if ($dataMap) {
+            return slot === 1 ? $dataMap.battleback1Name : $dataMap.battleback2Name;
+        }
+        return '';
+    };
+
+    Scene_Battle.prototype._updateBattlebackScale = function(sprite) {
+        if (!sprite || !sprite.bitmap || !sprite.bitmap.isReady()) return;
+        var sw = sprite.bitmap.width, sh = sprite.bitmap.height;
+        if (sw === 0 || sh === 0) return;
+        var gw = Graphics.width || 960;
+        var gh = Graphics.height || 540;
+        if (sprite._lastBackW === gw && sprite._lastBackH === gh &&
+            sprite._lastSrcW === sw && sprite._lastSrcH === sh) {
+            return;
+        }
+        sprite._lastBackW = gw;
+        sprite._lastBackH = gh;
+        sprite._lastSrcW = sw;
+        sprite._lastSrcH = sh;
+        var scale = Math.max(gw / sw, gh / sh);
+        sprite.scale.x = scale;
+        sprite.scale.y = scale;
+        sprite.x = (gw - sw * scale) / 2;
+        sprite.y = (gh - sh * scale) / 2;
+    };
+
+    Scene_Battle.prototype.createBattlerSprites = function() {
+        var self = this;
+        $gameParty.battleMembers().forEach(function(actor) {
+            var sprite = new Sprite_BattlerSV(actor, false);
+            self._battlerSprites.push(sprite);
+        });
+        $gameTroop.members().forEach(function(enemy) {
+            var sprite = new Sprite_BattlerSV(enemy, true);
+            self._battlerSprites.push(sprite);
+            self._gaugeSprites.push(new Sprite_ChargeGauge(enemy, sprite));
+        });
+        this._battlerSprites.forEach(function(s) { self._battleField.addChild(s); });
+        this._gaugeSprites.forEach(function(g) { self._battleField.addChild(g); });
+    };
+
+    Scene_Battle.prototype.createCommandWindow = function() {
+        if (typeof Window_BattleCommand === 'function') {
+            this._commandWindow = new Window_BattleCommand();
+            this._commandWindow.setHandler('attack', this.onCommandAttack.bind(this));
+            this._commandWindow.setHandler('escape', this.onCommandEscape.bind(this));
+            this.addChild(this._commandWindow);
+        }
+    };
+
+    Scene_Battle.prototype._spriteFor = function(battler) {
+        for (var i = 0; i < this._battlerSprites.length; i++) {
+            if (this._battlerSprites[i]._battler === battler) return this._battlerSprites[i];
+        }
+        return null;
+    };
+
+    Scene_Battle.prototype._gaugeFor = function(battler) {
+        for (var i = 0; i < this._gaugeSprites.length; i++) {
+            if (this._gaugeSprites[i]._battler === battler) return this._gaugeSprites[i];
+        }
+        return null;
+    };
+
+    Scene_Battle.prototype._hasActiveEnemies = function() {
+        var members = ($gameTroop && $gameTroop.members) ? $gameTroop.members() : [];
+        for (var i = 0; i < members.length; i++) {
+            var e = members[i];
+            if (e && e.isActiveCombatant && e.isActiveCombatant()) return true;
+        }
+        return false;
+    };
+
+    Scene_Battle.prototype._hasActiveAllies = function() {
+        var members = ($gameParty && $gameParty.battleMembers) ? $gameParty.battleMembers() : [];
+        for (var i = 0; i < members.length; i++) {
+            var a = members[i];
+            if (a && a.isActiveCombatant && a.isActiveCombatant()) return true;
+        }
+        return false;
+    };
+
+    Scene_Battle.prototype.start = function() {
+        Scene_Base.prototype.start.call(this);
+        BattleManager.startBattle();
+        BattleManager.playBattleBgm();
+
+        this._phase = 'start';
+        this._hitStopFrames = 0;
+        this._resetActionState();
+
+        this._battlerSprites.forEach(function(sprite) {
+            sprite.x = sprite._targetX;
+            sprite.y = sprite._targetY;
+            sprite.visible = true;
+            sprite.opacity = 255;
+        });
+
+        this._fadeDuration = 0;
+        this._fadeOpacity = 0;
+    };
+
+    Scene_Battle.prototype.triggerHitStop = function(frames) {
+        var f = Math.max(0, Math.min(HITSTOP_MAX_FRAMES, Math.floor(Number(frames) || 0)));
+        if (f <= 0) return;
+        this._hitStopFrames = Math.max(this._hitStopFrames || 0, f);
+    };
+
+    Scene_Battle.prototype.isHitStopActive = function() {
+        return (this._hitStopFrames || 0) > 0;
+    };
+
+    Scene_Battle.prototype._updateHitStop = function() {
+        if ((this._hitStopFrames || 0) <= 0) return false;
+        this._hitStopFrames--;
+
+        if (typeof BattleManager !== 'undefined' && BattleManager.updateAnnouncement) {
+            BattleManager.updateAnnouncement();
+        }
+        if (this._updateBattlebackScale) {
+            this._updateBattlebackScale(this._back1Sprite);
+            this._updateBattlebackScale(this._back2Sprite);
+        }
+
+        var animSprites = this._activeBattleAnims;
+        if (Array.isArray(animSprites)) {
+            for (var i = 0; i < animSprites.length; i++) {
+                var spr = animSprites[i];
+                if (spr && spr._animation && Array.isArray(spr._animation.frames)) {
+                    var maxDur = spr._animation.frames.length * Math.max(1, spr._rate || 4);
+                    if (spr._duration < maxDur) {
+                        spr._duration++;
+                    }
+                }
+            }
+        }
+
+        if (this._damagePopupPool) {
+            for (var j = 0; j < this._damagePopupPool.length; j++) {
+                if (this._damagePopupPool[j].isActive()) {
+                    this._damagePopupPool[j].update();
+                }
+            }
+        }
+        return true;
+    };
+
+    Scene_Battle.prototype.update = function() {
+        if (this._updateHitStop()) return;
+
+        Scene_Base.prototype.update.call(this);
+        this._updateBattlebackScale(this._back1Sprite);
+        this._updateBattlebackScale(this._back2Sprite);
+        BattleManager.updateAnnouncement();
+        this._updateAnimFxJobs();
+
+        switch (this._phase) {
+            case 'start':      this.updateStartPhase(); break;
+            case 'charge':     this.updateChargePhase(); break;
+            case 'enemy_turn': this.updateEnemyTurnPhase(); break;
+            case 'resolve':    this.updateResolvePhase(); break;
+            case 'end':        this.updateEndPhase(); break;
+        }
+    };
+
+    // ================================================================
+    // Database Animation <-> ParticleCore Bridge Helpers
+    // ================================================================
+    Scene_Battle.prototype._parseAnimationFxSpec = function(action, attacker, animId, animData) {
+        var dbObj = getActionDatabaseObject(action, attacker);
+        var rawNote = (dbObj && dbObj.note) ? normalizeNoteText(dbObj.note) : '';
+        var presetName = null;
+        var fxFrame = 0;
+        var hasFxFrameTag = false;
+        var travelMode = false;
+        var originAnchor = 'chest';
+        var targetAnchor = 'chest';
+
+        if (rawNote) {
+            var fxMatch = rawNote.match(/\$fx:\s*([^\r\n]+)/i);
+            if (fxMatch) {
+                presetName = String(fxMatch[1]).trim().split(/[\s,;]/)[0] || null;
+            }
+
+            var frameMatch = rawNote.match(/\$fxframe:\s*([^\r\n]+)/i);
+            if (frameMatch) {
+                hasFxFrameTag = true;
+                var rawFrame = Number(String(frameMatch[1]).trim().split(/[\s,;]/)[0]);
+                if (isNaN(rawFrame) || rawFrame < 0) {
+                    console.warn('[BattleEngine] Invalid $fxframe value "' + frameMatch[1].trim() + '" in action #' + (dbObj ? dbObj.id : '?'));
+                    return null;
+                }
+                fxFrame = Math.floor(rawFrame);
+            }
+
+            var travelMatch = rawNote.match(/\$fxtravel:\s*([^\r\n]+)/i);
+            if (travelMatch) {
+                var tToken = String(travelMatch[1]).trim().toLowerCase();
+                var cleanToken = tToken.replace(/^\[|\]$/g, '').replace(/\s+/g, '');
+                if (cleanToken === 'caster,target' || cleanToken === 'caster->target' || cleanToken === 'true' || cleanToken === '1') {
+                    travelMode = true;
+                } else {
+                    console.warn('[BattleEngine] Unsupported $fxtravel value "' + travelMatch[1].trim() + '" (expected [caster,target])');
+                }
+            }
+
+            var anchorMatch = rawNote.match(/\$fxanchor:\s*([^\r\n]+)/i);
+            if (anchorMatch) {
+                var aParts = String(anchorMatch[1]).trim().split(/[,->]/);
+                if (aParts[0] && aParts[0].trim()) originAnchor = aParts[0].trim().toLowerCase();
+                if (aParts[1] && aParts[1].trim()) targetAnchor = aParts[1].trim().toLowerCase();
+            }
+        }
+
+        if (!presetName && animId && ANIM_ID_PARTICLE_PRESETS[animId]) {
+            presetName = ANIM_ID_PARTICLE_PRESETS[animId];
+        }
+
+        if (!presetName) {
+            var elem = 'physical';
+            if (dbObj && action && action.type === 'skill') elem = getSkillElement(dbObj);
+            else if (dbObj && action && action.type === 'item') elem = getItemElement(dbObj);
+            else elem = getBattlerAttackElement(attacker);
+            if (ELEMENT_PARTICLE_PRESETS[elem]) {
+                presetName = ELEMENT_PARTICLE_PRESETS[elem];
+            }
+        }
+
+        if (!presetName) return null;
+
+        if (!window.ParticleCore || typeof window.ParticleCore.getPreset !== 'function') {
+            return null;
+        }
+        var presetObj = window.ParticleCore.getPreset(presetName);
+        if (!presetObj) {
+            console.warn('[BattleEngine] Unknown particle preset "' + presetName + '" referenced by $fx.');
+            return null;
+        }
+
+        var maxAnimFrame = (animData && Array.isArray(animData.frames) && animData.frames.length > 0)
+            ? animData.frames.length - 1
+            : 0;
+        if (hasFxFrameTag && fxFrame > maxAnimFrame) {
+            console.warn('[BattleEngine] $fxframe ' + fxFrame + ' exceeds animation #' + animId + ' max frame ' + maxAnimFrame + '; clamping.');
+            fxFrame = maxAnimFrame;
+        }
+
+        return {
+            presetName:   presetName,
+            presetConfig: presetObj,
+            fxFrame:      fxFrame,
+            travelMode:   travelMode,
+            originAnchor: originAnchor,
+            targetAnchor: targetAnchor
+        };
+    };
+
+    Scene_Battle.prototype._resolveLiveBattlerAnchorPos = function(battler, targetSprite, animData, anchorName, isOrigin) {
+        var gw = Graphics.width || 960;
+        var gh = Graphics.height || 540;
+        var isScreenAnim = !!(animData && animData.position === 3);
+
+        if (isScreenAnim) {
+            return { x: gw * 0.5, y: gh * 0.5, layer: 'overlay', space: 'screen' };
+        }
+
+        var pt = null;
+        if (window.ParticleBeams && typeof window.ParticleBeams.getBattlerAnchor === 'function') {
+            pt = window.ParticleBeams.getBattlerAnchor(battler, this, anchorName || 'chest', !!isOrigin);
+        }
+
+        var bx = pt && typeof pt.x === 'number' ? pt.x : (targetSprite ? (targetSprite._targetX != null ? targetSprite._targetX : targetSprite.x) : gw * 0.5);
+        var by = pt && typeof pt.y === 'number' ? pt.y : (targetSprite ? (targetSprite._targetY != null ? targetSprite._targetY : targetSprite.y) : gh * 0.5);
+
+        if (!pt && targetSprite) {
+            var h = (targetSprite.bitmap && targetSprite.bitmap.isReady() && targetSprite.bitmap.height > 0)
+                ? (targetSprite.bitmap.height / Math.max(1, (battler && battler.svRows && battler.svRows()) || 9)) * Math.abs(targetSprite.scale ? targetSprite.scale.y : 1)
+                : 64;
+            if (anchorName === 'head') by -= h * 0.9;
+            else if (anchorName === 'chest' || anchorName === 'hand') by -= h * 0.48;
+        }
+
+        if (targetSprite) {
+            bx += (targetSprite._shakeOffsetX || 0) + (targetSprite._dashOffsetX || 0);
+            by += (targetSprite._shakeOffsetY || 0) + (targetSprite._dashOffsetY || 0);
+        }
+
+        return { x: bx, y: by, layer: 'world', space: 'world' };
+    };
+
+    Scene_Battle.prototype._spawnAnimParticleEmitter = function(fxSpec, startPos, endPos, remainingGameFrames, animSprite) {
+        if (!window.ParticleCore || typeof window.ParticleCore.createEmitter !== 'function') return null;
+
+        var cfg = fxSpec.presetConfig || {};
+        var emitterOpts = {
+            x: startPos.x,
+            y: startPos.y,
+            layer: startPos.layer || cfg.layer || 'world',
+            space: startPos.space || cfg.space || 'world'
+        };
+
+        if (cfg.duration == null || Number(cfg.duration) <= 0) {
+            emitterOpts.duration = Math.max(1, remainingGameFrames);
+        }
+
+        if (fxSpec.travelMode && startPos && endPos) {
+            var travelFrames = Math.max(1, remainingGameFrames);
+            var dx = endPos.x - startPos.x;
+            var dy = endPos.y - startPos.y;
+            emitterOpts.vx = dx / travelFrames;
+            emitterOpts.vy = dy / travelFrames;
+        }
+
+        var emitter = window.ParticleCore.createEmitter(fxSpec.presetName, emitterOpts);
+        if (emitter && animSprite) {
+            if (!animSprite._boundParticleEmitters) animSprite._boundParticleEmitters = [];
+            animSprite._boundParticleEmitters.push(emitter);
+        }
+        if (ANIM_PARTICLE_DEBUG) {
+            console.log('[BattleEngine FX] Spawned emitter "' + fxSpec.presetName + '" at (' + startPos.x.toFixed(1) + ',' + startPos.y.toFixed(1) + ') dur=' + (emitter ? emitter.duration : 0));
+        }
+        return emitter;
+    };
+
+    Scene_Battle.prototype._scheduleAnimationParticles = function(targetBattler, targetSprite, animId, animData, animSprite, behindSprite) {
+        if (!ENABLE_ANIM_PARTICLES || !animData || !Array.isArray(animData.frames) || animData.frames.length === 0) {
+            return;
+        }
+        if (!window.ParticleCore) return;
+
+        var action = this._pendingAction;
+        var attacker = this._currentBattler || targetBattler;
+        var fxSpec = this._parseAnimationFxSpec(action, attacker, animId, animData);
+        if (!fxSpec) return;
+
+        var step = Math.max(1, getAnimationFrameStep(animData));
+        var totalAnimFrames = animData.frames.length * step;
+        var triggerDelayFrames = Math.max(0, fxSpec.fxFrame * step);
+        if (triggerDelayFrames >= totalAnimFrames) {
+            triggerDelayFrames = Math.max(0, totalAnimFrames - 1);
+        }
+        var remainingGameFrames = Math.max(1, totalAnimFrames - triggerDelayFrames);
+
+        var attackerSprite = this._spriteFor(attacker);
+        var scope = getActionScope(action, attacker);
+        var targets = (fxSpec.travelMode && isAllTargetScope(scope) && Array.isArray(action && action.targets) && action.targets.length > 0)
+            ? action.targets.filter(function(t) { return t && (!t.hasFled || !t.hasFled()); })
+            : [targetBattler];
+
+        if (!targets || targets.length === 0) targets = [targetBattler];
+
+        var self = this;
+        if (!this._animFxJobs) this._animFxJobs = [];
+
+        for (var i = 0; i < targets.length; i++) {
+            var destBattler = targets[i] || targetBattler;
+            var destSprite = this._spriteFor(destBattler) || targetSprite;
+            var job = {
+                fxSpec:            fxSpec,
+                attacker:          attacker,
+                attackerSprite:    attackerSprite,
+                targetBattler:     destBattler,
+                targetSprite:      destSprite,
+                animData:          animData,
+                animSprite:        animSprite,
+                behindSprite:      !!behindSprite,
+                delayRemaining:    triggerDelayFrames,
+                travelElapsed:     0,
+                travelDuration:    remainingGameFrames,
+                emitter:           null,
+                started:           false,
+                finished:          false
+            };
+            this._animFxJobs.push(job);
+            if (animSprite) {
+                if (!animSprite._boundFxJobs) animSprite._boundFxJobs = [];
+                animSprite._boundFxJobs.push(job);
+            }
+        }
+
+        if (ANIM_PARTICLE_DEBUG) {
+            console.log('[BattleEngine FX] Scheduled "' + fxSpec.presetName + '" on anim #' + animId + ' delay=' + triggerDelayFrames + 'f travel=' + fxSpec.travelMode + ' targets=' + targets.length);
+        }
+        return self._animFxJobs;
+    };
+
+    Scene_Battle.prototype._updateAnimFxJobs = function() {
+        if (!this._animFxJobs || this._animFxJobs.length === 0) return;
+
+        for (var i = this._animFxJobs.length - 1; i >= 0; i--) {
+            var job = this._animFxJobs[i];
+            if (!job || job.finished) {
+                this._animFxJobs.splice(i, 1);
+                continue;
+            }
+
+            if (job.delayRemaining > 0) {
+                job.delayRemaining--;
+                continue;
+            }
+
+            if (!job.started) {
+                job.started = true;
+                var startPt = this._resolveLiveBattlerAnchorPos(
+                    job.fxSpec.travelMode ? job.attacker : job.targetBattler,
+                    job.fxSpec.travelMode ? job.attackerSprite : job.targetSprite,
+                    job.animData,
+                    job.fxSpec.travelMode ? job.fxSpec.originAnchor : job.fxSpec.targetAnchor,
+                    !!job.fxSpec.travelMode
+                );
+                var endPt = job.fxSpec.travelMode
+                    ? this._resolveLiveBattlerAnchorPos(job.targetBattler, job.targetSprite, job.animData, job.fxSpec.targetAnchor, false)
+                    : startPt;
+
+                job.emitter = this._spawnAnimParticleEmitter(job.fxSpec, startPt, endPt, job.travelDuration, job.animSprite);
+                if (job.behindSprite && job.targetSprite && job.targetSprite.parent && window.ParticleCore && typeof window.ParticleCore.getLayerContainer === 'function') {
+                    var pLayer = window.ParticleCore.getLayerContainer(startPt.layer || 'world');
+                    var spIdx = job.targetSprite.parent.children.indexOf(job.targetSprite);
+                    if (pLayer && pLayer.parent === job.targetSprite.parent && spIdx >= 0 && typeof job.targetSprite.parent.setChildIndex === 'function') {
+                        var pIdx = job.targetSprite.parent.children.indexOf(pLayer);
+                        if (pIdx > spIdx) {
+                            job.targetSprite.parent.setChildIndex(pLayer, spIdx);
+                        }
+                    }
+                }
+            }
+
+            if (job.fxSpec.travelMode && job.emitter && job.emitter.active) {
+                job.travelElapsed++;
+                var t = Math.max(0, Math.min(1, job.travelElapsed / Math.max(1, job.travelDuration)));
+                var curStart = this._resolveLiveBattlerAnchorPos(job.attacker, job.attackerSprite, job.animData, job.fxSpec.originAnchor, true);
+                var curEnd   = this._resolveLiveBattlerAnchorPos(job.targetBattler, job.targetSprite, job.animData, job.fxSpec.targetAnchor, false);
+
+                var lx = curStart.x + (curEnd.x - curStart.x) * t;
+                var ly = curStart.y + (curEnd.y - curStart.y) * t;
+
+                if (DEFAULT_TRAVEL_ARC_HEIGHT !== 0) {
+                    var dx = curEnd.x - curStart.x;
+                    var dy = curEnd.y - curStart.y;
+                    var len = Math.sqrt(dx * dx + dy * dy) || 1;
+                    var nx = -dy / len;
+                    var ny = dx / len;
+                    var arc = Math.sin(t * Math.PI) * DEFAULT_TRAVEL_ARC_HEIGHT;
+                    lx += nx * arc;
+                    ly += ny * arc;
+                }
+
+                if (window.ParticleCore && typeof window.ParticleCore.setEmitterPos === 'function') {
+                    window.ParticleCore.setEmitterPos(job.emitter, lx, ly);
+                }
+            }
+
+            if (job.travelElapsed >= job.travelDuration || (job.emitter && !job.emitter.active)) {
+                job.finished = true;
+                this._animFxJobs.splice(i, 1);
+            }
+        }
+    };
+
+    Scene_Battle.prototype._cleanupAnimFxForSprite = function(animSprite) {
+        if (!animSprite) return;
+        if (Array.isArray(animSprite._boundFxJobs)) {
+            for (var j = 0; j < animSprite._boundFxJobs.length; j++) {
+                var job = animSprite._boundFxJobs[j];
+                if (job) {
+                    job.finished = true;
+                    if (job.emitter && window.ParticleCore && typeof window.ParticleCore.stopEmitter === 'function') {
+                        window.ParticleCore.stopEmitter(job.emitter, false);
+                    }
+                }
+                if (this._animFxJobs) {
+                    var idx = this._animFxJobs.indexOf(job);
+                    if (idx >= 0) this._animFxJobs.splice(idx, 1);
+                }
+            }
+            animSprite._boundFxJobs = [];
+        }
+        if (Array.isArray(animSprite._boundParticleEmitters)) {
+            for (var e = 0; e < animSprite._boundParticleEmitters.length; e++) {
+                var em = animSprite._boundParticleEmitters[e];
+                if (em && window.ParticleCore && typeof window.ParticleCore.stopEmitter === 'function') {
+                    window.ParticleCore.stopEmitter(em, false);
+                }
+            }
+            animSprite._boundParticleEmitters = [];
+        }
+    };
+
+    Scene_Battle.prototype._cleanupAllAnimFx = function() {
+        if (Array.isArray(this._animFxJobs)) {
+            for (var i = 0; i < this._animFxJobs.length; i++) {
+                var job = this._animFxJobs[i];
+                if (job && job.emitter && window.ParticleCore && typeof window.ParticleCore.stopEmitter === 'function') {
+                    window.ParticleCore.stopEmitter(job.emitter, false);
+                }
+            }
+            this._animFxJobs = [];
+        }
+    };
+
+    Scene_Battle.prototype.updateStartPhase = function() {
+        if (!this._startWaitFrames) {
+            this._startWaitFrames = 1;
+            return;
+        }
+        this._startWaitFrames = 0;
+        this._chargeDelayTimer = 14;
+        this._phase = 'charge';
+    };
+
+    Scene_Battle.prototype.updateChargePhase = function() {
+        if (this._chargeDelayTimer > 0) { this._chargeDelayTimer--; return; }
+        var ready = BattleManager.ctb.update();
+        if (!ready) return;
+        this._currentBattler = ready;
+        this._enemyThinkTimer = null;
+        this._resolveTimer = null;
+
+        if (window.BattleStatus && BattleStatus.processBattlerTurnStart) {
+            var turnStatus = BattleStatus.processBattlerTurnStart(ready, this);
+            if (turnStatus.diedFromDot) {
+                this.finishTurn();
+                return;
+            }
+            if (turnStatus.skipTurn) {
+                BattleManager.announce(ready.name(), 'Asleep');
+                this.finishTurn();
+                return;
+            }
+        }
+
+        if (ready.isActor && ready.isActor()) {
+            this._phase = 'command';
+            if (typeof this.openCommandMenu === 'function') {
+                this.openCommandMenu();
+            } else if (this._commandWindow) {
+                this._commandWindow.setup(ready);
+                this._commandWindow.open();
+                this._commandWindow.activate();
+            }
+        } else {
+            this._phase = 'enemy_turn';
+        }
+    };
+
+    Scene_Battle.prototype.openCommandMenu = function() {
+        var cmdWin = this._commandWindow || this._actorCommandWindow;
+        var actor = this._currentBattler;
+        if (!cmdWin) {
+            this._phase = 'command';
+            return;
+        }
+        if (actor && typeof cmdWin.setup === 'function') {
+            cmdWin.setup(actor);
+        }
+        if (typeof cmdWin.refresh === 'function') {
+            cmdWin.refresh();
+        }
+        if (typeof cmdWin.open === 'function') {
+            cmdWin.open();
+        }
+        if (typeof cmdWin.activate === 'function') {
+            cmdWin.activate();
+        }
+    };
+
+    Scene_Battle.prototype._normalizeActionTargets = function(attacker, action) {
+        if (!action) return [];
+        if (action.type === 'flee' || action.type === 'escape') {
+            return attacker ? [attacker] : [];
+        }
+        if (Array.isArray(action.targets) && action.targets.length > 0) {
+            return action.targets.filter(function(t) {
+                return t && (!t.hasFled || !t.hasFled());
+            });
+        }
+        if (action.target) {
+            return [action.target];
+        }
+        var picked = this._autoPickTarget(attacker, action);
+        if (Array.isArray(picked)) return picked.filter(Boolean);
+        return picked ? [picked] : [];
+    };
+
+    Scene_Battle.prototype._queueAction = function(action) {
+        action.targets = this._normalizeActionTargets(this._currentBattler, action);
+        this._pendingAction = action;
+        this._actionStarted = false;
+        this._hitQueue = [];
+        this._phase = 'resolve';
+    };
+
+    Scene_Battle.prototype.onCommandAttack = function() {
+        if (this._commandWindow) {
+            this._commandWindow.deactivate();
+            this._commandWindow.close();
+        }
+        this._queueAction({ type: 'attack' });
+    };
+
+    Scene_Battle.prototype.onCommandEscape = function() {
+        if (this._commandWindow) {
+            this._commandWindow.deactivate();
+            this._commandWindow.close();
+        }
+        if (this._subMenuWindow) {
+            this._subMenuWindow.deactivate();
+            this._subMenuWindow.close();
+        }
+        this._queueAction({ type: 'flee', label: 'Escape' });
+    };
+
+    Scene_Battle.prototype.onMagicSkillSelected = function(skillId) {
+        if (this._subMenuWindow) {
+            this._subMenuWindow.close();
+            this._subMenuWindow.deactivate();
+        }
+        var skill = (typeof $dataSkills !== 'undefined') ? $dataSkills[skillId] : null;
+        var actor = this._currentBattler;
+        if (!skill || !actor) return;
+        var mpCost = skill.mpCost || 0;
+        if (actor.mp < mpCost) return;
+        actor.gainMp(-mpCost);
+        this._queueAction({
+            type:    'skill',
+            skillId: skillId,
+            mpCost:  mpCost,
+            tpCost:  0
+        });
+    };
+
+    Scene_Battle.prototype.onSpecialSkillSelected = function(skillId) {
+        if (this._subMenuWindow) {
+            this._subMenuWindow.close();
+            this._subMenuWindow.deactivate();
+        }
+        var skill = (typeof $dataSkills !== 'undefined') ? $dataSkills[skillId] : null;
+        var actor = this._currentBattler;
+        if (!skill || !actor) return;
+        var cost = getSkillTpCost(skill);
+        if (cost <= 0 || $gameParty.groupTp() < cost) return;
+        $gameParty.gainGroupTp(-cost);
+        this._queueAction({
+            type:    'skill',
+            skillId: skillId,
+            tpCost:  cost
+        });
+    };
+
+    Scene_Battle.prototype.onItemSelected = function(itemId) {
+        if (this._subMenuWindow) {
+            this._subMenuWindow.close();
+            this._subMenuWindow.deactivate();
+        }
+        var item = (typeof $dataItems !== 'undefined') ? $dataItems[itemId] : null;
+        if (!item || !$gameParty.hasItem(item)) return;
+        $gameParty.consumeItem(item);
+        this._queueAction({
+            type:   'item',
+            itemId: itemId
+        });
+    };
+
+    Scene_Battle.prototype.updateEnemyTurnPhase = function() {
+        if (this._enemyThinkTimer == null) this._enemyThinkTimer = 30;
+        if (this._enemyThinkTimer > 0) { this._enemyThinkTimer--; return; }
+        this._enemyThinkTimer = null;
+
+        var enemy = this._currentBattler;
+        if (!enemy || !enemy.isActiveCombatant || !enemy.isActiveCombatant()) {
+            this.finishTurn();
+            return;
+        }
+
+        var chosenAction = null;
+        if (window.BattleEnemyAI && typeof window.BattleEnemyAI.selectTurnAction === 'function') {
+            chosenAction = window.BattleEnemyAI.selectTurnAction(enemy, this);
+        }
+
+        if (!chosenAction) {
+            chosenAction = { type: 'attack' };
+            if (enemy.enemy && enemy.enemy().actions && enemy.enemy().actions.length > 0 && typeof $dataSkills !== 'undefined') {
+                var validActions = enemy.enemy().actions.filter(function(act) {
+                    return !!(act && act.skillId && $dataSkills[act.skillId]);
+                });
+                if (validActions.length > 0) {
+                    var pick = validActions[Math.floor(Math.random() * validActions.length)];
+                    var sk = $dataSkills[pick.skillId];
+                    chosenAction = {
+                        type: 'skill',
+                        skillId: sk.id,
+                        mpCost: 0,
+                        tpCost: 0
+                    };
+                }
+            }
+        }
+
+        // Zero-MP enemy policy: enemies do not spend or get blocked by MP cost
+        if (chosenAction.type === 'skill' && chosenAction.mpCost) {
+            chosenAction.mpCost = 0;
+        }
+
+        this._queueAction(chosenAction);
+    };
+
+    Scene_Battle.prototype._computeCastingRowDuration = function(attacker, attackerSpr) {
+        var frames = 8;
+        var frameSpeed = 3;
+        if (window.BattleSprite && window.BattleSprite.STATES && window.BattleSprite.STATES.casting) {
+            var st = window.BattleSprite.STATES.casting;
+            if (st.frames) frames = Math.max(1, Number(st.frames) || frames);
+            if (st.speed) frameSpeed = Math.max(1, Number(st.speed) || frameSpeed);
+            else if (st.frameDuration) frameSpeed = Math.max(1, Number(st.frameDuration) || frameSpeed);
+        }
+        if (attackerSpr && typeof attackerSpr._stateFrameCount === 'function') {
+            var overrideFrames = attackerSpr._stateFrameCount('casting');
+            if (overrideFrames) frames = Math.max(1, overrideFrames);
+        }
+        return frames * frameSpeed;
+    };
+
+    Scene_Battle.prototype._computeDbAnimDuration = function(animId) {
+        if (!ENABLE_DB_ANIMATIONS || !animId || animId <= 0) return 0;
+        if (typeof $dataAnimations === 'undefined' || !$dataAnimations[animId]) return 0;
+        var anim = $dataAnimations[animId];
+        if (!Array.isArray(anim.frames) || anim.frames.length === 0) return 0;
+        var step = getAnimationFrameStep(anim);
+        return Math.max(1, anim.frames.length * step);
+    };
+
+    Scene_Battle.prototype._startBattlerCastingState = function(attackerSpr) {
+        if (!attackerSpr || (attackerSpr._isLegacySheet && attackerSpr._isLegacySheet())) return;
+        attackerSpr._oneShotPlaying = false;
+        attackerSpr._frozen = false;
+        if (typeof attackerSpr.playState === 'function') {
+            attackerSpr.playState('casting');
+        }
+        if (typeof attackerSpr._updateFrame === 'function') {
+            attackerSpr._updateFrame();
+        }
+    };
+
+    Scene_Battle.prototype._isSpriteCastingDone = function(attackerSpr) {
+        if (!attackerSpr || (attackerSpr._isLegacySheet && attackerSpr._isLegacySheet())) return true;
+        if (attackerSpr._oneShotPlaying && attackerSpr._currentState === 'casting') {
+            return false;
+        }
+        return true;
+    };
+
+    Scene_Battle.prototype._updateMagicalCastResolve = function() {
+        var action = this._pendingAction;
+        var attacker = this._currentBattler;
+        if (!isMagicalSkillAction(action) || !attacker) {
+            return false;
+        }
+
+        var attackerSpr = this._spriteFor(attacker);
+        var extraDelay = Math.max(0, Math.floor(Number(MAGICAL_POST_CAST_EXTRA_DELAY) || 0));
+
+        if (!this._magicalCastState) {
+            var castFrames = this._computeCastingRowDuration(attacker, attackerSpr);
+            var dbAnimFrames = this._computeDbAnimDuration(MAGICAL_CAST_ANIM_ID);
+            var minCastFrames = Math.max(1, Math.min(castFrames, dbAnimFrames || castFrames));
+
+            this._magicalCastState = {
+                elapsed: 0,
+                minFrames: minCastFrames,
+                extraDelay: extraDelay,
+                extraElapsed: 0,
+                animsDone: false,
+                completed: false
+            };
+
+            // Start DB #0001 (behind sprite) and sprite 'casting' row together on frame 0
+            this._playBattlerAnimation(attacker, MAGICAL_CAST_ANIM_ID, true);
+            this._startBattlerCastingState(attackerSpr);
+            return true;
+        }
+
+        var mState = this._magicalCastState;
+        if (mState.completed) {
+            return false;
+        }
+
+        mState.elapsed++;
+        var spriteDone = this._isSpriteCastingDone(attackerSpr);
+        var dbAnimPlaying = this._isAnyBattleAnimPlaying ? this._isAnyBattleAnimPlaying() : false;
+        var safetyHit = mState.elapsed >= MAGICAL_CAST_SAFETY_MAX_FRAMES;
+
+        if (!mState.animsDone) {
+            if ((mState.elapsed >= mState.minFrames && spriteDone && !dbAnimPlaying) || safetyHit) {
+                mState.animsDone = true;
+                if (attackerSpr && !(attackerSpr._isLegacySheet && attackerSpr._isLegacySheet())) {
+                    attackerSpr._oneShotPlaying = false;
+                    attackerSpr._currentState = attackerSpr._persistentState || 'idle';
+                    attackerSpr._spritePattern = 0;
+                    attackerSpr._spriteTimer = 0;
+                    if (typeof attackerSpr._updateFrame === 'function') {
+                        attackerSpr._updateFrame();
+                    }
+                }
+            }
+            return true;
+        }
+
+        if (mState.extraElapsed < mState.extraDelay) {
+            mState.extraElapsed++;
+            return true;
+        }
+
+        mState.completed = true;
+        this._actionStarted = true;
+        this._multiHitElapsedFrames = 0;
+        this._hitQueue = [];
+        this._beginAction(action);
+        return true;
+    };
+
+    Scene_Battle.prototype.updateResolvePhase = function() {
+        if (!this._pendingAction) return;
+
+        // Delegate ally basic attack dash/wipe/echo lifecycle to BattleDashFX if present
+        if (this._updateDashResolve && this._updateDashResolve()) {
+            return;
+        }
+
+        // For $magical skills: wait for both DB animation #0001 and sprite 'casting' row to finish
+        // (+ MAGICAL_POST_CAST_EXTRA_DELAY), then run _beginAction
+        if (this._updateMagicalCastResolve && this._updateMagicalCastResolve()) {
+            return;
+        }
+
+        if (!this._actionStarted) {
+            this._actionStarted = true;
+            this._multiHitElapsedFrames = 0;
+            this._beginAction(this._pendingAction);
+            return;
+        }
+
+        this._multiHitElapsedFrames = (this._multiHitElapsedFrames || 0) + 1;
+        if (this._hitQueue && this._hitQueue.length > 0) {
+            while (this._hitQueue.length > 0 && this._hitQueue[0].triggerFrame <= this._multiHitElapsedFrames) {
+                var nextHit = this._hitQueue.shift();
+                this._fireHit(nextHit);
+            }
+            if (this._hitQueue.length > 0 && this._multiHitElapsedFrames < this._multiHitMaxFrames) {
+                return;
+            }
+            if (this._multiHitElapsedFrames >= this._multiHitMaxFrames) {
+                this._hitQueue = [];
+            }
+        }
+
+        if (this._resolveTimer == null) this._resolveTimer = 20;
+        this._resolveTimer--;
+        if (this._resolveTimer <= 0) {
+            this._resolveTimer = null;
+            this._multiHitElapsedFrames = 0;
+            this._actionStarted = false;
+            this._magicalCastState = null;
+            this._pendingAction = null;
+            this.finishTurn();
+        }
+    };
+
+    Scene_Battle.prototype._autoPickTarget = function(attacker, action) {
+        if (action && Array.isArray(action.targets) && action.targets.length > 0) {
+            var validExisting = action.targets.filter(function(t) {
+                return t && (!t.hasFled || !t.hasFled());
+            });
+            if (validExisting.length > 0) return validExisting;
+        }
+
+        var scope = (action && typeof getActionScope === 'function') ? getActionScope(action, attacker) : 1;
+        var category = 'damage';
+        if (action && typeof getActionCategory === 'function') {
+            category = getActionCategory(action, attacker);
+        }
+
+        if (category === 'flee') {
+            return attacker ? [attacker] : [];
+        }
+
+        if (category === 'revive') {
+            var deadPool;
+            if (attacker && attacker.isActor && attacker.isActor()) {
+                deadPool = $gameParty.battleMembers().filter(function(a) { return a.isDead(); });
+            } else {
+                deadPool = $gameTroop.members().filter(function(e) {
+                    return e.isDead() && (!e.hasFled || !e.hasFled()) && e !== attacker;
+                });
+            }
+            if (deadPool.length === 0) return [];
+            return isAllTargetScope(scope) ? deadPool : [deadPool[0]];
+        }
+
+        var isActor = !!(attacker && attacker.isActor && attacker.isActor());
+        var allyScope = isAllyTargetScope(scope) || category === 'heal' || category === 'buff';
+        var pool;
+        if (allyScope) {
+            pool = isActor
+                ? $gameParty.battleMembers().filter(function(a) { return a.isAlive(); })
+                : $gameTroop.members().filter(function(e) { return e.isActiveCombatant && e.isActiveCombatant(); });
+        } else {
+            pool = isActor
+                ? $gameTroop.members().filter(function(e) { return e.isActiveCombatant && e.isActiveCombatant(); })
+                : $gameParty.battleMembers().filter(function(a) { return a.isAlive(); });
+        }
+
+        if (!pool || pool.length === 0) return [];
+        if (isAllTargetScope(scope)) return pool;
+        return [pool[0]];
+    };
+
+    Scene_Battle.prototype._playBattlerAnimation = function(target, animId, behindSprite) {
+        if (!ENABLE_DB_ANIMATIONS || !animId || animId <= 0) return;
+        if (typeof $dataAnimations === 'undefined') return;
+        var anim = $dataAnimations[animId];
+        if (!anim) {
+            console.warn('[BattleEngine] Animation ID ' + animId + ' does not exist in $dataAnimations.');
+            return;
+        }
+        if (!anim.animation1Name && !anim.animation2Name) {
+            console.warn('[BattleEngine] Animation #' + animId + ' ("' + anim.name + '") has no image 1 or image 2 set in the Database.');
+            return;
+        }
+        if (!Array.isArray(anim.frames) || anim.frames.length === 0) {
+            console.warn('[BattleEngine] Animation #' + animId + ' ("' + anim.name + '") has no frames defined.');
+            return;
+        }
+
+        var sp = this._spriteFor(target);
+        if (!sp && this._battlerSprites && this._battlerSprites.length > 0) {
+            sp = this._battlerSprites[0];
+        }
+        if (!sp || !sp.parent) {
+            console.warn('[BattleEngine] Target sprite or parent battleField not found for animation #' + animId);
+            return;
+        }
+
+        sp._effectTarget = sp;
+        if (!sp._animationSprites) sp._animationSprites = [];
+        if (!this._activeBattleAnims) this._activeBattleAnims = [];
+
+        if (typeof Sprite_Animation === 'function') {
+            var self = this;
+            var animSprite = new Sprite_Animation();
+            animSprite.setup(sp._effectTarget, anim, false, 0);
+
+            var origUpdateFrame = animSprite.updateFrame;
+            animSprite.updateFrame = function() {
+                if (!this._animation || !Array.isArray(this._animation.frames) || this._animation.frames.length === 0) {
+                    this._duration = 0;
+                    return;
+                }
+                var maxIdx = this._animation.frames.length - 1;
+                var rate = Math.max(1, this._rate || 4);
+                var rawIdx = Math.floor((this._animation.frames.length * rate - this._duration + rate - 1) / rate) - 1;
+                var safeIdx = Math.max(0, Math.min(maxIdx, rawIdx));
+                if (!this._animation.frames[safeIdx]) {
+                    return;
+                }
+                if (origUpdateFrame) {
+                    origUpdateFrame.call(this);
+                }
+            };
+
+            if (anim.position === 3) {
+                var origUpdatePos = animSprite.updatePosition;
+                animSprite.updatePosition = function() {
+                    if (origUpdatePos) origUpdatePos.call(this);
+                    this.x = Graphics.width * 0.5;
+                    this.y = Graphics.height * 0.5;
+                };
+                animSprite.x = Graphics.width * 0.5;
+                animSprite.y = Graphics.height * 0.5;
+            }
+
+            var origRemove = animSprite.remove;
+            animSprite.remove = function() {
+                self._cleanupAnimFxForSprite(this);
+                if (origRemove) {
+                    origRemove.call(this);
+                } else if (this.parent) {
+                    this.parent.removeChild(this);
+                }
+                this.visible = false;
+                var sIdx = sp._animationSprites.indexOf(this);
+                if (sIdx >= 0) sp._animationSprites.splice(sIdx, 1);
+                if (self._activeBattleAnims) {
+                    var aIdx = self._activeBattleAnims.indexOf(this);
+                    if (aIdx >= 0) self._activeBattleAnims.splice(aIdx, 1);
+                }
+            };
+
+            if (behindSprite) {
+                var spIdx = sp.parent.children.indexOf(sp);
+                if (spIdx >= 0 && typeof sp.parent.addChildAt === 'function') {
+                    sp.parent.addChildAt(animSprite, spIdx);
+                } else {
+                    sp.parent.addChild(animSprite);
+                }
+            } else {
+                sp.parent.addChild(animSprite);
+            }
+            sp._animationSprites.push(animSprite);
+            this._activeBattleAnims.push(animSprite);
+            this._scheduleAnimationParticles(target, sp, animId, anim, animSprite, behindSprite);
+        } else if (sp.startAnimation) {
+            sp.startAnimation(anim, false, 0);
+        }
+    };
+
+    Scene_Battle.prototype._isAnyBattleAnimPlaying = function() {
+        if (!this._activeBattleAnims || this._activeBattleAnims.length === 0) return false;
+        for (var i = this._activeBattleAnims.length - 1; i >= 0; i--) {
+            var a = this._activeBattleAnims[i];
+            if (!a || !a.parent || !a.visible || (a.isPlaying && !a.isPlaying())) {
+                this._activeBattleAnims.splice(i, 1);
+            }
+        }
+        return this._activeBattleAnims.length > 0;
+    };
+
+    Scene_Battle.prototype._parseMultiHitEntries = function(action, attacker) {
+        var skillId = (action && action.skillId) ? Number(action.skillId) : 0;
+        if (!skillId && attacker && attacker.attackSkillId) {
+            skillId = Number(attacker.attackSkillId()) || 0;
+        }
+        var skill = (skillId > 0 && typeof $dataSkills !== 'undefined') ? $dataSkills[skillId] : null;
+        if (!skill || !skill.note) return null;
+
+        var cleanNote = normalizeNoteText(skill.note);
+        var match = cleanNote.match(/\$multihit:\s*\[([\s\S]*?)\]/i);
+        if (!match) return null;
+
+        var parts = match[1].split(',');
+        var entries = [];
+        for (var i = 0; i < parts.length; i++) {
+            var token = parts[i].trim();
+            if (!token) continue;
+            var segs = token.split(':');
+            var animFrame = Math.floor(Number(segs[0].trim()));
+            if (isNaN(animFrame) || animFrame < 0) {
+                console.warn('[BattleEngine] Invalid $multihit frame "' + segs[0] + '" in skill #' + skillId);
+                return null;
+            }
+            var mult = 1.0;
+            if (segs.length > 1 && segs[1].trim() !== '') {
+                var parsedMult = Number(segs[1].trim());
+                if (isNaN(parsedMult) || parsedMult < 0) {
+                    console.warn('[BattleEngine] Invalid $multihit multiplier "' + segs[1] + '" in skill #' + skillId);
+                    return null;
+                }
+                mult = parsedMult;
+            }
+            entries.push({
+                animFrame: animFrame,
+                multiplier: mult,
+                hitIndex: entries.length
+            });
+        }
+
+        if (entries.length === 0) return null;
+        if (entries.length > 20) entries = entries.slice(0, 20);
+        return entries;
+    };
+
+    Scene_Battle.prototype._executeFleeAction = function(attacker, action) {
+        var isActor = !!(attacker && attacker.isActor && attacker.isActor());
+        var label = (action && action.label) ? action.label : (isActor ? 'Escape' : 'Flee');
+        var name = (attacker && attacker.name) ? attacker.name() : '';
+
+        if (isActor) {
+            var escaped = (attacker && attacker.fleeBattle) ? attacker.fleeBattle() : true;
+            if (escaped) {
+                if (typeof SoundManager !== 'undefined' && SoundManager.playEscape) {
+                    SoundManager.playEscape();
+                }
+                BattleManager.announce(name, label);
+                this._fleeSucceeded = true;
+            } else {
+                BattleManager.announce(name, label + ' failed');
+                this._fleeSucceeded = false;
+            }
+            return;
+        }
+
+        var enemyFled = (attacker && attacker.fleeBattle) ? attacker.fleeBattle() : true;
+        if (enemyFled) {
+            if (typeof SoundManager !== 'undefined' && SoundManager.playEscape) {
+                SoundManager.playEscape();
+            }
+            BattleManager.announce(name, label);
+            if (BattleManager.ctb && BattleManager.ctb.consume) {
+                BattleManager.ctb.consume(attacker);
+            }
+            var sp = this._spriteFor(attacker);
+            if (sp && sp.hideForFlee) {
+                sp.hideForFlee();
+            }
+            var gauge = this._gaugeFor(attacker);
+            if (gauge) {
+                gauge.visible = false;
+            }
+        } else {
+            BattleManager.announce(name, label + ' failed');
+        }
+    };
+
+    Scene_Battle.prototype._resolveActionLabel = function(action, attacker) {
+        if (action.label) return action.label;
+        if (action.type === 'skill' && action.skillId && typeof $dataSkills !== 'undefined' && $dataSkills[action.skillId]) {
+            return $dataSkills[action.skillId].name;
+        }
+        if (action.type === 'item' && action.itemId && typeof $dataItems !== 'undefined' && $dataItems[action.itemId]) {
+            return $dataItems[action.itemId].name;
+        }
+        if (attacker && attacker.attackSkillId && typeof $dataSkills !== 'undefined' && $dataSkills[attacker.attackSkillId()]) {
+            return $dataSkills[attacker.attackSkillId()].name || 'Attack';
+        }
+        return 'Attack';
+    };
+
+    Scene_Battle.prototype._resolveReviveTarget = function(attacker, action, target, animId) {
+        var reviveAction = new Game_Action(attacker);
+        if (action.type === 'item' && action.itemId) {
+            reviveAction.setItem(action.itemId);
+        } else if (action.type === 'skill' && action.skillId) {
+            reviveAction.setSkill(action.skillId);
+        }
+        var healAmount = 1;
+        try {
+            var rawHeal = reviveAction.evalDamageFormula(target);
+            healAmount = Math.max(1, Math.floor(Math.abs(rawHeal)));
+        } catch (e) {
+            healAmount = 1;
+        }
+
+        if (target.isDead()) {
+            target.removeState(target.deathStateId());
+            target.setHp(1);
+            target.gainHp(healAmount);
+            target.refresh();
+            target._charge = 0;
+
+            var revSprite = this._spriteFor(target);
+            if (revSprite && revSprite.reviveFromDeath) {
+                revSprite.reviveFromDeath();
+            }
+            if (revSprite && revSprite._allyDimState) {
+                revSprite._allyDimState.wasDimmed = false;
+            }
+
+            if (window.BattleDamage && BattleDamage.spawnStatusPopup) {
+                BattleDamage.spawnStatusPopup(target, healAmount, true, 'revive');
+            }
+        } else {
+            target.gainHp(healAmount);
+            if (window.BattleDamage && BattleDamage.spawnStatusPopup) {
+                BattleDamage.spawnStatusPopup(target, healAmount, true, 'heal');
+            }
+        }
+        this._playBattlerAnimation(target, animId);
+    };
+
+    Scene_Battle.prototype._resolveHealTarget = function(attacker, action, dbObj, target, animId) {
+        var healAction = new Game_Action(attacker);
+        if (action.type === 'item' && action.itemId) {
+            healAction.setItem(action.itemId);
+        } else if (action.type === 'skill' && action.skillId) {
+            healAction.setSkill(action.skillId);
+        }
+        var amount = 0;
+        try {
+            var rawHeal = healAction.evalDamageFormula(target);
+            amount = Math.max(1, Math.floor(Math.abs(rawHeal)));
+        } catch (e) {
+            amount = (dbObj && dbObj.damage && dbObj.damage.type === 4) ? 25 : 50;
+        }
+
+        var isMpHeal = !!(dbObj && dbObj.damage && dbObj.damage.type === 4);
+        if (!isMpHeal && target.isUndead && target.isUndead()) {
+            this._playBattlerAnimation(target, animId);
+            this.applyDamage(attacker, target, amount, 'hit', 0, 1);
+            return;
+        }
+
+        if (isMpHeal) {
+            target.gainMp(amount);
+        } else {
+            target.gainHp(amount);
+            if (amount > 0 && window.BattleDamage && BattleDamage.spawnPopup) {
+                BattleDamage.spawnPopup(target, amount, 'hit', true, 0, 0, 1);
+            }
+        }
+        this._playBattlerAnimation(target, animId);
+    };
+
+    Scene_Battle.prototype._resolveDamageTarget = function(attacker, action, target, animId, multiHitEntries, frameStep, maxTriggerRef) {
+        var style = rollDamageStyle(attacker, target);
+        var baseDamage;
+        var element = 'physical';
+
+        if (action.type === 'skill' && action.skillId && typeof $dataSkills !== 'undefined') {
+            var skill = $dataSkills[action.skillId];
+            element = getSkillElement(skill);
+            var gameAction = new Game_Action(attacker);
+            gameAction.setSkill(action.skillId);
+            var rawDamage = 0;
+            try {
+                rawDamage = gameAction.evalDamageFormula(target);
+            } catch (e) {
+                console.warn('[BattleEngine] Skill ' + action.skillId + ' formula failed:', e.message);
+                rawDamage = attacker.atk * 4 - target.def * 2;
+            }
+            baseDamage = Math.max(1, Math.floor(rawDamage));
+        } else if (action.type === 'item' && action.itemId && typeof $dataItems !== 'undefined') {
+            var dmgItem = $dataItems[action.itemId];
+            element = getItemElement(dmgItem);
+            var itemAction = new Game_Action(attacker);
+            itemAction.setItem(action.itemId);
+            var rawItemDmg = 0;
+            try {
+                rawItemDmg = itemAction.evalDamageFormula(target);
+            } catch (e) {
+                rawItemDmg = attacker.atk * 2;
+            }
+            baseDamage = Math.max(1, Math.floor(rawItemDmg));
+        } else {
+            element = getBattlerAttackElement(attacker);
+            baseDamage = Math.max(1, Math.floor(attacker.atk * 4 - target.def * 2));
+        }
+        action.element = element;
+
+        this._playBattlerAnimation(target, animId);
+
+        if (multiHitEntries && multiHitEntries.length > 0) {
+            var totalHits = multiHitEntries.length;
+            for (var hIdx = 0; hIdx < totalHits; hIdx++) {
+                var entry = multiHitEntries[hIdx];
+                var hitDmg = Math.max(1, Math.floor(baseDamage * styleMultiplier(style) * entry.multiplier));
+                var triggerGameFrame = Math.max(0, entry.animFrame * frameStep);
+                if (triggerGameFrame > maxTriggerRef.value) maxTriggerRef.value = triggerGameFrame;
+                this._hitQueue.push({
+                    triggerFrame: triggerGameFrame,
+                    target:       target,
+                    damage:       hitDmg,
+                    style:        style,
+                    element:      element,
+                    hitIndex:     entry.hitIndex,
+                    totalHits:    totalHits
+                });
+            }
+        } else {
+            var singleDamage = Math.max(1, Math.floor(baseDamage * styleMultiplier(style)));
+            this.applyDamage(attacker, target, singleDamage, style, 0, 1);
+        }
+    };
+
+    Scene_Battle.prototype._beginAction = function(action) {
+        var attacker = this._currentBattler;
+        if (!attacker) {
+            this._resolveTimer = 1;
+            return;
+        }
+
+        this._hitQueue = [];
+        this._multiHitElapsedFrames = 0;
+        this._fleeSucceeded = false;
+
+        var category = getActionCategory(action, attacker);
+        if (category === 'flee') {
+            this._executeFleeAction(attacker, action);
+            this._resolveTimer = 24;
+            return;
+        }
+
+        BattleManager.announce(attacker.name ? attacker.name() : '', this._resolveActionLabel(action, attacker));
+
+        var targets = this._normalizeActionTargets(attacker, action);
+        if (targets.length === 0) {
+            this._resolveTimer = 1;
+            return;
+        }
+
+        var dbObj = getActionDatabaseObject(action, attacker);
+        var animId = getActionAnimationId(action, attacker);
+        var animData = (ENABLE_DB_ANIMATIONS && animId > 0 && typeof $dataAnimations !== 'undefined')
+            ? $dataAnimations[animId]
+            : null;
+        var frameStep = getAnimationFrameStep(animData);
+
+        // Multi-hit is disabled for revive actions per design
+        var multiHitEntries = null;
+        if (category !== 'revive') {
+            multiHitEntries = (action.type === 'skill' || action.type === 'item' || action.type === 'attack')
+                ? this._parseMultiHitEntries(action, attacker)
+                : null;
+        }
+
+        this._multiHitMaxFrames = MAX_ACTION_WAIT_FRAMES;
+        if (animData && Array.isArray(animData.frames)) {
+            this._multiHitMaxFrames = Math.max(
+                MAX_ACTION_WAIT_FRAMES,
+                animData.frames.length * frameStep + 12
+            );
+        }
+
+        var maxTriggerRef = { value: 0 };
+
+        for (var tIdx = 0; tIdx < targets.length; tIdx++) {
+            var target = targets[tIdx];
+            if (!target || (target.hasFled && target.hasFled())) continue;
+
+            if (window.BattleStatus && BattleStatus.applyActionStatuses && dbObj) {
+                BattleStatus.applyActionStatuses(dbObj, target);
+            }
+
+            if (category === 'revive') {
+                this._resolveReviveTarget(attacker, action, target, animId);
+            } else if (category === 'heal' && (action.type === 'item' || action.type === 'skill')) {
+                var healAction = new Game_Action(attacker);
+                if (action.type === 'item' && action.itemId) {
+                    healAction.setItem(action.itemId);
+                } else if (action.type === 'skill' && action.skillId) {
+                    healAction.setSkill(action.skillId);
+                }
+                var baseHeal = 0;
+                try {
+                    var rawHeal = healAction.evalDamageFormula(target);
+                    baseHeal = Math.max(1, Math.floor(Math.abs(rawHeal)));
+                } catch (e) {
+                    baseHeal = (dbObj && dbObj.damage && dbObj.damage.type === 4) ? 25 : 50;
+                }
+                var isMpHeal = !!(dbObj && dbObj.damage && dbObj.damage.type === 4);
+
+                this._playBattlerAnimation(target, animId);
+
+                if (!isMpHeal && target.isUndead && target.isUndead()) {
+                    if (multiHitEntries && multiHitEntries.length > 0) {
+                        var uTotal = multiHitEntries.length;
+                        for (var uIdx = 0; uIdx < uTotal; uIdx++) {
+                            var uEntry = multiHitEntries[uIdx];
+                            var uDmg = Math.max(1, Math.floor(baseHeal * uEntry.multiplier));
+                            var uFrame = Math.max(0, uEntry.animFrame * frameStep);
+                            if (uFrame > maxTriggerRef.value) maxTriggerRef.value = uFrame;
+                            this._hitQueue.push({
+                                triggerFrame: uFrame,
+                                target:       target,
+                                damage:       uDmg,
+                                style:        'hit',
+                                element:      'physical',
+                                hitIndex:     uEntry.hitIndex,
+                                totalHits:    uTotal
+                            });
+                        }
+                    } else {
+                        this.applyDamage(attacker, target, baseHeal, 'hit', 0, 1);
+                    }
+                } else if (multiHitEntries && multiHitEntries.length > 0) {
+                    var hTotal = multiHitEntries.length;
+                    for (var hIdx = 0; hIdx < hTotal; hIdx++) {
+                        var hEntry = multiHitEntries[hIdx];
+                        var hAmt = Math.max(1, Math.floor(baseHeal * hEntry.multiplier));
+                        var hFrame = Math.max(0, hEntry.animFrame * frameStep);
+                        if (hFrame > maxTriggerRef.value) maxTriggerRef.value = hFrame;
+                        this._hitQueue.push({
+                            kind:         'heal',
+                            triggerFrame: hFrame,
+                            target:       target,
+                            healAmount:   hAmt,
+                            isMpHeal:     isMpHeal,
+                            hitIndex:     hEntry.hitIndex,
+                            totalHits:    hTotal
+                        });
+                    }
+                } else {
+                    if (isMpHeal) {
+                        target.gainMp(baseHeal);
+                    } else {
+                        target.gainHp(baseHeal);
+                        if (baseHeal > 0 && window.BattleDamage && BattleDamage.spawnPopup) {
+                            BattleDamage.spawnPopup(target, baseHeal, 'hit', true, 0, 0, 1);
+                        }
+                    }
+                }
+            } else if (category === 'buff') {
+                this._playBattlerAnimation(target, animId);
+            } else {
+                this._resolveDamageTarget(attacker, action, target, animId, multiHitEntries, frameStep, maxTriggerRef);
+            }
+        }
+
+        if (this._hitQueue.length > 1) {
+            this._hitQueue.sort(function(a, b) {
+                return (a.triggerFrame - b.triggerFrame) || (a.hitIndex - b.hitIndex);
+            });
+        }
+
+        var baseTail = (multiHitEntries && multiHitEntries.length > 0) ? 24 : 30;
+        this._resolveTimer = Math.max(baseTail, maxTriggerRef.value + 16);
+    };
+
+    Scene_Battle.prototype._fireHit = function(hit) {
+        if (!hit || !hit.target || !hit.target.isAlive() || (hit.target.hasFled && hit.target.hasFled())) {
+            return;
+        }
+        if (hit.kind === 'heal') {
+            if (hit.isMpHeal) {
+                hit.target.gainMp(hit.healAmount);
+            } else {
+                hit.target.gainHp(hit.healAmount);
+                if (hit.healAmount > 0 && window.BattleDamage && BattleDamage.spawnPopup) {
+                    BattleDamage.spawnPopup(hit.target, hit.healAmount, 'hit', true, 0, hit.hitIndex, hit.totalHits);
+                }
+            }
+            return;
+        }
+        this.applyDamage(this._currentBattler, hit.target, hit.damage, hit.style, hit.hitIndex, hit.totalHits);
+    };
+
+    Scene_Battle.prototype._applyDamageVisuals = function(target, hitIndex) {
+        var sprite = this._spriteFor(target);
+        if (!sprite) return;
+        sprite.flashDamage();
+        var hitIdx = hitIndex || 0;
+        var scaleFactor = Math.pow(MULTIHIT_SHAKE_DECAY, Math.min(hitIdx, 6));
+        sprite.shakeDamage(
+            Math.max(2, DAMAGE_SHAKE_INTENSITY * scaleFactor),
+            Math.max(6, Math.round(DAMAGE_SHAKE_DURATION * Math.max(0.7, scaleFactor)))
+        );
+    };
+
+    Scene_Battle.prototype._applyHitStopForDamage = function(attacker, target, damage, style, hitIndex, totalHits) {
+        if (!target || damage == null || Number(damage) <= 0) return;
+        var overrideFrames = getActionHitStopOverride(this._pendingAction, attacker);
+        if (overrideFrames === 0) return;
+
+        var framesToTrigger = 0;
+        var isHeavy = Number(damage) >= Math.max(20, Math.floor((target.mhp || 1) * 0.2));
+        var isFinalMultiHit = (Number(totalHits) || 1) > 1 &&
+            (Number(hitIndex) || 0) >= (Number(totalHits) - 1);
+
+        if (typeof overrideFrames === 'number') {
+            if (style === 'crit' || isHeavy || isFinalMultiHit || (Number(totalHits) || 1) === 1) {
+                framesToTrigger = overrideFrames;
+            }
+        } else {
+            if (style === 'crit') {
+                framesToTrigger = Math.max(framesToTrigger, HITSTOP_CRIT_FRAMES);
+            }
+            if (isHeavy) {
+                framesToTrigger = Math.max(framesToTrigger, HITSTOP_HEAVY_FRAMES);
+            }
+            if (isFinalMultiHit) {
+                framesToTrigger = Math.max(framesToTrigger, HITSTOP_FINISHER_FRAMES);
+            }
+        }
+
+        if (framesToTrigger > 0) {
+            this.triggerHitStop(framesToTrigger);
+        }
+    };
+
+    Scene_Battle.prototype.applyDamage = function(attacker, target, damage, style, hitIndex, totalHits) {
+        target.gainHp(-damage);
+
+        var isAllyAttack = !!(attacker && attacker.isActor && attacker.isActor());
+        if (isAllyAttack && window.BattleDamage && BattleDamage.addComboDamage) {
+            BattleDamage.addComboDamage(target, damage);
+        }
+
+        this._applyDamageVisuals(target, hitIndex);
+
+        if ((attacker && attacker.isActor && attacker.isActor()) ||
+            (target && target.isActor && target.isActor())) {
+            $gameParty.gainGroupTp(1);
+        }
+
+        if (target.hp <= 0 && !target.isStateAffected(target.deathStateId())) {
+            target.addNewState(target.deathStateId());
+            target.refresh();
+            target._hp = 0;
+            if (window.BattleDamage && BattleDamage.onBattlerKO) {
+                BattleDamage.onBattlerKO(target);
+            }
+        }
+
+        this._applyHitStopForDamage(attacker, target, damage, style, hitIndex, totalHits);
+    };
+
+    Scene_Battle.prototype.finishTurn = function() {
+        var didEscape = !!this._fleeSucceeded;
+        this._fleeSucceeded = false;
+
+        BattleManager._announcement.timer = 0;
+        BattleManager._announcement.name = '';
+        BattleManager._announcement.action = '';
+        if (this._currentBattler) BattleManager.ctb.consume(this._currentBattler);
+        this._currentBattler = null;
+        this._enemyThinkTimer = null;
+
+        if (didEscape) {
+            this._resetActionState();
+            this.endBattle('escape');
+            return;
+        }
+
+        var hasEnemies = $gameTroop.members().length > 0;
+        var hasAllies  = $gameParty.battleMembers().length > 0;
+        var anyActiveEnemies = this._hasActiveEnemies();
+        var anyActiveAllies  = this._hasActiveAllies();
+
+        if (hasEnemies && (!anyActiveEnemies || $gameTroop.isAllDead())) {
+            this.endBattle('victory');
+        } else if (hasAllies && (!anyActiveAllies || $gameParty.isAllDead())) {
+            this.endBattle('defeat');
+        } else {
+            this._phase = 'charge';
+            this._chargeDelayTimer = 10;
+        }
+        this._resetActionState();
+    };
+
+    Scene_Battle.prototype.endBattle = function(result) {
+        if (this._phase === 'end') return;
+        this._endResult = result;
+        this._phase = 'end';
+        this._outroTimer = 20;
+
+        if (this._commandWindow) this._commandWindow.close();
+        if (this._subMenuWindow) this._subMenuWindow.close();
+        if (this._targetCursorSprite) this._targetCursorSprite.visible = false;
+
+        if (result === 'victory' || result === 'escape') {
+            AudioManager.fadeOutBgm(1);
+        }
+    };
+
+    Scene_Battle.prototype.updateEndPhase = function() {
+        if (this._outroTimer == null) this._outroTimer = 20;
+        this._outroTimer--;
+        if (this._outroTimer <= 0) {
+            this._outroTimer = null;
+            this.finishBattle();
+        }
+    };
+
+    Scene_Battle.prototype.finishBattle = function() {
+        var result = this._endResult;
+        if (!result) {
+            if (!this._hasActiveEnemies() || ($gameTroop && typeof $gameTroop.isAllDead === 'function' && $gameTroop.isAllDead())) {
+                result = 'victory';
+            } else if (!this._hasActiveAllies() || ($gameParty && typeof $gameParty.isAllDead === 'function' && $gameParty.isAllDead())) {
+                result = 'defeat';
+            } else {
+                result = 'victory';
+            }
+        }
+
+        var cb = BattleManager._eventCallback;
+        BattleManager._eventCallback = null;
+
+        try {
+            if (result === 'victory') {
+                if ($gameParty && $gameParty.performVictory) $gameParty.performVictory();
+                if (typeof cb === 'function') cb(0);
+                if ($dataSystem && $dataSystem.victoryMe) AudioManager.playMe($dataSystem.victoryMe);
+                restoreMapAudioAfterBattle();
+                if ($gamePlayer && $gamePlayer.makeEncounterCount) $gamePlayer.makeEncounterCount();
+            } else if (result === 'defeat') {
+                if (typeof cb === 'function') cb(2);
+                AudioManager.stopBgm();
+                AudioManager.stopBgs();
+                SceneManager.goto(Scene_Gameover);
+                return;
+            } else if (result === 'escape') {
+                if ($gameParty && $gameParty.performEscape) $gameParty.performEscape();
+                if (typeof cb === 'function') cb(1);
+                restoreMapAudioAfterBattle();
+                if ($gamePlayer && $gamePlayer.makeEncounterCount) $gamePlayer.makeEncounterCount();
+            }
+        } catch (err) {
+            console.error('[BattleEngine] Error in finishBattle:', err);
+        }
+
+        if (SceneManager._stack && SceneManager._stack.length > 0) {
+            SceneManager.pop();
+        } else {
+            SceneManager.goto(Scene_Map);
+        }
+    };
+
+    Scene_Battle.prototype.terminate = function() {
+        Scene_Base.prototype.terminate.call(this);
+        this._cleanupAllAnimFx();
+        this._resetActionState();
+        if ($gameParty && $gameParty.onBattleEnd) $gameParty.onBattleEnd();
+        if ($gameTroop && $gameTroop.onBattleEnd) $gameTroop.onBattleEnd();
+        if ($gameSystem && $gameSystem.onBattleEnd) $gameSystem.onBattleEnd();
+    };
+
+    Scene_Battle.prototype._resetActionState = function() {
+        this._actionStarted = false;
+        this._hitQueue = [];
+        this._multiHitElapsedFrames = 0;
+        this._resolveTimer = null;
+        this._multiHitMaxFrames = MAX_ACTION_WAIT_FRAMES;
+        this._magicalCastState = null;
+        this._fleeSucceeded = false;
+    };
+
+    window.Scene_Battle = Scene_Battle;
+    window.BattleCTB = BattleCTB;
+    window.BattleField = BattleField;
+    window.Sprite_ChargeGauge = Sprite_ChargeGauge;
+    window.Sprite_BattlerSV = Sprite_BattlerSV;
+
+    var engineApi = {
+        forceStyle: null,
+        ELEMENT_GRADIENTS: ELEMENT_GRADIENTS,
+        SPECIAL_GRADIENT: SPECIAL_GRADIENT,
+        SPECIAL_GRAD_ROT_SPEED: SPECIAL_GRAD_ROT_SPEED,
+        MAX_ACTION_WAIT_FRAMES: MAX_ACTION_WAIT_FRAMES,
+        MAGICAL_POST_CAST_EXTRA_DELAY: MAGICAL_POST_CAST_EXTRA_DELAY,
+        ENABLE_ANIM_PARTICLES: ENABLE_ANIM_PARTICLES,
+        ANIM_PARTICLE_DEBUG: ANIM_PARTICLE_DEBUG,
+        ANIM_ID_PARTICLE_PRESETS: ANIM_ID_PARTICLE_PRESETS,
+        ELEMENT_PARTICLE_PRESETS: ELEMENT_PARTICLE_PRESETS,
+        getSkillElement: getSkillElement,
+        getItemElement: getItemElement,
+        getBattlerAttackElement: getBattlerAttackElement,
+        isSpecialSkill: isSpecialSkill,
+        getActionScope: getActionScope,
+        isAllTargetScope: isAllTargetScope,
+        isAllyTargetScope: isAllyTargetScope,
+        getActionCategory: getActionCategory,
+        getActionAnimationId: getActionAnimationId,
+        getAnimationFrameStep: getAnimationFrameStep,
+        getSkillTpCost: getSkillTpCost,
+        rollDamageStyle: rollDamageStyle,
+        styleMultiplier: styleMultiplier
+    };
+
+    window.BattleEngine = engineApi;
+})();

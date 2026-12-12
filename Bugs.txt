@@ -1,0 +1,14 @@
+When enemies use aoe abilities only one ally is targeted possible BattleEnemyAI/Rule targeting flaw
+BattleEngine possibly: When atks are used new atks are prompted before animation finishes
+BattleEngine: flee action not defined = crash
+ParticleBeams: rpg_managers.js:1618 TypeError: undefined is not a function
+    at destroyAnchorOverlay (/C:/Users/lobat/Documents/Games/Project1/js/plugins/ParticleBeams.js:1032)
+    at Function.SceneManager.goto (/C:/Users/lobat/Documents/Games/Project1/js/plugins/ParticleBeams.js:1309)
+    at Function.SceneManager.goto (/C:/Users/lobat/Documents/Games/Project1/js/plugins/ParticleAtmosphere.js:488)
+    at Function.SceneManager.goto (/C:/Users/lobat/Documents/Games/Project1/js/plugins/ParticleEffects.js:636)
+    at Function.SceneManager.pop (rpg_managers.js:1734)
+    at Scene_Battle.finishBattle (/C:/Users/lobat/Documents/Games/Project1/js/plugins/BattleEngine.js:2320)
+    at Scene_Battle.updateEndPhase (/C:/Users/lobat/Documents/Games/Project1/js/plugins/BattleEngine.js:2277)
+    at Scene_Battle.update (/C:/Users/lobat/Documents/Games/Project1/js/plugins/BattleEngine.js:1311)
+    at Scene_Battle.update (/C:/Users/lobat/Documents/Games/Project1/js/plugins/BattleUI.js:2266)
+    at Scene_Battle.update (/C:/Users/lobat/Documents/Games/Project1/js/plugins/BattleDamage.js:681)

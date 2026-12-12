@@ -1,0 +1,359 @@
+/*:
+ * @plugindesc Reads 17x8 (64x64) '$' single-character sheets with 8-dir run and one-shot idle transition.
+ * @author AI Collaborator
+ *
+ * @param RunFPS
+ * @type number
+ * @min 1
+ * @max 60
+ * @text Run Animation FPS
+ * @desc Frames per second for the 8-frame running animation (columns 2-9).
+ * @default 12
+ *
+ * @param IdlingFPS
+ * @type number
+ * @min 1
+ * @max 60
+ * @text Idling Animation FPS
+ * @desc Frames per second for the one-shot idling animation (columns 10-17).
+ * @default 8
+ *
+ * @param IdleWaitFrames
+ * @type number
+ * @min 0
+ * @max 600
+ * @text Idle Wait Frames
+ * @desc Frames of inactivity/no movement before playing the idling sequence (60 = 1 sec).
+ * @default 60
+ *
+ * @help
+ * ============================================================================
+ * Eight-Direction 17x8 Sprite Reader (RPG Maker MV)
+ * ============================================================================
+ * Place BELOW EightDirectionMovement.js in the Plugin Manager.
+ *
+ * Expected '$' single-character sheet layout (17 columns x 8 rows, 64x64 px,
+ * 1088x512 px total):
+ *   Row 1 (index 0): South      (dir 2)
+ *   Row 2 (index 1): West       (dir 4)
+ *   Row 3 (index 2): East       (dir 6)
+ *   Row 4 (index 3): North      (dir 8)
+ *   Row 5 (index 4): South-West (dir 1)
+ *   Row 6 (index 5): South-East (dir 3)
+ *   Row 7 (index 6): North-West (dir 7)
+ *   Row 8 (index 7): North-East (dir 9)
+ *
+ * Columns per row:
+ *   Col 1  (index 0):     Standing still
+ *   Cols 2-9  (indices 1-8):  8-frame running animation
+ *   Cols 10-17 (indices 9-16): One-shot idling animation (Player & Followers)
+ *     -> Holds on Col 17 (index 16) until moving or turning.
+ *
+ * Events use 17x8 standing and running frames only (no idle sequence).
+ * ============================================================================
+ */
+
+(function() {
+    'use strict';
+
+    var PLUGIN_NAME = 'EightDir17x8SpriteReader';
+    var params = PluginManager.parameters(PLUGIN_NAME);
+
+    var RUN_FPS          = Math.max(1, Number(params['RunFPS'] || 12));
+    var IDLING_FPS       = Math.max(1, Number(params['IdlingFPS'] || 8));
+    var IDLE_WAIT_FRAMES = Math.max(0, Number(params['IdleWaitFrames'] !== undefined ? params['IdleWaitFrames'] : 60));
+
+    var RUN_INTERVAL    = Math.max(1, Math.round(60 / RUN_FPS));
+    var IDLING_INTERVAL = Math.max(1, Math.round(60 / IDLING_FPS));
+
+    var STATE_STAND = 'stand'; // Col 1 (index 0)
+    var STATE_RUN   = 'run';   // Cols 2-9 (indices 1..8)
+    var STATE_IDLIN = 'idling';// Cols 10-17 (indices 9..16), plays once then stays on index 16
+
+    var DIR_TO_ROW = {
+        2: 0, // South
+        4: 1, // West
+        6: 2, // East
+        8: 3, // North
+        1: 4, // South-West
+        3: 5, // South-East
+        7: 6, // North-West
+        9: 7  // North-East
+    };
+
+    function getDiagonalDir(horz, vert) {
+        if (horz === 4 && vert === 2) return 1; // SW
+        if (horz === 6 && vert === 2) return 3; // SE
+        if (horz === 4 && vert === 8) return 7; // NW
+        if (horz === 6 && vert === 8) return 9; // NE
+        return 0;
+    }
+
+    //-------------------------------------------------------------------------
+    // Helper: Detect '$' 17x8 Sheet & Idle Eligibility
+    //-------------------------------------------------------------------------
+    Game_CharacterBase.prototype.isEightDir17x8Sheet = function() {
+        return !this.isTile() && ImageManager.isBigCharacter(this.characterName());
+    };
+
+    Game_CharacterBase.prototype.supports17x8Idle = function() {
+        return false;
+    };
+
+    Game_Player.prototype.supports17x8Idle = function() {
+        return true;
+    };
+
+    Game_Follower.prototype.supports17x8Idle = function() {
+        return true;
+    };
+
+    Game_CharacterBase.prototype.hasDirectionalInput17x8 = function() {
+        if (this === $gamePlayer && typeof Input !== 'undefined') {
+            return Input.dir8 > 0 || (typeof $gameTemp !== 'undefined' && $gameTemp.isDestinationValid());
+        }
+        return false;
+    };
+
+    Game_CharacterBase.prototype.isActivelyRunning17x8 = function() {
+        if (this.isMoving()) {
+            return true;
+        }
+        if (this._moveRouteForcing) {
+            return true;
+        }
+        if (this.hasDirectionalInput17x8() && typeof this.canMove === 'function' && this.canMove()) {
+            return true;
+        }
+        return false;
+    };
+
+    //-------------------------------------------------------------------------
+    // Game_CharacterBase: State Machine & Diagonal Facing Persistence
+    //-------------------------------------------------------------------------
+    var _GCB_initMembers = Game_CharacterBase.prototype.initMembers;
+    Game_CharacterBase.prototype.initMembers = function() {
+        _GCB_initMembers.call(this);
+        this._state17x8 = STATE_STAND;
+        this._col17x8 = 0;
+        this._tick17x8 = 0;
+        this._idleTimer17x8 = 0;
+        this._lockedDiagDir17x8 = 0;
+        this._lastDir17x8 = this._direction || 2;
+    };
+
+    Game_CharacterBase.prototype._resetToStand17x8 = function() {
+        this._state17x8 = STATE_STAND;
+        this._col17x8 = 0;
+        this._tick17x8 = 0;
+        this._idleTimer17x8 = 0;
+    };
+
+    var _GCB_setDirection = Game_CharacterBase.prototype.setDirection;
+    Game_CharacterBase.prototype.setDirection = function(d) {
+        if (this.isEightDir17x8Sheet()) {
+            if (this._lockedDiagDir17x8 > 0 && this.isActivelyRunning17x8()) {
+                return;
+            }
+            var prevDir = this._lockedDiagDir17x8 || this._direction;
+            _GCB_setDirection.call(this, d);
+
+            if (d === 1 || d === 3 || d === 7 || d === 9) {
+                this._lockedDiagDir17x8 = d;
+            } else if (d === 2 || d === 4 || d === 6 || d === 8) {
+                this._lockedDiagDir17x8 = 0;
+            }
+
+            var activeDir = this._lockedDiagDir17x8 || this._direction;
+            if (activeDir !== prevDir && !this.isActivelyRunning17x8()) {
+                this._resetToStand17x8();
+            }
+            this._lastDir17x8 = activeDir;
+            return;
+        }
+        _GCB_setDirection.call(this, d);
+    };
+
+    var _GCB_moveStraight = Game_CharacterBase.prototype.moveStraight;
+    Game_CharacterBase.prototype.moveStraight = function(d) {
+        if (this.isEightDir17x8Sheet()) {
+            this._lockedDiagDir17x8 = 0;
+        }
+        _GCB_moveStraight.call(this, d);
+    };
+
+    var _GCB_moveDiagonally = Game_CharacterBase.prototype.moveDiagonally;
+    Game_CharacterBase.prototype.moveDiagonally = function(horz, vert) {
+        var diagDir = getDiagonalDir(horz, vert);
+        if (this.isEightDir17x8Sheet() && diagDir > 0) {
+            this._lockedDiagDir17x8 = diagDir;
+        }
+        _GCB_moveDiagonally.call(this, horz, vert);
+        if (this.isEightDir17x8Sheet() && diagDir > 0) {
+            this._lockedDiagDir17x8 = diagDir;
+            _GCB_setDirection.call(this, diagDir);
+        }
+    };
+
+    // Followers diagonal chase support
+    var _Game_Follower_chaseCharacter = Game_Follower.prototype.chaseCharacter;
+    Game_Follower.prototype.chaseCharacter = function(character) {
+        var sx = this.deltaXFrom(character.x);
+        var sy = this.deltaYFrom(character.y);
+        if (sx !== 0 && sy !== 0) {
+            var horz = sx > 0 ? 4 : 6;
+            var vert = sy > 0 ? 8 : 2;
+            if (this.canPassDiagonally(this._x, this._y, horz, vert)) {
+                this.moveDiagonally(horz, vert);
+                this.setMoveSpeed($gamePlayer.realMoveSpeed());
+                return;
+            }
+        }
+        _Game_Follower_chaseCharacter.call(this, character);
+    };
+
+    var _GCB_update = Game_CharacterBase.prototype.update;
+    Game_CharacterBase.prototype.update = function() {
+        _GCB_update.call(this);
+        if (this.isEightDir17x8Sheet()) {
+            this.update17x8State();
+        }
+    };
+
+    Game_CharacterBase.prototype.update17x8State = function() {
+        var running = this.isActivelyRunning17x8();
+        var canIdle = this.supports17x8Idle();
+
+        if (running) {
+            this._idleTimer17x8 = 0;
+            if (this._state17x8 !== STATE_RUN) {
+                this._state17x8 = STATE_RUN;
+                if (this._col17x8 < 1 || this._col17x8 > 8) {
+                    this._col17x8 = 1;
+                    this._tick17x8 = 0;
+                }
+            }
+            this._tick17x8++;
+            if (this._tick17x8 >= RUN_INTERVAL) {
+                this._tick17x8 = 0;
+                this._col17x8++;
+                if (this._col17x8 > 8) {
+                    this._col17x8 = 1;
+                }
+            }
+            return;
+        }
+
+        if (this._state17x8 === STATE_RUN) {
+            this._state17x8 = STATE_STAND;
+            this._col17x8 = 0;
+            this._tick17x8 = 0;
+        }
+
+        if (!canIdle) {
+            this._state17x8 = STATE_STAND;
+            this._col17x8 = 0;
+            this._tick17x8 = 0;
+            this._idleTimer17x8 = 0;
+            return;
+        }
+
+        if (this._state17x8 === STATE_STAND) {
+            this._col17x8 = 0;
+            this._idleTimer17x8++;
+            if (this._idleTimer17x8 >= IDLE_WAIT_FRAMES) {
+                this._state17x8 = STATE_IDLIN;
+                this._col17x8 = 9; // Col 10 (index 9..16)
+                this._tick17x8 = 0;
+            }
+        } else if (this._state17x8 === STATE_IDLIN) {
+            if (this._col17x8 < 16) {
+                this._tick17x8++;
+                if (this._tick17x8 >= IDLING_INTERVAL) {
+                    this._tick17x8 = 0;
+                    this._col17x8++;
+                }
+            } else {
+                // Stay permanently on Col 17 (index 16) until moving or turning
+                this._col17x8 = 16;
+            }
+        }
+    };
+
+    var _GCB_resetPattern = Game_CharacterBase.prototype.resetPattern;
+    Game_CharacterBase.prototype.resetPattern = function() {
+        if (this.isEightDir17x8Sheet()) {
+            return;
+        }
+        _GCB_resetPattern.call(this);
+    };
+
+    //-------------------------------------------------------------------------
+    // Sprite_Character: 17x8 Slicing
+    //-------------------------------------------------------------------------
+    var _Sprite_Character_patternWidth = Sprite_Character.prototype.patternWidth;
+    Sprite_Character.prototype.patternWidth = function() {
+        if (this._character && this._character.isEightDir17x8Sheet()) {
+            return this.bitmap ? this.bitmap.width / 17 : 64;
+        }
+        return _Sprite_Character_patternWidth.call(this);
+    };
+
+    var _Sprite_Character_patternHeight = Sprite_Character.prototype.patternHeight;
+    Sprite_Character.prototype.patternHeight = function() {
+        if (this._character && this._character.isEightDir17x8Sheet()) {
+            return this.bitmap ? this.bitmap.height / 8 : 64;
+        }
+        return _Sprite_Character_patternHeight.call(this);
+    };
+
+    var _Sprite_Character_characterPatternX = Sprite_Character.prototype.characterPatternX;
+    Sprite_Character.prototype.characterPatternX = function() {
+        if (this._character && this._character.isEightDir17x8Sheet()) {
+            return this._character._col17x8 || 0;
+        }
+        return _Sprite_Character_characterPatternX.call(this);
+    };
+
+    var _Sprite_Character_characterPatternY = Sprite_Character.prototype.characterPatternY;
+    Sprite_Character.prototype.characterPatternY = function() {
+        if (this._character && this._character.isEightDir17x8Sheet()) {
+            var dir = this._character._lockedDiagDir17x8 || this._character.direction();
+            var row = DIR_TO_ROW[dir];
+            return row !== undefined ? row : 0;
+        }
+        return _Sprite_Character_characterPatternY.call(this);
+    };
+
+    Sprite_Character.prototype._apply17x8Frame = function() {
+        var chara = this._character;
+        if (!chara || !chara.isEightDir17x8Sheet()) return false;
+
+        if (this.bitmap && this.bitmap.isReady()) {
+            var pw = this.patternWidth();
+            var ph = this.patternHeight();
+            var sx = this.characterPatternX() * pw;
+            var sy = this.characterPatternY() * ph;
+            this.setFrame(sx, sy, pw, ph);
+        }
+
+        return true;
+    };
+
+    var _Sprite_Character_updateBitmap = Sprite_Character.prototype.updateBitmap;
+    Sprite_Character.prototype.updateBitmap = function() {
+        _Sprite_Character_updateBitmap.call(this);
+        if (this._character && this._character.isEightDir17x8Sheet()) {
+            this._apply17x8Frame();
+        }
+    };
+
+    var _Sprite_Character_updateFrame = Sprite_Character.prototype.updateFrame;
+    Sprite_Character.prototype.updateFrame = function() {
+        if (this._apply17x8Frame()) {
+            return;
+        }
+        _Sprite_Character_updateFrame.call(this);
+    };
+
+})();

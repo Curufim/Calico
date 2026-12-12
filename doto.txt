@@ -1,0 +1,1 @@
+Nice it worked but as much Particle system works in battle scene its still ways to go regarding integration with BattleEngine( or whole battle system) for exemple when action is used atk sequence/animation is played with no regard for particle effects, specially their duration. So I want to integrate the two more. Make no code yet

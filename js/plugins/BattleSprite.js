@@ -1,0 +1,472 @@
+/*:
+ * @plugindesc v1.1 8-column state-based SV animation system (dash motion & echoes handled by BattleDashFX). Requires BattleEngine, BattleDashFX, BattleDeathAnim.
+ * @author
+ *
+ * @help
+ * BattleSprite.js v1.1
+ * ====================
+ * Load AFTER BattleEngine, BattleUI, BattleCamera, BattleStatus,
+ * BattleDamage, BattleDeathAnim, BattleDashFX, BattleEnemyHealth, BattleTarget.
+ *
+ * SHEET FORMAT
+ * ------------
+ * New format (default): 8 columns x N rows. Each row is one animation:
+ *
+ *   Row  0: Idle          (loop)
+ *   Row  1: Dashing       (one-shot)
+ *   Row  2: Casting       (one-shot, for skills)
+ *   Row  3: Damage graze  (one-shot)
+ *   Row  4: Damage hit    (one-shot)
+ *   Row  5: Damage crit   (one-shot)
+ *   Row  6: Low HP        (loop, auto when HP <= 30%)
+ *   Row  7: Status negative (loop, override positive)
+ *   Row  8: Status positive (loop)
+ *   Row  9: Escape        (loop, on escape)
+ *   Row 10: Item usage    (one-shot)
+ *   Row 11: Guard         (loop, when _guarding is true)
+ *   Row 12: Victory       (loop, on victory)
+ *   Row 13: Dead          (8-frame collapse, holds on last frame for allies)
+ *
+ * NOTETAGS
+ * --------
+ *   $svlegacy                  Use legacy 9x6 sheet (unchanged behavior)
+ *   $svrows:N                  Override row count
+ *   $svframes:<state>=<count>  Override frame count
+ *
+ * DEBUG
+ * -----
+ *   Plugin command:  SpriteAnim play <stateName>
+ */
+(function() {
+    'use strict';
+
+    // ================================================================
+    // State configuration
+    // ================================================================
+    var STATES = {
+        idle:            { row: 0,  frames: 8, duration: 18, loop: true },
+        dashing:         { row: 1,  frames: 8, duration: 4,  loop: false },
+        casting:         { row: 2,  frames: 8, duration: 20, loop: false },
+        damageGraze:     { row: 3,  frames: 8, duration: 7,  loop: false },
+        damageHit:       { row: 4,  frames: 8, duration: 8,  loop: false },
+        damageCrit:      { row: 5,  frames: 8, duration: 10, loop: false },
+        lowHP:           { row: 6,  frames: 8, duration: 18, loop: true },
+        statusNegative:  { row: 7,  frames: 8, duration: 18, loop: true },
+        statusPositive:  { row: 8,  frames: 8, duration: 18, loop: true },
+        escape:          { row: 9,  frames: 8, duration: 20, loop: true },
+        itemUsage:       { row: 10, frames: 8, duration: 18, loop: false },
+        guard:           { row: 11, frames: 8, duration: 18, loop: true },
+        victory:         { row: 12, frames: 8, duration: 20, loop: true },
+        dead:            { row: 13, frames: 8, duration: 9,  loop: false, holdOnComplete: true }
+    };
+
+    var LOW_HP_THRESHOLD = 0.30;
+    var MAX_ROWS = 32;
+
+    var POSITIVE_STATUS_TAGS = ['regen', 'haste', 'fury', 'immune'];
+
+    // ================================================================
+    // Note tag helpers
+    // ================================================================
+    function getBattlerNote(battler) {
+        if (!battler) return '';
+        if (battler.isEnemy && battler.isEnemy() && $dataEnemies[battler._enemyId]) {
+            return $dataEnemies[battler._enemyId].note || '';
+        }
+        if (battler.isActor && battler.isActor() && $dataActors[battler._actorId]) {
+            return $dataActors[battler._actorId].note || '';
+        }
+        return '';
+    }
+
+    function isLegacyBattler(battler) {
+        return /\$svlegacy\b/i.test(getBattlerNote(battler));
+    }
+
+    function readStateFrameOverride(battler, stateName) {
+        var note = getBattlerNote(battler);
+        var re = new RegExp('\\$svframes:' + stateName + '=(\\d+)', 'i');
+        var m = note.match(re);
+        if (m) {
+            var n = Number(m[1]);
+            if (n >= 1 && n <= 64) return n;
+        }
+        return null;
+    }
+
+    // ================================================================
+    // Initialize — state fields
+    // ================================================================
+    var _BS_initialize = Sprite_BattlerSV.prototype.initialize;
+    Sprite_BattlerSV.prototype.initialize = function(battler, isEnemy) {
+        _BS_initialize.call(this, battler, isEnemy);
+        this._currentState = 'idle';
+        this._persistentState = 'idle';
+        this._spritePattern = 0;
+        this._spriteTimer = 0;
+        this._oneShotPlaying = false;
+        this._frozen = false;
+        this._deadStatePlayed = false;
+        this._pendingShatter = false;
+        this._allyDeathHold = false;
+        this._guarding = false;
+    };
+
+    // ================================================================
+    // Legacy detection + frame size
+    // ================================================================
+    Sprite_BattlerSV.prototype._isLegacySheet = function() {
+        if (this._legacyCache == null) {
+            this._legacyCache = isLegacyBattler(this._battler);
+        }
+        return this._legacyCache;
+    };
+
+    var _BS_computeFrameSize = Sprite_BattlerSV.prototype._computeFrameSize;
+    Sprite_BattlerSV.prototype._computeFrameSize = function() {
+        if (this._isLegacySheet()) {
+            return _BS_computeFrameSize.call(this);
+        }
+        if (!this.bitmap || !this.bitmap.isReady()) return null;
+        if (this._cachedFrameSize) return this._cachedFrameSize;
+        var w = this.bitmap.width, h = this.bitmap.height;
+        if (w === 0 || h === 0) return null;
+        var cols = 8;
+        var rows = (this._battler.svRows ? this._battler.svRows() : null);
+        if (!rows) rows = Math.round(h / (w / 8));
+        rows = Math.max(1, Math.min(MAX_ROWS, rows));
+        this._cachedFrameSize = { fw: w / cols, fh: h / rows };
+        return this._cachedFrameSize;
+    };
+
+    // ================================================================
+    // Frame application
+    // ================================================================
+    var _BS_updateFrame = Sprite_BattlerSV.prototype._updateFrame;
+    Sprite_BattlerSV.prototype._updateFrame = function() {
+        if (this._isLegacySheet()) {
+            return _BS_updateFrame.call(this);
+        }
+        if (!this.bitmap || !this.bitmap.isReady() || this._usePlaceholder) return;
+        var fs = this._computeFrameSize();
+        if (!fs) return;
+        var cfg = STATES[this._currentState] || STATES.idle;
+        var frames = this._stateFrameCount(this._currentState);
+        var row = cfg.row;
+        var maxRow = Math.floor(this.bitmap.height / fs.fh) - 1;
+        if (row > maxRow) row = 0;
+        var pattern = Math.min(this._spritePattern, frames - 1);
+        this.setFrame(pattern * fs.fw, row * fs.fh, fs.fw, fs.fh);
+    };
+
+    Sprite_BattlerSV.prototype._stateFrameCount = function(stateName) {
+        var cfg = STATES[stateName];
+        if (!cfg) return 8;
+        var override = readStateFrameOverride(this._battler, stateName);
+        if (override != null) return override;
+        return cfg.frames;
+    };
+
+    // ================================================================
+    // State machine
+    // ================================================================
+    Sprite_BattlerSV.prototype.playState = function(stateName) {
+        if (this._isLegacySheet()) return false;
+        var cfg = STATES[stateName];
+        if (!cfg) return false;
+
+        if (!cfg.loop) {
+            if (this._oneShotPlaying && this._currentState === stateName) {
+                return true;
+            }
+        }
+
+        if (cfg.loop) {
+            this._persistentState = stateName;
+            if (!this._oneShotPlaying) {
+                this._currentState = stateName;
+                this._spritePattern = 0;
+                this._spriteTimer = 0;
+                this._frozen = false;
+            }
+        } else {
+            this._oneShotPlaying = true;
+            this._currentState = stateName;
+            this._spritePattern = 0;
+            this._spriteTimer = 0;
+            this._frozen = false;
+        }
+        return true;
+    };
+
+    Sprite_BattlerSV.prototype.updateSpriteAnimation = function() {
+        if (this._isLegacySheet()) return;
+        if (this._frozen) return;
+
+        var isDashMoving = (this._dashPhase === 'dash_out' || this._dashPhase === 'dash_return');
+        if (this._currentState === 'dashing' && isDashMoving) {
+            this._oneShotPlaying = true;
+        }
+
+        var cfg = STATES[this._currentState] || STATES.idle;
+        var frames = this._stateFrameCount(this._currentState);
+
+        this._spriteTimer++;
+        if (this._spriteTimer >= cfg.duration) {
+            this._spriteTimer = 0;
+            this._spritePattern++;
+
+            if (this._spritePattern >= frames) {
+                if (cfg.loop) {
+                    this._spritePattern = 0;
+                } else if (this._currentState === 'dashing' && isDashMoving) {
+                    this._spritePattern = frames - 1;
+                    this._oneShotPlaying = true;
+                } else if (cfg.holdOnComplete) {
+                    this._spritePattern = frames - 1;
+                    this._frozen = true;
+                    this._onOneShotComplete(this._currentState);
+                } else {
+                    this._oneShotPlaying = false;
+                    this._onOneShotComplete(this._currentState);
+                    this._currentState = this._persistentState || 'idle';
+                    this._spritePattern = 0;
+                }
+            }
+        }
+
+        if (!this._oneShotPlaying && !isDashMoving && !this._battler.isDead()) {
+            var desired = this.determinePersistentState();
+            if (desired !== this._persistentState) {
+                this._persistentState = desired;
+                this._currentState = desired;
+                this._spritePattern = 0;
+                this._spriteTimer = 0;
+            }
+        }
+    };
+
+    Sprite_BattlerSV.prototype.determinePersistentState = function() {
+        if (this._battler.isDead()) return 'dead';
+        if (this._guarding) return 'guard';
+
+        if (window.BattleStatus) {
+            var negTags = BattleStatus.NEGATIVE_STATUS_TAGS || [];
+            for (var i = 0; i < negTags.length; i++) {
+                if (this._battler.hasSvStatus && this._battler.hasSvStatus(negTags[i])) {
+                    return 'statusNegative';
+                }
+            }
+            for (var j = 0; j < POSITIVE_STATUS_TAGS.length; j++) {
+                if (this._battler.hasSvStatus && this._battler.hasSvStatus(POSITIVE_STATUS_TAGS[j])) {
+                    return 'statusPositive';
+                }
+            }
+        }
+
+        var hpRatio = this._battler.mhp > 0 ? this._battler.hp / this._battler.mhp : 0;
+        if (hpRatio > 0 && hpRatio <= LOW_HP_THRESHOLD) return 'lowHP';
+
+        return 'idle';
+    };
+
+    Sprite_BattlerSV.prototype._onOneShotComplete = function(stateName) {
+        if (stateName === 'dead' && this._isEnemy && this._pendingShatter) {
+            this._pendingShatter = false;
+            this._deathStarted = false;
+            this._deathFinished = false;
+            if (typeof _BS_startCustomDeathAnim === 'function') {
+                _BS_startCustomDeathAnim.call(this);
+            }
+        }
+    };
+
+    // ================================================================
+    // Main update
+    // ================================================================
+    var _BS_update = Sprite_BattlerSV.prototype.update;
+    Sprite_BattlerSV.prototype.update = function() {
+        _BS_update.call(this);
+
+        if (!this._isLegacySheet()) {
+            if (this._deathStarted && this._deathEffect && !this._deathEffect._done) {
+                return;
+            }
+
+            if (this._allyDeathHold) {
+                this._updateFrame();
+                return;
+            }
+
+            this.updateSpriteAnimation();
+            this._updateFrame();
+        }
+
+        if (this._dashPhase === 'at_goal') {
+            this.x = this._targetX + (this._dashOffsetX || 0) + (this._shakeOffsetX || 0);
+            this.y = this._targetY + (this._dashOffsetY || 0) + (this._shakeOffsetY || 0);
+        }
+
+        if (this._dashFlipActive && this._baseScaleX != null) {
+            this.scale.x = -this._baseScaleX;
+        }
+
+        if (this._dashPhase && typeof this._dashFadeAlpha === 'number') {
+            this.opacity = this._dashFadeAlpha;
+            this.visible = this._dashFadeAlpha > 0;
+        }
+    };
+
+    // ================================================================
+    // Revive
+    // ================================================================
+    var _BS_reviveFromDeath = Sprite_BattlerSV.prototype.reviveFromDeath;
+    Sprite_BattlerSV.prototype.reviveFromDeath = function() {
+        _BS_reviveFromDeath.call(this);
+        this._deadStatePlayed = false;
+        this._pendingShatter = false;
+        this._allyDeathHold = false;
+        this._frozen = false;
+        this._oneShotPlaying = false;
+        this._currentState = 'idle';
+        this._persistentState = 'idle';
+        this._spritePattern = 0;
+        this._spriteTimer = 0;
+    };
+
+    // ================================================================
+    // Death flow
+    // ================================================================
+    var _BS_startCustomDeathAnim = Sprite_BattlerSV.prototype.startCustomDeathAnim;
+    Sprite_BattlerSV.prototype.startCustomDeathAnim = function() {
+        if (this._deadStatePlayed) {
+            return false;
+        }
+        this._deadStatePlayed = true;
+        this.playState('dead');
+
+        if (this._isEnemy) {
+            this._pendingShatter = true;
+            this._deathStarted = true;
+            return false;
+        } else {
+            this._allyDeathHold = true;
+            return false;
+        }
+    };
+
+    // ================================================================
+    // BattleEngine hooks — damage / action states
+    // ================================================================
+    var _BS_Scene_applyDamage = Scene_Battle.prototype.applyDamage;
+    Scene_Battle.prototype.applyDamage = function(attacker, target, damage, style, hitIndex, totalHits) {
+        _BS_Scene_applyDamage.call(this, attacker, target, damage, style, hitIndex, totalHits);
+
+        var sp = this._spriteFor(target);
+        if (!sp || sp._isLegacySheet()) return;
+        if (!sp._battler || !sp._battler.isAlive()) return;
+
+        var dmgNum = Number(damage) || 0;
+        if (dmgNum <= 0) return;
+
+        var stateName = 'damageHit';
+        if (style === 'graze') stateName = 'damageGraze';
+        else if (style === 'crit') stateName = 'damageCrit';
+        sp.playState(stateName);
+    };
+
+    function _isMeleeSkillNote(action, attacker) {
+        if (!action || typeof $dataSkills === 'undefined') return false;
+        if (action.type !== 'attack' && action.type !== 'skill') return false;
+
+        var skill = null;
+        if (action.type === 'skill' && action.skillId) {
+            skill = $dataSkills[action.skillId] || null;
+        } else if (action.type === 'attack') {
+            var atkSkillId = (attacker && attacker.attackSkillId) ? attacker.attackSkillId() : 1;
+            skill = $dataSkills[atkSkillId] || null;
+        }
+
+        var note = (skill && skill.note) ? String(skill.note) : '';
+        var hasMelee = /\$melee\b/i.test(note);
+        var hasRanged = /\$ranged\b/i.test(note);
+        if (hasRanged && !hasMelee) return false;
+        return hasMelee;
+    }
+
+    var _BS_Scene_beginAction = Scene_Battle.prototype._beginAction;
+    Scene_Battle.prototype._beginAction = function(action) {
+        _BS_Scene_beginAction.call(this, action);
+
+        var attacker = this._currentBattler;
+        var attackerSpr = this._spriteFor(attacker);
+        if (!attackerSpr || attackerSpr._isLegacySheet()) return;
+        if (!attackerSpr._battler || !attackerSpr._battler.isAlive()) return;
+
+        if (action.type === 'item') {
+            attackerSpr.playState('itemUsage');
+            return;
+        }
+
+        if (action.type === 'attack' || action.type === 'skill') {
+            if (_isMeleeSkillNote(action, attacker)) {
+                if (!attackerSpr._dashPhase) attackerSpr.playState('dashing');
+            } else {
+                attackerSpr.playState('casting');
+            }
+        }
+    };
+
+    // ================================================================
+    // Victory / escape states
+    // ================================================================
+    var _BS_Scene_endBattle = Scene_Battle.prototype.endBattle;
+    Scene_Battle.prototype.endBattle = function(result) {
+        if (result === 'victory' || result === 'escape') {
+            var stateName = (result === 'victory') ? 'victory' : 'escape';
+            for (var i = 0; i < this._battlerSprites.length; i++) {
+                var sp = this._battlerSprites[i];
+                if (!sp || sp._isLegacySheet()) continue;
+                if (sp._battler && sp._battler.isActor && sp._battler.isActor() && sp._battler.isAlive()) {
+                    sp.playState(stateName);
+                }
+            }
+        }
+        _BS_Scene_endBattle.call(this, result);
+    };
+
+    // ================================================================
+    // Debug plugin command
+    // ================================================================
+    var _BS_GameInterpreter_pluginCommand = Game_Interpreter.prototype.pluginCommand;
+    Game_Interpreter.prototype.pluginCommand = function(command, args) {
+        _BS_GameInterpreter_pluginCommand.call(this, command, args);
+        var cmd = String(command).toLowerCase();
+        if (cmd !== 'spriteanim') return;
+        var sub = String(args[0] || '').toLowerCase();
+        if (sub !== 'play') return;
+        var stateName = String(args[1] || '').toLowerCase();
+        if (!STATES[stateName]) {
+            console.warn('[BattleSprite] Unknown state: ' + stateName);
+            return;
+        }
+        var scene = SceneManager._scene;
+        if (!(scene instanceof Scene_Battle)) return;
+        for (var i = 0; i < scene._battlerSprites.length; i++) {
+            var sp = scene._battlerSprites[i];
+            if (sp && !sp._isLegacySheet()) sp.playState(stateName);
+        }
+    };
+
+    window.BattleSprite = {
+        STATES: STATES,
+        playState: function(stateName) {
+            var scene = SceneManager._scene;
+            if (!(scene instanceof Scene_Battle)) return;
+            for (var i = 0; i < scene._battlerSprites.length; i++) {
+                var sp = scene._battlerSprites[i];
+                if (sp && !sp._isLegacySheet()) sp.playState(stateName);
+            }
+        }
+    };
+})();
