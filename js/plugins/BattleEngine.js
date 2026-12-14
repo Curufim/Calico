@@ -120,6 +120,8 @@
     // Extra frames added after both DB #0001 and sprite 'casting' finish before _beginAction
     var MAGICAL_POST_CAST_EXTRA_DELAY    = 0;
     var MAGICAL_CAST_SAFETY_MAX_FRAMES   = 240;
+    // Set true to log which gate (sprite row / DB anim) releases the $magical cast and when
+    var MAGICAL_CAST_DEBUG               = false;
 
     // Database Animation <-> ParticleCore Bridge Settings
     var ENABLE_ANIM_PARTICLES            = true;
@@ -1956,6 +1958,48 @@
         return true;
     };
 
+    // Index of the last DB animation frame that actually draws a cel or fires a timing (SE/flash), +1.
+    // Many animations end with empty frames; those only add dead time.
+    Scene_Battle.prototype._effectiveAnimFrameCount = function(animId) {
+        if (typeof $dataAnimations === 'undefined') return 0;
+        var anim = $dataAnimations[animId];
+        if (!anim || !Array.isArray(anim.frames)) return 0;
+        var last = -1;
+        for (var i = anim.frames.length - 1; i >= 0 && last < 0; i--) {
+            var cells = anim.frames[i] || [];
+            for (var c = 0; c < cells.length; c++) {
+                if (cells[c] && cells[c][0] >= 0) { last = i; break; }
+            }
+        }
+        if (Array.isArray(anim.timings)) {
+            for (var t = 0; t < anim.timings.length; t++) {
+                var tm = anim.timings[t];
+                if (tm && tm.frame > last && tm.frame < anim.frames.length) last = tm.frame;
+            }
+        }
+        return last + 1;
+    };
+
+    // Load the action's animation sheets while the cast plays, so the skill animation
+    // doesn't wait on a bitmap load when _beginAction starts it.
+    Scene_Battle.prototype._preloadActionAnimation = function(action, attacker) {
+        if (!ENABLE_DB_ANIMATIONS || typeof $dataAnimations === 'undefined') return;
+        var animId = getActionAnimationId(action, attacker);
+        var anim = animId > 0 ? $dataAnimations[animId] : null;
+        if (!anim) return;
+        if (anim.animation1Name) ImageManager.loadAnimation(anim.animation1Name, anim.animation1Hue);
+        if (anim.animation2Name) ImageManager.loadAnimation(anim.animation2Name, anim.animation2Hue);
+    };
+
+    // Tracks only the cast animation sprite (not every active animation) and ignores its empty tail frames.
+    Scene_Battle.prototype._isCastAnimDone = function(mState) {
+        var s = mState.castSprite;
+        if (!s || !s.parent || !s.visible) return true;
+        if (s.isPlaying && !s.isPlaying()) return true;
+        var rate = Math.max(1, s._rate || 4);
+        return s._duration <= mState.trailingFrames * rate;
+    };
+
     Scene_Battle.prototype._updateMagicalCastResolve = function() {
         var action = this._pendingAction;
         var attacker = this._currentBattler;
@@ -1967,22 +2011,36 @@
         var extraDelay = Math.max(0, Math.floor(Number(MAGICAL_POST_CAST_EXTRA_DELAY) || 0));
 
         if (!this._magicalCastState) {
-            var castFrames = this._computeCastingRowDuration(attacker, attackerSpr);
-            var dbAnimFrames = this._computeDbAnimDuration(MAGICAL_CAST_ANIM_ID);
-            var minCastFrames = Math.max(1, Math.min(castFrames, dbAnimFrames || castFrames));
+            var castAnim = (typeof $dataAnimations !== 'undefined') ? $dataAnimations[MAGICAL_CAST_ANIM_ID] : null;
+            var animFrameCount = (castAnim && Array.isArray(castAnim.frames)) ? castAnim.frames.length : 0;
+            var effective = this._effectiveAnimFrameCount(MAGICAL_CAST_ANIM_ID);
 
             this._magicalCastState = {
                 elapsed: 0,
-                minFrames: minCastFrames,
+                minFrames: 1,
                 extraDelay: extraDelay,
                 extraElapsed: 0,
-                animsDone: false,
+                trailingFrames: Math.max(0, animFrameCount - effective),
+                castSprite: null,
+                released: false,
                 completed: false
             };
 
             // Start DB #0001 (behind sprite) and sprite 'casting' row together on frame 0
+            var listBefore = this._activeBattleAnims ? this._activeBattleAnims.length : 0;
             this._playBattlerAnimation(attacker, MAGICAL_CAST_ANIM_ID, true);
+            var list = this._activeBattleAnims || [];
+            if (list.length > listBefore) this._magicalCastState.castSprite = list[list.length - 1];
+
             this._startBattlerCastingState(attackerSpr);
+            this._preloadActionAnimation(action, attacker);
+
+            // Only fall back to a timed minimum if the casting row is NOT a trackable one-shot
+            var legacy = !attackerSpr || (attackerSpr._isLegacySheet && attackerSpr._isLegacySheet());
+            var oneShot = !legacy && attackerSpr._oneShotPlaying && attackerSpr._currentState === 'casting';
+            if (!legacy && !oneShot) {
+                this._magicalCastState.minFrames = this._computeCastingRowDuration(attacker, attackerSpr);
+            }
             return true;
         }
 
@@ -1993,23 +2051,32 @@
 
         mState.elapsed++;
         var spriteDone = this._isSpriteCastingDone(attackerSpr);
-        var dbAnimPlaying = this._isAnyBattleAnimPlaying ? this._isAnyBattleAnimPlaying() : false;
-        var safetyHit = mState.elapsed >= MAGICAL_CAST_SAFETY_MAX_FRAMES;
+        var animDone   = this._isCastAnimDone(mState);
+        var safetyHit  = mState.elapsed >= MAGICAL_CAST_SAFETY_MAX_FRAMES;
+        var gatesOpen  = mState.elapsed >= mState.minFrames && spriteDone && animDone;
 
-        if (!mState.animsDone) {
-            if ((mState.elapsed >= mState.minFrames && spriteDone && !dbAnimPlaying) || safetyHit) {
-                mState.animsDone = true;
-                if (attackerSpr && !(attackerSpr._isLegacySheet && attackerSpr._isLegacySheet())) {
-                    attackerSpr._oneShotPlaying = false;
-                    attackerSpr._currentState = attackerSpr._persistentState || 'idle';
-                    attackerSpr._spritePattern = 0;
-                    attackerSpr._spriteTimer = 0;
-                    if (typeof attackerSpr._updateFrame === 'function') {
-                        attackerSpr._updateFrame();
-                    }
+        if (MAGICAL_CAST_DEBUG && !mState.released && (gatesOpen || safetyHit || mState.elapsed % 10 === 0)) {
+            console.log('[BattleEngine] $magical cast f=' + mState.elapsed +
+                ' spriteDone=' + spriteDone + ' animDone=' + animDone +
+                ' min=' + mState.minFrames + ' trailing=' + mState.trailingFrames +
+                (gatesOpen ? ' -> RELEASE' : '') + (safetyHit ? ' (SAFETY)' : ''));
+        }
+
+        if (!gatesOpen && !safetyHit) {
+            return true;
+        }
+
+        if (!mState.released) {
+            mState.released = true;
+            if (attackerSpr && !(attackerSpr._isLegacySheet && attackerSpr._isLegacySheet())) {
+                attackerSpr._oneShotPlaying = false;
+                attackerSpr._currentState = attackerSpr._persistentState || 'idle';
+                attackerSpr._spritePattern = 0;
+                attackerSpr._spriteTimer = 0;
+                if (typeof attackerSpr._updateFrame === 'function') {
+                    attackerSpr._updateFrame();
                 }
             }
-            return true;
         }
 
         if (mState.extraElapsed < mState.extraDelay) {
@@ -2017,6 +2084,7 @@
             return true;
         }
 
+        // Start the action on the same frame the gates open (no extra hop frames)
         mState.completed = true;
         this._actionStarted = true;
         this._multiHitElapsedFrames = 0;
