@@ -1,0 +1,22 @@
+# RPG Maker MV Project File
+/Game.rpgproject
+
+# Asset & Media Folders (and all subfolders/contents)
+/audio/
+/fonts/
+/icon/
+/img/
+/movies/
+
+# Local Save Data
+/save/
+
+# Core Engine Scripts & Libraries (keeping /js/plugins.js, /js/plugins/, and /js/beams/ tracked)
+/js/libs/
+/js/main.js
+/js/rpg_core.js
+/js/rpg_managers.js
+/js/rpg_objects.js
+/js/rpg_scenes.js
+/js/rpg_sprites.js
+/js/rpg_windows.js
