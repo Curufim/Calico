@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.2 Battle UI: TP gauge, party status HUD, announcement banner, combo counter, diamond action menu, and ally highlight/dimming.
+ * @plugindesc v1.3 Battle UI: TP gauge, party status HUD, announcement banner, combo counter, diamond action menu, and ally highlight/dimming.
  * @author
  *
  * @param Party Panel Background
@@ -39,7 +39,7 @@
  * @default 48
  *
  * @help
- * BattleUI.js
+ * BattleUI.js (v1.3)
  * ===================================
  * Home to HUD elements, diamond command UI, active-ally edge-glow snake,
  * and 0.9 dim/desaturation on unselected allies (both battle sprites and
@@ -1951,10 +1951,11 @@
     Window_BattleCommand.prototype._refreshNodeStates = function() {
         var actor = this._actor;
         var canAtk = !actor || !actor.canAttack || actor.canAttack();
+        var itemLocked = !!(actor && actor.hasUsedItemThisTurn && actor.hasUsedItemThisTurn());
         if (this._nodes[0]) this._nodes[0].setEnabled(!!canAtk);
         if (this._nodes[1]) this._nodes[1].setEnabled(true);
         if (this._nodes[2]) this._nodes[2].setEnabled(true);
-        if (this._nodes[3]) this._nodes[3].setEnabled(true);
+        if (this._nodes[3]) this._nodes[3].setEnabled(!itemLocked);
     };
 
     Window_BattleCommand.prototype.open = function() {
@@ -1988,6 +1989,7 @@
 
     Window_BattleCommand.prototype.activate = function() {
         Window_Selectable.prototype.activate.call(this);
+        this._refreshNodeStates();
         this._active = true;
         this._nodesContainer.visible = true;
     };
@@ -2042,6 +2044,7 @@
             return;
         }
 
+        this._refreshNodeStates();
         this._syncEqualNodeLengths();
         this._pulseFrame += 0.14;
 
@@ -2112,6 +2115,7 @@
 
     Window_BattleCommand.prototype._confirmNode = function(fromTouch) {
         if (this._confirming) return;
+        this._refreshNodeStates();
         var node = this._nodes[this._selectedIndex];
         if (!node || !node._enabled) {
             SoundManager.playBuzzer();
@@ -2155,6 +2159,17 @@
     };
 
     Scene_Battle.prototype.onCommandSubmenu = function(type) {
+        var actor = this._currentBattler;
+        if (type === 'items' && actor && actor.hasUsedItemThisTurn && actor.hasUsedItemThisTurn()) {
+            SoundManager.playBuzzer();
+            if (typeof this.openCommandMenu === 'function') {
+                this.openCommandMenu();
+            } else if (this._commandWindow) {
+                this._commandWindow.open();
+                this._commandWindow.activate();
+            }
+            return;
+        }
         if (this._commandWindow) {
             this._commandWindow.deactivate();
             this._commandWindow.close();
@@ -2194,10 +2209,18 @@
         return sprite._allyDimState;
     };
 
+    Scene_Battle.prototype._isAllySelectionActive = function() {
+        if (this._phase === 'command' || this._phase === 'target_select') {
+            return true;
+        }
+        return this._phase === 'turn_queue' &&
+            !!(this._activeStep && this._activeStep.kind === 'action_select_target');
+    };
+
     Scene_Battle.prototype._updateAllyTurnHighlightAndDimming = function() {
         var actor = this._currentBattler;
         var isAllyTurn = !!(actor && actor.isActor && actor.isActor() && actor.isAlive());
-        var inSelectionPhase = (this._phase === 'command' || this._phase === 'target_select');
+        var inSelectionPhase = this._isAllySelectionActive();
         var activeHighlightAlly = (isAllyTurn && inSelectionPhase) ? actor : null;
 
         if (this._partyStatusWindow && this._partyStatusWindow.setHighlightedActor) {

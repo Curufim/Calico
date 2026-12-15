@@ -1,10 +1,10 @@
 /*:
- * @plugindesc v1.1 8-column state-based SV animation system (dash motion & echoes handled by BattleDashFX). Requires BattleEngine, BattleDashFX, BattleDeathAnim.
+ * @plugindesc v1.2.1 8-column state-based SV animation system (dash motion & echoes handled by BattleDashFX). Requires BattleEngine, BattleDashFX, BattleDeathAnim.
  * @author
  *
  * @help
- * BattleSprite.js v1.1
- * ====================
+ * BattleSprite.js v1.2.1
+ * ======================
  * Load AFTER BattleEngine, BattleUI, BattleCamera, BattleStatus,
  * BattleDamage, BattleDeathAnim, BattleDashFX, BattleEnemyHealth, BattleTarget.
  *
@@ -32,6 +32,7 @@
  *   $svlegacy                  Use legacy 9x6 sheet (unchanged behavior)
  *   $svrows:N                  Override row count
  *   $svframes:<state>=<count>  Override frame count
+ *   $melee / $ranged / $magical Action tag mode for dash & cast animations
  *
  * DEBUG
  * -----
@@ -132,7 +133,7 @@
         var w = this.bitmap.width, h = this.bitmap.height;
         if (w === 0 || h === 0) return null;
         var cols = 8;
-        var rows = (this._battler.svRows ? this._battler.svRows() : null);
+        var rows = (this._battler && this._battler.svRows ? this._battler.svRows() : null);
         if (!rows) rows = Math.round(h / (w / 8));
         rows = Math.max(1, Math.min(MAX_ROWS, rows));
         this._cachedFrameSize = { fw: w / cols, fh: h / rows };
@@ -235,7 +236,7 @@
             }
         }
 
-        if (!this._oneShotPlaying && !isDashMoving && !this._battler.isDead()) {
+        if (!this._oneShotPlaying && !isDashMoving && this._battler && !this._battler.isDead()) {
             var desired = this.determinePersistentState();
             if (desired !== this._persistentState) {
                 this._persistentState = desired;
@@ -247,8 +248,9 @@
     };
 
     Sprite_BattlerSV.prototype.determinePersistentState = function() {
+        if (!this._battler) return 'idle';
         if (this._battler.isDead()) return 'dead';
-        if (this._guarding) return 'guard';
+        if (this._guarding || this._battler._guarding) return 'guard';
 
         if (window.BattleStatus) {
             var negTags = BattleStatus.NEGATIVE_STATUS_TAGS || [];
@@ -359,10 +361,10 @@
     // BattleEngine hooks — damage / action states
     // ================================================================
     var _BS_Scene_applyDamage = Scene_Battle.prototype.applyDamage;
-    Scene_Battle.prototype.applyDamage = function(attacker, target, damage, style, hitIndex, totalHits) {
-        _BS_Scene_applyDamage.call(this, attacker, target, damage, style, hitIndex, totalHits);
+    Scene_Battle.prototype.applyDamage = function(attacker, target, damage, style, hitIndex, totalHits, action) {
+        _BS_Scene_applyDamage.call(this, attacker, target, damage, style, hitIndex, totalHits, action);
 
-        var sp = this._spriteFor(target);
+        var sp = this._spriteFor ? this._spriteFor(target) : null;
         if (!sp || sp._isLegacySheet()) return;
         if (!sp._battler || !sp._battler.isAlive()) return;
 
@@ -375,9 +377,9 @@
         sp.playState(stateName);
     };
 
-    function _isMeleeSkillNote(action, attacker) {
-        if (!action || typeof $dataSkills === 'undefined') return false;
-        if (action.type !== 'attack' && action.type !== 'skill') return false;
+    function _getActionTagMode(action, attacker) {
+        if (!action || typeof $dataSkills === 'undefined') return 'ranged';
+        if (action.type !== 'attack' && action.type !== 'skill') return 'ranged';
 
         var skill = null;
         if (action.type === 'skill' && action.skillId) {
@@ -389,17 +391,30 @@
 
         var note = (skill && skill.note) ? String(skill.note) : '';
         var hasMelee = /\$melee\b/i.test(note);
+        var hasMagical = /\$magical\b/i.test(note);
         var hasRanged = /\$ranged\b/i.test(note);
-        if (hasRanged && !hasMelee) return false;
-        return hasMelee;
+
+        if (hasMelee && !hasRanged) return 'melee';
+        if (hasMagical && !hasRanged) return 'magical';
+        if (hasRanged) return 'ranged';
+        return 'ranged';
+    }
+
+    function _resolveActionAttacker(scene, action) {
+        if (action && action.attacker) return action.attacker;
+        if (scene && scene._phase === 'turn_queue' && scene._activeStep && scene._activeStep.battler) {
+            return scene._activeStep.battler;
+        }
+        return scene ? scene._currentBattler : null;
     }
 
     var _BS_Scene_beginAction = Scene_Battle.prototype._beginAction;
     Scene_Battle.prototype._beginAction = function(action) {
         _BS_Scene_beginAction.call(this, action);
+        if (!action) return;
 
-        var attacker = this._currentBattler;
-        var attackerSpr = this._spriteFor(attacker);
+        var attacker = _resolveActionAttacker(this, action);
+        var attackerSpr = this._spriteFor ? this._spriteFor(attacker) : null;
         if (!attackerSpr || attackerSpr._isLegacySheet()) return;
         if (!attackerSpr._battler || !attackerSpr._battler.isAlive()) return;
 
@@ -409,9 +424,10 @@
         }
 
         if (action.type === 'attack' || action.type === 'skill') {
-            if (_isMeleeSkillNote(action, attacker)) {
+            var mode = _getActionTagMode(action, attacker);
+            if (mode === 'melee') {
                 if (!attackerSpr._dashPhase) attackerSpr.playState('dashing');
-            } else {
+            } else if (mode === 'magical') {
                 attackerSpr.playState('casting');
             }
         }

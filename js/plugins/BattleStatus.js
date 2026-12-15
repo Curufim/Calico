@@ -1,10 +1,10 @@
 /*:
- * @plugindesc v1.0 Custom battle status effect handler ($poison, $blind, $silence, $regen, $sleep, $fury, $immune, $haste, $slow).
+ * @plugindesc v1.2 Custom battle status effect handler ($poison, $blind, $silence, $regen, $sleep, $fury, $immune, $haste, $slow, $counter).
  * @author
  *
  * @help
- * BattleStatus.js
- * ===============
+ * BattleStatus.js (v1.2)
+ * ======================
  * Load Order:
  *   Place AFTER BattleEngine.js and BEFORE BattleUI.js / BattleDamage.js.
  *
@@ -19,28 +19,25 @@
  *     $immune   - Clears negative states immediately & blocks new negative states
  *     $haste    - Increases AGI by 30%
  *     $slow     - Decreases AGI by 20%
+ *     $counter:(?:full|partial)(?:,\d+)? - Marks counter stance state in database
  *
  * Skill / Item Notes (in Database -> Skills or Items):
- *   Add $tag:x where x is the duration in turns (e.g. $poison:2 $blind:3).
+ *   Add $tag:x where x is the duration in turns (e.g. $poison:2 $counter:2).
  *   Re-applying an active status overwrites its remaining turn duration.
  */
 (function() {
     'use strict';
 
-    // ================================================================
-    // Customization — Status Effect Values, Modes & Negative Tag List
-    // ================================================================
-    var POISON_PERCENT       = 0.10;      // 10% damage per turn start
-    var POISON_USE_MAX_HP    = false;     // false = % of current HP, true = % of max HP
+    var POISON_PERCENT       = 0.10;
+    var POISON_USE_MAX_HP    = false;
     var POISON_MIN_DAMAGE    = 1;
 
-    var REGEN_PERCENT        = 0.10;      // 10% of max HP healed per turn start
+    var REGEN_PERCENT        = 0.10;
     var REGEN_MIN_HEAL       = 1;
 
-    var HASTE_AGI_MULT       = 1.30;      // +30% AGI
-    var SLOW_AGI_MULT        = 0.80;      // -20% AGI
+    var HASTE_AGI_MULT       = 1.30;
+    var SLOW_AGI_MULT        = 0.80;
 
-    // Customizable list of status tags treated as negative (cleared & blocked by $immune)
     var NEGATIVE_STATUS_TAGS = [
         'poison',
         'blind',
@@ -58,12 +55,10 @@
         'fury',
         'immune',
         'haste',
-        'slow'
+        'slow',
+        'counter'
     ];
 
-    // ================================================================
-    // Database State Registry ($dataStates note tag lookup)
-    // ================================================================
     var _tagToStateId = null;
     var _stateIdToTag = null;
 
@@ -76,8 +71,13 @@
         for (var i = 1; i < $dataStates.length; i++) {
             var st = $dataStates[i];
             if (!st || !st.note) continue;
+            if (/\$counter:(?:full|partial)(?:,\d+)?/i.test(st.note)) {
+                _tagToStateId['counter'] = st.id;
+                _stateIdToTag[st.id] = 'counter';
+            }
             for (var t = 0; t < ALL_STATUS_TAGS.length; t++) {
                 var tag = ALL_STATUS_TAGS[t];
+                if (_tagToStateId[tag]) continue;
                 var re = new RegExp('\\$' + tag + '(?![\\w:])', 'i');
                 if (re.test(st.note)) {
                     _tagToStateId[tag] = st.id;
@@ -103,9 +103,38 @@
         return NEGATIVE_STATUS_TAGS.indexOf(norm) >= 0;
     }
 
-    // ================================================================
-    // Battler Status Storage & Helpers
-    // ================================================================
+    function hasCounterNoteTag(state) {
+        return !!(state && state.note && /\$counter:(?:full|partial)(?:,\d+)?/i.test(state.note));
+    }
+
+    function hasQueuedCounterForBattler(battler) {
+        if (!battler || !BattleManager) return false;
+        if (typeof BattleManager.hasPendingCounterFor === 'function') {
+            return !!BattleManager.hasPendingCounterFor(battler);
+        }
+        var queue = BattleManager._counterQueue;
+        if (Array.isArray(queue)) {
+            for (var i = 0; i < queue.length; i++) {
+                var entry = queue[i];
+                if (entry && (entry.target === battler || entry.defender === battler || entry.counterBattler === battler)) {
+                    return true;
+                }
+            }
+        }
+        var active = BattleManager._activeCounter || BattleManager._pendingCounter;
+        if (active && (active.target === battler || active.defender === battler || active.counterBattler === battler)) {
+            return true;
+        }
+        return false;
+    }
+
+    function shouldProtectCounterState(battler, stateId) {
+        if (!battler || !stateId || !Array.isArray($dataStates)) return false;
+        var st = $dataStates[stateId];
+        if (!hasCounterNoteTag(st)) return false;
+        return hasQueuedCounterForBattler(battler);
+    }
+
     Game_BattlerBase.prototype._ensureSvStatusData = function() {
         if (!this._svStatusTurns) this._svStatusTurns = {};
         if (!this._svStatusOrder) this._svStatusOrder = [];
@@ -150,6 +179,7 @@
 
         var stateId = getStateIdForTag(norm);
         if (stateId > 0 && this.isStateAffected(stateId) && this.removeState) {
+            if (shouldProtectCounterState(this, stateId)) return;
             this.removeState(stateId);
         }
     };
@@ -184,8 +214,19 @@
         return true;
     };
 
+    var _BS_GBB_removeState = Game_BattlerBase.prototype.removeState;
+    Game_BattlerBase.prototype.removeState = function(stateId) {
+        if (shouldProtectCounterState(this, stateId)) {
+            return;
+        }
+        _BS_GBB_removeState.call(this, stateId);
+    };
+
     var _BS_GBB_eraseState = Game_BattlerBase.prototype.eraseState;
     Game_BattlerBase.prototype.eraseState = function(stateId) {
+        if (shouldProtectCounterState(this, stateId)) {
+            return;
+        }
         _BS_GBB_eraseState.call(this, stateId);
         var tag = getTagForStateId(stateId);
         if (tag && this._svStatusTurns) {
@@ -230,13 +271,10 @@
         }
     };
 
-    // ================================================================
-    // AGI Parameter Modification ($haste & $slow)
-    // ================================================================
     var _BS_GBB_param = Game_BattlerBase.prototype.param;
     Game_BattlerBase.prototype.param = function(paramId) {
         var value = _BS_GBB_param.call(this, paramId);
-        if (paramId === 6) { // 6 = AGI
+        if (paramId === 6) {
             if (this.hasSvStatus('haste')) {
                 value *= HASTE_AGI_MULT;
             }
@@ -248,9 +286,6 @@
         return value;
     };
 
-    // ================================================================
-    // Damage Style Resolution ($blind vs $fury — last-applied wins)
-    // ================================================================
     function getForcedDamageStyle(attacker) {
         if (!attacker) return null;
         var hasBlind = attacker.hasSvStatus('blind');
@@ -265,18 +300,10 @@
         return furyIdx >= blindIdx ? 'crit' : 'graze';
     }
 
-    // ================================================================
-    // Command / Skill Restriction Hooks ($silence)
-    // ================================================================
     function isMagicBlockedBySilence(battler) {
         return !!(battler && battler.hasSvStatus && battler.hasSvStatus('silence'));
     }
 
-    // The Magic submenu class (Window_BattleSubMenu) is defined by BattleUI.js.
-    // This plugin may load before or after BattleUI. We install the silence
-    // wrapper lazily — idempotently, deferred to Scene_Battle.create so it's
-    // guaranteed to run after all plugins have finished loading — and guard
-    // with a flag so F5 reloads don't chain-wrap repeatedly.
     var _silenceGuardInstalled = false;
     function installSilenceGuard() {
         if (_silenceGuardInstalled) return;
@@ -287,12 +314,6 @@
         var _BS_SubMenu_buildMagic = Window_BattleSubMenu.prototype._buildMagicCommands;
         Window_BattleSubMenu.prototype._buildMagicCommands = function(actor) {
             if (isMagicBlockedBySilence(actor)) {
-                // Show a disabled placeholder instead of an empty menu so the
-                // player understands why nothing is available. Do NOT call
-                // this.refresh() here — the caller (refresh → makeCommandList
-                // → _buildMagicCommands) is already inside a refresh cycle;
-                // recursing into refresh() would infinite-loop for silenced
-                // actors.
                 this.addCommand('(silenced)', 'empty', false);
                 if (this._itemMeta) this._itemMeta.push({ kind: 'none' });
                 return;
@@ -303,19 +324,14 @@
         };
     }
 
-    // Case A: BattleUI already loaded → install immediately.
     installSilenceGuard();
 
-    // Case B: BattleUI loads after BattleStatus → install on first battle.
     var _BS_Scene_Battle_create = Scene_Battle.prototype.create;
     Scene_Battle.prototype.create = function() {
         installSilenceGuard();
         _BS_Scene_Battle_create.call(this);
     };
 
-    // ================================================================
-    // Parsing & Applying $tag:x from Skills / Items
-    // ================================================================
     function extractNoteStatusTags(dbObj) {
         var results = [];
         if (!dbObj || !dbObj.note) return results;
@@ -339,16 +355,28 @@
         }
     }
 
-    // ================================================================
-    // Turn Start Processing (DoT, Regen, Duration Decrement, Sleep Check)
-    // ================================================================
-    function processBattlerTurnStart(battler, scene) {
+    function _tickBattlerTags(battler, predicate) {
+        if (!battler || !battler.isAlive()) return;
+        battler._ensureSvStatusData();
+        var activeTags = Object.keys(battler._svStatusTurns);
+        for (var i = 0; i < activeTags.length; i++) {
+            var tag = activeTags[i];
+            if (typeof predicate === 'function' && !predicate(tag)) continue;
+            var nextTurns = (battler._svStatusTurns[tag] || 0) - 1;
+            if (nextTurns <= 0) {
+                battler.removeSvStatus(tag);
+            } else {
+                battler._svStatusTurns[tag] = nextTurns;
+            }
+        }
+    }
+
+    function processTurnStartNegative(battler, scene) {
         if (!battler || !battler.isAlive()) return { skipTurn: false, diedFromDot: false };
         battler._ensureSvStatusData();
 
         var wasAsleep = battler.hasSvStatus('sleep');
 
-        // 1. Trigger $poison (DoT)
         if (battler.hasSvStatus('poison')) {
             var baseHp = POISON_USE_MAX_HP ? battler.mhp : battler.hp;
             var dotDmg = Math.max(POISON_MIN_DAMAGE, Math.floor(baseHp * POISON_PERCENT));
@@ -368,29 +396,9 @@
             }
         }
 
-        // 2. Trigger $regen (only if still alive)
-        if (battler.isAlive() && battler.hasSvStatus('regen')) {
-            var healAmt = Math.max(REGEN_MIN_HEAL, Math.floor(battler.mhp * REGEN_PERCENT));
-            battler.gainHp(healAmt);
-            var healPopupApi = window.BattleDamage || window.BattleDamageSV;
-            if (healAmt > 0 && healPopupApi && healPopupApi.spawnStatusPopup) {
-                healPopupApi.spawnStatusPopup(battler, healAmt, true, 'regen');
-            }
-        }
-
-        // 3. Decrement remaining turn counters on this battler right after triggering
-        if (battler.isAlive()) {
-            var activeTags = Object.keys(battler._svStatusTurns);
-            for (var i = 0; i < activeTags.length; i++) {
-                var tag = activeTags[i];
-                var nextTurns = (battler._svStatusTurns[tag] || 0) - 1;
-                if (nextTurns <= 0) {
-                    battler.removeSvStatus(tag);
-                } else {
-                    battler._svStatusTurns[tag] = nextTurns;
-                }
-            }
-        }
+        _tickBattlerTags(battler, function(tag) {
+            return isNegativeTag(tag);
+        });
 
         return {
             skipTurn: wasAsleep && battler.isAlive(),
@@ -398,7 +406,49 @@
         };
     }
 
-    // Reset all statuses at the start of battle
+    function processTurnStartPositive(battler, scene) {
+        if (!battler || !battler.isAlive()) return { healedAmount: 0 };
+        battler._ensureSvStatusData();
+
+        var healedAmount = 0;
+        if (battler.hasSvStatus('regen')) {
+            var healAmt = Math.max(REGEN_MIN_HEAL, Math.floor(battler.mhp * REGEN_PERCENT));
+            battler.gainHp(healAmt);
+            healedAmount = healAmt;
+            var healPopupApi = window.BattleDamage || window.BattleDamageSV;
+            if (healAmt > 0 && healPopupApi && healPopupApi.spawnStatusPopup) {
+                healPopupApi.spawnStatusPopup(battler, healAmt, true, 'regen');
+            }
+        }
+
+        _tickBattlerTags(battler, function(tag) {
+            return !isNegativeTag(tag);
+        });
+
+        return { healedAmount: healedAmount };
+    }
+
+    function processBattlerTurnStart(battler, scene) {
+        var negResult = processTurnStartNegative(battler, scene);
+        if (!battler || !battler.isAlive() || negResult.diedFromDot) {
+            return {
+                skipTurn: false,
+                diedFromDot: !!(battler && battler.isDead()) || !!negResult.diedFromDot
+            };
+        }
+        var posResult = processTurnStartPositive(battler, scene);
+        return {
+            skipTurn: !!negResult.skipTurn,
+            diedFromDot: false,
+            healedAmount: posResult.healedAmount
+        };
+    }
+
+    function processBattlerTurnEnd(battler, scene) {
+        if (!battler) return;
+        battler._ensureSvStatusData();
+    }
+
     var _BS_BM_startBattle = BattleManager.startBattle;
     BattleManager.startBattle = function() {
         _BS_BM_startBattle.call(this);
@@ -410,9 +460,6 @@
         }
     };
 
-    // ================================================================
-    // Public API for BattleEngine, BattleUI & BattleDamage
-    // ================================================================
     window.BattleStatus = {
         POISON_PERCENT: POISON_PERCENT,
         POISON_USE_MAX_HP: POISON_USE_MAX_HP,
@@ -423,10 +470,15 @@
         getStateIdForTag: getStateIdForTag,
         getTagForStateId: getTagForStateId,
         isNegativeTag: isNegativeTag,
+        hasCounterNoteTag: hasCounterNoteTag,
+        hasQueuedCounterForBattler: hasQueuedCounterForBattler,
         getForcedDamageStyle: getForcedDamageStyle,
         isMagicBlockedBySilence: isMagicBlockedBySilence,
         extractNoteStatusTags: extractNoteStatusTags,
         applyActionStatuses: applyActionStatuses,
-        processBattlerTurnStart: processBattlerTurnStart
+        processTurnStartNegative: processTurnStartNegative,
+        processTurnStartPositive: processTurnStartPositive,
+        processBattlerTurnStart: processBattlerTurnStart,
+        processBattlerTurnEnd: processBattlerTurnEnd
     };
 })();

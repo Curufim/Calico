@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.7 Core battle engine: CTB turn flow, action resolution, damage/heal execution, multi-hit queues, hit-stop, $magical cast hold, Flee/Escape action, battler simulation & DB animation FX bridge.
+ * @plugindesc v2.8.1 Core battle engine: CTB turn flow, action/turn queue mini-phases, damage/heal/multi-hit execution, counter stance, non-turn-consuming items, hit-stop, $magical cast hold, Flee/Escape & DB animation FX bridge.
  * @author
  *
  * @param Idle Frame Frames
@@ -47,35 +47,25 @@
  * @default 10
  *
  * @help
- * BattleEngine.js
- * ===================================
- * Core combat rules, CTB turn flow, action execution, damage/heal formulas,
- * multi-hit queues, hit-stop micro-freeze, $magical cast hold, Flee/Escape,
- * battler/field simulation, and ParticleCore/ParticleBeams animation bridge.
+ * BattleEngine.js (v2.8.1)
+ * =====================================
+ * Turn/Action Queue Phases per Battler Turn:
+ *   1. turn_start_negative_status
+ *   2. turn_start_positive_status
+ *   3. action_select_target (items can be used once per turn without ending the turn)
+ *   4. action_execute (plus queued counter_attack steps when applicable)
+ *   5. turn_end_status ($gameParty recovers 10% max MP + end-of-turn status hooks)
  *
  * Note tags:
- *   $undead              - Marks actor/enemy as undead; reverses HP healing into damage.
- *   $magical             - Skill tag: plays sprite 'casting' row + DB animation #0001,
- *                          waits for both to finish (+ MAGICAL_POST_CAST_EXTRA_DELAY),
- *                          then runs the action animation/damage.
- *   $fx:preset_name      - Skill/item tag: spawns ParticleCore preset during DB animation.
- *   $fxframe:4           - Skill/item tag: delays $fx spawn until DB animation frame 4.
- *   $fxtravel:[caster,target] - Skill/item tag: moves $fx from caster anchor to target anchor.
- *   $fxanchor:hand,chest - Optional skill/item tag: sets origin and target anchor names.
- *
- * Companion modules:
- *   BattleUI.js        - HUD, diamond menu, submenus, ally highlight/dim
- *   BattleCamera.js    - Camera zoom/pan/impulse & CRT transitions
- *   BattleStatus.js    - Status effects, turn ticks, silence/sleep/style rules
- *   BattleDamage.js    - Hit/graze/crit style rolls, popups & combo counter
- *   BattleDeathAnim.js - Intro slide & KO/death animations
- *   BattleDashFX.js    - Ally basic attack wipe/dash & afterimages
- *   BattleSprite.js    - 8-column state-based SV animation system
- *   BattleTarget.js    - Target selection & cursor controller
- *   BattleEnemyRule.js - Enemy AI rules, conditions & target selectors
- *   BattleEnemyAI.js   - Enemy AI turn execution & flee handling
- *   ParticleCore.js    - Core particle pool, presets & emitters
- *   ParticleBeams.js   - Beam trajectories & battler anchor resolution
+ *   $undead                  - Marks actor/enemy as undead; reverses HP healing into damage.
+ *   $magical                 - Skill tag: plays sprite 'casting' row + DB animation #0001,
+ *                              waits for both (+ MAGICAL_POST_CAST_EXTRA_DELAY), then executes.
+ *   $counter:full,<skillId>  - State tag: counters direct damage (single & AoE); skillId optional.
+ *   $counter:partial,<skillId>- State tag: counters single-target direct damage only; skillId optional.
+ *   $fx:preset_name          - Skill/item tag: spawns ParticleCore preset during DB animation.
+ *   $fxframe:4               - Skill/item tag: delays $fx spawn until DB animation frame 4.
+ *   $fxtravel:[caster,target]- Skill/item tag: moves $fx from caster anchor to target anchor.
+ *   $fxanchor:hand,chest     - Optional skill/item tag: sets origin and target anchor names.
  */
 (function() {
     'use strict';
@@ -93,9 +83,6 @@
     var ENEMY_READY_SE      = String(params['Enemy Ready SE']      || '');
     var BASE_CRIT_RATE      = Math.max(0, Math.min(1, Number(params['Base Critical Rate'] || 10) / 100));
 
-    // ================================================================
-    // Customization — Enemy Action Gauge, Animations, Shake & Hit-Stop
-    // ================================================================
     var ENEMY_ACTION_DIR            = 'img/battle/';
     var ENEMY_ACTION_EMPTY_FILE     = 'action_bar_empty';
     var ENEMY_ACTION_FULL_FILE      = 'action_bar_full';
@@ -117,13 +104,11 @@
     var DEFAULT_ATTACK_ANIM_ID           = 1;
     var MAX_ACTION_WAIT_FRAMES           = 90;
     var MAGICAL_CAST_ANIM_ID             = 1;
-    // Extra frames added after both DB #0001 and sprite 'casting' finish before _beginAction
     var MAGICAL_POST_CAST_EXTRA_DELAY    = 0;
     var MAGICAL_CAST_SAFETY_MAX_FRAMES   = 240;
-    // Set true to log which gate (sprite row / DB anim) releases the $magical cast and when
-    var MAGICAL_CAST_DEBUG               = false;
 
-    // Database Animation <-> ParticleCore Bridge Settings
+    var PARTY_TURN_END_MP_RATIO          = 0.10;
+
     var ENABLE_ANIM_PARTICLES            = true;
     var ANIM_PARTICLE_DEBUG              = false;
     var DEFAULT_TRAVEL_ARC_HEIGHT        = 0;
@@ -150,15 +135,11 @@
     var SPECIAL_GRADIENT = ['#fdda0d', '#f4b330'];
     var SPECIAL_GRAD_ROT_SPEED = 0.045;
 
-    // Hit-Stop Micro-Freeze (Crits, Heavy Hits, Multi-Hit Finishers)
     var HITSTOP_CRIT_FRAMES     = 4;
     var HITSTOP_HEAVY_FRAMES    = 3;
     var HITSTOP_FINISHER_FRAMES = 0;
     var HITSTOP_MAX_FRAMES      = 8;
 
-    // ================================================================
-    // Note Tags, Damage Style & Action Helpers
-    // ================================================================
     function normalizeNoteText(note) {
         return note ? String(note).replace(/\r\n/g, '\n') : '';
     }
@@ -200,6 +181,35 @@
         var re = new RegExp('\\$' + tag + ':(\\d+(?:\\.\\d+)?)', 'i');
         var m = normalizeNoteText(note).match(re);
         return m ? Number(m[1]) : defaultValue;
+    }
+
+    function getCounterStanceForBattler(battler) {
+        if (!battler || typeof battler.states !== 'function') return null;
+        var states = battler.states();
+        if (!Array.isArray(states)) return null;
+
+        for (var i = 0; i < states.length; i++) {
+            var st = states[i];
+            if (!st || !st.note) continue;
+            var m = normalizeNoteText(st.note).match(/\$counter:\s*(full|partial)(?:\s*,\s*(\d+))?/i);
+            if (m) {
+                var mode = String(m[1]).toLowerCase();
+                var skillId = (m[2] != null && Number(m[2]) > 0) ? Number(m[2]) : null;
+                return {
+                    mode: mode,
+                    skillId: skillId,
+                    stateId: st.id
+                };
+            }
+        }
+        return null;
+    }
+
+    function areSameSideBattlers(a, b) {
+        if (!a || !b) return false;
+        var aActor = !!(a.isActor && a.isActor());
+        var bActor = !!(b.isActor && b.isActor());
+        return aActor === bActor;
     }
 
     function getHitRate(attacker, target) {
@@ -359,9 +369,6 @@
         }
     }
 
-    // ================================================================
-    // Battler Turn Count, Undead Hook & Standard RPG Maker MV Flee/Escape
-    // ================================================================
     Game_BattlerBase.prototype.isUndead = function() {
         var note = getBattlerNoteRaw(this);
         return noteTagFlag(note, 'undead');
@@ -386,6 +393,14 @@
 
     Game_BattlerBase.prototype.resetBattleTurnCount = function() {
         this._battleTurnCount = 0;
+    };
+
+    Game_BattlerBase.prototype.hasUsedItemThisTurn = function() {
+        return !!this._itemUsedThisTurn;
+    };
+
+    Game_BattlerBase.prototype.resetTurnItemFlag = function() {
+        this._itemUsedThisTurn = false;
     };
 
     function computeStandardEscapeSuccess(runnerAgi, opponentAgi, escapeBonus) {
@@ -447,9 +462,6 @@
         return _Game_Enemy_makeDropItems.call(this);
     };
 
-    // ================================================================
-    // Actor / Enemy Note Caches & Group TP Hooks
-    // ================================================================
     Game_Enemy.prototype._ensureSvCache = function() {
         if (this._svCache) return;
         var note = (this.enemy && this.enemy().note) ? this.enemy().note : '';
@@ -525,9 +537,6 @@
         }
     };
 
-    // ================================================================
-    // Formation Coordinates (960x540 base, cached screen scale)
-    // ================================================================
     var PARTY_FORMATIONS = {
         1: [[215, 290]],
         2: [[225, 260], [195, 325]],
@@ -582,9 +591,6 @@
         };
     }
 
-    // ================================================================
-    // BattleCTB – per-battler charge accumulation & active turn lock
-    // ================================================================
     function BattleCTB() { this.initialize.apply(this, arguments); }
     BattleCTB.prototype.initialize = function() {
         this._battlers = [];
@@ -597,6 +603,7 @@
             b._charge = 0;
             b._fled = false;
             b._battleTurnCount = 0;
+            b._itemUsedThisTurn = false;
             b._chargeJitter = 1 + (Math.random() - 0.5) * 0.3;
         });
         this._active = null;
@@ -626,6 +633,7 @@
         }
         if (ready) {
             this._active = ready;
+            ready._itemUsedThisTurn = false;
             if (ready.incrementBattleTurnCount) {
                 ready.incrementBattleTurnCount();
             }
@@ -634,7 +642,10 @@
     };
 
     BattleCTB.prototype.consume = function(battler) {
-        if (battler) battler._charge = 0;
+        if (battler) {
+            battler._charge = 0;
+            battler._itemUsedThisTurn = false;
+        }
         if (this._active === battler) this._active = null;
     };
 
@@ -642,9 +653,6 @@
         return battler._charge || 0;
     };
 
-    // ================================================================
-    // BattleManager – turn state, combo bridge & announcements
-    // ================================================================
     var _BM_setup = BattleManager.setup;
     BattleManager.setup = function(troopId, canEscape, canLose) {
         if (this.saveBgmAndBgs) this.saveBgmAndBgs();
@@ -718,9 +726,6 @@
 
     BattleManager.isBusy = function() { return false; };
 
-    // ================================================================
-    // BattleField – container for battlefield entities
-    // ================================================================
     function BattleField() { this.initialize.apply(this, arguments); }
     BattleField.prototype = Object.create(Sprite.prototype);
     BattleField.prototype.constructor = BattleField;
@@ -741,9 +746,6 @@
         }
     };
 
-    // ================================================================
-    // Sprite_BattlerSV – battler frames, idle & hit shake
-    // ================================================================
     function Sprite_BattlerSV() { this.initialize.apply(this, arguments); }
     Sprite_BattlerSV.prototype = Object.create(Sprite.prototype);
     Sprite_BattlerSV.prototype.constructor = Sprite_BattlerSV;
@@ -950,9 +952,6 @@
         this.tint = 0xFFFFFF;
     };
 
-    // ================================================================
-    // Sprite_ChargeGauge – enemy action gauge & ready particles
-    // ================================================================
     var _enemyActionBmpCache = {};
     function loadEnemyActionBitmap(filename) {
         if (!filename) return null;
@@ -1138,9 +1137,6 @@
         }
     };
 
-    // ================================================================
-    // Scene_Battle – core turn flow, action execution & hit-stop
-    // ================================================================
     function Scene_Battle() { this.initialize.apply(this, arguments); }
     Scene_Battle.prototype = Object.create(Scene_Base.prototype);
     Scene_Battle.prototype.constructor = Scene_Battle;
@@ -1165,6 +1161,9 @@
         this._animFxJobs = [];
         this._magicalCastState = null;
         this._fleeSucceeded = false;
+        this._turnQueue = [];
+        this._activeStep = null;
+        this._counteredBattlerIds = {};
         this._backScaleCache = { w: 0, h: 0 };
     };
 
@@ -1366,15 +1365,348 @@
         switch (this._phase) {
             case 'start':      this.updateStartPhase(); break;
             case 'charge':     this.updateChargePhase(); break;
+            case 'turn_queue': this.updateTurnQueuePhase(); break;
             case 'enemy_turn': this.updateEnemyTurnPhase(); break;
             case 'resolve':    this.updateResolvePhase(); break;
             case 'end':        this.updateEndPhase(); break;
         }
     };
 
-    // ================================================================
-    // Database Animation <-> ParticleCore Bridge Helpers
-    // ================================================================
+    Scene_Battle.prototype._buildTurnQueueForBattler = function(battler) {
+        return [
+            { kind: 'turn_start_negative_status', battler: battler },
+            { kind: 'turn_start_positive_status', battler: battler },
+            { kind: 'action_select_target',       battler: battler },
+            { kind: 'turn_end_status',            battler: battler }
+        ];
+    };
+
+    Scene_Battle.prototype._enqueueStep = function(step, front) {
+        if (!step) return;
+        if (!Array.isArray(this._turnQueue)) this._turnQueue = [];
+        if (front) {
+            this._turnQueue.unshift(step);
+        } else {
+            this._turnQueue.push(step);
+        }
+    };
+
+    Scene_Battle.prototype._insertNextStep = function(step) {
+        if (!step) return;
+        if (!Array.isArray(this._turnQueue)) this._turnQueue = [];
+        this._turnQueue.unshift(step);
+    };
+
+    Scene_Battle.prototype._battlerUid = function(battler) {
+        if (!battler) return '';
+        if (battler.isActor && battler.isActor()) return 'actor_' + battler._actorId;
+        if (battler.isEnemy && battler.isEnemy()) return 'enemy_' + (battler._enemyId || battler.index());
+        return 'b_' + (battler.index ? battler.index() : 0);
+    };
+
+    Scene_Battle.prototype.updateTurnQueuePhase = function() {
+        var battler = this._currentBattler;
+        if (!battler || !battler.isActiveCombatant || !battler.isActiveCombatant()) {
+            this._turnQueue = [];
+            this._activeStep = null;
+            this.finishTurn();
+            return;
+        }
+
+        if (!this._activeStep) {
+            if (!Array.isArray(this._turnQueue) || this._turnQueue.length === 0) {
+                this.finishTurn();
+                return;
+            }
+            this._activeStep = this._turnQueue.shift();
+            this._activeStep.elapsed = 0;
+        }
+
+        var step = this._activeStep;
+        switch (step.kind) {
+            case 'turn_start_negative_status':
+                this._runTurnStartNegativeStatus(step);
+                break;
+            case 'turn_start_positive_status':
+                this._runTurnStartPositiveStatus(step);
+                break;
+            case 'action_select_target':
+                this._runActionSelectTarget(step);
+                break;
+            case 'action_execute':
+                this._runActionExecuteStep(step);
+                break;
+            case 'counter_attack':
+                this._runCounterAttackStep(step);
+                break;
+            case 'turn_end_status':
+                this._runTurnEndStatus(step);
+                break;
+            default:
+                this._activeStep = null;
+                break;
+        }
+    };
+
+    Scene_Battle.prototype._runTurnStartNegativeStatus = function(step) {
+        var battler = step.battler || this._currentBattler;
+        if (window.BattleStatus && typeof BattleStatus.processTurnStartNegative === 'function') {
+            var res = BattleStatus.processTurnStartNegative(battler, this);
+            if (res && res.died) {
+                this._turnQueue = [];
+                this._activeStep = null;
+                this.finishTurn();
+                return;
+            }
+            if (res && res.skipTurn) {
+                BattleManager.announce(battler.name ? battler.name() : '', 'Asleep');
+                this._turnQueue = [{ kind: 'turn_end_status', battler: battler }];
+                this._activeStep = null;
+                return;
+            }
+        } else if (window.BattleStatus && typeof BattleStatus.processBattlerTurnStart === 'function') {
+            var legacyRes = BattleStatus.processBattlerTurnStart(battler, this);
+            if (legacyRes && legacyRes.diedFromDot) {
+                this._turnQueue = [];
+                this._activeStep = null;
+                this.finishTurn();
+                return;
+            }
+            if (legacyRes && legacyRes.skipTurn) {
+                BattleManager.announce(battler.name ? battler.name() : '', 'Asleep');
+                this._turnQueue = [{ kind: 'turn_end_status', battler: battler }];
+                this._activeStep = null;
+                return;
+            }
+        }
+        this._activeStep = null;
+    };
+
+    Scene_Battle.prototype._runTurnStartPositiveStatus = function(step) {
+        var battler = step.battler || this._currentBattler;
+        if (window.BattleStatus && typeof BattleStatus.processTurnStartPositive === 'function') {
+            BattleStatus.processTurnStartPositive(battler, this);
+        }
+        this._activeStep = null;
+    };
+
+    Scene_Battle.prototype._runActionSelectTarget = function(step) {
+        var battler = step.battler || this._currentBattler;
+        if (!battler || !battler.isActiveCombatant || !battler.isActiveCombatant()) {
+            this._activeStep = null;
+            return;
+        }
+
+        if (battler.isActor && battler.isActor()) {
+            if (!step.menuOpened) {
+                step.menuOpened = true;
+                if (typeof this.openCommandMenu === 'function') {
+                    this.openCommandMenu();
+                } else if (this._commandWindow) {
+                    this._commandWindow.setup(battler);
+                    this._commandWindow.open();
+                    this._commandWindow.activate();
+                }
+            }
+            return;
+        }
+
+        if (step.thinkTimer == null) step.thinkTimer = 30;
+        if (step.thinkTimer > 0) {
+            step.thinkTimer--;
+            return;
+        }
+
+        var chosenAction = null;
+        if (window.BattleEnemyAI && typeof window.BattleEnemyAI.selectTurnAction === 'function') {
+            chosenAction = window.BattleEnemyAI.selectTurnAction(battler, this);
+        }
+
+        if (!chosenAction) {
+            chosenAction = { type: 'attack' };
+            if (battler.enemy && battler.enemy().actions && battler.enemy().actions.length > 0 && typeof $dataSkills !== 'undefined') {
+                var validActions = battler.enemy().actions.filter(function(act) {
+                    return !!(act && act.skillId && $dataSkills[act.skillId]);
+                });
+                if (validActions.length > 0) {
+                    var pick = validActions[Math.floor(Math.random() * validActions.length)];
+                    var sk = $dataSkills[pick.skillId];
+                    chosenAction = {
+                        type: 'skill',
+                        skillId: sk.id,
+                        mpCost: 0,
+                        tpCost: 0
+                    };
+                }
+            }
+        }
+
+        if (chosenAction.type === 'skill' && chosenAction.mpCost) {
+            chosenAction.mpCost = 0;
+        }
+
+        chosenAction.source = 'action';
+        chosenAction.attacker = battler;
+        chosenAction.targets = this._normalizeActionTargets(battler, chosenAction);
+        this._activeStep = null;
+        this._insertNextStep({
+            kind: 'action_execute',
+            battler: battler,
+            action: chosenAction
+        });
+    };
+
+    Scene_Battle.prototype._runActionExecuteStep = function(step) {
+        var action = step.action || this._pendingAction;
+        if (!action) {
+            this._activeStep = null;
+            return;
+        }
+        if (!step.action) step.action = action;
+
+        if (!step.started) {
+            step.started = true;
+            step.isItemAction = action.type === 'item';
+            this._counteredBattlerIds = {};
+            this._pendingAction = action;
+            this._actionStarted = false;
+            this._multiHitElapsedFrames = 0;
+            this._hitQueue = [];
+            this._magicalCastState = null;
+            this._fleeSucceeded = false;
+            this._resolveTimer = null;
+            if (!Array.isArray(action.targets) || action.targets.length === 0) {
+                action.targets = this._normalizeActionTargets(step.battler || action.attacker || this._currentBattler, action);
+            }
+        }
+
+        if (this._updateDashResolve && this._updateDashResolve()) {
+            return;
+        }
+
+        if (this._updateMagicalCastResolve && this._updateMagicalCastResolve()) {
+            return;
+        }
+
+        if (!this._actionStarted) {
+            this._actionStarted = true;
+            this._multiHitElapsedFrames = 0;
+            this._beginAction(action);
+            return;
+        }
+
+        this._multiHitElapsedFrames = (this._multiHitElapsedFrames || 0) + 1;
+        if (this._hitQueue && this._hitQueue.length > 0) {
+            while (this._hitQueue.length > 0 && this._hitQueue[0].triggerFrame <= this._multiHitElapsedFrames) {
+                var nextHit = this._hitQueue.shift();
+                this._fireHit(nextHit);
+            }
+            if (this._hitQueue.length > 0 && this._multiHitElapsedFrames < this._multiHitMaxFrames) {
+                return;
+            }
+            if (this._multiHitElapsedFrames >= this._multiHitMaxFrames) {
+                this._hitQueue = [];
+            }
+        }
+
+        if (this._resolveTimer == null) this._resolveTimer = 20;
+        this._resolveTimer--;
+        if (this._resolveTimer > 0) {
+            return;
+        }
+
+        var escaped = !!this._fleeSucceeded;
+        var itemUsed = !!step.isItemAction;
+        var actor = step.battler || action.attacker || this._currentBattler;
+
+        this._resolveTimer = null;
+        this._multiHitElapsedFrames = 0;
+        this._actionStarted = false;
+        this._magicalCastState = null;
+        this._pendingAction = null;
+        this._fleeSucceeded = false;
+        this._activeStep = null;
+
+        if (escaped) {
+            this._turnQueue = [];
+            this._endResult = 'escape';
+            this._phase = 'end';
+            this._outroTimer = 20;
+            if (this._commandWindow) this._commandWindow.close();
+            if (this._subMenuWindow) this._subMenuWindow.close();
+            if (this._targetCursorSprite) this._targetCursorSprite.visible = false;
+            AudioManager.fadeOutBgm(1);
+            return;
+        }
+
+        if (itemUsed && actor && actor.isActor && actor.isActor()) {
+            actor._itemUsedThisTurn = true;
+            this._insertNextStep({
+                kind: 'action_select_target',
+                battler: actor,
+                menuOpened: false
+            });
+        }
+    };
+
+    Scene_Battle.prototype._runCounterAttackStep = function(step) {
+        var counterer = step.counterer;
+        var originalAttacker = step.originalAttacker;
+        var stance = step.stance;
+
+        if (!counterer || !counterer.isActiveCombatant || !counterer.isActiveCombatant()) {
+            this._activeStep = null;
+            return;
+        }
+        if (!getCounterStanceForBattler(counterer)) {
+            this._activeStep = null;
+            return;
+        }
+        if (!originalAttacker || !originalAttacker.isActiveCombatant || !originalAttacker.isActiveCombatant()) {
+            this._activeStep = null;
+            return;
+        }
+        if (areSameSideBattlers(counterer, originalAttacker)) {
+            this._activeStep = null;
+            return;
+        }
+
+        var counterAction = {
+            type: stance && stance.skillId ? 'skill' : 'attack',
+            skillId: stance && stance.skillId ? stance.skillId : undefined,
+            source: 'counter',
+            attacker: counterer,
+            label: 'Counter',
+            targets: [originalAttacker]
+        };
+
+        this._activeStep = null;
+        this._insertNextStep({
+            kind: 'action_execute',
+            battler: counterer,
+            action: counterAction
+        });
+    };
+
+    Scene_Battle.prototype._runTurnEndStatus = function(step) {
+        var battler = step.battler || this._currentBattler;
+
+        if (window.BattleStatus && typeof BattleStatus.processBattlerTurnEnd === 'function') {
+            BattleStatus.processBattlerTurnEnd(battler, this);
+        }
+
+        if (battler && battler.isActor && battler.isActor() && battler.isActiveCombatant && battler.isActiveCombatant()) {
+            var maxMp = battler.mmp || 0;
+            if (maxMp > 0) {
+                var mpGain = Math.max(1, Math.floor(maxMp * PARTY_TURN_END_MP_RATIO));
+                battler.gainMp(mpGain);
+            }
+        }
+
+        this._activeStep = null;
+        this.finishTurn();
+    };
+
     Scene_Battle.prototype._parseAnimationFxSpec = function(action, attacker, animId, animData) {
         var dbObj = getActionDatabaseObject(action, attacker);
         var rawNote = (dbObj && dbObj.note) ? normalizeNoteText(dbObj.note) : '';
@@ -1538,7 +1870,7 @@
         if (!window.ParticleCore) return;
 
         var action = this._pendingAction;
-        var attacker = this._currentBattler || targetBattler;
+        var attacker = (this._activeStep && this._activeStep.battler) || (action && action.attacker) || this._currentBattler || targetBattler;
         var fxSpec = this._parseAnimationFxSpec(action, attacker, animId, animData);
         if (!fxSpec) return;
 
@@ -1724,39 +2056,16 @@
         this._currentBattler = ready;
         this._enemyThinkTimer = null;
         this._resolveTimer = null;
-
-        if (window.BattleStatus && BattleStatus.processBattlerTurnStart) {
-            var turnStatus = BattleStatus.processBattlerTurnStart(ready, this);
-            if (turnStatus.diedFromDot) {
-                this.finishTurn();
-                return;
-            }
-            if (turnStatus.skipTurn) {
-                BattleManager.announce(ready.name(), 'Asleep');
-                this.finishTurn();
-                return;
-            }
-        }
-
-        if (ready.isActor && ready.isActor()) {
-            this._phase = 'command';
-            if (typeof this.openCommandMenu === 'function') {
-                this.openCommandMenu();
-            } else if (this._commandWindow) {
-                this._commandWindow.setup(ready);
-                this._commandWindow.open();
-                this._commandWindow.activate();
-            }
-        } else {
-            this._phase = 'enemy_turn';
-        }
+        this._turnQueue = this._buildTurnQueueForBattler(ready);
+        this._activeStep = null;
+        this._phase = 'turn_queue';
     };
 
     Scene_Battle.prototype.openCommandMenu = function() {
         var cmdWin = this._commandWindow || this._actorCommandWindow;
         var actor = this._currentBattler;
         if (!cmdWin) {
-            this._phase = 'command';
+            this._phase = 'turn_queue';
             return;
         }
         if (actor && typeof cmdWin.setup === 'function') {
@@ -1792,8 +2101,28 @@
     };
 
     Scene_Battle.prototype._queueAction = function(action) {
-        action.targets = this._normalizeActionTargets(this._currentBattler, action);
-        this._pendingAction = action;
+        var actor = (this._activeStep && this._activeStep.battler) || this._currentBattler;
+        var act = action || { type: 'attack' };
+        act.source = act.source || 'action';
+        act.attacker = act.attacker || actor;
+        act.targets = this._normalizeActionTargets(actor, act);
+
+        if (!this._currentBattler && actor) {
+            this._currentBattler = actor;
+        }
+
+        if (this._phase === 'turn_queue' || (this._activeStep && this._activeStep.kind === 'action_select_target')) {
+            this._phase = 'turn_queue';
+            this._activeStep = null;
+            this._insertNextStep({
+                kind: 'action_execute',
+                battler: actor,
+                action: act
+            });
+            return;
+        }
+
+        this._pendingAction = act;
         this._actionStarted = false;
         this._hitQueue = [];
         this._phase = 'resolve';
@@ -1804,7 +2133,7 @@
             this._commandWindow.deactivate();
             this._commandWindow.close();
         }
-        this._queueAction({ type: 'attack' });
+        this._queueAction({ type: 'attack', source: 'action' });
     };
 
     Scene_Battle.prototype.onCommandEscape = function() {
@@ -1816,7 +2145,7 @@
             this._subMenuWindow.deactivate();
             this._subMenuWindow.close();
         }
-        this._queueAction({ type: 'flee', label: 'Escape' });
+        this._queueAction({ type: 'flee', label: 'Escape', source: 'action' });
     };
 
     Scene_Battle.prototype.onMagicSkillSelected = function(skillId) {
@@ -1825,7 +2154,7 @@
             this._subMenuWindow.deactivate();
         }
         var skill = (typeof $dataSkills !== 'undefined') ? $dataSkills[skillId] : null;
-        var actor = this._currentBattler;
+        var actor = (this._activeStep && this._activeStep.battler) || this._currentBattler;
         if (!skill || !actor) return;
         var mpCost = skill.mpCost || 0;
         if (actor.mp < mpCost) return;
@@ -1834,7 +2163,8 @@
             type:    'skill',
             skillId: skillId,
             mpCost:  mpCost,
-            tpCost:  0
+            tpCost:  0,
+            source:  'action'
         });
     };
 
@@ -1844,7 +2174,7 @@
             this._subMenuWindow.deactivate();
         }
         var skill = (typeof $dataSkills !== 'undefined') ? $dataSkills[skillId] : null;
-        var actor = this._currentBattler;
+        var actor = (this._activeStep && this._activeStep.battler) || this._currentBattler;
         if (!skill || !actor) return;
         var cost = getSkillTpCost(skill);
         if (cost <= 0 || $gameParty.groupTp() < cost) return;
@@ -1852,11 +2182,16 @@
         this._queueAction({
             type:    'skill',
             skillId: skillId,
-            tpCost:  cost
+            tpCost:  cost,
+            source:  'action'
         });
     };
 
     Scene_Battle.prototype.onItemSelected = function(itemId) {
+        var actor = (this._activeStep && this._activeStep.battler) || this._currentBattler;
+        if (actor && actor.hasUsedItemThisTurn && actor.hasUsedItemThisTurn()) {
+            return;
+        }
         if (this._subMenuWindow) {
             this._subMenuWindow.close();
             this._subMenuWindow.deactivate();
@@ -1866,51 +2201,14 @@
         $gameParty.consumeItem(item);
         this._queueAction({
             type:   'item',
-            itemId: itemId
+            itemId: itemId,
+            source: 'action'
         });
     };
 
     Scene_Battle.prototype.updateEnemyTurnPhase = function() {
-        if (this._enemyThinkTimer == null) this._enemyThinkTimer = 30;
-        if (this._enemyThinkTimer > 0) { this._enemyThinkTimer--; return; }
-        this._enemyThinkTimer = null;
-
-        var enemy = this._currentBattler;
-        if (!enemy || !enemy.isActiveCombatant || !enemy.isActiveCombatant()) {
-            this.finishTurn();
-            return;
-        }
-
-        var chosenAction = null;
-        if (window.BattleEnemyAI && typeof window.BattleEnemyAI.selectTurnAction === 'function') {
-            chosenAction = window.BattleEnemyAI.selectTurnAction(enemy, this);
-        }
-
-        if (!chosenAction) {
-            chosenAction = { type: 'attack' };
-            if (enemy.enemy && enemy.enemy().actions && enemy.enemy().actions.length > 0 && typeof $dataSkills !== 'undefined') {
-                var validActions = enemy.enemy().actions.filter(function(act) {
-                    return !!(act && act.skillId && $dataSkills[act.skillId]);
-                });
-                if (validActions.length > 0) {
-                    var pick = validActions[Math.floor(Math.random() * validActions.length)];
-                    var sk = $dataSkills[pick.skillId];
-                    chosenAction = {
-                        type: 'skill',
-                        skillId: sk.id,
-                        mpCost: 0,
-                        tpCost: 0
-                    };
-                }
-            }
-        }
-
-        // Zero-MP enemy policy: enemies do not spend or get blocked by MP cost
-        if (chosenAction.type === 'skill' && chosenAction.mpCost) {
-            chosenAction.mpCost = 0;
-        }
-
-        this._queueAction(chosenAction);
+        this._phase = 'turn_queue';
+        this.updateTurnQueuePhase();
     };
 
     Scene_Battle.prototype._computeCastingRowDuration = function(attacker, attackerSpr) {
@@ -1958,51 +2256,9 @@
         return true;
     };
 
-    // Index of the last DB animation frame that actually draws a cel or fires a timing (SE/flash), +1.
-    // Many animations end with empty frames; those only add dead time.
-    Scene_Battle.prototype._effectiveAnimFrameCount = function(animId) {
-        if (typeof $dataAnimations === 'undefined') return 0;
-        var anim = $dataAnimations[animId];
-        if (!anim || !Array.isArray(anim.frames)) return 0;
-        var last = -1;
-        for (var i = anim.frames.length - 1; i >= 0 && last < 0; i--) {
-            var cells = anim.frames[i] || [];
-            for (var c = 0; c < cells.length; c++) {
-                if (cells[c] && cells[c][0] >= 0) { last = i; break; }
-            }
-        }
-        if (Array.isArray(anim.timings)) {
-            for (var t = 0; t < anim.timings.length; t++) {
-                var tm = anim.timings[t];
-                if (tm && tm.frame > last && tm.frame < anim.frames.length) last = tm.frame;
-            }
-        }
-        return last + 1;
-    };
-
-    // Load the action's animation sheets while the cast plays, so the skill animation
-    // doesn't wait on a bitmap load when _beginAction starts it.
-    Scene_Battle.prototype._preloadActionAnimation = function(action, attacker) {
-        if (!ENABLE_DB_ANIMATIONS || typeof $dataAnimations === 'undefined') return;
-        var animId = getActionAnimationId(action, attacker);
-        var anim = animId > 0 ? $dataAnimations[animId] : null;
-        if (!anim) return;
-        if (anim.animation1Name) ImageManager.loadAnimation(anim.animation1Name, anim.animation1Hue);
-        if (anim.animation2Name) ImageManager.loadAnimation(anim.animation2Name, anim.animation2Hue);
-    };
-
-    // Tracks only the cast animation sprite (not every active animation) and ignores its empty tail frames.
-    Scene_Battle.prototype._isCastAnimDone = function(mState) {
-        var s = mState.castSprite;
-        if (!s || !s.parent || !s.visible) return true;
-        if (s.isPlaying && !s.isPlaying()) return true;
-        var rate = Math.max(1, s._rate || 4);
-        return s._duration <= mState.trailingFrames * rate;
-    };
-
     Scene_Battle.prototype._updateMagicalCastResolve = function() {
         var action = this._pendingAction;
-        var attacker = this._currentBattler;
+        var attacker = (this._activeStep && this._activeStep.battler) || (action && action.attacker) || this._currentBattler;
         if (!isMagicalSkillAction(action) || !attacker) {
             return false;
         }
@@ -2011,36 +2267,21 @@
         var extraDelay = Math.max(0, Math.floor(Number(MAGICAL_POST_CAST_EXTRA_DELAY) || 0));
 
         if (!this._magicalCastState) {
-            var castAnim = (typeof $dataAnimations !== 'undefined') ? $dataAnimations[MAGICAL_CAST_ANIM_ID] : null;
-            var animFrameCount = (castAnim && Array.isArray(castAnim.frames)) ? castAnim.frames.length : 0;
-            var effective = this._effectiveAnimFrameCount(MAGICAL_CAST_ANIM_ID);
+            var castFrames = this._computeCastingRowDuration(attacker, attackerSpr);
+            var dbAnimFrames = this._computeDbAnimDuration(MAGICAL_CAST_ANIM_ID);
+            var minCastFrames = Math.max(1, Math.min(castFrames, dbAnimFrames || castFrames));
 
             this._magicalCastState = {
                 elapsed: 0,
-                minFrames: 1,
+                minFrames: minCastFrames,
                 extraDelay: extraDelay,
                 extraElapsed: 0,
-                trailingFrames: Math.max(0, animFrameCount - effective),
-                castSprite: null,
-                released: false,
+                animsDone: false,
                 completed: false
             };
 
-            // Start DB #0001 (behind sprite) and sprite 'casting' row together on frame 0
-            var listBefore = this._activeBattleAnims ? this._activeBattleAnims.length : 0;
             this._playBattlerAnimation(attacker, MAGICAL_CAST_ANIM_ID, true);
-            var list = this._activeBattleAnims || [];
-            if (list.length > listBefore) this._magicalCastState.castSprite = list[list.length - 1];
-
             this._startBattlerCastingState(attackerSpr);
-            this._preloadActionAnimation(action, attacker);
-
-            // Only fall back to a timed minimum if the casting row is NOT a trackable one-shot
-            var legacy = !attackerSpr || (attackerSpr._isLegacySheet && attackerSpr._isLegacySheet());
-            var oneShot = !legacy && attackerSpr._oneShotPlaying && attackerSpr._currentState === 'casting';
-            if (!legacy && !oneShot) {
-                this._magicalCastState.minFrames = this._computeCastingRowDuration(attacker, attackerSpr);
-            }
             return true;
         }
 
@@ -2051,32 +2292,23 @@
 
         mState.elapsed++;
         var spriteDone = this._isSpriteCastingDone(attackerSpr);
-        var animDone   = this._isCastAnimDone(mState);
-        var safetyHit  = mState.elapsed >= MAGICAL_CAST_SAFETY_MAX_FRAMES;
-        var gatesOpen  = mState.elapsed >= mState.minFrames && spriteDone && animDone;
+        var dbAnimPlaying = this._isAnyBattleAnimPlaying ? this._isAnyBattleAnimPlaying() : false;
+        var safetyHit = mState.elapsed >= MAGICAL_CAST_SAFETY_MAX_FRAMES;
 
-        if (MAGICAL_CAST_DEBUG && !mState.released && (gatesOpen || safetyHit || mState.elapsed % 10 === 0)) {
-            console.log('[BattleEngine] $magical cast f=' + mState.elapsed +
-                ' spriteDone=' + spriteDone + ' animDone=' + animDone +
-                ' min=' + mState.minFrames + ' trailing=' + mState.trailingFrames +
-                (gatesOpen ? ' -> RELEASE' : '') + (safetyHit ? ' (SAFETY)' : ''));
-        }
-
-        if (!gatesOpen && !safetyHit) {
-            return true;
-        }
-
-        if (!mState.released) {
-            mState.released = true;
-            if (attackerSpr && !(attackerSpr._isLegacySheet && attackerSpr._isLegacySheet())) {
-                attackerSpr._oneShotPlaying = false;
-                attackerSpr._currentState = attackerSpr._persistentState || 'idle';
-                attackerSpr._spritePattern = 0;
-                attackerSpr._spriteTimer = 0;
-                if (typeof attackerSpr._updateFrame === 'function') {
-                    attackerSpr._updateFrame();
+        if (!mState.animsDone) {
+            if ((mState.elapsed >= mState.minFrames && spriteDone && !dbAnimPlaying) || safetyHit) {
+                mState.animsDone = true;
+                if (attackerSpr && !(attackerSpr._isLegacySheet && attackerSpr._isLegacySheet())) {
+                    attackerSpr._oneShotPlaying = false;
+                    attackerSpr._currentState = attackerSpr._persistentState || 'idle';
+                    attackerSpr._spritePattern = 0;
+                    attackerSpr._spriteTimer = 0;
+                    if (typeof attackerSpr._updateFrame === 'function') {
+                        attackerSpr._updateFrame();
+                    }
                 }
             }
+            return true;
         }
 
         if (mState.extraElapsed < mState.extraDelay) {
@@ -2084,7 +2316,6 @@
             return true;
         }
 
-        // Start the action on the same frame the gates open (no extra hop frames)
         mState.completed = true;
         this._actionStarted = true;
         this._multiHitElapsedFrames = 0;
@@ -2094,50 +2325,8 @@
     };
 
     Scene_Battle.prototype.updateResolvePhase = function() {
-        if (!this._pendingAction) return;
-
-        // Delegate ally basic attack dash/wipe/echo lifecycle to BattleDashFX if present
-        if (this._updateDashResolve && this._updateDashResolve()) {
-            return;
-        }
-
-        // For $magical skills: wait for both DB animation #0001 and sprite 'casting' row to finish
-        // (+ MAGICAL_POST_CAST_EXTRA_DELAY), then run _beginAction
-        if (this._updateMagicalCastResolve && this._updateMagicalCastResolve()) {
-            return;
-        }
-
-        if (!this._actionStarted) {
-            this._actionStarted = true;
-            this._multiHitElapsedFrames = 0;
-            this._beginAction(this._pendingAction);
-            return;
-        }
-
-        this._multiHitElapsedFrames = (this._multiHitElapsedFrames || 0) + 1;
-        if (this._hitQueue && this._hitQueue.length > 0) {
-            while (this._hitQueue.length > 0 && this._hitQueue[0].triggerFrame <= this._multiHitElapsedFrames) {
-                var nextHit = this._hitQueue.shift();
-                this._fireHit(nextHit);
-            }
-            if (this._hitQueue.length > 0 && this._multiHitElapsedFrames < this._multiHitMaxFrames) {
-                return;
-            }
-            if (this._multiHitElapsedFrames >= this._multiHitMaxFrames) {
-                this._hitQueue = [];
-            }
-        }
-
-        if (this._resolveTimer == null) this._resolveTimer = 20;
-        this._resolveTimer--;
-        if (this._resolveTimer <= 0) {
-            this._resolveTimer = null;
-            this._multiHitElapsedFrames = 0;
-            this._actionStarted = false;
-            this._magicalCastState = null;
-            this._pendingAction = null;
-            this.finishTurn();
-        }
+        this._phase = 'turn_queue';
+        this.updateTurnQueuePhase();
     };
 
     Scene_Battle.prototype._autoPickTarget = function(attacker, action) {
@@ -2256,12 +2445,28 @@
             var origRemove = animSprite.remove;
             animSprite.remove = function() {
                 self._cleanupAnimFxForSprite(this);
+                this._duration = 0;
+                this.visible = false;
+                this.opacity = 0;
+                if (this._screenFlashSprite) {
+                    this._screenFlashSprite.visible = false;
+                    this._screenFlashSprite.opacity = 0;
+                }
+                if (Array.isArray(this._cellSprites)) {
+                    for (var c = 0; c < this._cellSprites.length; c++) {
+                        var cell = this._cellSprites[c];
+                        if (cell) {
+                            cell.visible = false;
+                            cell.opacity = 0;
+                        }
+                    }
+                }
                 if (origRemove) {
                     origRemove.call(this);
-                } else if (this.parent) {
+                }
+                if (this.parent) {
                     this.parent.removeChild(this);
                 }
-                this.visible = false;
                 var sIdx = sp._animationSprites.indexOf(this);
                 if (sIdx >= 0) sp._animationSprites.splice(sIdx, 1);
                 if (self._activeBattleAnims) {
@@ -2441,7 +2646,7 @@
         this._playBattlerAnimation(target, animId);
     };
 
-    Scene_Battle.prototype._resolveHealTarget = function(attacker, action, dbObj, target, animId) {
+    Scene_Battle.prototype._resolveHealTarget = function(attacker, action, dbObj, target, animId, multiHitEntries, frameStep, maxTriggerRef) {
         var healAction = new Game_Action(attacker);
         if (action.type === 'item' && action.itemId) {
             healAction.setItem(action.itemId);
@@ -2459,7 +2664,29 @@
         var isMpHeal = !!(dbObj && dbObj.damage && dbObj.damage.type === 4);
         if (!isMpHeal && target.isUndead && target.isUndead()) {
             this._playBattlerAnimation(target, animId);
-            this.applyDamage(attacker, target, amount, 'hit', 0, 1);
+            this.applyDamage(attacker, target, amount, 'hit', 0, 1, action);
+            return;
+        }
+
+        this._playBattlerAnimation(target, animId);
+
+        if (multiHitEntries && multiHitEntries.length > 0 && maxTriggerRef) {
+            var totalHits = multiHitEntries.length;
+            for (var hIdx = 0; hIdx < totalHits; hIdx++) {
+                var entry = multiHitEntries[hIdx];
+                var hAmt = Math.max(1, Math.floor(amount * entry.multiplier));
+                var trigFrame = Math.max(0, entry.animFrame * (frameStep || 2));
+                if (trigFrame > maxTriggerRef.value) maxTriggerRef.value = trigFrame;
+                this._hitQueue.push({
+                    kind: 'heal',
+                    triggerFrame: trigFrame,
+                    target: target,
+                    healAmount: hAmt,
+                    isMpHeal: isMpHeal,
+                    hitIndex: entry.hitIndex,
+                    totalHits: totalHits
+                });
+            }
             return;
         }
 
@@ -2471,7 +2698,6 @@
                 BattleDamage.spawnPopup(target, amount, 'hit', true, 0, 0, 1);
             }
         }
-        this._playBattlerAnimation(target, animId);
     };
 
     Scene_Battle.prototype._resolveDamageTarget = function(attacker, action, target, animId, multiHitEntries, frameStep, maxTriggerRef) {
@@ -2526,17 +2752,37 @@
                     style:        style,
                     element:      element,
                     hitIndex:     entry.hitIndex,
-                    totalHits:    totalHits
+                    totalHits:    totalHits,
+                    action:       action
                 });
             }
         } else {
             var singleDamage = Math.max(1, Math.floor(baseDamage * styleMultiplier(style)));
-            this.applyDamage(attacker, target, singleDamage, style, 0, 1);
+            this.applyDamage(attacker, target, singleDamage, style, 0, 1, action);
         }
     };
 
+    function applyCounterStanceFromAction(dbObj, attacker, target) {
+        if (!dbObj || !dbObj.note) return;
+        var m = normalizeNoteText(dbObj.note).match(/\$counterstance:\s*(\d+)(?:\s*,\s*(\d+))?/i);
+        if (!m) return;
+        var stateId = Number(m[1]);
+        var turns = Math.max(1, Math.floor(Number(m[2]) || 1));
+        var recipient = target || attacker;
+        if (!recipient || !recipient.isAlive || !recipient.isAlive()) return;
+        if (typeof $dataStates === 'undefined' || !$dataStates[stateId]) return;
+
+        if (!recipient.isStateAffected(stateId) && recipient.addState) {
+            recipient.addState(stateId);
+        }
+        recipient._ensureSvStatusData && recipient._ensureSvStatusData();
+        if (recipient._svStatusTurns) {
+            recipient._svStatusTurns['counter_stance_' + stateId] = turns;
+        }
+    }
+
     Scene_Battle.prototype._beginAction = function(action) {
-        var attacker = this._currentBattler;
+        var attacker = (this._activeStep && this._activeStep.battler) || (action && action.attacker) || this._currentBattler;
         if (!attacker) {
             this._resolveTimer = 1;
             return;
@@ -2545,6 +2791,7 @@
         this._hitQueue = [];
         this._multiHitElapsedFrames = 0;
         this._fleeSucceeded = false;
+        action.source = action.source || 'action';
 
         var category = getActionCategory(action, attacker);
         if (category === 'flee') {
@@ -2556,6 +2803,7 @@
         BattleManager.announce(attacker.name ? attacker.name() : '', this._resolveActionLabel(action, attacker));
 
         var targets = this._normalizeActionTargets(attacker, action);
+        action.targets = targets;
         if (targets.length === 0) {
             this._resolveTimer = 1;
             return;
@@ -2568,10 +2816,9 @@
             : null;
         var frameStep = getAnimationFrameStep(animData);
 
-        // Multi-hit is disabled for revive actions per design
         var multiHitEntries = null;
         if (category !== 'revive') {
-            multiHitEntries = (action.type === 'skill' || action.type === 'item' || action.type === 'attack')
+            multiHitEntries = (action.type === 'skill' || action.type === 'attack')
                 ? this._parseMultiHitEntries(action, attacker)
                 : null;
         }
@@ -2592,76 +2839,13 @@
 
             if (window.BattleStatus && BattleStatus.applyActionStatuses && dbObj) {
                 BattleStatus.applyActionStatuses(dbObj, target);
+                applyCounterStanceFromAction(dbObj, attacker, target);
             }
 
             if (category === 'revive') {
                 this._resolveReviveTarget(attacker, action, target, animId);
             } else if (category === 'heal' && (action.type === 'item' || action.type === 'skill')) {
-                var healAction = new Game_Action(attacker);
-                if (action.type === 'item' && action.itemId) {
-                    healAction.setItem(action.itemId);
-                } else if (action.type === 'skill' && action.skillId) {
-                    healAction.setSkill(action.skillId);
-                }
-                var baseHeal = 0;
-                try {
-                    var rawHeal = healAction.evalDamageFormula(target);
-                    baseHeal = Math.max(1, Math.floor(Math.abs(rawHeal)));
-                } catch (e) {
-                    baseHeal = (dbObj && dbObj.damage && dbObj.damage.type === 4) ? 25 : 50;
-                }
-                var isMpHeal = !!(dbObj && dbObj.damage && dbObj.damage.type === 4);
-
-                this._playBattlerAnimation(target, animId);
-
-                if (!isMpHeal && target.isUndead && target.isUndead()) {
-                    if (multiHitEntries && multiHitEntries.length > 0) {
-                        var uTotal = multiHitEntries.length;
-                        for (var uIdx = 0; uIdx < uTotal; uIdx++) {
-                            var uEntry = multiHitEntries[uIdx];
-                            var uDmg = Math.max(1, Math.floor(baseHeal * uEntry.multiplier));
-                            var uFrame = Math.max(0, uEntry.animFrame * frameStep);
-                            if (uFrame > maxTriggerRef.value) maxTriggerRef.value = uFrame;
-                            this._hitQueue.push({
-                                triggerFrame: uFrame,
-                                target:       target,
-                                damage:       uDmg,
-                                style:        'hit',
-                                element:      'physical',
-                                hitIndex:     uEntry.hitIndex,
-                                totalHits:    uTotal
-                            });
-                        }
-                    } else {
-                        this.applyDamage(attacker, target, baseHeal, 'hit', 0, 1);
-                    }
-                } else if (multiHitEntries && multiHitEntries.length > 0) {
-                    var hTotal = multiHitEntries.length;
-                    for (var hIdx = 0; hIdx < hTotal; hIdx++) {
-                        var hEntry = multiHitEntries[hIdx];
-                        var hAmt = Math.max(1, Math.floor(baseHeal * hEntry.multiplier));
-                        var hFrame = Math.max(0, hEntry.animFrame * frameStep);
-                        if (hFrame > maxTriggerRef.value) maxTriggerRef.value = hFrame;
-                        this._hitQueue.push({
-                            kind:         'heal',
-                            triggerFrame: hFrame,
-                            target:       target,
-                            healAmount:   hAmt,
-                            isMpHeal:     isMpHeal,
-                            hitIndex:     hEntry.hitIndex,
-                            totalHits:    hTotal
-                        });
-                    }
-                } else {
-                    if (isMpHeal) {
-                        target.gainMp(baseHeal);
-                    } else {
-                        target.gainHp(baseHeal);
-                        if (baseHeal > 0 && window.BattleDamage && BattleDamage.spawnPopup) {
-                            BattleDamage.spawnPopup(target, baseHeal, 'hit', true, 0, 0, 1);
-                        }
-                    }
-                }
+                this._resolveHealTarget(attacker, action, dbObj, target, animId, multiHitEntries, frameStep, maxTriggerRef);
             } else if (category === 'buff') {
                 this._playBattlerAnimation(target, animId);
             } else {
@@ -2694,7 +2878,39 @@
             }
             return;
         }
-        this.applyDamage(this._currentBattler, hit.target, hit.damage, hit.style, hit.hitIndex, hit.totalHits);
+        var attacker = (this._activeStep && this._activeStep.battler) || (hit.action && hit.action.attacker) || this._currentBattler;
+        this.applyDamage(attacker, hit.target, hit.damage, hit.style, hit.hitIndex, hit.totalHits, hit.action || this._pendingAction);
+    };
+
+    Scene_Battle.prototype._maybeQueueCounterAttack = function(attacker, target, damage, action) {
+        var act = action || this._pendingAction;
+        var dmgSource = (act && act.source) ? act.source : 'action';
+        if (dmgSource === 'status') return;
+        if (!attacker || !target || attacker === target) return;
+        if (areSameSideBattlers(attacker, target)) return;
+        if (!damage || Number(damage) <= 0) return;
+
+        if (!target.isAlive || !target.isAlive() || target.hp <= 0) return;
+        if (target.hasFled && target.hasFled()) return;
+
+        var stance = getCounterStanceForBattler(target);
+        if (!stance) return;
+
+        var scope = getActionScope(act, attacker);
+        var isAoE = isAllTargetScope(scope) || (Array.isArray(act && act.targets) && act.targets.length > 1);
+        if (stance.mode === 'partial' && isAoE) return;
+
+        if (!this._counteredBattlerIds) this._counteredBattlerIds = {};
+        var uid = this._battlerUid(target);
+        if (this._counteredBattlerIds[uid]) return;
+        this._counteredBattlerIds[uid] = true;
+
+        this._enqueueStep({
+            kind: 'counter_attack',
+            counterer: target,
+            originalAttacker: attacker,
+            stance: stance
+        }, true);
     };
 
     Scene_Battle.prototype._applyDamageVisuals = function(target, hitIndex) {
@@ -2740,7 +2956,9 @@
         }
     };
 
-    Scene_Battle.prototype.applyDamage = function(attacker, target, damage, style, hitIndex, totalHits) {
+    Scene_Battle.prototype.applyDamage = function(attacker, target, damage, style, hitIndex, totalHits, action) {
+        var act = action || this._pendingAction;
+        var dmgSource = (act && act.source) ? act.source : 'action';
         target.gainHp(-damage);
 
         var isAllyAttack = !!(attacker && attacker.isActor && attacker.isActor());
@@ -2765,11 +2983,18 @@
         }
 
         this._applyHitStopForDamage(attacker, target, damage, style, hitIndex, totalHits);
+
+        if (dmgSource === 'action' || dmgSource === 'counter') {
+            this._maybeQueueCounterAttack(attacker, target, damage, act);
+        }
     };
 
     Scene_Battle.prototype.finishTurn = function() {
         var didEscape = !!this._fleeSucceeded;
         this._fleeSucceeded = false;
+        this._turnQueue = [];
+        this._activeStep = null;
+        this._counteredBattlerIds = {};
 
         BattleManager._announcement.timer = 0;
         BattleManager._announcement.name = '';
@@ -2873,6 +3098,9 @@
         Scene_Base.prototype.terminate.call(this);
         this._cleanupAllAnimFx();
         this._resetActionState();
+        this._turnQueue = [];
+        this._activeStep = null;
+        this._counteredBattlerIds = {};
         if ($gameParty && $gameParty.onBattleEnd) $gameParty.onBattleEnd();
         if ($gameTroop && $gameTroop.onBattleEnd) $gameTroop.onBattleEnd();
         if ($gameSystem && $gameSystem.onBattleEnd) $gameSystem.onBattleEnd();
@@ -2917,7 +3145,8 @@
         getAnimationFrameStep: getAnimationFrameStep,
         getSkillTpCost: getSkillTpCost,
         rollDamageStyle: rollDamageStyle,
-        styleMultiplier: styleMultiplier
+        styleMultiplier: styleMultiplier,
+        getCounterStanceForBattler: getCounterStanceForBattler
     };
 
     window.BattleEngine = engineApi;

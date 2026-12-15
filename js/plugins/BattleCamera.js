@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.0 Battle camera & transitions: CRT power-on intro, screen-wide zoom/pan tracking, action camera focus, and CRT power-off victory/escape outro.
+ * @plugindesc v1.1 Battle camera & transitions: CRT power-on intro, screen-wide zoom/pan tracking, action camera focus, and CRT power-off victory/escape outro.
  * @author
  *
  * @param Intro CRT Duration
@@ -35,8 +35,8 @@
  * @default 1.0
  *
  * @help
- * BattleCamera.js
- * ===================================
+ * BattleCamera.js (v1.1)
+ * ======================
  * Home to battlefield camera pan/zoom, action focus tracking, hit-impulse
  * camera nudge, and CRT power-on / power-off transitions.
  * Place AFTER BattleEngine.js (and BattleUI.js if used) in Plugin Manager.
@@ -57,8 +57,16 @@
     // ================================================================
     // Customization — Camera Focus Offsets & CRT Glow Styling
     // ================================================================
-    var SCREEN_W = Graphics.width || 960;
-    var SCREEN_H = Graphics.height || 540;
+    var BASE_SCREEN_W = 960;
+    var BASE_SCREEN_H = 540;
+
+    function getScreenW() {
+        return (Graphics && Graphics.width) ? Graphics.width : BASE_SCREEN_W;
+    }
+
+    function getScreenH() {
+        return (Graphics && Graphics.height) ? Graphics.height : BASE_SCREEN_H;
+    }
 
     var ALLY_COMMAND_ZOOM     = 1.08;
     var TARGET_SELECT_ZOOM    = 1.10;
@@ -83,7 +91,7 @@
 
     Sprite_CrtTransition.prototype.initialize = function() {
         Sprite.prototype.initialize.call(this);
-        this.bitmap = new Bitmap(SCREEN_W, SCREEN_H);
+        this.bitmap = new Bitmap(getScreenW(), getScreenH());
         this.x = 0;
         this.y = 0;
         this.visible = false;
@@ -132,22 +140,29 @@
     };
 
     Sprite_CrtTransition.prototype._drawSolidBlack = function() {
+        var sw = getScreenW();
+        var sh = getScreenH();
         var bmp = this.bitmap;
         bmp.clear();
-        bmp.fillRect(0, 0, SCREEN_W, SCREEN_H, CRT_BG_COLOR);
+        bmp.fillRect(0, 0, sw, sh, CRT_BG_COLOR);
         bmp._setDirty();
     };
 
     Sprite_CrtTransition.prototype._redraw = function() {
+        var sw = getScreenW();
+        var sh = getScreenH();
         var bmp = this.bitmap;
+        if (bmp.width !== sw || bmp.height !== sh) {
+            bmp.resize(sw, sh);
+        }
         var ctx = bmp._context;
         bmp.clear();
 
         var t = Math.max(0, Math.min(1, this._frame / this._duration));
         var prog = (this._mode === 'intro') ? t : (1 - t);
 
-        var cx = SCREEN_W * 0.5;
-        var cy = SCREEN_H * 0.5;
+        var cx = sw * 0.5;
+        var cy = sh * 0.5;
 
         var split = 0.38;
         var openW, openH, beamAlpha;
@@ -155,7 +170,7 @@
         if (prog <= split) {
             var hEase = prog / split;
             hEase = 1 - Math.pow(1 - hEase, 3);
-            openW = Math.max(4, Math.round(SCREEN_W * hEase));
+            openW = Math.max(4, Math.round(sw * hEase));
             openH = CRT_MIN_BEAM_THICK;
             beamAlpha = 0.95;
         } else {
@@ -163,8 +178,8 @@
             vEase = vEase < 0.5
                 ? 4 * vEase * vEase * vEase
                 : 1 - Math.pow(-2 * vEase + 2, 3) / 2;
-            openW = SCREEN_W;
-            openH = Math.max(CRT_MIN_BEAM_THICK, Math.round(SCREEN_H * vEase));
+            openW = sw;
+            openH = Math.max(CRT_MIN_BEAM_THICK, Math.round(sh * vEase));
             beamAlpha = Math.max(0, 1 - vEase * 1.15);
         }
 
@@ -177,16 +192,16 @@
         ctx.fillStyle = CRT_BG_COLOR;
 
         if (top > 0) {
-            ctx.fillRect(0, 0, SCREEN_W, top);
+            ctx.fillRect(0, 0, sw, top);
         }
-        if (bottom < SCREEN_H) {
-            ctx.fillRect(0, bottom, SCREEN_W, SCREEN_H - bottom);
+        if (bottom < sh) {
+            ctx.fillRect(0, bottom, sw, sh - bottom);
         }
         if (left > 0) {
             ctx.fillRect(0, top, left, Math.max(0, bottom - top));
         }
-        if (right < SCREEN_W) {
-            ctx.fillRect(right, top, SCREEN_W - right, Math.max(0, bottom - top));
+        if (right < sw) {
+            ctx.fillRect(right, top, sw - right, Math.max(0, bottom - top));
         }
 
         if (beamAlpha > 0.02) {
@@ -216,10 +231,10 @@
         this._field = battleField;
         this._currentZoom = IDLE_ZOOM;
         this._targetZoom = IDLE_ZOOM;
-        this._currentFocusX = SCREEN_W * 0.5;
-        this._currentFocusY = SCREEN_H * 0.5;
-        this._targetFocusX = SCREEN_W * 0.5;
-        this._targetFocusY = SCREEN_H * 0.5;
+        this._currentFocusX = getScreenW() * 0.5;
+        this._currentFocusY = getScreenH() * 0.5;
+        this._targetFocusX = getScreenW() * 0.5;
+        this._targetFocusY = getScreenH() * 0.5;
 
         this._impulseX = 0;
         this._impulseY = 0;
@@ -276,17 +291,19 @@
     BattleCameraController.prototype._applyTransform = function() {
         if (!this._field) return;
 
+        var sw = getScreenW();
+        var sh = getScreenH();
         var zoom = Math.max(0.5, this._currentZoom);
-        var centerX = SCREEN_W * 0.5;
-        var centerY = SCREEN_H * 0.5;
+        var centerX = sw * 0.5;
+        var centerY = sh * 0.5;
 
         var rawPanX = (centerX - this._currentFocusX) * zoom;
         var rawPanY = (centerY - this._currentFocusY) * zoom;
 
-        var maxPanX = (SCREEN_W * (zoom - 1)) / 2;
-        var maxPanY = (SCREEN_H * (zoom - 1)) / 2;
-        var clampedPanX = Math.max(-maxPanX, Math.min(maxPanX, rawPanX));
-        var clampedPanY = Math.max(-maxPanY, Math.min(maxPanY, rawPanY));
+        var boundX = MAX_PAN_X > 0 ? Math.min(MAX_PAN_X * zoom, Math.max(0, (sw * (zoom - 1)) / 2 + MAX_PAN_X)) : (sw * (zoom - 1)) / 2;
+        var boundY = MAX_PAN_Y > 0 ? Math.min(MAX_PAN_Y * zoom, Math.max(0, (sh * (zoom - 1)) / 2 + MAX_PAN_Y)) : (sh * (zoom - 1)) / 2;
+        var clampedPanX = Math.max(-boundX, Math.min(boundX, rawPanX));
+        var clampedPanY = Math.max(-boundY, Math.min(boundY, rawPanY));
 
         this._field.scale.x = zoom;
         this._field.scale.y = zoom;
@@ -309,7 +326,7 @@
     Scene_Battle.prototype.start = function() {
         _BC_Scene_Battle_start.call(this);
         if (this._cameraController) {
-            this._cameraController.snapTo(SCREEN_W * 0.5, SCREEN_H * 0.5, IDLE_ZOOM);
+            this._cameraController.snapTo(getScreenW() * 0.5, getScreenH() * 0.5, IDLE_ZOOM);
         }
         if (BattleManager.setIntroRevealDone) {
             BattleManager.setIntroRevealDone(false);
@@ -330,11 +347,81 @@
         _BC_Scene_Battle_updateStartPhase.call(this);
     };
 
+    Scene_Battle.prototype._focusOnBattler = function(battler, zoom) {
+        var cx = getScreenW() * 0.5;
+        var cy = getScreenH() * 0.5;
+        if (!battler || !this._spriteFor) return null;
+        var sp = this._spriteFor(battler);
+        if (!sp) return null;
+        var isEnemy = !!(battler.isEnemy && battler.isEnemy());
+        return {
+            x: sp.x + (isEnemy ? ENEMY_FOCUS_OFFSET_X : ALLY_FOCUS_OFFSET_X),
+            y: sp.y + FOCUS_OFFSET_Y,
+            zoom: zoom
+        };
+    };
+
+    Scene_Battle.prototype._computeTurnQueueDesiredFocus = function() {
+        var cx = getScreenW() * 0.5;
+        var cy = getScreenH() * 0.5;
+        var step = this._activeStep;
+        var act = this._pendingAction || (step && step.action) || null;
+        var stepKind = step && step.kind ? step.kind : '';
+        var stepBattler = (step && step.battler) || (act && act.attacker) || this._currentBattler || null;
+
+        if (stepKind === 'action_select_target') {
+            if (this._targetAllMode) {
+                var firstTarget = this._targetPool && this._targetPool[0];
+                var isAllyAll = !!(firstTarget && firstTarget.isActor && firstTarget.isActor());
+                return {
+                    x: cx + (isAllyAll ? -75 : 75),
+                    y: cy + FOCUS_OFFSET_Y,
+                    zoom: TARGET_SELECT_ZOOM
+                };
+            }
+            var selectedTarget = this._targetEnemy || (this._targetPool && this._targetPool[this._targetIndex]);
+            var selFocus = this._focusOnBattler(selectedTarget, TARGET_SELECT_ZOOM);
+            if (selFocus) return selFocus;
+            var actorFocus = this._focusOnBattler(stepBattler, ALLY_COMMAND_ZOOM);
+            if (actorFocus) return actorFocus;
+        }
+
+        if (stepKind === 'counter_attack' || (act && act.source === 'counter')) {
+            var counterAttacker = (act && act.attacker) || stepBattler;
+            var counterFocus = this._focusOnBattler(counterAttacker, RESOLVE_ACTION_ZOOM);
+            if (counterFocus) return counterFocus;
+            var counterTarget = (act && (act.target || (act.targets && act.targets[0]))) || null;
+            var counterTargetFocus = this._focusOnBattler(counterTarget, RESOLVE_ACTION_ZOOM);
+            if (counterTargetFocus) return counterTargetFocus;
+        }
+
+        if (act) {
+            var target = act.target || (act.targets && act.targets[0]);
+            var targetFocus = this._focusOnBattler(target, RESOLVE_ACTION_ZOOM);
+            if (targetFocus) return targetFocus;
+            var attackerFocus = this._focusOnBattler((act.attacker || stepBattler), RESOLVE_ACTION_ZOOM);
+            if (attackerFocus) return attackerFocus;
+        }
+
+        if (stepBattler) {
+            var isEnemyBattler = !!(stepBattler.isEnemy && stepBattler.isEnemy());
+            var turnZoom = isEnemyBattler ? ENEMY_TURN_ZOOM : ALLY_COMMAND_ZOOM;
+            var battlerFocus = this._focusOnBattler(stepBattler, turnZoom);
+            if (battlerFocus) return battlerFocus;
+        }
+
+        return { x: cx, y: cy, zoom: IDLE_ZOOM };
+    };
+
     Scene_Battle.prototype._computeCameraDesiredFocus = function() {
-        var cx = SCREEN_W * 0.5;
-        var cy = SCREEN_H * 0.5;
+        var cx = getScreenW() * 0.5;
+        var cy = getScreenH() * 0.5;
         var phase = this._phase;
         var battler = this._currentBattler;
+
+        if (phase === 'turn_queue') {
+            return this._computeTurnQueueDesiredFocus();
+        }
 
         if (phase === 'target_select') {
             if (this._targetAllMode) {
@@ -412,8 +499,8 @@
     };
 
     var _BC_Scene_Battle_applyDamage = Scene_Battle.prototype.applyDamage;
-    Scene_Battle.prototype.applyDamage = function(attacker, target, damage, style, hitIndex, totalHits) {
-        _BC_Scene_Battle_applyDamage.call(this, attacker, target, damage, style, hitIndex, totalHits);
+    Scene_Battle.prototype.applyDamage = function(attacker, target, damage, style, hitIndex, totalHits, action) {
+        _BC_Scene_Battle_applyDamage.call(this, attacker, target, damage, style, hitIndex, totalHits, action);
         if (this._cameraController && damage > 0) {
             var dir = (target && target.isEnemy && target.isEnemy()) ? 1 : -1;
             var mag = (style === 'crit') ? 7.5 : 3.5;

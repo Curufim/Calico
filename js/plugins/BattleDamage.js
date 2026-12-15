@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.0 Custom battle damage, heal & status flying number popups, style rolls, and combo damage tracking.
+ * @plugindesc v1.1 Custom battle damage, heal & status flying number popups, style rolls, and combo damage tracking.
  * @author
  *
  * @param Numbers Sheet Name
@@ -32,8 +32,8 @@
  * @default 150
  *
  * @help
- * BattleDamage.js
- * =================
+ * BattleDamage.js (v1.1)
+ * ======================
  * Sprite Sheet Format (img/battle/numbers.png):
  *   Dimensions: 288 x 32 px
  *   12 cells of 24 x 32 px in exact order:
@@ -117,6 +117,18 @@
             shakeFreqX:    0.0,
             shakeFreqY:    0.0,
             tintHex:       '#4dff77'
+        },
+        mp: {
+            popPeakScale:  1.24,
+            restScale:     0.96,
+            riseDistance:  28,
+            arcAmplitude:  3.0,
+            driftX:        0.0,
+            shakeAmpX:     0.0,
+            shakeAmpY:     0.0,
+            shakeFreqX:    0.0,
+            shakeFreqY:    0.0,
+            tintHex:       '#55b8ff'
         },
         revive: {
             popPeakScale:  1.35,
@@ -398,7 +410,7 @@
     Sprite_DamagePopup.prototype._buildTextString = function(amount, style, isHeal) {
         var absVal = Math.max(0, Math.floor(Math.abs(Number(amount) || 0)));
         var str = String(absVal);
-        if (isHeal) {
+        if (isHeal || style === 'mp') {
             str = '+' + str;
         } else if (style === 'crit' && CRIT_EXCLAMATION) {
             str = str + '!';
@@ -408,7 +420,9 @@
 
     Sprite_DamagePopup.prototype.setup = function(x, y, amount, style, isHeal, delayFrames, extraOffsetX, extraOffsetY, arcBias) {
         var normalizedStyle;
-        if (isHeal && style === 'revive' && STYLE_CONFIGS['revive']) {
+        if (style === 'mp' && STYLE_CONFIGS['mp']) {
+            normalizedStyle = 'mp';
+        } else if (isHeal && style === 'revive' && STYLE_CONFIGS['revive']) {
             normalizedStyle = 'revive';
         } else if (isHeal) {
             normalizedStyle = 'heal';
@@ -643,7 +657,8 @@
 
         var nowFrame = Graphics.frameCount || 0;
         var battlerKey = getTargetKey(target) || 'U_0';
-        var dedupeKey = battlerKey + '_' + (isHeal ? 'H' : 'D') + '_' + absVal + '_' + hIdx + '_' + nowFrame;
+        var kindCode = (style === 'mp') ? 'M' : (isHeal ? 'H' : 'D');
+        var dedupeKey = battlerKey + '_' + kindCode + '_' + absVal + '_' + hIdx + '_' + nowFrame;
         if (!this._recentPopupKeys) this._recentPopupKeys = {};
         if (this._recentPopupKeys[dedupeKey]) return;
         this._recentPopupKeys[dedupeKey] = true;
@@ -666,11 +681,11 @@
     };
 
     var _BD_Scene_Battle_applyDamage = Scene_Battle.prototype.applyDamage;
-    Scene_Battle.prototype.applyDamage = function(attacker, target, damage, style, hitIndex, totalHits) {
+    Scene_Battle.prototype.applyDamage = function(attacker, target, damage, style, hitIndex, totalHits, action) {
         var resolvedStyle = style || (window.BattleEngine && BattleEngine.rollDamageStyle
             ? BattleEngine.rollDamageStyle(attacker, target)
             : 'hit');
-        _BD_Scene_Battle_applyDamage.call(this, attacker, target, damage, resolvedStyle, hitIndex, totalHits);
+        _BD_Scene_Battle_applyDamage.call(this, attacker, target, damage, resolvedStyle, hitIndex, totalHits, action);
         if (target && damage != null) {
             this.spawnDamagePopup(target, damage, resolvedStyle, false, 0, hitIndex, totalHits);
         }
@@ -718,6 +733,14 @@
                     hitIndex,
                     totalHits
                 );
+            }
+        },
+        spawnMpPopup: function(target, amount, extraDelay) {
+            if (!target || amount == null) return;
+            var absVal = Math.abs(Number(amount) || 0);
+            if (absVal <= 0) return;
+            if (SceneManager._scene instanceof Scene_Battle && SceneManager._scene.spawnDamagePopup) {
+                SceneManager._scene.spawnDamagePopup(target, absVal, 'mp', false, extraDelay || 0, 0, 1);
             }
         },
         spawnStatusPopup: function(target, amount, isHeal, statusTag) {

@@ -1,10 +1,10 @@
 /*:
- * @plugindesc v2.1 Ally melee dash-to-target, distance fade, afterimage echoes, and flipped return dash. Requires BattleEngine.
+ * @plugindesc v2.2 Ally melee dash-to-target, distance fade, afterimage echoes, and flipped return dash. Requires BattleEngine.
  * @author
  *
  * @help
- * BattleDashFX.js
- * ===============
+ * BattleDashFX.js (v2.2)
+ * ======================
  * Handles ally melee presentation (basic attacks and skills tagged $melee
  * in their skill note): smooth dash toward target stopping X pixels away,
  * fade from X/2 to X pixels, trailing afterimage echoes, action/animation/
@@ -88,6 +88,14 @@
 
         if (hasRanged && !hasMelee) return false;
         return hasMelee;
+    }
+
+    function _resolveDashAttacker(scene, action) {
+        if (action && action.attacker) return action.attacker;
+        if (scene && scene._phase === 'turn_queue' && scene._activeStep && scene._activeStep.battler) {
+            return scene._activeStep.battler;
+        }
+        return scene ? scene._currentBattler : null;
     }
 
     function _easeInOutSine(t) {
@@ -314,7 +322,6 @@
             var srcBmp = this._usePlaceholder ? this._placeholderBitmap : this.bitmap;
             var echoBmp = getDashEchoBitmap(srcBmp, this._frame, DASH_ECHO_TINT_COLOR);
             if (echoBmp) {
-                // Reuse oldest/inactive echo sprite without shifting other echoes
                 var targetEcho = null;
                 var oldestAge = -1;
                 for (var i = 0; i < this._dashEchoSprites.length; i++) {
@@ -402,22 +409,32 @@
         }
     };
 
+    Scene_Battle.prototype._finishDashAction = function() {
+        if (this._phase === 'turn_queue' && typeof this._completeTurnQueueAction === 'function') {
+            this._completeTurnQueueAction();
+            return;
+        }
+        if (typeof this.finishTurn === 'function') {
+            this.finishTurn();
+        }
+    };
+
     Scene_Battle.prototype._updateDashResolve = function() {
         var action = this._pendingAction;
-        var attacker = this._currentBattler;
+        var attacker = _resolveDashAttacker(this, action);
         if (!_isAllyMeleeDashAction(action, attacker)) {
             return false;
         }
 
-        var actorSpr = this._spriteFor(attacker);
+        var actorSpr = this._spriteFor ? this._spriteFor(attacker) : null;
         if (!actorSpr) {
             return false;
         }
 
         var primaryTarget = (action.targets && action.targets.length > 0)
             ? action.targets[0]
-            : (action.target || this._autoPickTarget(attacker, action));
-        var targetSpr = primaryTarget ? this._spriteFor(primaryTarget) : null;
+            : (action.target || (this._autoPickTarget ? this._autoPickTarget(attacker, action) : null));
+        var targetSpr = (primaryTarget && this._spriteFor) ? this._spriteFor(primaryTarget) : null;
         var goal = _computeStopGoal(actorSpr, targetSpr);
 
         if (!this._basicDashState) {
@@ -487,7 +504,7 @@
                 this._multiHitElapsedFrames = 0;
                 this._actionStarted = false;
                 this._pendingAction = null;
-                this.finishTurn();
+                this._finishDashAction();
             }
             return true;
         }

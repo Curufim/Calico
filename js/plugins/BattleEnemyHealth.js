@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.0 Enemy HP hearts & status icon strip. Requires BattleEngine.
+ * @plugindesc v1.1 Enemy HP hearts & status icon strip. Requires BattleEngine.
  * @author
  *
  * @param Heart Directory
@@ -35,8 +35,8 @@
  * @default 3
  *
  * @help
- * BattleEnemyHealth.js
- * ====================
+ * BattleEnemyHealth.js (v1.1)
+ * ===========================
  * Enemy HP hearts & active status icons.
  * Requires BattleEngine. Load AFTER BattleEngine.
  *
@@ -68,7 +68,6 @@
     var HEART_GAP       = Number(params['Heart Gap']           || 2);
     var HEARTS_Y_OFFSET = Number(params['Hearts Y Offset']     || 3);
 
-    // Ordered per design: first 3 are used for layers 0/1/2, remainder reserved.
     var LAYER_COLORS = [
         '#e02020',  // 0: Red     (0–80 HP)
         '#f0e020',  // 1: Yellow  (81–160 HP)
@@ -102,8 +101,8 @@
     var LOW_HP_PULSE_SPEED   = 0.14;
     var LOW_HP_OPACITY_DELTA = 95;
     var HP_RATIO_EPSILON     = 0.001;
-    var HEARTS_DEATH_FADE_FRAMES = 26;   // matches BattleDeathAnim's "Gauge Shatter Duration" default
-    var HEARTS_DEATH_FADE_DRIFT  = 0.35; // px per frame downward drift while fading
+    var HEARTS_DEATH_FADE_FRAMES = 26;
+    var HEARTS_DEATH_FADE_DRIFT  = 0.35;
 
     var ENEMY_STATUS_ICON_SIZE = 16;
     var ENEMY_STATUS_ICON_GAP  = 2;
@@ -504,11 +503,24 @@
         }
     };
 
-        Sprite_EnemyHearts.prototype.update = function() {
-        // ============================================================
-        // Death: smooth fade + drift, mirroring BattleDeathAnim's
-        // gauge treatment so hearts and gauge disappear together
-        // ============================================================
+    Sprite_EnemyHearts.prototype.disposeHearts = function() {
+        for (var i = 0; i < this._heartSprites.length; i++) {
+            if (this._heartSprites[i] && this._heartSprites[i].bitmap) {
+                this._heartSprites[i].bitmap.dispose();
+            }
+        }
+        if (this._trailSprite && this._trailSprite.bitmap) {
+            this._trailSprite.bitmap.dispose();
+        }
+        if (this._statusSprite && this._statusSprite.bitmap) {
+            this._statusSprite.bitmap.dispose();
+        }
+        if (this.parent) {
+            this.parent.removeChild(this);
+        }
+    };
+
+    Sprite_EnemyHearts.prototype.update = function() {
         if (this._battler.isDead()) {
             this._deathFadeTimer = (this._deathFadeTimer || 0) + 1;
             var p = Math.min(1, this._deathFadeTimer / HEARTS_DEATH_FADE_FRAMES);
@@ -517,14 +529,12 @@
             if (this._battlerSprite) {
                 this.x = Math.round(this._battlerSprite.x - SLOT_SPAN / 2);
             }
-            if (this.opacity <= 0) this.visible = false;
+            this.visible = this.opacity > 0;
+            this._refreshStatusIcons();
             return;
         }
         this._deathFadeTimer = 0;
 
-        // ============================================================
-        // Intro fade-in (only if BattleManager is mid-CRT reveal)
-        // ============================================================
         var introReady = !BattleManager.isIntroRevealDone || BattleManager.isIntroRevealDone();
         if (!introReady) {
             this._introHudAlpha = 0;
@@ -537,9 +547,6 @@
 
         var introComplete = this._introHudAlpha >= 255;
 
-        // ============================================================
-        // HP ratio smoothing + trail
-        // ============================================================
         var targetRatio = this._targetRatio();
         var prevDisplay = this._displayRatio;
         var diff = targetRatio - this._displayRatio;
@@ -566,10 +573,6 @@
                 : this._trailRatio - trailDiff * HP_TRAIL_LERP_SPEED;
         }
 
-        // ============================================================
-        // Low-HP pulse (only after intro fade completes, so the
-        // intro does not get its opacity stomped back to 255)
-        // ============================================================
         var isLowHp = introComplete && targetRatio > 0 && targetRatio <= LOW_HP_THRESHOLD;
         if (isLowHp) {
             this._pulseFrame++;
@@ -577,8 +580,6 @@
             this.opacity = Math.max(60, Math.min(255, Math.round(255 - wave * LOW_HP_OPACITY_DELTA)));
         } else {
             this._pulseFrame = 0;
-            // Intro fade already set the correct opacity above.
-            // Only snap to full once intro is complete.
             if (introComplete && this.opacity !== 255) {
                 this.opacity = 255;
             }
@@ -613,6 +614,19 @@
                 self._enemyHeartsSprites.push(hearts);
             }
         });
+    };
+
+    var _BEH_Scene_Battle_terminate = Scene_Battle.prototype.terminate;
+    Scene_Battle.prototype.terminate = function() {
+        if (Array.isArray(this._enemyHeartsSprites)) {
+            for (var i = 0; i < this._enemyHeartsSprites.length; i++) {
+                if (this._enemyHeartsSprites[i] && this._enemyHeartsSprites[i].disposeHearts) {
+                    this._enemyHeartsSprites[i].disposeHearts();
+                }
+            }
+            this._enemyHeartsSprites = [];
+        }
+        _BEH_Scene_Battle_terminate.call(this);
     };
 
     window.Sprite_EnemyHearts = Sprite_EnemyHearts;

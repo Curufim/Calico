@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.0 Target selection, single/all scope resolution, and floating target cursor controller. Requires BattleEngine.
+ * @plugindesc v1.1.1 Target selection, single/all scope resolution, and floating target cursor controller. Requires BattleEngine.
  * @author
  *
  * @param Cursor Offset Y
@@ -15,8 +15,8 @@
  * @default 4
  *
  * @help
- * BattleTarget.js
- * ===============
+ * BattleTarget.js (v1.1.1)
+ * ========================
  * Owns target selection state, single/all target scoping (enemies & allies),
  * command/submenu target-selection entry points, and the floating target cursor.
  * Place AFTER BattleEngine.js (and BattleUI.js if used) in Plugin Manager.
@@ -24,14 +24,14 @@
 (function() {
     'use strict';
 
-    var params = PluginManager.parameters('BattleTarget');
+    var rawParams = PluginManager.parameters('BattleTarget_2');
+    var params = (rawParams && Object.keys(rawParams).length > 0)
+        ? rawParams
+        : PluginManager.parameters('BattleTarget');
     var CURSOR_OFFSET_Y        = Number(params['Cursor Offset Y'] != null ? params['Cursor Offset Y'] : 18);
     var CURSOR_PULSE_SPEED     = Number(params['Cursor Pulse Speed'] || 0.12);
     var CURSOR_PULSE_AMPLITUDE = Number(params['Cursor Pulse Amplitude'] != null ? params['Cursor Pulse Amplitude'] : 4);
 
-    // ================================================================
-    // Scope & Action Helpers
-    // ================================================================
     function getActionDatabaseObject(action, attacker) {
         if (!action) return null;
         if (action.type === 'skill' && action.skillId) {
@@ -83,9 +83,6 @@
         return m ? Number(m[1]) * 333 : 0;
     }
 
-    // ================================================================
-    // Sprite_TargetCursor – floating directional pointer & multi-target rings
-    // ================================================================
     function Sprite_TargetCursor() {
         this.initialize.apply(this, arguments);
     }
@@ -199,9 +196,6 @@
         }
     };
 
-    // ================================================================
-    // Scene_Battle Target Selection & Cursor Integration
-    // ================================================================
     var _BT_Scene_Battle_init = Scene_Battle.prototype.initialize;
     Scene_Battle.prototype.initialize = function() {
         _BT_Scene_Battle_init.call(this);
@@ -220,10 +214,25 @@
         this.addChild(this._targetCursorSprite);
     };
 
+    Scene_Battle.prototype._isInTargetSelectionPhase = function() {
+        if (this._phase === 'target_select') {
+            return true;
+        }
+        return this._phase === 'turn_queue' &&
+            !!(this._activeStep && this._activeStep.kind === 'action_select_target');
+    };
+
+    Scene_Battle.prototype._getActiveSelectionBattler = function() {
+        if (this._phase === 'turn_queue' && this._activeStep && this._activeStep.battler) {
+            return this._activeStep.battler;
+        }
+        return this._currentBattler;
+    };
+
     var _BT_Scene_Battle_update = Scene_Battle.prototype.update;
     Scene_Battle.prototype.update = function() {
         _BT_Scene_Battle_update.call(this);
-        if (this._phase === 'target_select') {
+        if (this._isInTargetSelectionPhase()) {
             this.updateTargetSelectPhase();
         } else if (this._targetCursorSprite && this._targetCursorSprite.visible) {
             this._targetCursorSprite.hideAll();
@@ -237,7 +246,6 @@
 
         var isActor = !!(actor && actor.isActor && actor.isActor());
 
-        // Detect revive category from action data
         var isRevive = false;
         if (actionData) {
             if (window.BattleEngine && BattleEngine.getActionCategory) {
@@ -256,17 +264,13 @@
 
             if (isDeadAllyScope(scope)) {
                 if (isRevive && scope === 10) {
-                    // Revive + All Dead Allies: target ALL allies (living + dead)
-                    // so dead get resurrected and living get healed
                     return allies.slice();
                 }
                 if (isRevive && scope === 9) {
-                    // Revive + One Dead Ally: only dead allies (excluding self)
                     return allies.filter(function(a) {
                         return a.isDead() && a !== actor;
                     });
                 }
-                // Non-revive dead-ally scope: MV default (dead if any, else alive)
                 var deadAllies = allies.filter(function(a) {
                     return a.isDead() && a !== actor;
                 });
@@ -275,7 +279,9 @@
             }
             return allies.filter(function(a) { return a.isAlive(); });
         }
-        return $gameTroop.members().filter(function(e) { return e.isAlive(); });
+
+        var opponents = isActor ? $gameTroop.members() : $gameParty.battleMembers();
+        return opponents.filter(function(e) { return e && e.isAlive(); });
     };
 
     Scene_Battle.prototype._sortTargetPoolVisualOrder = function(pool) {
@@ -293,7 +299,7 @@
     };
 
     Scene_Battle.prototype._beginTargetSelection = function(actionData, returnSource) {
-        var actor = this._currentBattler;
+        var actor = this._getActiveSelectionBattler();
         if (!actor || !actionData) return;
 
         var scope = getActionScope(actionData, actor);
@@ -307,7 +313,7 @@
         this._pendingTargetAction = actionData;
         this._targetReturnSource = returnSource || 'command';
         this._targetPool = sortedPool;
-        this._aliveEnemies = sortedPool; // Kept for BattleCamera compatibility
+        this._aliveEnemies = sortedPool;
         this._targetAllMode = isAllTargetScope(scope);
         this._targetIndex = 0;
         this._targetEnemy = sortedPool[0];
@@ -321,7 +327,9 @@
             this._subMenuWindow.close();
         }
 
-        this._phase = 'target_select';
+        if (this._phase !== 'turn_queue') {
+            this._phase = 'target_select';
+        }
         this._updateTargetCursor();
     };
 
@@ -336,7 +344,7 @@
 
     Scene_Battle.prototype._updateTargetCursor = function() {
         if (!this._targetCursorSprite) return;
-        if (this._phase !== 'target_select' || !this._targetPool || this._targetPool.length === 0) {
+        if (!this._isInTargetSelectionPhase() || !this._targetPool || this._targetPool.length === 0) {
             this._targetCursorSprite.hideAll();
             return;
         }
@@ -394,9 +402,37 @@
         }
     };
 
+    Scene_Battle.prototype.onTurnQueueTargetConfirmed = function(action) {
+        if (typeof this._queueAction === 'function') {
+            this._queueAction(action);
+        } else {
+            this._activeStep = null;
+            this._insertNextStep({
+                kind: 'action_execute',
+                battler: action.attacker || this._currentBattler,
+                action: action
+            });
+        }
+    };
+
+    Scene_Battle.prototype.onTurnQueueTargetCancelled = function(returnSource) {
+        if (this._activeStep && this._activeStep.kind === 'action_select_target') {
+            this._activeStep.menuOpened = false;
+        }
+        if (returnSource === 'submenu' && this._subMenuWindow && typeof this._openActionSubmenu === 'function') {
+            var mode = this._subMenuWindow._mode || 'magic';
+            this._openActionSubmenu(mode, this._getActiveSelectionBattler());
+        } else if (typeof this.openCommandMenu === 'function') {
+            this.openCommandMenu();
+        } else if (this._commandWindow) {
+            this._commandWindow.open();
+            this._commandWindow.activate();
+        }
+    };
+
     Scene_Battle.prototype._confirmTargetSelection = function() {
         var action = this._pendingTargetAction;
-        var actor = this._currentBattler;
+        var actor = this._getActiveSelectionBattler();
         if (!action || !actor || !this._targetPool || this._targetPool.length === 0) return;
 
         var chosenTargets = this._targetAllMode
@@ -434,6 +470,8 @@
         }
 
         SoundManager.playOk();
+        action.attacker = actor;
+        action.source = action.source || 'action';
         action.targets = chosenTargets;
         action.target = chosenTargets[0];
 
@@ -441,11 +479,17 @@
             this._targetCursorSprite.hideAll();
         }
 
+        var inTurnQueue = this._phase === 'turn_queue';
         this._pendingTargetAction = null;
         this._targetPool = [];
         this._aliveEnemies = [];
         this._targetEnemy = null;
         this._targetAllMode = false;
+
+        if (inTurnQueue) {
+            this.onTurnQueueTargetConfirmed(action);
+            return;
+        }
 
         this._pendingAction = action;
         this._actionStarted = false;
@@ -459,11 +503,17 @@
             this._targetCursorSprite.hideAll();
         }
         var returnSource = this._targetReturnSource || 'command';
+        var inTurnQueue = this._phase === 'turn_queue';
         this._pendingTargetAction = null;
         this._targetPool = [];
         this._aliveEnemies = [];
         this._targetEnemy = null;
         this._targetAllMode = false;
+
+        if (inTurnQueue) {
+            this.onTurnQueueTargetCancelled(returnSource);
+            return;
+        }
 
         if (returnSource === 'submenu' && this._subMenuWindow) {
             this._phase = 'command';
@@ -480,18 +530,15 @@
         }
     };
 
-    // ================================================================
-    // Entry Points for Attack, Magic, Special & Item Selection
-    // ================================================================
     Scene_Battle.prototype.onCommandAttack = function() {
-        var actor = this._currentBattler;
+        var actor = this._getActiveSelectionBattler();
         if (!actor) return;
         this._beginTargetSelection({ type: 'attack' }, 'command');
     };
 
     Scene_Battle.prototype.onMagicSkillSelected = function(skillId) {
         var skill = $dataSkills[skillId];
-        var actor = this._currentBattler;
+        var actor = this._getActiveSelectionBattler();
         if (!skill || !actor) return;
         var mpCost = skill.mpCost || 0;
         if (actor.mp < mpCost) {
@@ -508,7 +555,7 @@
 
     Scene_Battle.prototype.onSpecialSkillSelected = function(skillId) {
         var skill = $dataSkills[skillId];
-        var actor = this._currentBattler;
+        var actor = this._getActiveSelectionBattler();
         if (!skill || !actor) return;
         var cost = getSkillTpCost(skill);
         if (cost <= 0 || $gameParty.groupTp() < cost) {

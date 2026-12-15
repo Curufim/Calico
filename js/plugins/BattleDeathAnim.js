@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.0 Smooth pixel-authentic battler death animations, gauge fade on KO, and battle intro slide-in. Requires BattleEngine.
+ * @plugindesc v1.1 Smooth pixel-authentic battler death animations, gauge fade on KO, and battle intro slide-in. Requires BattleEngine.
  * @author
  *
  * @param Death Style
@@ -39,8 +39,8 @@
  * @default 16
  *
  * @help
- * BattleDeathAnim.js
- * ==================
+ * BattleDeathAnim.js (v1.1)
+ * =========================
  * Handles battler battle-start slide-in and KO/death visual animations
  * while leaving CRT transitions to BattleCamera.js.
  *
@@ -488,14 +488,10 @@
 
     var _BDA_Sprite_BattlerSV_update = Sprite_BattlerSV.prototype.update;
     Sprite_BattlerSV.prototype.update = function() {
-        if (this._deathStarted) {
-            if (this._deathEffect && !this._deathEffect._done) {
-                this._deathEffect.update();
-            } else {
-                this._deathFinished = true;
-                this.opacity = 0;
-                this.visible = false;
-            }
+        if (this._deathStarted && (!this._deathEffect || this._deathEffect._done)) {
+            this._deathFinished = true;
+            this.opacity = 0;
+            this.visible = false;
             return;
         }
 
@@ -541,6 +537,7 @@
         this._pendingDeathResult = null;
         if (this._battlerSprites) {
             this._battlerSprites.forEach(function(sprite) {
+                if (!sprite) return;
                 sprite._deathStarted = false;
                 sprite._deathFinished = false;
                 sprite._deathEffect = null;
@@ -586,6 +583,22 @@
         return false;
     };
 
+    Scene_Battle.prototype._checkDeathOutroCondition = function() {
+        if (this._phase === 'death_anim' || this._phase === 'end') return false;
+        var hasEnemies = typeof $gameTroop !== 'undefined' && $gameTroop && $gameTroop.members().length > 0;
+        var hasAllies = typeof $gameParty !== 'undefined' && $gameParty && $gameParty.battleMembers().length > 0;
+
+        if (hasEnemies && $gameTroop.isAllDead()) {
+            this._triggerDeathOutro('victory');
+            return true;
+        }
+        if (hasAllies && $gameParty.isAllDead()) {
+            this._triggerDeathOutro('defeat');
+            return true;
+        }
+        return false;
+    };
+
     var _BDA_Scene_Battle_finishTurn = Scene_Battle.prototype.finishTurn;
     Scene_Battle.prototype.finishTurn = function() {
         if (this._currentBattler && BattleManager.ctb && BattleManager.ctb.consume) {
@@ -593,20 +606,22 @@
         }
         this._currentBattler = null;
 
-        var hasEnemies = $gameTroop.members().length > 0;
-        var hasAllies = $gameParty.battleMembers().length > 0;
-
-        if (hasEnemies && $gameTroop.isAllDead()) {
-            this._triggerDeathOutro('victory');
-            return;
-        }
-        if (hasAllies && $gameParty.isAllDead()) {
-            this._triggerDeathOutro('defeat');
+        if (this._checkDeathOutroCondition()) {
             return;
         }
 
         _BDA_Scene_Battle_finishTurn.call(this);
     };
+
+    if (typeof Scene_Battle.prototype._completeTurnQueueAction === 'function') {
+        var _BDA_Scene_Battle_completeTurnQueueAction = Scene_Battle.prototype._completeTurnQueueAction;
+        Scene_Battle.prototype._completeTurnQueueAction = function() {
+            if (this._checkDeathOutroCondition()) {
+                return;
+            }
+            _BDA_Scene_Battle_completeTurnQueueAction.call(this);
+        };
+    }
 
     Scene_Battle.prototype._triggerDeathOutro = function(result) {
         if (this._phase === 'death_anim' || this._phase === 'end') return;
@@ -626,6 +641,14 @@
     var _BDA_Scene_Battle_update = Scene_Battle.prototype.update;
     Scene_Battle.prototype.update = function() {
         if (this._phase === 'death_anim') {
+            if (this._battlerSprites) {
+                for (var i = 0; i < this._battlerSprites.length; i++) {
+                    var sp = this._battlerSprites[i];
+                    if (sp && sp._deathEffect && !sp._deathEffect._done) {
+                        sp._deathEffect.update();
+                    }
+                }
+            }
             if (this._cameraController) {
                 this._cameraController.update();
             }

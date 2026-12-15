@@ -1,0 +1,8 @@
+[
+null,
+{"id":1,"expanded":true,"name":"MAP001","order":1,"parentId":0,"scrollX":819,"scrollY":461},
+{"id":2,"expanded":false,"name":"BATTLE","order":2,"parentId":1,"scrollX":819,"scrollY":461},
+{"id":3,"expanded":false,"name":"HUB","order":4,"parentId":1,"scrollX":811,"scrollY":499},
+{"id":4,"expanded":false,"name":"LIGHT","order":3,"parentId":1,"scrollX":848,"scrollY":648},
+{"id":5,"expanded":false,"name":"PARTICLE","order":5,"parentId":1,"scrollX":811,"scrollY":467}
+]

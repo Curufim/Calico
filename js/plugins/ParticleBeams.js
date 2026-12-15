@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.4.0 Magic beams, battler anchors ($anchor), bright green anchor crosshairs, and $beamFile scripts.
+ * @plugindesc v1.4.1 Magic beams, battler anchors ($anchor), bright green anchor crosshairs, and $beamFile scripts.
  * @author
  *
  * @param Beam Scripts Folder
@@ -30,8 +30,8 @@
  * @default 0.3
  *
  * @help
- * ParticleBeams.js
- * ===================================
+ * ParticleBeams.js (v1.4.1)
+ * =========================
  * Phase 2 module: supports cross-platform registered scripts, async script
  * preloading for Android/WebViews, external .js files in js/beams/ via
  * $beamFile:name, inline $beam:... note tags, and named battler anchors.
@@ -500,14 +500,25 @@
             var baseY = typeof sp.y === 'number' ? sp.y : (sp._targetY != null ? sp._targetY : h * 0.5);
             var cx = baseX + (sp._shakeOffsetX || 0) + (sp._dashOffsetX || 0);
             var cy = baseY + (sp._shakeOffsetY || 0) + (sp._dashOffsetY || 0);
-            var rows = (battler && battler.svRows && battler.svRows()) || 9;
-            var cols = (battler && battler.svCols && battler.svCols()) || 9;
-            var spriteH = (sp.bitmap && sp.bitmap.isReady() && sp.bitmap.height > 0)
-                ? (sp.bitmap.height / rows) * (sp.scale ? Math.abs(sp.scale.y) : 1)
-                : 64;
-            var spriteW = (sp.bitmap && sp.bitmap.isReady() && sp.bitmap.width > 0)
-                ? (sp.bitmap.width / cols) * (sp.scale ? Math.abs(sp.scale.x) : 1)
-                : 48;
+
+            var spriteW = 48;
+            var spriteH = 64;
+            if (sp.bitmap && sp.bitmap.isReady() && sp.bitmap.width > 0 && sp.bitmap.height > 0) {
+                if (typeof sp._computeFrameSize === 'function') {
+                    var fs = sp._computeFrameSize();
+                    if (fs && fs.fw > 0 && fs.fh > 0) {
+                        spriteW = fs.fw * (sp.scale ? Math.abs(sp.scale.x) : 1);
+                        spriteH = fs.fh * (sp.scale ? Math.abs(sp.scale.y) : 1);
+                    }
+                }
+                if (spriteW === 48 && spriteH === 64) {
+                    var isLegacy = !!(typeof sp._isLegacySheet === 'function' && sp._isLegacySheet());
+                    var cols = isLegacy ? ((battler && battler.svCols && battler.svCols()) || 9) : 8;
+                    var rows = (battler && battler.svRows && battler.svRows()) || (isLegacy ? 9 : Math.max(1, Math.round(sp.bitmap.height / (sp.bitmap.width / cols))));
+                    spriteW = (sp.bitmap.width / cols) * (sp.scale ? Math.abs(sp.scale.x) : 1);
+                    spriteH = (sp.bitmap.height / rows) * (sp.scale ? Math.abs(sp.scale.y) : 1);
+                }
+            }
 
             var forwardDir = isActor ? 1 : -1;
             if (sp.scale && sp.scale.x < 0) {
@@ -1100,9 +1111,6 @@
         if (typeof $gameTroop !== 'undefined' && $gameTroop && typeof $gameTroop.members === 'function') {
             addGroup($gameTroop.members());
         }
-        if (list.length === 0 && scene && typeof scene._spriteFor === 'function') {
-            // Fallback if groups aren't exposed directly
-        }
         return list;
     }
 
@@ -1143,6 +1151,14 @@
     // ================================================================
     // Scene_Battle & Scene Lifecycle Integration
     // ================================================================
+    function resolveActionAttacker(scene, action) {
+        if (action && action.attacker) return action.attacker;
+        if (scene && scene._phase === 'turn_queue' && scene._activeStep && scene._activeStep.battler) {
+            return scene._activeStep.battler;
+        }
+        return scene ? scene._currentBattler : null;
+    }
+
     function collectActionTargets(scene, attacker, action) {
         if (action && Array.isArray(action.targets) && action.targets.length > 0) {
             return action.targets;
@@ -1162,7 +1178,7 @@
         var act = action || scene._pendingAction;
         if (!act || act._beamFired) return;
 
-        var attacker = scene._currentBattler;
+        var attacker = resolveActionAttacker(scene, act);
         var spec = getBeamSpecForAction(act, attacker);
         if (!spec) return;
 

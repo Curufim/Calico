@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.6 Sprite-based 9-slice battle submenus (Magic, Special, Items) with element frame/icons, dynamic grid sizing, chasing two-snake selection border, and category use SE.
+ * @plugindesc v1.7.1 Sprite-based 9-slice battle submenus (Magic, Special, Items) with element frame/icons, dynamic grid sizing, chasing two-snake selection border, and category use SE.
  * @author
  *
  * @param Image Directory
@@ -39,8 +39,8 @@
  * @default
  *
  * @help
- * BattleSubMenu.js
- * ================
+ * BattleSubMenu.js (v1.7.1)
+ * =========================
  * Load AFTER BattleUI.js (and before or after BattleTarget.js).
  *
  * REQUIRED SPRITES (in img/battle/ by default):
@@ -61,7 +61,10 @@
 (function() {
     'use strict';
 
-    var params = PluginManager.parameters('BattleSubMenu');
+    var rawParams = PluginManager.parameters('BattleSubMenu_2');
+    var params = (rawParams && Object.keys(rawParams).length > 0)
+        ? rawParams
+        : PluginManager.parameters('BattleSubMenu');
     var IMG_DIR     = String(params['Image Directory'] || 'img/battle/');
     var DIM_OPACITY = Math.max(0, Math.min(255, Number(params['Dim Opacity'] != null ? params['Dim Opacity'] : 135)));
 
@@ -75,75 +78,65 @@
         physical: String(params['Physical SE'] || '')
     };
 
-    // ================================================================
-    // CUSTOMIZATION — Layout, Offsets, Badge, Grid, Snakes & Motion
-    // ================================================================
-    // 9-Slice Sheet Setup
     var SLICE_SHEET_SIZE      = 96;
     var CORNER_SIZE           = 32;
 
-    // Window Sizes & Positioning
-    var PANEL_WIDTH           = 560;      // Main window width in px
-    var DESC_WIDTH_RATIO      = 0.80;     // Description window width (~80% of main window)
-    var DESC_HEIGHT           = 76;       // Description window height in px
-    var DESC_TEXT_PAD_X       = 10;       // Extra horizontal padding past the 32px corner border
-    var DESC_TEXT_PAD_Y       = 16;       // Vertical padding inside description window
-    var DESC_LINE_H           = 18;       // Line height for description text
-    var BADGE_CLEARANCE_Y     = 2;        // Gap (px) above and below element_frame
-    var VERTICAL_OFFSET_Y     = -80;      // Shift whole submenu up (-80) or down (+Y)
-    var HORIZONTAL_OFFSET_X   = 0;        // Optional horizontal offset from screen center
+    var PANEL_WIDTH           = 560;
+    var DESC_WIDTH_RATIO      = 0.80;
+    var DESC_HEIGHT           = 76;
+    var DESC_TEXT_PAD_X       = 10;
+    var DESC_TEXT_PAD_Y       = 16;
+    var DESC_LINE_H           = 18;
+    var BADGE_CLEARANCE_Y     = 2;
+    var VERTICAL_OFFSET_Y     = -80;
+    var HORIZONTAL_OFFSET_X   = 0;
 
-    // Typography — Font Sizes & Text X/Y Offsets
-    var FONT_SIZE_ENTRY_NAME  = 15;       // Skill / item name in cell (13-15 range)
-    var FONT_SIZE_COST        = 14;       // MP / Star / item count label (13-15 range)
-    var FONT_SIZE_EMPTY       = 14;       // Empty slot label (13-15 range)
-    var FONT_SIZE_DESC        = 14;       // Description lines (13-15 range)
-    var FONT_SIZE_SCROLL_HINT = 13;       // Scroll indicator text (13-15 range)
-    var TEXT_OUTLINE_WIDTH    = 2;        // Proportional outline thickness for 13-15px text
+    var FONT_SIZE_ENTRY_NAME  = 15;
+    var FONT_SIZE_COST        = 14;
+    var FONT_SIZE_EMPTY       = 14;
+    var FONT_SIZE_DESC        = 14;
+    var FONT_SIZE_SCROLL_HINT = 13;
+    var TEXT_OUTLINE_WIDTH    = 2;
 
-    var ENTRY_NAME_OFFSET_X   = 14;       // Horizontal offset from left edge of cell
-    var ENTRY_NAME_OFFSET_Y   = 0;        // Fine-tune vertical offset inside cell
-    var COST_TEXT_OFFSET_X    = -8;       // Horizontal offset from right cost box edge
-    var COST_TEXT_OFFSET_Y    = 0;        // Fine-tune vertical offset inside cell
-    var EMPTY_TEXT_OFFSET_X   = 0;        // Horizontal offset for empty slot text
-    var EMPTY_TEXT_OFFSET_Y   = 0;        // Fine-tune vertical offset for empty slot text
-    var DESC_TEXT_OFFSET_X    = 1;        // Horizontal offset inside description text bitmap
-    var DESC_TEXT_OFFSET_Y    = 0;        // Fine-tune vertical offset per description line
-    var SCROLL_HINT_OFFSET_X  = -138;     // X offset relative to PANEL_WIDTH
-    var SCROLL_HINT_OFFSET_Y  = -22;      // Y offset relative to mainY + _curMainH
+    var ENTRY_NAME_OFFSET_X   = 14;
+    var ENTRY_NAME_OFFSET_Y   = 0;
+    var COST_TEXT_OFFSET_X    = -8;
+    var COST_TEXT_OFFSET_Y    = 0;
+    var EMPTY_TEXT_OFFSET_X   = 0;
+    var EMPTY_TEXT_OFFSET_Y   = 0;
+    var DESC_TEXT_OFFSET_X    = 1;
+    var DESC_TEXT_OFFSET_Y    = 0;
+    var SCROLL_HINT_OFFSET_X  = -138;
+    var SCROLL_HINT_OFFSET_Y  = -22;
 
-    // Grid & Auto-Scaling Rules
-    var CELL_COLS             = 2;        // Columns (e.g. 3 skills -> 2 rows x 2 cols)
-    var MAX_VISIBLE_ROWS      = 4;        // Max rows shown before vertical scrolling
-    var CELL_HEIGHT           = 42;       // Individual option row height in px
-    var CELL_GAP_X            = 12;       // Horizontal spacing between columns
-    var CELL_GAP_Y            = 8;        // Vertical spacing between rows
-    var MAIN_PAD_X            = 26;       // Horizontal inner padding inside main window
-    var MAIN_PAD_Y            = 22;       // Vertical inner padding inside main window
+    var CELL_COLS             = 2;
+    var MAX_VISIBLE_ROWS      = 4;
+    var CELL_HEIGHT           = 42;
+    var CELL_GAP_X            = 12;
+    var CELL_GAP_Y            = 8;
+    var MAIN_PAD_X            = 26;
+    var MAIN_PAD_Y            = 22;
 
-    // Element Frame & Icon Sizing
     var ELEMENT_FRAME_W       = 32;
     var ELEMENT_FRAME_H       = 37;
     var ELEMENT_ICON_W        = 32;
     var ELEMENT_ICON_H        = 32;
-    var ELEMENT_ICON_OFFSET_X = 1;        // Fine-tune horizontal icon centering inside frame
-    var ELEMENT_ICON_OFFSET_Y = -1;       // Fine-tune vertical icon centering inside frame
+    var ELEMENT_ICON_OFFSET_X = 1;
+    var ELEMENT_ICON_OFFSET_Y = -1;
 
-    // Selection Snake Border & Animation Tuning
-    var OPEN_FADE_SPEED       = 0.24;     // Open transition speed (0..1)
-    var WINDOW_RESIZE_SPEED   = 0.35;     // Main window height lerp speed (0..1)
-    var CURSOR_GLIDE_SPD      = 0.36;     // Selection border glide speed (0..1)
-    var COLOR_LERP_SPD        = 0.26;     // Border color transition speed (0..1)
-    var SELECTION_PAD         = 4;        // Outward padding around cell for selection border
-    var SNAKE_THICKNESS       = 2;        // 2 px thick chasing snake border
-    var SNAKE_LENGTH          = 64;       // Trail length in px along the perimeter
-    var SNAKE_SPEED           = 2.2;      // Perimeter advance speed per frame (px)
-    var SNAKE_TAIL_DESAT      = 0.55;     // Desaturation amount at the tail (0..1)
-    var SNAKE_TAIL_DARKEN     = 0.78;     // Slight brightness factor at the tail (0..1)
-    var SNAKE_MIN_ALPHA       = 0.14;     // Minimum tail opacity
-    var SNAKE_MAX_ALPHA       = 1.00;     // Head opacity
+    var OPEN_FADE_SPEED       = 0.24;
+    var WINDOW_RESIZE_SPEED   = 0.35;
+    var CURSOR_GLIDE_SPD      = 0.36;
+    var COLOR_LERP_SPD        = 0.26;
+    var SELECTION_PAD         = 4;
+    var SNAKE_THICKNESS       = 2;
+    var SNAKE_LENGTH          = 64;
+    var SNAKE_SPEED           = 2.2;
+    var SNAKE_TAIL_DESAT      = 0.55;
+    var SNAKE_TAIL_DARKEN     = 0.78;
+    var SNAKE_MIN_ALPHA       = 0.14;
+    var SNAKE_MAX_ALPHA       = 1.00;
 
-    // Category Colors & Icons
     var CATEGORY_STYLES = {
         special:  { border: '#ffd83b', icon: 'element_special',  costColor: '#ffe066' },
         fire:     { border: '#ff4238', icon: 'element_fire',     costColor: '#ff8a80' },
@@ -154,9 +147,6 @@
         physical: { border: '#555b64', icon: 'element_physical', costColor: '#b0b7c0' }
     };
 
-    // ================================================================
-    // Bitmap Cache & Procedural Fallbacks
-    // ================================================================
     var _bmpCache = {};
     var _fallbackCache = {};
 
@@ -213,9 +203,32 @@
         return bmp;
     }
 
-    // ================================================================
-    // Tag & Entry Resolution Helpers
-    // ================================================================
+    function hasActorUsedItemThisTurn(actor) {
+        if (!actor || typeof actor.hasUsedItemThisTurn !== 'function') {
+            return false;
+        }
+        return !!actor.hasUsedItemThisTurn();
+    }
+
+    function resolveSubmenuBattler(scene, actorOverride) {
+        if (actorOverride) return actorOverride;
+        if (scene) {
+            if (scene._phase === 'turn_queue' && scene._activeStep && scene._activeStep.battler) {
+                return scene._activeStep.battler;
+            }
+            if (scene._currentBattler) {
+                return scene._currentBattler;
+            }
+        }
+        if (BattleManager && typeof BattleManager.actor === 'function' && BattleManager.actor()) {
+            return BattleManager.actor();
+        }
+        if ($gameParty && typeof $gameParty.battleMembers === 'function') {
+            return $gameParty.battleMembers()[0] || null;
+        }
+        return null;
+    }
+
     function resolveEntryCategory(obj, mode) {
         if (mode === 'item') return 'item';
         var note = (obj && obj.note) ? String(obj.note) : '';
@@ -274,9 +287,6 @@
         };
     }
 
-    // ================================================================
-    // Sprite_NineSliceWindow – 96x96 sheet with 32x32 corners
-    // ================================================================
     function Sprite_NineSliceWindow() {
         this.initialize.apply(this, arguments);
     }
@@ -366,9 +376,6 @@
         }
     };
 
-    // ================================================================
-    // Sprite_BattleSubMenu – Complete Sprite-Driven Submenu Controller
-    // ================================================================
     function Sprite_BattleSubMenu() {
         this.initialize.apply(this, arguments);
     }
@@ -488,7 +495,7 @@
 
     Sprite_BattleSubMenu.prototype.setup = function(mode, actor) {
         this._mode = mode || 'magic';
-        this._actor = actor || (BattleManager.actor ? BattleManager.actor() : null);
+        this._actor = resolveSubmenuBattler(SceneManager._scene, actor);
         this._entries = this._buildEntries(this._mode, this._actor);
         this._index = this._entries.length > 0 ? 0 : -1;
         this._scrollRow = 0;
@@ -528,13 +535,14 @@
     Sprite_BattleSubMenu.prototype._buildEntries = function(mode, actor) {
         var list = [];
         if (mode === 'item') {
+            var itemTurnLocked = hasActorUsedItemThisTurn(actor);
             var items = $gameParty && $gameParty.items ? $gameParty.items() : [];
             for (var i = 0; i < items.length; i++) {
                 var it = items[i];
                 if (!it || !it.name) continue;
                 var count = $gameParty.numItems(it);
                 if (count <= 0) continue;
-                var usable = $gameParty.canUse ? $gameParty.canUse(it) : true;
+                var usable = !itemTurnLocked && ($gameParty.canUse ? $gameParty.canUse(it) : true);
                 list.push({
                     id: it.id,
                     type: 'item',
@@ -933,9 +941,6 @@
         }
     };
 
-    // ================================================================
-    // Navigation & Input
-    // ================================================================
     Sprite_BattleSubMenu.prototype._moveSelection = function(dCol, dRow) {
         var count = this._entries.length;
         if (count <= 1) return;
@@ -1018,14 +1023,16 @@
 
     Sprite_BattleSubMenu.prototype._onConfirm = function() {
         var entry = this._getSelectedEntry();
-        if (!entry || !entry.enabled) {
+        var scene = SceneManager._scene;
+        var activeActor = resolveSubmenuBattler(scene, this._actor);
+
+        if (!entry || !entry.enabled || (entry.type === 'item' && hasActorUsedItemThisTurn(activeActor))) {
             SoundManager.playBuzzer();
             return;
         }
 
         playCategoryUseSe(entry.category);
 
-        var scene = SceneManager._scene;
         this.close();
 
         if (entry.type === 'item') {
@@ -1041,6 +1048,10 @@
         this.close();
         var scene = SceneManager._scene;
         if (!scene) return;
+        if (scene._phase === 'turn_queue' && typeof scene.onTurnQueueSubmenuCancelled === 'function') {
+            scene.onTurnQueueSubmenuCancelled();
+            return;
+        }
         if (typeof scene.openCommandMenu === 'function') {
             scene.openCommandMenu();
         } else if (scene._commandWindow) {
@@ -1049,9 +1060,6 @@
         }
     };
 
-    // ================================================================
-    // Frame Update — Smooth Open/Close, Layout Centering & Snakes
-    // ================================================================
     Sprite_BattleSubMenu.prototype.update = function() {
         Sprite.prototype.update.call(this);
         if (!this.visible) return;
@@ -1081,29 +1089,37 @@
         this._updateInput();
     };
 
-    // ================================================================
-    // Scene_Battle Integration & Diamond Menu Entry Points
-    // ================================================================
     function attachSubMenuToScene(scene) {
         if (!scene) return;
         if (!scene._subMenuWindow) {
             scene._subMenuWindow = new Sprite_BattleSubMenu();
         }
-        scene.addChild(scene._subMenuWindow);
+        if (!scene._subMenuWindow.parent) {
+            scene.addChild(scene._subMenuWindow);
+        }
     }
+
+    var _BSM_Scene_Battle_create = Scene_Battle.prototype.create;
+    Scene_Battle.prototype.create = function() {
+        _BSM_Scene_Battle_create.call(this);
+        attachSubMenuToScene(this);
+    };
 
     var _BSM_Scene_Battle_createAllWindows = Scene_Battle.prototype.createAllWindows;
     Scene_Battle.prototype.createAllWindows = function() {
-        _BSM_Scene_Battle_createAllWindows.call(this);
+        if (typeof _BSM_Scene_Battle_createAllWindows === 'function') {
+            _BSM_Scene_Battle_createAllWindows.call(this);
+        }
         attachSubMenuToScene(this);
     };
 
     Scene_Battle.prototype._openActionSubmenu = function(mode, actorOverride) {
-        var actor = actorOverride
-            || this._currentBattler
-            || (BattleManager.actor && BattleManager.actor())
-            || ($gameParty && $gameParty.battleMembers && $gameParty.battleMembers()[0])
-            || null;
+        var actor = resolveSubmenuBattler(this, actorOverride);
+
+        if (mode === 'item' && hasActorUsedItemThisTurn(actor)) {
+            SoundManager.playBuzzer();
+            return;
+        }
 
         if (this._commandWindow) {
             this._commandWindow.deactivate();
