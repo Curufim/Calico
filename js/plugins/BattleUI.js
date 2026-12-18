@@ -255,13 +255,14 @@
         items:   { rgb: [112, 224, 144], hint: 'Use an item from bag' }
     };
 
-    // Active ally edge-glow snake (3px perimeter trail, two opposite snakes)
+    // Turn-owner edge-glow snake (two opposite snakes). Target snakes
+    // override these colors in BattleTarget: red enemies, green allies.
     var EDGE_SNAKE_LENGTH    = 24;
     var EDGE_SNAKE_SPEED     = 2.0;
     var EDGE_SNAKE_THICKNESS = 2;
     var EDGE_SNAKE_PAD       = 3;
-    var EDGE_SNAKE_HEAD_RGB  = [96, 255, 128]; // vivid green: allies
-    var EDGE_SNAKE_TAIL_RGB  = [0, 204, 72];
+    var EDGE_SNAKE_HEAD_RGB  = [255, 242, 92]; // vivid yellow: taking turn
+    var EDGE_SNAKE_TAIL_RGB  = [255, 190, 0];
     var EDGE_SNAKE_MIN_ALPHA = 0.12;
     var EDGE_SNAKE_MAX_ALPHA = 1.0;
 
@@ -448,9 +449,10 @@
     };
 
     // ================================================================
-    // Sprite_BattlerEdgeSnake – two golden snakes chasing around the
-    // outer outline of the visible sprite area during ally action &
-    // target selection. Path = marching-squares contour of the current
+    // Sprite_BattlerEdgeSnake – two snakes chasing around the outer
+    // outline of the visible sprite area. Yellow marks the battler
+    // taking the turn; BattleTarget overrides target colors. Path =
+    // marching-squares contour of the current
     // frame alpha, cached per bitmap+frame; band drawn outward from the
     // boundary edge, flush against sprite pixels (no overlap, no gap).
     // ================================================================
@@ -664,8 +666,8 @@
         }
     };
 
-    Sprite_BattlerEdgeSnake.prototype.updateSnake = function(battlerSprite, active) {
-        if (this._isSubmenuOpen() || !active || !battlerSprite || !battlerSprite.visible || battlerSprite.opacity <= 0) {
+    Sprite_BattlerEdgeSnake.prototype.updateSnake = function(battlerSprite, active, showDuringSubmenu) {
+        if ((!showDuringSubmenu && this._isSubmenuOpen()) || !active || !battlerSprite || !battlerSprite.visible || battlerSprite.opacity <= 0) {
             this.visible = false;
             return;
         }
@@ -2740,8 +2742,9 @@
     var _BUI_Scene_Battle_createBattlerSprites = Scene_Battle.prototype.createBattlerSprites;
     Scene_Battle.prototype.createBattlerSprites = function() {
         _BUI_Scene_Battle_createBattlerSprites.call(this);
-        this._allyEdgeSnake = new Sprite_BattlerEdgeSnake();
-        this._allyEdgeSnakeAttachedTo = null;
+        this._turnEdgeSnake = new Sprite_BattlerEdgeSnake();
+        this._turnEdgeSnake.setSnakeColors(EDGE_SNAKE_HEAD_RGB, EDGE_SNAKE_TAIL_RGB);
+        this._turnEdgeSnakeAttachedTo = null;
     };
 
     var _BUI_Scene_Battle_createCommandWindow = Scene_Battle.prototype.createCommandWindow;
@@ -2828,6 +2831,9 @@
         var isAllyTurn = !!(actor && actor.isActor && actor.isActor() && actor.isAlive());
         var inSelectionPhase = this._isAllySelectionActive();
         var activeHighlightAlly = (isAllyTurn && inSelectionPhase) ? actor : null;
+        var turnBattler = (actor && this._phase !== 'end' &&
+            (!actor.isAlive || actor.isAlive()) &&
+            (!actor.hasFled || !actor.hasFled())) ? actor : null;
 
         if (this._partyStatusWindow && this._partyStatusWindow.setHighlightedActor) {
             this._partyStatusWindow.setHighlightedActor(activeHighlightAlly);
@@ -2861,33 +2867,34 @@
             }
         }
 
-        this._updateActiveAllyEdgeSnake(activeHighlightAlly);
+        this._updateTurnEdgeSnake(turnBattler);
     };
 
-    Scene_Battle.prototype._updateActiveAllyEdgeSnake = function(activeHighlightAlly) {
-        if (!this._allyEdgeSnake) return;
+    Scene_Battle.prototype._updateTurnEdgeSnake = function(turnBattler) {
+        if (!this._turnEdgeSnake) return;
 
-        var targetSprite = (activeHighlightAlly && this._spriteFor) ? this._spriteFor(activeHighlightAlly) : null;
-        if (!activeHighlightAlly || !targetSprite) {
-            this._allyEdgeSnake.visible = false;
-            this._allyEdgeSnake.resetTrail();
-            if (this._allyEdgeSnake.parent) {
-                this._allyEdgeSnake.parent.removeChild(this._allyEdgeSnake);
+        var targetSprite = (turnBattler && this._spriteFor) ? this._spriteFor(turnBattler) : null;
+        if (!turnBattler || !targetSprite) {
+            this._turnEdgeSnake.visible = false;
+            this._turnEdgeSnake.resetTrail();
+            if (this._turnEdgeSnake.parent) {
+                this._turnEdgeSnake.parent.removeChild(this._turnEdgeSnake);
             }
-            this._allyEdgeSnakeAttachedTo = null;
+            this._turnEdgeSnakeAttachedTo = null;
             return;
         }
 
-        if (this._allyEdgeSnakeAttachedTo !== targetSprite || this._allyEdgeSnake.parent !== targetSprite) {
-            if (this._allyEdgeSnake.parent) {
-                this._allyEdgeSnake.parent.removeChild(this._allyEdgeSnake);
+        if (this._turnEdgeSnakeAttachedTo !== targetSprite || this._turnEdgeSnake.parent !== targetSprite) {
+            if (this._turnEdgeSnake.parent) {
+                this._turnEdgeSnake.parent.removeChild(this._turnEdgeSnake);
             }
-            targetSprite.addChild(this._allyEdgeSnake);
-            this._allyEdgeSnakeAttachedTo = targetSprite;
-            this._allyEdgeSnake.resetTrail();
+            targetSprite.addChild(this._turnEdgeSnake);
+            this._turnEdgeSnakeAttachedTo = targetSprite;
+            this._turnEdgeSnake.resetTrail();
         }
 
-        this._allyEdgeSnake.updateSnake(targetSprite, true);
+        this._turnEdgeSnake.setSnakeColors(EDGE_SNAKE_HEAD_RGB, EDGE_SNAKE_TAIL_RGB);
+        this._turnEdgeSnake.updateSnake(targetSprite, true, true);
     };
 
     var _BUI_Scene_Battle_update = Scene_Battle.prototype.update;

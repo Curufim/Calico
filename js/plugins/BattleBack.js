@@ -1,6 +1,7 @@
 /*:
- * @plugindesc v1.0 Layered parallax battle background (far/back/mid/near)
- * with particle fog. Requires BattleEngine; ParticleAtmosphere optional.
+ * @plugindesc v1.1 Layered parallax battle background (far/back/mid/near).
+ * Optional battle fog uses a separate note tag. Requires BattleEngine;
+ * ParticleAtmosphere optional.
  * @author
  *
  * @param Default Preset
@@ -17,18 +18,30 @@
  * Troop tag overrides map tag. No tag and no default preset keeps the
  * stock BattleEngine battleback1/battleback2 behavior.
  *
+ * Fog is independent from presets and requires its own map or troop tag:
+ *   <BattleFog>
+ *   <BattleFog: right>
+ *   <BattleFog: left, opacity=46, interval=110, speed=0.22>
+ *   <BattleFog: off>
+ * Troop BattleFog tag overrides map BattleFog tag, including off.
+ * No BattleFog tag means no fog, even when a BattleBack preset is active.
+ * BattleFog also works with the stock battleback when no preset is active.
+ * Directions: left, right, up, down, up-left, up-right, down-left,
+ * down-right, or numpad directions 1, 2, 3, 4, 6, 7, 8, 9.
+ * Defaults: direction=left, opacity=46, interval=110, speed=0.22.
+ * Fog uses ParticleAtmosphere.StartMist in front of battlers.
+ *
  * Layers (back to front), images in img/battlebacks/:
  *   far  - sky/clouds, full screen, drifts (configurable direction)
  *   back - optional distant layer between far and mid
  *   mid  - ground, STATIC (parallax anchor)
  *   near - foreground band (water), flows (configurable direction)
  * Far/back/near are TilingSprites: horizontal wrap, no edge gaps.
- * Fog uses ParticleAtmosphere.StartMist in front of battlers.
  *
  * Presets are defined in the PRESETS table in this file. Per preset:
- *   far/back/mid/near image names, depth factors, drift speeds
- *   (px/frame, sign = direction), fog {direction, opacity, interval}.
- * Runtime API: window.BattleBack = { presets, currentPresetName }
+ *   far/back/mid/near image names, depth factors, and drift speeds
+ *   (px/frame, sign = direction). Presets do not control fog.
+ * Runtime API: window.BattleBack = { presets, currentPresetName, currentFog }
  */
 
 (function() {
@@ -43,19 +56,110 @@
             far:  { image: 'cliffstream_far_sky',    depth: 0.25, drift:  0.12 },
             back: { image: '',                       depth: 0.45, drift:  0.05 },
             mid:  { image: 'cliffstream_mid_dirt',   depth: 0,    drift:  0 },
-            near: { image: 'cliffstream_near_water', depth: 1.0,  drift: -0.55 },
-            fog:  { direction: 'left', opacity: 46, interval: 110, speed: 0.22 }
+            near: { image: 'cliffstream_near_water', depth: 1.0,  drift: -0.55 }
         }
     };
 
-    function presetNameForBattle() {
+    var DEFAULT_FOG = {
+        direction: 'left',
+        opacity: 46,
+        interval: 110,
+        speed: 0.22
+    };
+
+    var FOG_DIRECTIONS = {
+        '1': true, '2': true, '3': true, '4': true,
+        '6': true, '7': true, '8': true, '9': true,
+        left: true, right: true, up: true, down: true,
+        west: true, east: true, north: true, south: true,
+        'up-left': true, 'up-right': true,
+        'down-left': true, 'down-right': true,
+        northwest: true, northeast: true,
+        southwest: true, southeast: true
+    };
+
+    function battleNotes() {
         var troop = ($gameTroop && $gameTroop.troop) ? $gameTroop.troop() : null;
-        var notes = [troop ? troop.note : '', $dataMap ? $dataMap.note : ''];
+        return [troop ? troop.note : '', $dataMap ? $dataMap.note : ''];
+    }
+
+    function presetNameForBattle() {
+        var notes = battleNotes();
         for (var i = 0; i < notes.length; i++) {
             var m = String(notes[i] || '').match(/<BattleBack:\s*([A-Za-z0-9_-]+)\s*>/i);
             if (m) return m[1];
         }
         return DEFAULT_PRESET;
+    }
+
+    function parseFogTag(note) {
+        var m = String(note || '').match(/<BattleFog(?:\s*:\s*([^>]*))?>/i);
+        if (!m) return undefined;
+
+        var raw = String(m[1] || '').replace(/^\s+|\s+$/g, '').toLowerCase();
+        if (raw === 'off' || raw === 'no' || raw === 'false' ||
+            raw === 'none' || raw === '0') {
+            return null;
+        }
+
+        var fog = {
+            direction: DEFAULT_FOG.direction,
+            opacity: DEFAULT_FOG.opacity,
+            interval: DEFAULT_FOG.interval,
+            speed: DEFAULT_FOG.speed
+        };
+        if (!raw) return fog;
+
+        var parts = raw.split(',');
+        for (var i = 0; i < parts.length; i++) {
+            var part = parts[i].replace(/^\s+|\s+$/g, '');
+            if (!part || part === 'on' || part === 'yes' ||
+                part === 'true' || part === '1') {
+                continue;
+            }
+            if (FOG_DIRECTIONS[part]) {
+                fog.direction = part;
+                continue;
+            }
+            var option = part.match(/^(opacity|interval|speed)\s*=\s*(-?\d+(?:\.\d+)?)$/);
+            if (!option) continue;
+            var value = Number(option[2]);
+            if (!isFinite(value)) continue;
+            if (option[1] === 'opacity') {
+                fog.opacity = Math.max(0, Math.min(255, value));
+            } else if (option[1] === 'interval') {
+                fog.interval = Math.max(10, value);
+            } else if (option[1] === 'speed') {
+                fog.speed = value;
+            }
+        }
+        return fog;
+    }
+
+    function fogForBattle() {
+        var notes = battleNotes();
+        for (var i = 0; i < notes.length; i++) {
+            var fog = parseFogTag(notes[i]);
+            if (fog !== undefined) return fog;
+        }
+        return null;
+    }
+
+    function startBattleFog(scene) {
+        var fog = fogForBattle();
+        scene._battleFog = fog;
+        scene._bbFogStarted = false;
+        if (!fog || !window.ParticleAtmosphere ||
+            typeof window.ParticleAtmosphere.StartMist !== 'function') {
+            return;
+        }
+        window.ParticleAtmosphere.StartMist(fog.direction, {
+            layer: 'overlay',
+            opacityStart: fog.opacity,
+            interval: fog.interval,
+            speed: fog.speed
+        });
+        scene._bbFogStarted = true;
     }
 
     function loadLayerBitmap(name) {
@@ -67,8 +171,11 @@
         var name = presetNameForBattle();
         var preset = name ? PRESETS[name] : null;
         this._battleBackPresetName = preset ? name : '';
+        this._bbLayers = null;
+        this._bbFogStarted = false;
         if (!preset) {
             _BB_createBattleField.call(this);
+            startBattleFog(this);
             return;
         }
         this._battleField = new BattleField();
@@ -93,16 +200,7 @@
         }
         this._bbFocusX = 0;
         this._bbFocusTargetX = 0;
-        if (preset.fog && window.ParticleAtmosphere &&
-            typeof window.ParticleAtmosphere.StartMist === 'function') {
-            window.ParticleAtmosphere.StartMist(preset.fog.direction || 'left', {
-                layer: 'overlay',
-                opacityStart: preset.fog.opacity != null ? preset.fog.opacity : 46,
-                interval: preset.fog.interval != null ? preset.fog.interval : 110,
-                speed: preset.fog.speed != null ? preset.fog.speed : 0.22
-            });
-            this._bbFogStarted = true;
-        }
+        startBattleFog(this);
     };
 
     var _BB_update = Scene_Battle.prototype.update;
@@ -134,6 +232,7 @@
             window.ParticleAtmosphere.stopCloudLayers();
             this._bbFogStarted = false;
         }
+        this._battleFog = null;
         this._bbLayers = null;
         _BB_terminate.call(this);
     };
@@ -143,6 +242,17 @@
         currentPresetName: function() {
             var scene = SceneManager._scene;
             return scene ? (scene._battleBackPresetName || '') : '';
+        },
+        currentFog: function() {
+            var scene = SceneManager._scene;
+            var fog = scene ? scene._battleFog : null;
+            if (!fog) return null;
+            return {
+                direction: fog.direction,
+                opacity: fog.opacity,
+                interval: fog.interval,
+                speed: fog.speed
+            };
         }
     };
 })();

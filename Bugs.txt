@@ -544,7 +544,9 @@ M29. Message strip escape codes/scroll/long text
   Confidence: confirmed by reading.
 
 M30. WASD overwrites PageDown, drives menus
-  STATUS: RESOLVED in 09bbc6d, 2026-12-18. In-game verification pending (checklist below).
+  STATUS: CORRECTED locally, 2026-12-18; unpushed. W is Up in every scene; Q is PageUp and E is
+          PageDown. The 09bbc6d context remap made W perform E next-tab function outside Scene_Map.
+          In-game verification pending (checklist below).
   Location: AWSDMovement.js:10-13. Overwrite confirmed; stock binding suspected.
   Mechanism: Keycode 87 stock pagedown dead; WASD navigates every menu. Actor swap in grid uses
              PageDown — check keyboard path still exists. ---
@@ -982,7 +984,7 @@ TEST CHECKLIST (check off during at-home testing)
 [ ] 42. (M28) Zoom 2 walk to corner; loop map; same-map transfer -- pass: Edge reachable; seamless;
         no drift
 [ ] 43. (M29) Escape codes, scroll text, 6-line text -- pass: Stock text behavior
-[ ] 44. (M30) W in actor menu -- pass: PageDown works
+[ ] 44. (M30) W/Q/E in actor menu -- pass: W moves Up; Q previous tab; E next tab
 [ ] 45. (m1) Idle battle/menu frame profile -- pass: No per-frame rebuilds
 
 End of file. 63 audit findings: K1-K4, C1-C11, M1-M30, m1-m18; plus N1-N9 reported by OP 2026-12-18, open.
