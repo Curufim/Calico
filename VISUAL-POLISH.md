@@ -23,6 +23,7 @@ Applies to all Calico work. Repository changes occur only on explicit OP order.
 - **S6. Press depth.** Button depresses 2–4px with shadow reduction; release springs back.
 - **S7. Hover lift.** Element raises 1–2px, brightness +5%, cursor response immediate, no delay.
 - **S8. Impact weight.** Hit-stop frames and knockback proportional to force. Screen shake is **constant**, not scaled to damage.
+- **S9. Sound-visual pairing.
 - **S10. State legibility.** Disabled, selected, focused, and pressed states are visually distinct at a glance. No state communicated by color alone.
 
 ## Sharpness and Rendering
@@ -44,7 +45,3 @@ Applies to all Calico work. Repository changes occur only on explicit OP order.
 - **S19. One timing scale.** Fast 100ms, standard 200ms, emphasis 400ms. All animations draw from the scale.
 - **S20. One easing family** across battle, menus, and map. Systems feel authored by one hand.
 - **S21. Polish pass order.** Function first, feedback second, decoration last. No decorative animation on a broken interaction.
-
-## Discarded
-
-- S9 (sound-visual pairing) — not kept at finalization, 2026-12-18.
