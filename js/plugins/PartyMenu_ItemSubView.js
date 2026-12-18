@@ -53,6 +53,9 @@
     var PANEL_WIDTH             = 560;
     var DESC_WIDTH_RATIO        = 0.80;
     var DESC_HEIGHT             = 76;
+    var DESC_MIN_WIDTH          = 220;
+    var DESC_MIN_HEIGHT         = 64; // 2 x 32px nine-slice corners
+    var DESC_MAX_HEIGHT         = 148;
     var DESC_TEXT_PAD_X         = 10;
     var DESC_TEXT_PAD_Y         = 16;
     var DESC_LINE_H             = 18;
@@ -73,6 +76,8 @@
     var FRAME_MID_W             = 35;
     var FRAME_RIGHT_W           = 21;
     var FRAME_SIDE_PAD          = 6;
+    var FRAME_MAX_WIDTH         = 544; // PANEL_WIDTH - 16
+    var FRAME_TEXT_ALLOWANCE    = 4;   // outline width on both sides
     var FRAME_VERT_PAD          = 5;
     var BADGE_GAP_Y             = 4;
 
@@ -107,7 +112,7 @@
     var POPUP_PAD_Y             = 18;
 
     // Animation, tactile feedback, dimming & two-snake cursor constants
-    var PAGE_TRANS_SPEED        = 0.065;
+    var PAGE_TRANS_SPEED        = 1 / 12; // 200ms (S19)
     var PAGE_SLIDE_X            = 28;
     var WINDOW_RESIZE_SPEED     = 0.35;
     var CURSOR_GLIDE_SPD        = 0.36;
@@ -116,10 +121,10 @@
     var POPUP_BACK_DIM_OPACITY  = 140;
     var DISABLED_CELL_OPACITY   = 130;
 
-    var BTN_VIBRATE_FRAMES      = 7;
+    var BTN_VIBRATE_FRAMES      = 6; // 100ms press (S6/S19)
     var BTN_VIBRATE_AMP_X       = 2.2;
     var BTN_VIBRATE_AMP_Y       = 1.4;
-    var WIGGLE_DURATION         = 18;
+    var WIGGLE_DURATION         = 12; // 200ms (S19)
     var WIGGLE_AMPLITUDE_X      = 6;
     var WIGGLE_FREQ             = 1.25;
 
@@ -221,6 +226,23 @@
         result.hp = Math.max(0, Math.round(hpGain));
         result.mp = Math.max(0, Math.round(mpGain));
         return result;
+    }
+
+    function wrapDescriptionLines(bmp, text, maxWidth) {
+        var out = [];
+        var paragraphs = String(text || '').split(/\r?\n/);
+        for (var pi = 0; pi < paragraphs.length; pi++) {
+            var words = paragraphs[pi].split(/\s+/).filter(Boolean);
+            if (!words.length) { out.push(''); continue; }
+            var line = words[0];
+            for (var wi = 1; wi < words.length; wi++) {
+                var trial = line + ' ' + words[wi];
+                if (bmp.measureTextWidth(trial) <= maxWidth) { line = trial; }
+                else { out.push(line); line = words[wi]; }
+            }
+            out.push(line);
+        }
+        return out.length ? out : [''];
     }
 
     function getFallbackSlice(isDesc) {
@@ -423,8 +445,10 @@
         var next = String(nameText || '');
         var probe = new Bitmap(420, ITEM_FRAME_SRC_H);
         probe.fontSize = ITEM_FRAME_FONT_SIZE;
-        var textW = Math.ceil(probe.measureTextWidth(next));
-        var desiredW = Math.max(ITEM_FRAME_SRC_W, textW + FRAME_LEFT_W + FRAME_RIGHT_W + FRAME_SIDE_PAD * 2);
+        probe.outlineWidth = TEXT_OUTLINE_WIDTH;
+        var textW = Math.ceil(probe.measureTextWidth(next)) + FRAME_TEXT_ALLOWANCE;
+        var desiredW = Math.round(Math.max(ITEM_FRAME_SRC_W, Math.min(FRAME_MAX_WIDTH,
+            textW + FRAME_LEFT_W + FRAME_RIGHT_W + FRAME_SIDE_PAD * 2)));
 
         if (next !== this._text || desiredW !== this._badgeW) {
             this._text = next;
@@ -456,11 +480,7 @@
         }
         bmp.clear();
 
-        var midStartX = FRAME_LEFT_W;
-        var midSpanW = Math.max(12, this._badgeW - FRAME_LEFT_W - FRAME_RIGHT_W);
-        var innerLeft = midStartX + FRAME_SIDE_PAD;
-        var innerW = Math.max(8, midSpanW - FRAME_SIDE_PAD * 2);
-        var innerH = Math.max(12, this._badgeH - FRAME_VERT_PAD * 2);
+        var innerW = Math.max(8, this._badgeW - FRAME_LEFT_W - FRAME_RIGHT_W - FRAME_SIDE_PAD * 2);
 
         bmp.fontSize = ITEM_FRAME_FONT_SIZE;
         bmp.textColor = ITEM_FRAME_TEXT_COLOR;
@@ -472,9 +492,10 @@
             bmp.fontSize = Math.max(10, Math.floor(ITEM_FRAME_FONT_SIZE * (innerW / measured)));
         }
 
-        var drawX = Math.round(innerLeft + ITEM_FRAME_TEXT_OFFSET_X);
-        var drawY = Math.round(FRAME_VERT_PAD + ITEM_FRAME_TEXT_OFFSET_Y);
-        bmp.drawText(this._text, drawX, drawY, Math.round(innerW), Math.round(innerH), 'center');
+        // Center in the full final frame, both axes (offsets remain OP tuning).
+        bmp.drawText(this._text, Math.round(ITEM_FRAME_TEXT_OFFSET_X),
+            Math.round(ITEM_FRAME_TEXT_OFFSET_Y), Math.round(this._badgeW),
+            Math.round(this._badgeH), 'center');
         bmp._setDirty();
     };
 
@@ -590,8 +611,9 @@
             var vDecay = this._vibrateFrames / Math.max(1, BTN_VIBRATE_FRAMES);
             var step = BTN_VIBRATE_FRAMES - this._vibrateFrames;
             var dir = (step % 2 === 0) ? 1 : -1;
-            var jx = dir * BTN_VIBRATE_AMP_X * vDecay;
-            var jy = Math.abs(vDecay) * BTN_VIBRATE_AMP_Y * 0.6;
+            var pressT = step / Math.max(1, BTN_VIBRATE_FRAMES);
+            var jx = 0;
+            var jy = Math.sin(pressT * Math.PI) * 3; // 3px depress (S6)
             this.x = Math.round(this._anchorX + jx);
             this.y = Math.round(this._anchorY + jy);
             if (this._vibrateFrames === 0) {
@@ -824,8 +846,9 @@
             var vDecay = this._vibrateFrames / Math.max(1, BTN_VIBRATE_FRAMES);
             var step = BTN_VIBRATE_FRAMES - this._vibrateFrames;
             var dir = (step % 2 === 0) ? 1 : -1;
-            var jx = dir * BTN_VIBRATE_AMP_X * vDecay;
-            var jy = Math.abs(vDecay) * BTN_VIBRATE_AMP_Y * 0.6;
+            var pressT = step / Math.max(1, BTN_VIBRATE_FRAMES);
+            var jx = 0;
+            var jy = Math.sin(pressT * Math.PI) * 3; // 3px depress (S6)
             this.x = Math.round(this._anchorX + jx);
             this.y = Math.round(this._anchorY + jy);
             if (this._vibrateFrames === 0) {
@@ -871,6 +894,8 @@
         this._tooltipText = '';
 
         this._descW = Math.round(PANEL_WIDTH * DESC_WIDTH_RATIO);
+        this._descH = DESC_HEIGHT;
+        this._descLines = [];
         this._descTextLeftInset = CORNER_SIZE + DESC_TEXT_PAD_X;
         this._descTextRightInset = CORNER_SIZE + DESC_TEXT_PAD_X;
         this._dividerZoneH = BADGE_GAP_Y * 2 + ITEM_FRAME_SRC_H;
@@ -955,7 +980,7 @@
         this._root.addChild(this._panelRoot);
 
         this._descWindow = new Sprite_SubViewNineSlice('window_description', true);
-        this._descWindow.setSize(this._descW, DESC_HEIGHT);
+        this._descWindow.setSize(this._descW, this._descH);
         this._panelRoot.addChild(this._descWindow);
 
         var descTextW = Math.max(48, this._descW - this._descTextLeftInset - this._descTextRightInset);
@@ -1202,7 +1227,25 @@
         this._itemDivider.visible = true;
         this._itemDivider.setItemName(item.name);
 
-        var lines = String(item.description || '').split(/\r?\n/);
+        bmp.fontSize = DESC_FONT_SIZE;
+        bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
+        bmp.textColor = '#e6ecf7';
+        var maxDescW = Math.round(PANEL_WIDTH * DESC_WIDTH_RATIO);
+        var maxTextW = Math.max(48, maxDescW - this._descTextLeftInset - this._descTextRightInset);
+        var lines = wrapDescriptionLines(bmp, item.description || '', maxTextW);
+        var longest = 0;
+        for (var li = 0; li < lines.length; li++) {
+            longest = Math.max(longest, Math.ceil(bmp.measureTextWidth(lines[li])));
+        }
+        this._descLines = lines;
+        this._descW = Math.round(Math.max(DESC_MIN_WIDTH, Math.min(maxDescW,
+            longest + this._descTextLeftInset + this._descTextRightInset + 2)));
+        this._descH = Math.round(Math.max(DESC_MIN_HEIGHT, Math.min(DESC_MAX_HEIGHT,
+            DESC_TEXT_PAD_Y * 2 + lines.length * DESC_LINE_H)));
+        var textW2 = Math.max(48, this._descW - this._descTextLeftInset - this._descTextRightInset);
+        var textH2 = Math.max(DESC_LINE_H, this._descH - DESC_TEXT_PAD_Y * 2);
+        if (bmp.width !== textW2 + 2 || bmp.height !== textH2) bmp.resize(textW2 + 2, textH2);
+        bmp.clear();
         bmp.fontSize = DESC_FONT_SIZE;
         bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
         bmp.textColor = '#e6ecf7';
@@ -1283,10 +1326,10 @@
 
     PartyMenu_ItemSubViewController.prototype._applyLayout = function(openProgress) {
         var p = Math.max(0, Math.min(1, openProgress != null ? openProgress : 1));
-        var eased = 1 - Math.pow(1 - p, 4);
+        var eased = 1 - Math.pow(1 - p, 3); // easeOutCubic (S1/S20)
 
         var hasDesc = this._items().length > 0 && this._selectedIndex >= 0;
-        var topH = hasDesc ? (DESC_HEIGHT + this._dividerZoneH) : 0;
+        var topH = hasDesc ? (this._descH + this._dividerZoneH) : 0;
         var totalH = topH + this._curMainH;
 
         this._panelBaseX = Math.round((Graphics.width - PANEL_WIDTH) * 0.5 + HORIZONTAL_OFFSET_X);
@@ -1310,7 +1353,7 @@
         if (hasDesc) {
             this._descWindow.x = descX;
             this._descWindow.y = 0;
-            this._descWindow.setSize(this._descW, DESC_HEIGHT);
+            this._descWindow.setSize(this._descW, this._descH);
             this._descTextSprite.x = Math.round(descX + this._descTextLeftInset);
             this._descTextSprite.y = Math.round(DESC_TEXT_PAD_Y);
         }
@@ -1319,7 +1362,7 @@
         var badgeW = this._itemDivider.badgeWidth();
         var badgeH = this._itemDivider.badgeHeight();
         var gapCenterY = hasDesc
-            ? (DESC_HEIGHT + this._dividerZoneH * 0.5)
+            ? (this._descH + this._dividerZoneH * 0.5)
             : (this._dividerZoneH * 0.5);
         this._itemDivider.x = Math.round((PANEL_WIDTH - badgeW) * 0.5);
         this._itemDivider.y = Math.round(gapCenterY - badgeH * 0.5);
@@ -1335,7 +1378,12 @@
         for (var i = 0; i < this._cellSprites.length; i++) {
             var sp = this._cellSprites[i];
             var g = this._cellGeometry(i);
-            sp.setBasePos(g.x, g.y);
+            var lifted = (sp._entryIndex === this._selectedIndex);
+            sp.setBasePos(g.x, g.y - (lifted ? 2 : 0)); // S7 hover lift
+            if (sp._liftTone !== lifted) {
+                sp._liftTone = lifted;
+                sp.setColorTone(lifted ? [13, 13, 13, 0] : [0, 0, 0, 0]); // +5%
+            }
         }
     };
 

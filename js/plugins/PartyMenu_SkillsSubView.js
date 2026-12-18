@@ -95,6 +95,9 @@
     var PANEL_WIDTH           = 560;
     var DESC_WIDTH_RATIO      = 0.80;
     var DESC_HEIGHT           = 76;
+    var DESC_MIN_WIDTH        = 220;
+    var DESC_MIN_HEIGHT       = 64; // 2 x 32px nine-slice corners
+    var DESC_MAX_HEIGHT       = 148;
     var DESC_TEXT_PAD_X       = 10;
     var DESC_TEXT_PAD_Y       = 16;
     var DESC_LINE_H           = 18;
@@ -148,7 +151,7 @@
     var POPUP_PAD_Y           = 18;
 
     // Transitions, Dimming & Tactile Feedback
-    var PAGE_TRANS_SPEED      = 0.065;
+    var PAGE_TRANS_SPEED      = 1 / 12; // 200ms (S19)
     var PAGE_SLIDE_X          = 28;
     var WINDOW_RESIZE_SPEED   = 0.35;
     var CURSOR_GLIDE_SPD      = 0.36;
@@ -157,10 +160,10 @@
     var POPUP_BACK_DIM_OPACITY = 140;
     var DISABLED_CELL_OPACITY  = 115;
 
-    var BTN_VIBRATE_FRAMES    = 7;
+    var BTN_VIBRATE_FRAMES    = 6; // 100ms press (S6/S19)
     var BTN_VIBRATE_AMP_X     = 2.2;
     var BTN_VIBRATE_AMP_Y     = 1.4;
-    var WIGGLE_DURATION       = 18;
+    var WIGGLE_DURATION       = 12; // 200ms (S19)
     var WIGGLE_AMPLITUDE_X    = 6;
     var WIGGLE_FREQ           = 1.25;
 
@@ -321,6 +324,23 @@
         result.hp = Math.max(0, Math.round(hpGain));
         result.mp = Math.max(0, Math.round(mpGain));
         return result;
+    }
+
+    function wrapDescriptionLines(bmp, text, maxWidth) {
+        var out = [];
+        var paragraphs = String(text || '').split(/\r?\n/);
+        for (var pi = 0; pi < paragraphs.length; pi++) {
+            var words = paragraphs[pi].split(/\s+/).filter(Boolean);
+            if (!words.length) { out.push(''); continue; }
+            var line = words[0];
+            for (var wi = 1; wi < words.length; wi++) {
+                var trial = line + ' ' + words[wi];
+                if (bmp.measureTextWidth(trial) <= maxWidth) { line = trial; }
+                else { out.push(line); line = words[wi]; }
+            }
+            out.push(line);
+        }
+        return out.length ? out : [''];
     }
 
     function getFallbackSliceBitmap(isDesc) {
@@ -549,8 +569,9 @@
             var vDecay = this._vibrateFrames / Math.max(1, BTN_VIBRATE_FRAMES);
             var step = BTN_VIBRATE_FRAMES - this._vibrateFrames;
             var dir = (step % 2 === 0) ? 1 : -1;
-            var jx = dir * BTN_VIBRATE_AMP_X * vDecay;
-            var jy = Math.abs(vDecay) * BTN_VIBRATE_AMP_Y * 0.6;
+            var pressT = step / Math.max(1, BTN_VIBRATE_FRAMES);
+            var jx = 0;
+            var jy = Math.sin(pressT * Math.PI) * 3; // 3px depress (S6)
             this.x = Math.round(this._anchorX + jx);
             this.y = Math.round(this._anchorY + jy);
             if (this._vibrateFrames === 0) {
@@ -804,8 +825,9 @@
             var vDecay = this._vibrateFrames / Math.max(1, BTN_VIBRATE_FRAMES);
             var step = BTN_VIBRATE_FRAMES - this._vibrateFrames;
             var dir = (step % 2 === 0) ? 1 : -1;
-            var jx = dir * BTN_VIBRATE_AMP_X * vDecay;
-            var jy = Math.abs(vDecay) * BTN_VIBRATE_AMP_Y * 0.6;
+            var pressT = step / Math.max(1, BTN_VIBRATE_FRAMES);
+            var jx = 0;
+            var jy = Math.sin(pressT * Math.PI) * 3; // 3px depress (S6)
             this.x = Math.round(this._anchorX + jx);
             this.y = Math.round(this._anchorY + jy);
             if (this._vibrateFrames === 0) {
@@ -855,6 +877,8 @@
         this._tooltipText = '';
 
         this._descW = Math.round(PANEL_WIDTH * DESC_WIDTH_RATIO);
+        this._descH = DESC_HEIGHT;
+        this._descLines = [];
         this._descTextLeftInset = CORNER_SIZE + DESC_TEXT_PAD_X;
         this._descTextRightInset = CORNER_SIZE + DESC_TEXT_PAD_X;
         this._badgeZoneH = BADGE_CLEARANCE_Y * 2 + ELEMENT_FRAME_H;
@@ -940,7 +964,7 @@
         this._rootLayer.addChild(this._root);
 
         this._descWindow = new Sprite_PartySkillNineSlice('window_description', true);
-        this._descWindow.setSize(this._descW, DESC_HEIGHT);
+        this._descWindow.setSize(this._descW, this._descH);
         this._descWindow.visible = false;
         this._root.addChild(this._descWindow);
 
@@ -1245,7 +1269,8 @@
             var isSelected = (entryIdx === this._index);
 
             cell.visible = true;
-            cell.setBasePos(geom.x, geom.y);
+            cell.setBasePos(geom.x, geom.y - (isSelected ? 2 : 0)); // S7 lift
+            cell.setColorTone(isSelected ? [13, 13, 13, 0] : [0, 0, 0, 0]); // +5%
             this._drawCellBitmap(cell, entry, geom.w, geom.h, isSelected);
         }
 
@@ -1272,7 +1297,25 @@
         bmp.clear();
         if (!entry) return;
 
-        var lines = String(entry.description || '').split(/\r?\n/);
+        bmp.fontSize = FONT_SIZE_DESC;
+        bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
+        bmp.textColor = '#e6ecf7';
+        var maxDescW = Math.round(PANEL_WIDTH * DESC_WIDTH_RATIO);
+        var maxTextW = Math.max(48, maxDescW - this._descTextLeftInset - this._descTextRightInset);
+        var lines = wrapDescriptionLines(bmp, entry.description || '', maxTextW);
+        var longest = 0;
+        for (var li = 0; li < lines.length; li++) {
+            longest = Math.max(longest, Math.ceil(bmp.measureTextWidth(lines[li])));
+        }
+        this._descLines = lines;
+        this._descW = Math.round(Math.max(DESC_MIN_WIDTH, Math.min(maxDescW,
+            longest + this._descTextLeftInset + this._descTextRightInset + 2)));
+        this._descH = Math.round(Math.max(DESC_MIN_HEIGHT, Math.min(DESC_MAX_HEIGHT,
+            DESC_TEXT_PAD_Y * 2 + lines.length * DESC_LINE_H)));
+        var textW2 = Math.max(48, this._descW - this._descTextLeftInset - this._descTextRightInset);
+        var textH2 = Math.max(DESC_LINE_H, this._descH - DESC_TEXT_PAD_Y * 2);
+        if (bmp.width !== textW2 + 2 || bmp.height !== textH2) bmp.resize(textW2 + 2, textH2);
+        bmp.clear();
         bmp.fontSize = FONT_SIZE_DESC;
         bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
         bmp.textColor = '#e6ecf7';
@@ -1690,10 +1733,10 @@
     // ================================================================
     PartyMenu_SkillsSubViewController.prototype._applyLayoutPositions = function(openProgress) {
         var p = Math.max(0, Math.min(1, openProgress != null ? openProgress : 1));
-        var eased = 1 - Math.pow(1 - p, 4);
+        var eased = 1 - Math.pow(1 - p, 3); // easeOutCubic (S1/S20)
 
         var hasDesc = this._entries.length > 0 && this._index >= 0;
-        var topStackH = hasDesc ? (DESC_HEIGHT + this._badgeZoneH) : 0;
+        var topStackH = hasDesc ? (this._descH + this._badgeZoneH) : 0;
         var totalH = topStackH + this._curMainH;
 
         this._panelBaseX = Math.round((Graphics.width - PANEL_WIDTH) * 0.5 + HORIZONTAL_OFFSET_X);
@@ -1717,7 +1760,7 @@
         if (hasDesc) {
             this._descWindow.x = descX;
             this._descWindow.y = 0;
-            this._descWindow.setSize(this._descW, DESC_HEIGHT);
+            this._descWindow.setSize(this._descW, this._descH);
             this._descTextSprite.x = Math.round(descX + this._descTextLeftInset);
             this._descTextSprite.y = Math.round(DESC_TEXT_PAD_Y);
         }
@@ -1737,7 +1780,7 @@
         }
         var bobY = Math.sin(this._pulseTick * 0.09) * 1.2;
         var badgeCenterY = hasDesc
-            ? (DESC_HEIGHT + BADGE_CLEARANCE_Y + ELEMENT_FRAME_H * 0.5)
+            ? (this._descH + BADGE_CLEARANCE_Y + ELEMENT_FRAME_H * 0.5)
             : (mainY - BADGE_CLEARANCE_Y - ELEMENT_FRAME_H * 0.5);
 
         this._badgeContainer.x = Math.round(PANEL_WIDTH * 0.5);
