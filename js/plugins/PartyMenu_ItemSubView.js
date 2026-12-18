@@ -149,7 +149,13 @@
         var iconCount = icons ? icons.length : 0;
         s = s.replace(/\\[A-Za-z](\[[^\]]*\])?/g, '');
         s = s.replace(/[\u0300-\u036f]/g, '');
-        return Array.from(s).length * fontSize + iconCount * 32;
+        var count = 0;
+        for (var i = 0; i < s.length; i++) {
+            var code = s.charCodeAt(i);
+            if (code >= 0xD800 && code <= 0xDBFF) i++;
+            count++;
+        }
+        return count * fontSize + iconCount * 32;
     }
 
     function nowMs() {
