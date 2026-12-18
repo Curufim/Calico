@@ -65,7 +65,7 @@
     var BTN_VIBRATE_AMP_Y  = 1.4;
 
     // Typography — Font Sizes & Text X/Y Offsets
-    var BTN_FONT_SIZE          = 10;
+    var BTN_FONT_SIZE          = 9;
     var POINTS_FONT_SIZE       = 15;
     var MODE_BADGE_FONT_SIZE   = 14;
     var INV_HEADER_FONT_SIZE   = 15;
@@ -1309,7 +1309,7 @@
         this._pageRoot.addChild(this._portraitSpr);
 
         var ptsX = innerX + PORTRAIT_BOX_SIZE + PORTRAIT_GAP_X;
-        this._pointsBmp = new Bitmap(240, 32);
+        this._pointsBmp = new Bitmap(420, 32);
         this._pointsSpr = new Sprite(this._pointsBmp);
         this._pointsSpr.x = ptsX;
         this._pointsSpr.y = innerY + Math.round((PORTRAIT_BOX_SIZE - 32) * 0.5);
@@ -1367,12 +1367,20 @@
         this._btnSave   = new Sprite_GridModeButton('Save',   'btn_save');
 
         var modeBtns = [this._btnUnlock, this._btnEdit, this._btnCancel, this._btnSave];
+        // Equal width for all four buttons, based on the widest label:
+        // every button takes the maximum required repeats. At font 9 the
+        // widest labels (Unlock/Cancel, 54px) fit 2 repeats (96px), so
+        // the row totals 4*96 + gaps = 390px inside the right column.
+        var equalRepeats = 1;
+        for (var bi = 0; bi < modeBtns.length; bi++) {
+            equalRepeats = Math.max(equalRepeats, modeBtns[bi].computeRequiredRepeats());
+        }
         var btnWidths = [];
         var totalBtnW = 0;
-        for (var bi = 0; bi < modeBtns.length; bi++) {
-            modeBtns[bi].applyRepeats(modeBtns[bi].computeRequiredRepeats());
-            btnWidths.push(modeBtns[bi]._btnW);
-            totalBtnW += modeBtns[bi]._btnW;
+        for (var bj2 = 0; bj2 < modeBtns.length; bj2++) {
+            modeBtns[bj2].applyRepeats(equalRepeats);
+            btnWidths.push(modeBtns[bj2]._btnW);
+            totalBtnW += modeBtns[bj2]._btnW;
         }
 
         this._rotateBmp = loadGridBitmap('rotate');
@@ -1991,7 +1999,7 @@
         pBmp.textColor = modeColor;
         pBmp.outlineColor = 'rgba(0, 0, 0, 0.88)';
         pBmp.outlineWidth = TEXT_OUTLINE_WIDTH;
-        pBmp.drawText('Points: ' + pts, 0, 0, pBmp.width, pBmp.height, 'left');
+        pBmp.drawText((actor ? actor.name() : '') + ' Points: ' + pts, 0, 0, pBmp.width, pBmp.height, 'left');
         pBmp._setDirty();
 
         var mBmp = this._modeBadgeBmp;
@@ -2465,20 +2473,24 @@
                 var rightEdge = bmp.width - 18 + Math.round(INV_META_OFFSET_X);
                 var textY = Math.round(ry + INV_ROW_TEXT_OFFSET_Y);
 
-                var cellsW = this._drawCellCountWithStar(
-                    bmp,
-                    entry.cellCount,
-                    rightEdge,
-                    textY + Math.round(INV_META_OFFSET_Y),
-                    rowDrawH,
-                    sel ? INV_CELLS_COLOR : '#e6d899'
-                );
+                // Row order: star + cell count (leftmost), relic name,
+                // quantity, shape dots (rightmost).
+                bmp.fontSize = INV_ROW_FONT_SIZE;
+                bmp.outlineWidth = SMALL_OUTLINE_WIDTH;
+                var starX = Math.round(20 + INV_ROW_TEXT_OFFSET_X);
+                bmp.textColor = INV_STAR_COLOR;
+                bmp.drawText('★', starX, textY + Math.round(INV_META_OFFSET_Y),
+                    INV_ROW_FONT_SIZE + 2, rowDrawH, 'left');
+                var cellsStr = String(entry.cellCount);
+                var cellsX = starX + INV_ROW_FONT_SIZE + 2;
+                bmp.textColor = sel ? INV_CELLS_COLOR : '#e6d899';
+                bmp.drawText(cellsStr, cellsX, textY + Math.round(INV_META_OFFSET_Y),
+                    dogicaTextWidth(cellsStr, INV_ROW_FONT_SIZE) + 2, rowDrawH, 'left');
 
-                var shapeRightX = rightEdge - cellsW - 8;
                 var shapeW = this._drawShapeDots(
                     bmp,
                     entry,
-                    shapeRightX,
+                    rightEdge,
                     ry + Math.round(INV_META_OFFSET_Y),
                     rowDrawH,
                     sel ? '#ffd83b' : '#b7c7e0'
@@ -2488,7 +2500,7 @@
                 bmp.outlineWidth = SMALL_OUTLINE_WIDTH;
                 var qtyStr = entry.count + 'x';
                 var qtyW = dogicaTextWidth(qtyStr, INV_ROW_FONT_SIZE) + 4;
-                var qtyX = Math.round(shapeRightX - shapeW - 8 - qtyW);
+                var qtyX = Math.round(rightEdge - shapeW - 8 - qtyW);
                 bmp.textColor = sel ? '#9fd3ff' : INV_COUNT_COLOR;
                 bmp.drawText(
                     qtyStr,
@@ -2499,7 +2511,7 @@
                     'right'
                 );
 
-                var nameX = Math.round(20 + INV_ROW_TEXT_OFFSET_X);
+                var nameX = Math.round(cellsX + dogicaTextWidth(cellsStr, INV_ROW_FONT_SIZE) + 8);
                 var nameW = Math.max(24, qtyX - nameX - 6);
                 bmp.fontSize = INV_ROW_FONT_SIZE;
                 bmp.outlineWidth = SMALL_OUTLINE_WIDTH;

@@ -1983,6 +1983,16 @@
         this._applyOpenAnimation(this._openProgress);
     };
 
+    // Map menu call (ESC / X / right-click cancel) opens the party
+    // menu instead of the default MV Scene_Menu.
+    Scene_Map.prototype.callMenu = function() {
+        SoundManager.playOk();
+        SceneManager.push(Scene_PartyMenu);
+        $gameTemp.clearDestination();
+        if (this._mapNameWindow) this._mapNameWindow.hide();
+        this._waitCount = 2;
+    };
+
     window.Scene_PartyMenu = Scene_PartyMenu;
     window.Sprite_PartyNineSlice = Sprite_PartyNineSlice;
     window.Sprite_ThreeSliceButton = Sprite_ThreeSliceButton;

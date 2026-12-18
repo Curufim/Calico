@@ -83,6 +83,10 @@
         return m ? Number(m[1]) * 333 : 0;
     }
 
+    // Target highlight: dynamic outline snake (Sprite_BattlerEdgeSnake
+    // from BattleUI) attached to each selected target sprite, replacing
+    // the former floating arrow. One snake instance per simultaneous
+    // target (all-scope selection highlights every target).
     function Sprite_TargetCursor() {
         this.initialize.apply(this, arguments);
     }
@@ -91,109 +95,68 @@
 
     Sprite_TargetCursor.prototype.initialize = function() {
         Sprite.prototype.initialize.call(this);
-        this.anchor.x = 0.5;
-        this.anchor.y = 1.0;
         this.visible = false;
-        this._pulseFrame = 0;
-        this._subCursors = [];
-        this._drawPointerBitmap(this);
+        this._snakes = [];        // pooled Sprite_BattlerEdgeSnake
+        this._snakeTargets = [];  // sprite each pooled snake is bound to
     };
 
-    Sprite_TargetCursor.prototype._drawPointerBitmap = function(targetSpr) {
-        var w = 24;
-        var h = 20;
-        var bmp = new Bitmap(w, h);
-        var ctx = bmp._context;
-        ctx.save();
-
-        ctx.beginPath();
-        ctx.moveTo(4, 3);
-        ctx.lineTo(20, 3);
-        ctx.lineTo(12, 16);
-        ctx.closePath();
-
-        ctx.lineWidth = 3;
-        ctx.lineJoin = 'round';
-        ctx.strokeStyle = 'rgba(0, 0, 0, 0.9)';
-        ctx.stroke();
-
-        var grad = ctx.createLinearGradient(0, 3, 0, 16);
-        grad.addColorStop(0, '#fff7b2');
-        grad.addColorStop(1, '#ffbe2e');
-        ctx.fillStyle = grad;
-        ctx.fill();
-
-        ctx.restore();
-        bmp._setDirty();
-        targetSpr.bitmap = bmp;
+    Sprite_TargetCursor.prototype._ensureSnakeCount = function(needed) {
+        while (this._snakes.length < needed) {
+            var snake = (typeof Sprite_BattlerEdgeSnake === 'function')
+                ? new Sprite_BattlerEdgeSnake() : null;
+            if (!snake) break;
+            this._snakes.push(snake);
+            this._snakeTargets.push(null);
+        }
     };
 
-    Sprite_TargetCursor.prototype._ensureSubCursorCount = function(needed) {
-        while (this._subCursors.length < needed) {
-            var sub = new Sprite();
-            sub.anchor.x = 0.5;
-            sub.anchor.y = 1.0;
-            this._drawPointerBitmap(sub);
-            this._subCursors.push(sub);
-            if (this.parent) {
-                this.parent.addChild(sub);
-            }
-        }
-        for (var i = 0; i < this._subCursors.length; i++) {
-            var s = this._subCursors[i];
-            if (this.parent && s.parent !== this.parent) {
-                this.parent.addChild(s);
-            }
-            s.visible = i < needed;
-        }
+    Sprite_TargetCursor.prototype._detachSnake = function(index) {
+        var snake = this._snakes[index];
+        if (!snake) return;
+        snake.visible = false;
+        if (snake.parent) snake.parent.removeChild(snake);
+        this._snakeTargets[index] = null;
     };
 
     Sprite_TargetCursor.prototype.hideAll = function() {
         this.visible = false;
-        for (var i = 0; i < this._subCursors.length; i++) {
-            this._subCursors[i].visible = false;
+        for (var i = 0; i < this._snakes.length; i++) {
+            this._detachSnake(i);
         }
     };
 
     Sprite_TargetCursor.prototype.syncToTargets = function(targets, spriteLookupFn) {
-        if (!targets || targets.length === 0 || !spriteLookupFn) {
+        if (!targets || targets.length === 0 || !spriteLookupFn ||
+            typeof Sprite_BattlerEdgeSnake !== 'function') {
             this.hideAll();
             return;
         }
-
-        this._pulseFrame++;
-        var bobY = Math.sin(this._pulseFrame * CURSOR_PULSE_SPEED) * CURSOR_PULSE_AMPLITUDE;
-
-        var validAnchors = [];
+        var sprites = [];
         for (var i = 0; i < targets.length; i++) {
             var sp = spriteLookupFn(targets[i]);
-            if (!sp) continue;
-            var fh = (sp._frame && sp._frame.height) ? sp._frame.height : 64;
-            var scaleY = Math.abs(sp.scale.y || 1);
-            var topY = sp.y - fh * scaleY;
-            validAnchors.push({
-                x: sp.x,
-                y: topY - CURSOR_OFFSET_Y + bobY
-            });
+            if (sp && sprites.indexOf(sp) < 0) sprites.push(sp);
         }
-
-        if (validAnchors.length === 0) {
+        if (sprites.length === 0) {
             this.hideAll();
             return;
         }
-
-        this.x = validAnchors[0].x;
-        this.y = validAnchors[0].y;
-        this.visible = true;
-
-        var extraCount = Math.max(0, validAnchors.length - 1);
-        this._ensureSubCursorCount(extraCount);
-        for (var j = 0; j < extraCount; j++) {
-            var sub = this._subCursors[j];
-            sub.x = validAnchors[j + 1].x;
-            sub.y = validAnchors[j + 1].y;
-            sub.visible = true;
+        this._ensureSnakeCount(sprites.length);
+        for (var j = 0; j < this._snakes.length; j++) {
+            if (j >= sprites.length) {
+                this._detachSnake(j);
+                continue;
+            }
+            var snake = this._snakes[j];
+            var targetSpr = sprites[j];
+            if (this._snakeTargets[j] !== targetSpr || snake.parent !== targetSpr) {
+                if (snake.parent) snake.parent.removeChild(snake);
+                targetSpr.addChild(snake);
+                this._snakeTargets[j] = targetSpr;
+                snake.resetTrail();
+            }
+            snake.updateSnake(targetSpr, true);
         }
+        this.visible = false; // container only; snakes render on targets
     };
 
     var _BT_Scene_Battle_init = Scene_Battle.prototype.initialize;

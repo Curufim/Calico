@@ -110,6 +110,7 @@
     var TOOLTIP_HOVER_FRAMES = 60;
 
     var SELECTION_PAD        = 2;
+    var COLUMN_BG_COLOR      = 'rgba(255, 255, 255, 0.07)';
     var SNAKE_THICKNESS      = 2;
     var SNAKE_LENGTH         = 36;
     var SNAKE_SPEED          = 0.85;
@@ -350,6 +351,14 @@
         this._vibrateFrames = 0;
         this._wiggleFrames = 0;
         this._targetOpacity = 255;
+
+        // Low-opacity background filling the exact container bounds the
+        // snake highlight follows (0,0,colW,totalH); sized in refresh.
+        this._bgBmp = new Bitmap(this._colW, 1);
+        this._bgSpr = new Sprite(this._bgBmp);
+        this._bgSpr.x = 0;
+        this._bgSpr.y = 0;
+        this.addChild(this._bgSpr);
 
         this._frameBmp = loadStatusBitmap('empty_icon_frame');
         this._hpEmptyBmp = loadStatusBitmap('health_bar_empty');
@@ -695,6 +704,12 @@
         var skillLines = Math.min(skillList.length, 8) + (skillList.length > 8 ? 1 : 0);
         if (!skillList.length) skillLines = 1;
         this._totalH = Math.max(blockBottom, this._skillsY + 18 + skillLines * 16);
+        if (this._bgBmp.height !== this._totalH) {
+            this._bgBmp = new Bitmap(this._colW, this._totalH);
+            this._bgBmp.fillRect(0, 0, this._colW, this._totalH, COLUMN_BG_COLOR);
+            this._bgBmp._setDirty();
+            this._bgSpr.bitmap = this._bgBmp;
+        }
     };
 
     Sprite_ActorStatusColumn.prototype.update = function() {
