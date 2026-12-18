@@ -60,7 +60,7 @@
     var BTN_PAD_X          = 2;
     var BTN_GAP_X          = 2;
 
-    var BTN_VIBRATE_FRAMES = 7;
+    var BTN_VIBRATE_FRAMES = 6;
     var BTN_VIBRATE_AMP_X  = 2.2;
     var BTN_VIBRATE_AMP_Y  = 1.4;
 
@@ -120,11 +120,11 @@
     var DROP_BOUNCE_AMP    = 2.6;
     var DROP_SETTLE_SPEED  = 0.26;
 
-    var WIGGLE_DURATION    = 18;
+    var WIGGLE_DURATION    = 12;
     var WIGGLE_AMPLITUDE_X = 6;
     var WIGGLE_FREQ        = 1.25;
 
-    var PAGE_TRANS_SPEED   = 0.065;
+    var PAGE_TRANS_SPEED   = 0.0833;
     var PAGE_SLIDE_X       = 28;
 
     var SNAKE_THICKNESS    = 2;
@@ -151,6 +151,40 @@
             count++;
         }
         return count * fontSize + iconCount * 32;
+    }
+
+    var ATTR_COLORS = {
+        ATK: 'rgba(255, 130, 130, 0.58)',
+        AGI: 'rgba(130, 185, 255, 0.58)',
+        DEF: 'rgba(130, 235, 155, 0.58)',
+        LCK: 'rgba(255, 185, 115, 0.58)',
+        LUK: 'rgba(255, 185, 115, 0.58)'
+    };
+    // Draws text segment by segment; ATK/AGI/DEF/LCK substrings always
+    // take their attribute color, including inside relic names.
+    function drawAttrText(bmp, text, x, y, fontSize, baseColor, lineH, maxW) {
+        var s = String(text == null ? '' : text).replace(/LUK/g, 'LCK');
+        var parts = s.split(/(ATK|AGI|DEF|LCK)/g);
+        var cx = Math.round(x);
+        var limit = (maxW != null) ? Math.round(x + maxW) : Infinity;
+        bmp.fontSize = fontSize;
+        for (var i = 0; i < parts.length; i++) {
+            var part = parts[i];
+            if (!part) continue;
+            var w = dogicaTextWidth(part, fontSize);
+            if (cx + w > limit) {
+                var fit = Math.floor((limit - cx) / fontSize);
+                if (fit <= 0) break;
+                part = part.substring(0, fit);
+                w = dogicaTextWidth(part, fontSize);
+            }
+            bmp.textColor = ATTR_COLORS[part] || baseColor;
+            bmp.drawText(part, cx, Math.round(y), w + 4, lineH, 'left');
+            cx += w;
+            if (cx >= limit) break;
+        }
+        bmp.textColor = baseColor;
+        return cx - Math.round(x);
     }
 
     function nowMs() {
@@ -1144,8 +1178,8 @@
             var decay = this._vibrateFrames / Math.max(1, BTN_VIBRATE_FRAMES);
             var step = BTN_VIBRATE_FRAMES - this._vibrateFrames;
             var dir = (step % 2 === 0) ? 1 : -1;
-            var jx = dir * BTN_VIBRATE_AMP_X * decay;
-            var jy = Math.abs(decay) * BTN_VIBRATE_AMP_Y * 0.6;
+            var jx = 0;
+            var jy = Math.sin((1 - decay) * Math.PI) * 3;
             this.x = Math.round(this._anchorX + jx);
             this.y = Math.round(this._anchorY + jy);
             if (this._vibrateFrames === 0) {
@@ -1343,16 +1377,16 @@
         this._rotateFallbackBmp = getFallbackRotateBitmap();
         this._rotateSpr = new Sprite();
 
-        var totalControlsW = ROTATE_BTN_SIZE + ROTATE_BTN_GAP_X + totalBtnW + BTN_GAP_X * 3;
+        var totalControlsW = totalBtnW + BTN_GAP_X * 3;
         var startX = rightColX + Math.max(0, Math.floor((rightColW - totalControlsW) * 0.5));
         var controlsY = gridY + gridBoardH - BTN_RENDER_H;
 
         var curX = startX;
-        this._rotateBaseX = curX;
-        this._rotateBaseY = controlsY + Math.round((BTN_RENDER_H - ROTATE_BTN_SIZE) * 0.5);
+        // Rotate sits top middle, centered above the rightmost grid cell.
+        this._rotateBaseX = Math.round(gridX + (GRID_DIM - 1) * pitch + CELL_SPRITE_SIZE * 0.5 - ROTATE_BTN_SIZE * 0.5);
+        this._rotateBaseY = gridY - ROTATE_BTN_SIZE - 4;
         this._rotateSpr.x = this._rotateBaseX;
         this._rotateSpr.y = this._rotateBaseY;
-        curX += ROTATE_BTN_SIZE + ROTATE_BTN_GAP_X;
 
         for (var bj = 0; bj < modeBtns.length; bj++) {
             modeBtns[bj].setBasePos(curX, controlsY);
@@ -1647,7 +1681,7 @@
 
     PartyMenu_RelicGridSubViewController.prototype._applyTransition = function(progress) {
         var p = Math.max(0, Math.min(1, progress));
-        var eased = 1 - Math.pow(1 - p, 4);
+        var eased = 1 - Math.pow(1 - p, 3);
         this._pageRoot.opacity = Math.round(255 * eased);
         this._pageRoot.x = Math.round((1 - eased) * PAGE_SLIDE_X);
         this._pageRoot.y = 0;
@@ -2254,11 +2288,10 @@
         bmp.fillRect(0, 0, 1, boxH, '#ffd83b');
         bmp.fillRect(boxW - 1, 0, 1, boxH, '#ffd83b');
 
-        bmp.fontSize = TOOLTIP_FONT_SIZE;
-        bmp.textColor = '#ffffff';
         bmp.outlineColor = 'rgba(0, 0, 0, 0.9)';
         bmp.outlineWidth = SMALL_OUTLINE_WIDTH;
-        bmp.drawText(text, 7, 2, boxW - 14, boxH - 3, 'center');
+        drawAttrText(bmp, text, Math.round((boxW - textW) * 0.5), 2,
+            TOOLTIP_FONT_SIZE, '#ffffff', boxH - 3, boxW - 14);
         bmp._setDirty();
 
         var tx = Math.max(PAGE_MARGIN + 4, Math.min(this._winRect.x + this._winRect.w - boxW - 6, Math.round(px + 10)));
@@ -2452,8 +2485,8 @@
                 var nameW = Math.max(24, qtyX - nameX - 6);
                 bmp.fontSize = INV_ROW_FONT_SIZE;
                 bmp.outlineWidth = SMALL_OUTLINE_WIDTH;
-                bmp.textColor = sel ? '#ffffff' : '#c6d2e6';
-                bmp.drawText(entry.name, nameX, textY, nameW, rowDrawH, 'left');
+                drawAttrText(bmp, entry.name, nameX, textY, INV_ROW_FONT_SIZE,
+                    sel ? '#ffffff' : '#c6d2e6', rowDrawH, nameW);
             }
 
             if (grouped.length > maxRows) {
@@ -2474,24 +2507,14 @@
         var bonusText = this._formatRelicBonusesText(inspectedRelic);
         bmp.fontSize = INV_BONUS_FONT_SIZE;
         bmp.outlineWidth = SMALL_OUTLINE_WIDTH;
-        bmp.textColor = '#e6f0ff';
-        bmp.drawText(
-            bonusText.statsLine,
+        drawAttrText(bmp, bonusText.statsLine,
             Math.round(16 + INV_BONUS_OFFSET_X),
             Math.round(bonusY + 5 + INV_BONUS_OFFSET_Y),
-            Math.max(20, bmp.width - 32),
-            17,
-            'left'
-        );
-        bmp.textColor = '#9cf5b2';
-        bmp.drawText(
-            bonusText.skillsLine,
+            INV_BONUS_FONT_SIZE, '#e6f0ff', 17, Math.max(20, bmp.width - 32));
+        drawAttrText(bmp, bonusText.skillsLine,
             Math.round(16 + INV_BONUS_OFFSET_X),
             Math.round(bonusY + 23 + INV_BONUS_OFFSET_Y),
-            Math.max(20, bmp.width - 32),
-            17,
-            'left'
-        );
+            INV_BONUS_FONT_SIZE, '#9cf5b2', 17, Math.max(20, bmp.width - 32));
 
         bmp._setDirty();
     };
@@ -2517,10 +2540,8 @@
         if (this._rotateVibrateFrames > 0) {
             this._rotateVibrateFrames--;
             var decay = this._rotateVibrateFrames / Math.max(1, BTN_VIBRATE_FRAMES);
-            var step = BTN_VIBRATE_FRAMES - this._rotateVibrateFrames;
-            var dir = (step % 2 === 0) ? 1 : -1;
-            this._rotateSpr.x = Math.round(this._rotateBaseX + dir * BTN_VIBRATE_AMP_X * decay);
-            this._rotateSpr.y = Math.round(this._rotateBaseY + Math.abs(decay) * BTN_VIBRATE_AMP_Y * 0.6);
+            this._rotateSpr.x = this._rotateBaseX;
+            this._rotateSpr.y = Math.round(this._rotateBaseY + Math.sin((1 - decay) * Math.PI) * 3);
         } else {
             this._rotateSpr.x = this._rotateBaseX;
             this._rotateSpr.y = this._rotateBaseY;

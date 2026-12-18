@@ -148,7 +148,7 @@
     var POPUP_PAD_Y           = 18;
 
     // Transitions, Dimming & Tactile Feedback
-    var PAGE_TRANS_SPEED      = 0.065;
+    var PAGE_TRANS_SPEED      = 0.0833;
     var PAGE_SLIDE_X          = 28;
     var WINDOW_RESIZE_SPEED   = 0.35;
     var CURSOR_GLIDE_SPD      = 0.36;
@@ -157,10 +157,10 @@
     var POPUP_BACK_DIM_OPACITY = 140;
     var DISABLED_CELL_OPACITY  = 115;
 
-    var BTN_VIBRATE_FRAMES    = 7;
+    var BTN_VIBRATE_FRAMES    = 6;
     var BTN_VIBRATE_AMP_X     = 2.2;
     var BTN_VIBRATE_AMP_Y     = 1.4;
-    var WIGGLE_DURATION       = 18;
+    var WIGGLE_DURATION       = 12;
     var WIGGLE_AMPLITUDE_X    = 6;
     var WIGGLE_FREQ           = 1.25;
 
@@ -567,8 +567,8 @@
             var vDecay = this._vibrateFrames / Math.max(1, BTN_VIBRATE_FRAMES);
             var step = BTN_VIBRATE_FRAMES - this._vibrateFrames;
             var dir = (step % 2 === 0) ? 1 : -1;
-            var jx = dir * BTN_VIBRATE_AMP_X * vDecay;
-            var jy = Math.abs(vDecay) * BTN_VIBRATE_AMP_Y * 0.6;
+            var jx = 0;
+            var jy = Math.sin((1 - vDecay) * Math.PI) * 3;
             this.x = Math.round(this._anchorX + jx);
             this.y = Math.round(this._anchorY + jy);
             if (this._vibrateFrames === 0) {
@@ -822,8 +822,8 @@
             var vDecay = this._vibrateFrames / Math.max(1, BTN_VIBRATE_FRAMES);
             var step = BTN_VIBRATE_FRAMES - this._vibrateFrames;
             var dir = (step % 2 === 0) ? 1 : -1;
-            var jx = dir * BTN_VIBRATE_AMP_X * vDecay;
-            var jy = Math.abs(vDecay) * BTN_VIBRATE_AMP_Y * 0.6;
+            var jx = 0;
+            var jy = Math.sin((1 - vDecay) * Math.PI) * 3;
             this.x = Math.round(this._anchorX + jx);
             this.y = Math.round(this._anchorY + jy);
             if (this._vibrateFrames === 0) {
@@ -873,6 +873,8 @@
         this._tooltipText = '';
 
         this._descW = Math.round(PANEL_WIDTH * DESC_WIDTH_RATIO);
+        this._descWTarget = this._descW;
+        this._descWCur = this._descW;
         this._descTextLeftInset = CORNER_SIZE + DESC_TEXT_PAD_X;
         this._descTextRightInset = CORNER_SIZE + DESC_TEXT_PAD_X;
         this._badgeZoneH = BADGE_CLEARANCE_Y * 2 + ELEMENT_FRAME_H;
@@ -1290,7 +1292,25 @@
         bmp.clear();
         if (!entry) return;
 
-        var lines = String(entry.description || '').split(/\r?\n/);
+        var rawLines = String(entry.description || '').split(/\r?\n/);
+        var maxTextW = Math.round(PANEL_WIDTH * DESC_WIDTH_RATIO) - this._descTextLeftInset - this._descTextRightInset;
+        var lines = [];
+        for (var li = 0; li < rawLines.length; li++) {
+            var words = String(rawLines[li] || '').split(' ');
+            var cur = '';
+            for (var wi = 0; wi < words.length; wi++) {
+                var trial = cur ? cur + ' ' + words[wi] : words[wi];
+                if (cur && dogicaTextWidth(trial, FONT_SIZE_DESC) > maxTextW) { lines.push(cur); cur = words[wi]; }
+                else cur = trial;
+            }
+            lines.push(cur);
+        }
+        var longest = 0;
+        for (var lj = 0; lj < lines.length; lj++) longest = Math.max(longest, dogicaTextWidth(lines[lj], FONT_SIZE_DESC));
+        this._descWTarget = Math.max(220, Math.min(Math.round(PANEL_WIDTH * DESC_WIDTH_RATIO),
+            longest + this._descTextLeftInset + this._descTextRightInset + 4));
+        this._descTextSprite.bitmap = new Bitmap(Math.max(48, longest + 6), Math.max(20, DESC_HEIGHT - DESC_TEXT_PAD_Y * 2));
+        bmp = this._descTextSprite.bitmap;
         bmp.fontSize = FONT_SIZE_DESC;
         bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
         bmp.textColor = '#e6ecf7';
@@ -1708,7 +1728,7 @@
     // ================================================================
     PartyMenu_SkillsSubViewController.prototype._applyLayoutPositions = function(openProgress) {
         var p = Math.max(0, Math.min(1, openProgress != null ? openProgress : 1));
-        var eased = 1 - Math.pow(1 - p, 4);
+        var eased = 1 - Math.pow(1 - p, 3);
 
         var hasDesc = this._entries.length > 0 && this._index >= 0;
         var topStackH = hasDesc ? (DESC_HEIGHT + this._badgeZoneH) : 0;
@@ -1729,6 +1749,9 @@
         this._root.opacity = Math.round(this._panelOpacityEase * eased);
         this._dimSprite.opacity = Math.round(DIM_OPACITY * eased);
 
+        this._descWCur += (this._descWTarget - this._descWCur) * 0.25;
+        if (Math.abs(this._descWTarget - this._descWCur) < 1) this._descWCur = this._descWTarget;
+        this._descW = Math.round(this._descWCur);
         var descX = Math.round((PANEL_WIDTH - this._descW) * 0.5);
         this._descWindow.visible = hasDesc;
         this._descTextSprite.visible = hasDesc;

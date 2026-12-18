@@ -93,16 +93,16 @@
     var GAUGE_TEXT_OFFSET_Y  = 0;
 
     // Animation, Tactile Feedback, Dimming & Snake Cursor Constants
-    var PAGE_TRANS_SPEED     = 0.065;
+    var PAGE_TRANS_SPEED     = 0.0833;
     var PAGE_SLIDE_X         = 28;
     var CURSOR_GLIDE_SPD     = 0.36;
     var COLOR_LERP_SPD       = 0.26;
 
     var KO_DIM_OPACITY       = 145;
-    var BTN_VIBRATE_FRAMES   = 7;
+    var BTN_VIBRATE_FRAMES   = 6;
     var BTN_VIBRATE_AMP_X    = 2.2;
     var BTN_VIBRATE_AMP_Y    = 1.4;
-    var WIGGLE_DURATION      = 18;
+    var WIGGLE_DURATION      = 12;
     var WIGGLE_AMPLITUDE_X   = 6;
     var WIGGLE_FREQ          = 1.25;
 
@@ -418,6 +418,14 @@
         this._mpTextSpr.y = hpY;
         this.addChild(this._mpTextSpr);
 
+        this._skillsY = bottomY + PORTRAIT_SIZE + 8;
+        this._skillsBmp = new Bitmap(this._colW, 18 + 9 * 16);
+        this._skillsSpr = new Sprite(this._skillsBmp);
+        this._skillsSpr.x = 0;
+        this._skillsSpr.y = this._skillsY;
+        this.addChild(this._skillsSpr);
+        this._skillsSig = '';
+
         this._totalH = 0;
         this.refresh();
     };
@@ -511,16 +519,16 @@
         var lvW = dogicaTextWidth(lvText, FONT_SIZE_LEVEL) + 6;
         hBmp.textColor = '#ffd83b';
         hBmp.outlineColor = 'rgba(0, 0, 0, 0.85)';
-        var lvX = Math.round(this._colW - lvW + LEVEL_TEXT_OFFSET_X);
+        var lvX = Math.round(ACTOR_NAME_OFFSET_X + dogicaTextWidth(actor.name() || '', FONT_SIZE_ACTOR_NAME) + 8 + LEVEL_TEXT_OFFSET_X);
         var lvY = Math.round(LEVEL_TEXT_OFFSET_Y);
-        hBmp.drawText(lvText, lvX, lvY, lvW, 20, 'right');
+        hBmp.drawText(lvText, lvX, lvY, lvW, 20, 'left');
 
         hBmp.fontSize = FONT_SIZE_ACTOR_NAME;
         hBmp.outlineWidth = TEXT_OUTLINE_WIDTH;
         hBmp.textColor = isDead ? '#9aa3b2' : '#f7f9ff';
         var nameX = Math.round(ACTOR_NAME_OFFSET_X);
         var nameY = Math.round(ACTOR_NAME_OFFSET_Y);
-        hBmp.drawText(actor.name() || '', nameX, nameY, Math.max(24, this._colW - lvW - nameX - 6), 22, 'left');
+        hBmp.drawText(actor.name() || '', nameX, nameY, Math.max(24, dogicaTextWidth(actor.name() || '', FONT_SIZE_ACTOR_NAME) + 4), 22, 'left');
         hBmp._setDirty();
 
         var sBmp = this._statsBmp;
@@ -531,9 +539,9 @@
             { label: 'DEF', val: actor.def, tint: 'rgba(130, 235, 155, 0.58)' },
             { label: 'LCK', val: actor.luk, tint: 'rgba(255, 185, 115, 0.58)' }
         ];
-        var labelColW = Math.floor(this._colW * 0.48);
-        var valColX = Math.floor(this._colW * 0.45);
-        var valColW = Math.floor(this._colW * 0.53);
+        var labelColW = dogicaTextWidth('ATK', FONT_SIZE_STAT_LABEL) + 4;
+        var valColX = Math.round(STAT_LABEL_OFFSET_X) + labelColW + 10;
+        var valColW = Math.max(24, this._colW - valColX);
         for (var i = 0; i < stats.length; i++) {
             var y = Math.round(i * STAT_LINE_H);
             sBmp.fontSize = FONT_SIZE_STAT_LABEL;
@@ -558,7 +566,7 @@
                 Math.round(y + STAT_VALUE_OFFSET_Y),
                 valColW,
                 STAT_LINE_H,
-                'right'
+                'left'
             );
         }
         sBmp._setDirty();
@@ -625,7 +633,44 @@
         );
 
         var blockBottom = Math.max(this._bottomY + PORTRAIT_SIZE, mpY + mpH);
-        this._totalH = blockBottom;
+
+        var skillList = [];
+        var seenSkill = {};
+        var rawSkills = (actor.skills && actor.skills()) || [];
+        for (var si = 0; si < rawSkills.length; si++) {
+            var sk = rawSkills[si];
+            if (!sk || sk.stypeId === 0 || seenSkill[sk.id]) continue;
+            seenSkill[sk.id] = true;
+            skillList.push(sk.name || '');
+        }
+        var sig = skillList.join('|') + (isDead ? '#dead' : '');
+        if (sig !== this._skillsSig) {
+            this._skillsSig = sig;
+            var kBmp = this._skillsBmp;
+            kBmp.clear();
+            kBmp.outlineColor = 'rgba(0, 0, 0, 0.85)';
+            kBmp.outlineWidth = TEXT_OUTLINE_WIDTH;
+            kBmp.fontSize = 13;
+            kBmp.textColor = '#ffd83b';
+            kBmp.drawText('Skills', 0, 0, dogicaTextWidth('Skills', 13) + 4, 18, 'left');
+            kBmp.fontSize = 12;
+            kBmp.textColor = isDead ? '#8d96a5' : '#eef3fc';
+            var shown = Math.min(skillList.length, 8);
+            for (var sj = 0; sj < shown; sj++) {
+                kBmp.drawText(skillList[sj], 2, 18 + sj * 16,
+                    Math.max(24, dogicaTextWidth(skillList[sj], 12) + 4), 16, 'left');
+            }
+            if (skillList.length > shown) {
+                kBmp.drawText('+' + (skillList.length - shown) + ' more', 2, 18 + shown * 16, 120, 16, 'left');
+            }
+            if (!skillList.length) {
+                kBmp.drawText('None', 2, 18, 80, 16, 'left');
+            }
+            kBmp._setDirty();
+        }
+        var skillLines = Math.min(skillList.length, 8) + (skillList.length > 8 ? 1 : 0);
+        if (!skillList.length) skillLines = 1;
+        this._totalH = Math.max(blockBottom, this._skillsY + 18 + skillLines * 16);
     };
 
     Sprite_ActorStatusColumn.prototype.update = function() {
@@ -653,8 +698,8 @@
             var vDecay = this._vibrateFrames / Math.max(1, BTN_VIBRATE_FRAMES);
             var step = BTN_VIBRATE_FRAMES - this._vibrateFrames;
             var dir = (step % 2 === 0) ? 1 : -1;
-            var jx = dir * BTN_VIBRATE_AMP_X * vDecay;
-            var jy = Math.abs(vDecay) * BTN_VIBRATE_AMP_Y * 0.6;
+            var jx = 0;
+            var jy = Math.sin((1 - vDecay) * Math.PI) * 3;
             this.x = Math.round(this._anchorX + jx);
             this.y = Math.round(this._anchorY + jy);
             if (this._vibrateFrames === 0) {
@@ -861,7 +906,7 @@
 
     PartyMenu_StatusSubViewController.prototype._applyOpenTransform = function(openProgress) {
         var p = Math.max(0, Math.min(1, openProgress != null ? openProgress : 1));
-        var eased = 1 - Math.pow(1 - p, 4);
+        var eased = 1 - Math.pow(1 - p, 3);
         var slideOffset = Math.round((1 - eased) * PAGE_SLIDE_X);
         this._panelRoot.x = this._panelBaseX + slideOffset;
         this._panelRoot.y = this._panelBaseY;
