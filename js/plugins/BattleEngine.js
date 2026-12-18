@@ -331,7 +331,7 @@
     }
 
     function getAnimationFrameStep() {
-        return 2;
+        return 4;
     }
 
     function getActionHitStopOverride(action, attacker) {
