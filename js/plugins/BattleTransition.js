@@ -1,66 +1,73 @@
 /*:
- * @plugindesc v1.0 Snake Diamond Iris transition from Scene_Map to Scene_Battle.
+ * @plugindesc v3.0 Pixel Dither Dissolve transition from Scene_Map to Scene_Battle.
  * Requires BattleEngine. Place after BattleTarget.
  * @author
  *
  * @param Enabled
- * @desc Enable the Snake Diamond Iris by default. true / false
+ * @desc Enable the Pixel Dither Dissolve by default. true / false
  * @default true
  *
- * @param Anticipation Frames
- * @desc Map-side diamond formation time. 12 frames = 200ms at 60 FPS.
- * @default 12
+ * @param Pixelate Frames
+ * @desc Map pixelation time through sizes 1, 2, 4, 8, 16.
+ * 18 frames = 300ms at 60 FPS.
+ * @default 18
  *
- * @param Reveal Frames
- * @desc Battle-side diamond expansion time. 30 frames = 500ms at 60 FPS.
+ * @param Battle Settle Frames
+ * @desc Minimum opaque hold while Scene_Battle fully renders underneath.
+ * Reveal also waits for assets, battlers, and start phase completion.
  * @default 30
  *
- * @param Initial Radius
- * @desc Vertical diamond radius in pixels when Scene_Battle begins.
- * @default 54
+ * @param Reveal Frames
+ * @desc Bayer dither reveal and reverse pixel-size time.
+ * 42 frames = 700ms at 60 FPS.
+ * @default 42
  *
- * @param Aspect Ratio
- * @desc Diamond horizontal radius divided by vertical radius.
- * @default 1.45
- *
- * @param Snake Thickness
- * @desc Yellow snake thickness in pixels.
+ * @param Dither Block
+ * @desc Bayer dither block size in pixels. 4 gives fine detailed pattern.
  * @default 4
  *
- * @param Brightness
- * @desc Brightness percentage for the frozen map outside the diamond.
- * @default 58
+ * @param Wave Strength
+ * @desc Radial Bayer wave delay from player position, percent.
+ * @default 22
  *
- * @param Grayscale
- * @desc Grayscale percentage for the frozen map outside the diamond.
- * @default 72
- *
- * @param Reveal SE
- * @desc Optional SE played when the battle reveal begins. Empty = none.
+ * @param Dissolve SE
+ * @desc Optional SE played when the Bayer reveal begins.
  * @default
  *
  * @help
  * BattleTransition.js
  * ===================
- * Replaces the stock encounter zoom, flashes, and fade with a Snake
- * Diamond Iris:
+ * Pixel Dither Dissolve replaces the stock encounter zoom, flashes, and
+ * fade:
  *
- *   1. A yellow snake forms a small diamond around the player on the map.
- *   2. The frozen map outside the diamond darkens and desaturates.
- *   3. Scene_Battle appears inside the diamond.
- *   4. Two yellow snakes chase around the expanding diamond edge until
- *      the battle scene fills the screen.
- *
- * Battler slide-in overlaps the reveal. Battle input remains in the
- * existing start phase until that slide-in completes.
+ *   1. The map freezes at encounter contact.
+ *   2. Map pixel size increases through integer steps: 1, 2, 4, 8, 16.
+ *      Adjacent steps crossfade briefly for fluid motion while every
+ *      rendered block remains an exact integer size.
+ *   3. Scene_Battle starts underneath the opaque 16px map layer.
+ *   4. The battle scene is allowed to settle and render completely:
+ *      assets ready, BattleBack layers ready, battler slide-in complete,
+ *      battler opacity complete, and start phase finished.
+ *   5. Only then is the battle scene captured and shown.
+ *   6. An 8x8 Bayer dither removes map blocks in a radial patterned wave
+ *      from the player position. Battle blocks appear through the reverse
+ *      pattern while pixel size returns through 16, 8, 4, 2, 1.
+ *   7. Live battle updates pause during the captured reveal, preventing a
+ *      visual jump when the native-resolution scene resumes.
  *
  * Map or troop note tags:
- *   <BattleTransition: snake-diamond>
+ *   <BattleTransition: pixel-dither>
+ *   <BattleTransition: dither>
+ *   <BattleTransition: dissolve>
  *   <BattleTransition: off>
  *   <BattleTransition: stock>
  *
  * Troop tag overrides map tag. No tag uses the Enabled parameter.
  * Battles started without Scene_Map keep their existing behavior.
+ *
+ * Archived inactive transitions:
+ *   js/plugins/_archive/BattleTransition_SnakeDiamondIris.js
+ *   js/plugins/_archive/BattleTransition_RelicGridFracture.js
  *
  * Runtime API:
  *   BattleTransition.isActive()
@@ -86,26 +93,34 @@
     }
 
     var ENABLED = boolParam('Enabled', true);
-    var ANTICIPATION_FRAMES = Math.round(numberParam('Anticipation Frames', 12, 1, 60));
-    var REVEAL_FRAMES = Math.round(numberParam('Reveal Frames', 30, 1, 120));
-    var INITIAL_RADIUS = numberParam('Initial Radius', 54, 8, 240);
-    var ASPECT_RATIO = numberParam('Aspect Ratio', 1.45, 0.75, 2.5);
-    var SNAKE_THICKNESS = Math.round(numberParam('Snake Thickness', 4, 1, 12));
-    var BRIGHTNESS = numberParam('Brightness', 58, 0, 100);
-    var GRAYSCALE = numberParam('Grayscale', 72, 0, 100);
-    var REVEAL_SE = String(params['Reveal SE'] || '');
+    var PIXELATE_FRAMES = Math.round(numberParam('Pixelate Frames', 18, 5, 90));
+    var BATTLE_SETTLE_FRAMES = Math.round(
+        numberParam('Battle Settle Frames', 30, 6, 180)
+    );
+    var REVEAL_FRAMES = Math.round(numberParam('Reveal Frames', 42, 12, 180));
+    var DITHER_BLOCK = Math.round(numberParam('Dither Block', 4, 2, 16));
+    var WAVE_STRENGTH = numberParam('Wave Strength', 22, 0, 60) / 100;
+    var DISSOLVE_SE = String(params['Dissolve SE'] || '');
 
-    var SNAKE_HEAD_RGB = [255, 242, 92];
-    var SNAKE_TAIL_RGB = [255, 190, 0];
+    var PIXEL_SIZES = [1, 2, 4, 8, 16];
+    var BAYER_8 = [
+        [ 0, 32,  8, 40,  2, 34, 10, 42],
+        [48, 16, 56, 24, 50, 18, 58, 26],
+        [12, 44,  4, 36, 14, 46,  6, 38],
+        [60, 28, 52, 20, 62, 30, 54, 22],
+        [ 3, 35, 11, 43,  1, 33,  9, 41],
+        [51, 19, 59, 27, 49, 17, 57, 25],
+        [15, 47,  7, 39, 13, 45,  5, 37],
+        [63, 31, 55, 23, 61, 29, 53, 21]
+    ];
+    var MASK_RINGS = 18;
+    var READINESS_TIMEOUT_FRAMES = 240;
+
     var pendingTransition = null;
+    var maskTileCache = {};
 
     function clamp(value, min, max) {
         return Math.max(min, Math.min(max, value));
-    }
-
-    function easeOutCubic(t) {
-        t = clamp(t, 0, 1);
-        return 1 - Math.pow(1 - t, 3);
     }
 
     function easeInOutCubic(t) {
@@ -113,6 +128,11 @@
         return t < 0.5
             ? 4 * t * t * t
             : 1 - Math.pow(-2 * t + 2, 3) / 2;
+    }
+
+    function easeOutCubic(t) {
+        t = clamp(t, 0, 1);
+        return 1 - Math.pow(1 - t, 3);
     }
 
     function transitionNotes() {
@@ -132,13 +152,13 @@
                 .toLowerCase()
                 .replace(/[\s_]+/g, '-');
             if (!value || value === 'on' || value === 'true' || value === '1' ||
-                    value === 'snake' || value === 'diamond' || value === 'iris' ||
-                    value === 'snake-diamond' || value === 'snake-diamond-iris') {
-                return 'snake-diamond';
+                    value === 'pixel' || value === 'dither' || value === 'dissolve' ||
+                    value === 'pixel-dither' || value === 'pixel-dither-dissolve') {
+                return 'pixel-dither-dissolve';
             }
             return '';
         }
-        return ENABLED ? 'snake-diamond' : '';
+        return ENABLED ? 'pixel-dither-dissolve' : '';
     }
 
     function playerCenter(scene) {
@@ -166,9 +186,11 @@
         };
     }
 
-    function captureMap(scene) {
+    function captureScene(scene, hideWindows) {
         var hidden = [];
-        var candidates = [scene._windowLayer, scene._mapNameWindow, scene._fadeSprite];
+        var candidates = hideWindows
+            ? [scene._windowLayer, scene._mapNameWindow, scene._fadeSprite]
+            : [scene._battleTransitionOverlay];
         for (var i = 0; i < candidates.length; i++) {
             if (candidates[i] && candidates[i].visible) {
                 candidates[i].visible = false;
@@ -184,206 +206,351 @@
         }
     }
 
-    function processSnapshot(snapshot) {
-        var bitmap = new Bitmap(snapshot.width, snapshot.height);
+    function gradeForSize(size, isBattle) {
+        var depth = Math.log(size) / Math.log(2);
+        var contrast = 100 + depth * (isBattle ? 2.2 : 3.0);
+        var saturation = 100 - depth * (isBattle ? 3.5 : 4.5);
+        var brightness = 100 - depth * (isBattle ? 1.2 : 2.0);
+        return 'contrast(' + contrast.toFixed(1) + '%) saturate(' +
+            saturation.toFixed(1) + '%) brightness(' + brightness.toFixed(1) + '%)';
+    }
+
+    function pixelateBitmap(snapshot, size, isBattle) {
+        var width = snapshot.width;
+        var height = snapshot.height;
+        var bitmap = new Bitmap(width, height);
         var ctx = bitmap.context;
         ctx.save();
-        ctx.filter = 'grayscale(' + GRAYSCALE + '%) brightness(' + BRIGHTNESS + '%) contrast(105%)';
-        var filterSupported = ctx.filter && ctx.filter !== 'none';
-        ctx.drawImage(snapshot.canvas, 0, 0);
+        ctx.filter = gradeForSize(size, isBattle);
+        if (size <= 1) {
+            ctx.imageSmoothingEnabled = false;
+            ctx.drawImage(snapshot.canvas, 0, 0);
+        } else {
+            var smallWidth = Math.ceil(width / size);
+            var smallHeight = Math.ceil(height / size);
+            var small = document.createElement('canvas');
+            small.width = smallWidth;
+            small.height = smallHeight;
+            var smallCtx = small.getContext('2d');
+            smallCtx.imageSmoothingEnabled = true;
+            if (smallCtx.imageSmoothingQuality) {
+                smallCtx.imageSmoothingQuality = 'high';
+            }
+            smallCtx.drawImage(snapshot.canvas, 0, 0, smallWidth, smallHeight);
+            ctx.imageSmoothingEnabled = false;
+            ctx.drawImage(
+                small,
+                0, 0, smallWidth, smallHeight,
+                0, 0, smallWidth * size, smallHeight * size
+            );
+        }
         ctx.restore();
-
-        ctx.save();
-        ctx.globalCompositeOperation = 'source-atop';
-        ctx.fillStyle = filterSupported
-            ? 'rgba(8, 10, 22, 0.16)'
-            : 'rgba(4, 7, 16, 0.52)';
-        ctx.fillRect(0, 0, bitmap.width, bitmap.height);
-        ctx.restore();
-
         bitmap.smooth = false;
         bitmap._setDirty();
         return bitmap;
     }
 
-    function coverRadius(centerX, centerY, width, height) {
-        var corners = [
-            [0, 0], [width, 0], [0, height], [width, height]
-        ];
-        var radius = 0;
-        for (var i = 0; i < corners.length; i++) {
-            var needed = Math.abs(corners[i][0] - centerX) / ASPECT_RATIO +
-                Math.abs(corners[i][1] - centerY);
-            radius = Math.max(radius, needed);
+    function makePixelSet(snapshot, isBattle) {
+        var set = {};
+        for (var i = 0; i < PIXEL_SIZES.length; i++) {
+            var size = PIXEL_SIZES[i];
+            set[size] = pixelateBitmap(snapshot, size, isBattle);
         }
-        return radius + SNAKE_THICKNESS * 2;
+        return set;
     }
 
-    function radiusForFrame(transition) {
-        if (transition.frame <= transition.anticipationFrames) {
-            var anticipationT = transition.frame / transition.anticipationFrames;
-            return transition.initialRadius * easeOutCubic(anticipationT);
+    function makeGridBitmap(width, height) {
+        var bitmap = new Bitmap(width, height);
+        var ctx = bitmap.context;
+        ctx.save();
+        ctx.strokeStyle = 'rgba(4, 6, 12, 0.34)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (var x = 16; x < width; x += 16) {
+            ctx.moveTo(x + 0.5, 0);
+            ctx.lineTo(x + 0.5, height);
         }
-        var revealT = (transition.frame - transition.anticipationFrames) /
-            transition.revealFrames;
-        return transition.initialRadius +
-            (transition.coverRadius - transition.initialRadius) *
-            easeInOutCubic(revealT);
+        for (var y = 16; y < height; y += 16) {
+            ctx.moveTo(0, y + 0.5);
+            ctx.lineTo(width, y + 0.5);
+        }
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(255, 242, 92, 0.055)';
+        ctx.beginPath();
+        for (var x2 = 15; x2 < width; x2 += 16) {
+            ctx.moveTo(x2 + 0.5, 0);
+            ctx.lineTo(x2 + 0.5, height);
+        }
+        for (var y2 = 15; y2 < height; y2 += 16) {
+            ctx.moveTo(0, y2 + 0.5);
+            ctx.lineTo(width, y2 + 0.5);
+        }
+        ctx.stroke();
+        ctx.restore();
+        bitmap.smooth = false;
+        bitmap._setDirty();
+        return bitmap;
     }
 
-    function diamondPoints(transition, radius) {
-        var cx = transition.centerX;
-        var cy = transition.centerY;
-        var rx = Math.round(radius * ASPECT_RATIO);
-        var ry = Math.round(radius);
-        return [
-            { x: cx, y: cy - ry },
-            { x: cx + rx, y: cy },
-            { x: cx, y: cy + ry },
-            { x: cx - rx, y: cy }
-        ];
+    function makeVignetteBitmap(width, height) {
+        var bitmap = new Bitmap(width, height);
+        var ctx = bitmap.context;
+        var radius = Math.sqrt(width * width + height * height) * 0.58;
+        var gradient = ctx.createRadialGradient(
+            width * 0.5, height * 0.5, radius * 0.34,
+            width * 0.5, height * 0.5, radius
+        );
+        gradient.addColorStop(0, 'rgba(0, 0, 0, 0)');
+        gradient.addColorStop(0.72, 'rgba(3, 5, 14, 0.08)');
+        gradient.addColorStop(1, 'rgba(2, 3, 10, 0.34)');
+        ctx.fillStyle = gradient;
+        ctx.fillRect(0, 0, width, height);
+        bitmap.smooth = true;
+        bitmap._setDirty();
+        return bitmap;
     }
 
-    function pointOnDiamond(points, distance) {
-        var lengths = [];
-        var perimeter = 0;
-        for (var i = 0; i < 4; i++) {
-            var a = points[i];
-            var b = points[(i + 1) % 4];
-            var length = Math.sqrt(
-                (b.x - a.x) * (b.x - a.x) +
-                (b.y - a.y) * (b.y - a.y)
-            );
-            lengths.push(length);
-            perimeter += length;
-        }
-        if (perimeter <= 0) return { x: points[0].x, y: points[0].y, perimeter: 0 };
-
-        distance = ((distance % perimeter) + perimeter) % perimeter;
-        for (var j = 0; j < 4; j++) {
-            if (distance <= lengths[j] || j === 3) {
-                var p1 = points[j];
-                var p2 = points[(j + 1) % 4];
-                var t = lengths[j] > 0 ? distance / lengths[j] : 0;
-                return {
-                    x: p1.x + (p2.x - p1.x) * t,
-                    y: p1.y + (p2.y - p1.y) * t,
-                    perimeter: perimeter
-                };
-            }
-            distance -= lengths[j];
-        }
-        return { x: points[0].x, y: points[0].y, perimeter: perimeter };
-    }
-
-    function drawSnake(ctx, transition, points, headDistance, alphaScale) {
-        var first = pointOnDiamond(points, headDistance);
-        var perimeter = first.perimeter;
-        if (perimeter <= 0) return;
-
-        var length = clamp(perimeter * 0.16, 64, 220);
-        var step = Math.max(2, Math.floor(SNAKE_THICKNESS / 2));
-        var segments = Math.max(8, Math.floor(length / step));
-
-        for (var pass = 0; pass < 2; pass++) {
-            for (var i = segments; i >= 0; i--) {
-                var tailT = segments > 0 ? i / segments : 0;
-                var point = pointOnDiamond(points, headDistance - i * step);
-                var size = pass === 0 ? SNAKE_THICKNESS + 2 : SNAKE_THICKNESS;
-                var x = Math.round(point.x - size * 0.5);
-                var y = Math.round(point.y - size * 0.5);
-                if (pass === 0) {
-                    ctx.fillStyle = 'rgba(24, 18, 0, ' +
-                        ((1 - tailT * 0.75) * 0.55 * alphaScale).toFixed(3) + ')';
-                } else {
-                    var r = Math.round(SNAKE_HEAD_RGB[0] +
-                        (SNAKE_TAIL_RGB[0] - SNAKE_HEAD_RGB[0]) * tailT);
-                    var g = Math.round(SNAKE_HEAD_RGB[1] +
-                        (SNAKE_TAIL_RGB[1] - SNAKE_HEAD_RGB[1]) * tailT);
-                    var b = Math.round(SNAKE_HEAD_RGB[2] +
-                        (SNAKE_TAIL_RGB[2] - SNAKE_HEAD_RGB[2]) * tailT);
-                    var alpha = (1 - tailT * 0.85) * alphaScale;
-                    ctx.fillStyle = 'rgba(' + r + ',' + g + ',' + b + ',' +
-                        alpha.toFixed(3) + ')';
+    function maskTile(level) {
+        level = Math.round(clamp(level, 0, 64));
+        var key = level + ':' + DITHER_BLOCK;
+        if (maskTileCache[key]) return maskTileCache[key];
+        var tileSize = DITHER_BLOCK * 8;
+        var tile = document.createElement('canvas');
+        tile.width = tileSize;
+        tile.height = tileSize;
+        var ctx = tile.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        for (var y = 0; y < 8; y++) {
+            for (var x = 0; x < 8; x++) {
+                if (BAYER_8[y][x] < level) {
+                    ctx.fillRect(
+                        x * DITHER_BLOCK,
+                        y * DITHER_BLOCK,
+                        DITHER_BLOCK,
+                        DITHER_BLOCK
+                    );
                 }
-                ctx.fillRect(x, y, size, size);
             }
         }
+        maskTileCache[key] = tile;
+        return tile;
     }
 
-    function Sprite_BattleTransitionIris() {
-        this.initialize.apply(this, arguments);
+    function localWaveProgress(transition, progress, ringIndex) {
+        if (WAVE_STRENGTH <= 0) return progress;
+        var ringT = ringIndex / Math.max(1, MASK_RINGS - 1);
+        var delay = ringT * WAVE_STRENGTH;
+        return clamp((progress - delay) / (1 - WAVE_STRENGTH), 0, 1);
     }
-    Sprite_BattleTransitionIris.prototype = Object.create(Sprite.prototype);
-    Sprite_BattleTransitionIris.prototype.constructor = Sprite_BattleTransitionIris;
 
-    Sprite_BattleTransitionIris.prototype.initialize = function() {
-        Sprite.prototype.initialize.call(this);
-        this.bitmap = new Bitmap(Graphics.width, Graphics.height);
-        this.bitmap.smooth = false;
-        this._transition = null;
-        this.visible = false;
-    };
-
-    Sprite_BattleTransitionIris.prototype.setTransition = function(transition) {
-        this._transition = transition;
-        this.visible = !!transition;
-        this.redraw();
-    };
-
-    Sprite_BattleTransitionIris.prototype.redraw = function() {
-        var transition = this._transition;
-        if (!transition || !this.bitmap) {
-            this.visible = false;
-            return;
+    function fillMaskRings(ctx, transition, progress) {
+        var width = transition.width;
+        var height = transition.height;
+        var ringWidth = transition.maxRadius / MASK_RINGS;
+        for (var i = 0; i < MASK_RINGS; i++) {
+            var local = localWaveProgress(transition, progress, i);
+            var level = Math.round(local * 64);
+            if (level <= 0) continue;
+            var inner = i * ringWidth;
+            var outer = (i + 1) * ringWidth + 1;
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(
+                transition.centerX,
+                transition.centerY,
+                outer,
+                0,
+                Math.PI * 2,
+                false
+            );
+            if (inner > 0) {
+                ctx.arc(
+                    transition.centerX,
+                    transition.centerY,
+                    inner,
+                    0,
+                    Math.PI * 2,
+                    true
+                );
+            }
+            ctx.clip();
+            ctx.fillStyle = ctx.createPattern(maskTile(level), 'repeat');
+            ctx.fillRect(0, 0, width, height);
+            ctx.restore();
         }
+    }
 
-        var width = Graphics.width;
-        var height = Graphics.height;
-        if (this.bitmap.width !== width || this.bitmap.height !== height) {
-            this.bitmap.resize(width, height);
-            this.bitmap.smooth = false;
+    function pixelBlendForMapFrame(transition) {
+        var frame = clamp(transition.frame, 0, transition.pixelateFrames);
+        var segment = transition.pixelateFrames / PIXEL_SIZES.length;
+        var index = Math.min(
+            PIXEL_SIZES.length - 1,
+            Math.floor(frame / segment)
+        );
+        var segmentFrame = frame - index * segment;
+        var blend = 0;
+        if (index < PIXEL_SIZES.length - 1 && segmentFrame > segment - 2) {
+            blend = easeInOutCubic((segmentFrame - (segment - 2)) / 2);
         }
+        return {
+            size: PIXEL_SIZES[index],
+            nextSize: PIXEL_SIZES[Math.min(index + 1, PIXEL_SIZES.length - 1)],
+            blend: blend
+        };
+    }
 
-        var totalFrames = transition.anticipationFrames + transition.revealFrames;
-        if (transition.frame >= totalFrames) {
-            this.visible = false;
-            return;
+    function pixelBlendForReveal(progress) {
+        var thresholds = [0, 0.18, 0.38, 0.58, 0.78, 1];
+        var sizes = [16, 8, 4, 2, 1];
+        var index = sizes.length - 1;
+        for (var i = 0; i < sizes.length; i++) {
+            if (progress < thresholds[i + 1]) {
+                index = i;
+                break;
+            }
         }
+        var blend = 0;
+        if (index < sizes.length - 1) {
+            var boundary = thresholds[index + 1];
+            if (progress > boundary - 0.035) {
+                blend = easeInOutCubic((progress - (boundary - 0.035)) / 0.07);
+            }
+        }
+        return {
+            size: sizes[index],
+            nextSize: sizes[Math.min(index + 1, sizes.length - 1)],
+            blend: blend
+        };
+    }
 
-        var radius = radiusForFrame(transition);
-        transition.radius = radius;
-        var points = diamondPoints(transition, radius);
-        var ctx = this.bitmap.context;
+    function drawPixelSet(ctx, set, blendInfo) {
+        ctx.save();
+        ctx.globalAlpha = 1;
+        ctx.drawImage(set[blendInfo.size].canvas, 0, 0);
+        if (blendInfo.blend > 0 && blendInfo.nextSize !== blendInfo.size) {
+            ctx.globalAlpha = blendInfo.blend;
+            ctx.drawImage(set[blendInfo.nextSize].canvas, 0, 0);
+        }
+        ctx.restore();
+    }
 
+    function renderTransition(transition) {
+        var bitmap = transition.overlayBitmap;
+        var ctx = bitmap.context;
+        var width = transition.width;
+        var height = transition.height;
         ctx.save();
         ctx.globalCompositeOperation = 'source-over';
         ctx.globalAlpha = 1;
         ctx.clearRect(0, 0, width, height);
-        ctx.drawImage(transition.bitmap.canvas, 0, 0, width, height);
 
-        ctx.globalCompositeOperation = 'destination-out';
-        ctx.beginPath();
-        ctx.moveTo(points[0].x, points[0].y);
-        ctx.lineTo(points[1].x, points[1].y);
-        ctx.lineTo(points[2].x, points[2].y);
-        ctx.lineTo(points[3].x, points[3].y);
-        ctx.closePath();
-        ctx.fill();
+        var gridAlpha = 0;
+        var vignetteAlpha = 0;
 
-        ctx.globalCompositeOperation = 'source-over';
-        var fadeFrames = 6;
-        var remaining = totalFrames - transition.frame;
-        var alphaScale = remaining < fadeFrames ? remaining / fadeFrames : 1;
-        var perimeter = pointOnDiamond(points, 0).perimeter;
-        var headDistance = perimeter * ((transition.frame * 0.018) % 1);
-        drawSnake(ctx, transition, points, headDistance, alphaScale);
-        drawSnake(ctx, transition, points, headDistance + perimeter * 0.5, alphaScale);
+        if (transition.phase === 'pixelate') {
+            var mapBlend = pixelBlendForMapFrame(transition);
+            transition.currentPixelSize = mapBlend.blend > 0.5
+                ? mapBlend.nextSize
+                : mapBlend.size;
+            drawPixelSet(ctx, transition.mapPixels, mapBlend);
+            var pixelateT = clamp(
+                transition.frame / transition.pixelateFrames,
+                0,
+                1
+            );
+            gridAlpha = easeOutCubic(pixelateT) * 0.72;
+            vignetteAlpha = easeOutCubic(pixelateT) * 0.82;
+        } else if (transition.phase === 'battle-settle') {
+            transition.currentPixelSize = 16;
+            drawPixelSet(ctx, transition.mapPixels, {
+                size: 16,
+                nextSize: 16,
+                blend: 0
+            });
+            gridAlpha = 0.72;
+            vignetteAlpha = 0.82;
+        } else if (transition.phase === 'reveal') {
+            var progress = easeInOutCubic(
+                transition.revealFrame / transition.revealFrames
+            );
+            transition.revealProgress = progress;
+            var revealBlend = pixelBlendForReveal(progress);
+            transition.currentPixelSize = revealBlend.blend > 0.5
+                ? revealBlend.nextSize
+                : revealBlend.size;
+
+            drawPixelSet(ctx, transition.battlePixels, revealBlend);
+
+            var temp = transition.tempBitmap;
+            var tempCtx = temp.context;
+            tempCtx.save();
+            tempCtx.globalCompositeOperation = 'source-over';
+            tempCtx.globalAlpha = 1;
+            tempCtx.clearRect(0, 0, width, height);
+            drawPixelSet(tempCtx, transition.mapPixels, revealBlend);
+            tempCtx.globalCompositeOperation = 'destination-out';
+            fillMaskRings(tempCtx, transition, progress);
+            tempCtx.restore();
+            ctx.drawImage(temp.canvas, 0, 0);
+
+            if (progress > 0 && progress < 1) {
+                var accent = transition.accentBitmap;
+                var accentCtx = accent.context;
+                accentCtx.save();
+                accentCtx.globalCompositeOperation = 'source-over';
+                accentCtx.globalAlpha = 1;
+                accentCtx.clearRect(0, 0, width, height);
+                fillMaskRings(
+                    accentCtx,
+                    transition,
+                    clamp(progress + 0.038, 0, 1)
+                );
+                accentCtx.globalCompositeOperation = 'destination-out';
+                fillMaskRings(accentCtx, transition, progress);
+                accentCtx.globalCompositeOperation = 'source-in';
+                accentCtx.fillStyle = '#fff25c';
+                accentCtx.fillRect(0, 0, width, height);
+                accentCtx.restore();
+                ctx.save();
+                ctx.globalAlpha = 0.13 * Math.sin(Math.PI * progress);
+                ctx.drawImage(accent.canvas, 0, 0);
+                ctx.restore();
+            }
+
+            gridAlpha = 0.72 * (1 - progress);
+            vignetteAlpha = 0.82 * (1 - progress);
+        }
+
+        if (gridAlpha > 0.003) {
+            ctx.save();
+            ctx.globalAlpha = gridAlpha;
+            ctx.drawImage(transition.gridBitmap.canvas, 0, 0);
+            ctx.restore();
+        }
+        if (vignetteAlpha > 0.003) {
+            ctx.save();
+            ctx.globalAlpha = vignetteAlpha;
+            ctx.drawImage(transition.vignetteBitmap.canvas, 0, 0);
+            ctx.restore();
+        }
+
         ctx.restore();
+        bitmap._setDirty();
+    }
 
-        this.bitmap._setDirty();
-        this.visible = true;
+    function Sprite_BattleTransitionDither() {
+        this.initialize.apply(this, arguments);
+    }
+    Sprite_BattleTransitionDither.prototype = Object.create(Sprite.prototype);
+    Sprite_BattleTransitionDither.prototype.constructor = Sprite_BattleTransitionDither;
+
+    Sprite_BattleTransitionDither.prototype.initialize = function(transition) {
+        Sprite.prototype.initialize.call(this, transition.overlayBitmap);
+        this._transition = transition;
+        this.x = 0;
+        this.y = 0;
         this.opacity = 255;
+        this.visible = true;
     };
 
     function clearTransition(scene) {
@@ -399,18 +566,78 @@
         pendingTransition = null;
     }
 
+    function battleReadiness(scene, transition) {
+        var checks = {
+            settleFrames: transition.battleSettleFrame >= BATTLE_SETTLE_FRAMES,
+            imagesReady: !window.ImageManager || ImageManager.isReady(),
+            battleField: !!scene._battleField,
+            startPhaseComplete: !!scene._phase && scene._phase !== 'start',
+            battlersReady: false,
+            battleBackReady: true
+        };
+
+        var sprites = scene._battlerSprites || [];
+        checks.battlersReady = sprites.length > 0;
+        for (var i = 0; i < sprites.length; i++) {
+            var sprite = sprites[i];
+            if (!sprite) continue;
+            if (sprite.bitmap && sprite.bitmap.isReady && !sprite.bitmap.isReady()) {
+                checks.battlersReady = false;
+            }
+            if (sprite.opacity < 250) checks.battlersReady = false;
+        }
+
+        if (scene._bbLayers) {
+            for (var j = 0; j < scene._bbLayers.length; j++) {
+                var layer = scene._bbLayers[j];
+                if (layer && layer.bitmap && layer.bitmap.isReady &&
+                        !layer.bitmap.isReady()) {
+                    checks.battleBackReady = false;
+                }
+            }
+        }
+
+        checks.ready = checks.settleFrames && checks.imagesReady &&
+            checks.battleField && checks.startPhaseComplete &&
+            checks.battlersReady && checks.battleBackReady;
+        return checks;
+    }
+
+    function beginReveal(scene, transition, timedOut) {
+        var snapshot = captureScene(scene, false);
+        snapshot.smooth = false;
+        transition.battleSnapshot = snapshot;
+        transition.battlePixels = makePixelSet(snapshot, true);
+        transition.phase = 'reveal';
+        transition.revealFrame = 0;
+        transition.revealProgress = 0;
+        transition.battleReady = true;
+        transition.readinessTimedOut = !!timedOut;
+        renderTransition(transition);
+        if (DISSOLVE_SE && !transition.dissolveSePlayed) {
+            AudioManager.playSe({
+                name: DISSOLVE_SE,
+                volume: 90,
+                pitch: 100,
+                pan: 0
+            });
+            transition.dissolveSePlayed = true;
+        }
+    }
+
     var _BT_Scene_Map_launchBattle = Scene_Map.prototype.launchBattle;
     Scene_Map.prototype.launchBattle = function() {
-        if (styleForBattle() !== 'snake-diamond') {
+        if (styleForBattle() !== 'pixel-dither-dissolve') {
             _BT_Scene_Map_launchBattle.call(this);
             return;
         }
 
         var center;
-        var processed;
+        var snapshot;
         try {
             center = playerCenter(this);
-            processed = processSnapshot(captureMap(this));
+            snapshot = captureScene(this, true);
+            snapshot.smooth = false;
         } catch (e) {
             pendingTransition = null;
             _BT_Scene_Map_launchBattle.call(this);
@@ -422,30 +649,57 @@
         SoundManager.playBattleStart();
         if (this._mapNameWindow) this._mapNameWindow.hide();
 
+        var width = Graphics.width;
+        var height = Graphics.height;
+        var centerX = clamp(center.x, 0, width);
+        var centerY = clamp(center.y, 0, height);
+        var corners = [[0, 0], [width, 0], [0, height], [width, height]];
+        var maxRadius = 0;
+        for (var i = 0; i < corners.length; i++) {
+            var dx = corners[i][0] - centerX;
+            var dy = corners[i][1] - centerY;
+            maxRadius = Math.max(maxRadius, Math.sqrt(dx * dx + dy * dy));
+        }
+
         pendingTransition = {
-            style: 'snake-diamond',
-            bitmap: processed,
-            centerX: clamp(center.x, 0, Graphics.width),
-            centerY: clamp(center.y, 0, Graphics.height),
+            style: 'pixel-dither-dissolve',
+            phase: 'pixelate',
+            width: width,
+            height: height,
+            centerX: centerX,
+            centerY: centerY,
+            maxRadius: maxRadius,
             frame: 0,
-            anticipationFrames: ANTICIPATION_FRAMES,
+            pixelateFrames: PIXELATE_FRAMES,
+            battleSettleFrame: 0,
+            revealFrame: 0,
             revealFrames: REVEAL_FRAMES,
-            initialRadius: INITIAL_RADIUS,
-            coverRadius: coverRadius(
-                clamp(center.x, 0, Graphics.width),
-                clamp(center.y, 0, Graphics.height),
-                Graphics.width,
-                Graphics.height
-            ),
-            radius: 0,
-            revealSePlayed: false
+            revealProgress: 0,
+            currentPixelSize: 1,
+            mapSnapshot: snapshot,
+            mapPixels: makePixelSet(snapshot, false),
+            battleSnapshot: null,
+            battlePixels: null,
+            overlayBitmap: new Bitmap(width, height),
+            tempBitmap: new Bitmap(width, height),
+            accentBitmap: new Bitmap(width, height),
+            gridBitmap: makeGridBitmap(width, height),
+            vignetteBitmap: makeVignetteBitmap(width, height),
+            battleReady: false,
+            readiness: null,
+            readinessTimedOut: false,
+            dissolveSePlayed: false
         };
+        pendingTransition.overlayBitmap.smooth = false;
+        pendingTransition.tempBitmap.smooth = false;
+        pendingTransition.accentBitmap.smooth = false;
 
         this._battleTransition = pendingTransition;
-        this._encounterEffectDuration = ANTICIPATION_FRAMES;
-        this._battleTransitionOverlay = new Sprite_BattleTransitionIris();
+        this._encounterEffectDuration = PIXELATE_FRAMES;
+        this._battleTransitionOverlay =
+            new Sprite_BattleTransitionDither(pendingTransition);
         this.addChild(this._battleTransitionOverlay);
-        this._battleTransitionOverlay.setTransition(pendingTransition);
+        renderTransition(pendingTransition);
     };
 
     var _BT_Scene_Map_updateEncounterEffect =
@@ -454,9 +708,10 @@
         if (this._battleTransition && this._encounterEffectDuration > 0) {
             this._encounterEffectDuration--;
             this._battleTransition.frame++;
-            if (this._battleTransitionOverlay) {
-                this._battleTransitionOverlay.redraw();
+            if (this._battleTransition.frame >= this._battleTransition.pixelateFrames) {
+                this._battleTransition.phase = 'battle-settle';
             }
+            renderTransition(this._battleTransition);
             return;
         }
         _BT_Scene_Map_updateEncounterEffect.call(this);
@@ -475,21 +730,24 @@
     Scene_Battle.prototype.create = function() {
         _BT_Scene_Battle_create.call(this);
         if (!pendingTransition) return;
+        pendingTransition.phase = 'battle-settle';
         this._battleTransition = pendingTransition;
-        this._battleTransitionOverlay = new Sprite_BattleTransitionIris();
+        this._battleTransitionOverlay =
+            new Sprite_BattleTransitionDither(pendingTransition);
         this.addChild(this._battleTransitionOverlay);
-        this._battleTransitionOverlay.setTransition(pendingTransition);
+        renderTransition(pendingTransition);
     };
 
     var _BT_Scene_Battle_start = Scene_Battle.prototype.start;
     Scene_Battle.prototype.start = function() {
         _BT_Scene_Battle_start.call(this);
         if (!pendingTransition) return;
+        pendingTransition.phase = 'battle-settle';
         this._battleTransition = pendingTransition;
         if (!this._battleTransitionOverlay) {
-            this._battleTransitionOverlay = new Sprite_BattleTransitionIris();
+            this._battleTransitionOverlay =
+                new Sprite_BattleTransitionDither(pendingTransition);
             this.addChild(this._battleTransitionOverlay);
-            this._battleTransitionOverlay.setTransition(pendingTransition);
         } else {
             if (this._battleTransitionOverlay.parent) {
                 this._battleTransitionOverlay.parent.removeChild(
@@ -497,32 +755,47 @@
                 );
             }
             this.addChild(this._battleTransitionOverlay);
-            this._battleTransitionOverlay.redraw();
         }
-        if (REVEAL_SE && !pendingTransition.revealSePlayed) {
-            AudioManager.playSe({
-                name: REVEAL_SE,
-                volume: 90,
-                pitch: 100,
-                pan: 0
-            });
-            pendingTransition.revealSePlayed = true;
+        renderTransition(pendingTransition);
+    };
+
+    var _BT_Scene_Battle_updateStartPhase = Scene_Battle.prototype.updateStartPhase;
+    Scene_Battle.prototype.updateStartPhase = function() {
+        if (pendingTransition && this._battleTransition === pendingTransition &&
+                pendingTransition.phase === 'battle-settle') {
+            this._startAnimFrame = (this._startAnimFrame || 0) + 1;
         }
+        _BT_Scene_Battle_updateStartPhase.call(this);
     };
 
     var _BT_Scene_Battle_update = Scene_Battle.prototype.update;
     Scene_Battle.prototype.update = function() {
-        _BT_Scene_Battle_update.call(this);
-        if (!pendingTransition || this._battleTransition !== pendingTransition) return;
-
-        pendingTransition.frame++;
-        var totalFrames = pendingTransition.anticipationFrames +
-            pendingTransition.revealFrames;
-        if (this._battleTransitionOverlay) {
-            this._battleTransitionOverlay.redraw();
+        if (!pendingTransition || this._battleTransition !== pendingTransition) {
+            _BT_Scene_Battle_update.call(this);
+            return;
         }
-        if (pendingTransition.frame >= totalFrames) {
-            clearTransition(this);
+
+        if (pendingTransition.phase === 'reveal') {
+            pendingTransition.frame++;
+            pendingTransition.revealFrame++;
+            renderTransition(pendingTransition);
+            if (pendingTransition.revealFrame >= pendingTransition.revealFrames) {
+                clearTransition(this);
+            }
+            return;
+        }
+
+        _BT_Scene_Battle_update.call(this);
+        pendingTransition.frame++;
+        pendingTransition.battleSettleFrame++;
+        pendingTransition.readiness = battleReadiness(this, pendingTransition);
+
+        if (pendingTransition.readiness.ready) {
+            beginReveal(this, pendingTransition, false);
+        } else if (pendingTransition.battleSettleFrame >= READINESS_TIMEOUT_FRAMES) {
+            beginReveal(this, pendingTransition, true);
+        } else {
+            renderTransition(pendingTransition);
         }
     };
 
@@ -540,13 +813,22 @@
             if (!pendingTransition) return null;
             return {
                 style: pendingTransition.style,
+                phase: pendingTransition.phase,
                 frame: pendingTransition.frame,
-                anticipationFrames: pendingTransition.anticipationFrames,
+                pixelateFrames: pendingTransition.pixelateFrames,
+                battleSettleFrame: pendingTransition.battleSettleFrame,
+                battleSettleFramesRequired: BATTLE_SETTLE_FRAMES,
+                revealFrame: pendingTransition.revealFrame,
                 revealFrames: pendingTransition.revealFrames,
+                revealProgress: pendingTransition.revealProgress,
+                currentPixelSize: pendingTransition.currentPixelSize,
+                ditherBlock: DITHER_BLOCK,
+                waveStrength: WAVE_STRENGTH,
+                battleReady: pendingTransition.battleReady,
+                readiness: pendingTransition.readiness,
+                readinessTimedOut: pendingTransition.readinessTimedOut,
                 centerX: pendingTransition.centerX,
-                centerY: pendingTransition.centerY,
-                radius: pendingTransition.radius,
-                coverRadius: pendingTransition.coverRadius
+                centerY: pendingTransition.centerY
             };
         }
     };
