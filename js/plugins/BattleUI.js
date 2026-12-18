@@ -448,8 +448,11 @@
     };
 
     // ================================================================
-    // Sprite_BattlerEdgeSnake – two 3px golden snakes chasing around
-    // the visible sprite frame during ally action & target selection
+    // Sprite_BattlerEdgeSnake – two golden snakes chasing around the
+    // outer outline of the visible sprite area during ally action &
+    // target selection. Path = marching-squares contour of the current
+    // frame alpha, cached per bitmap+frame; band drawn outward from the
+    // boundary edge, flush against sprite pixels (no overlap, no gap).
     // ================================================================
     function Sprite_BattlerEdgeSnake() { this.initialize.apply(this, arguments); }
     Sprite_BattlerEdgeSnake.prototype = Object.create(Sprite.prototype);
@@ -457,15 +460,16 @@
 
     Sprite_BattlerEdgeSnake.prototype.initialize = function() {
         Sprite.prototype.initialize.call(this);
-        this._headDist = 0;
+        this._headFrac = 0;
         this._boxW = 0;
         this._boxH = 0;
+        this._contourCache = {};
         this.visible = false;
         this.opacity = 255;
     };
 
     Sprite_BattlerEdgeSnake.prototype.resetTrail = function() {
-        this._headDist = 0;
+        this._headFrac = 0;
     };
 
     Sprite_BattlerEdgeSnake.prototype._isSubmenuOpen = function() {
@@ -474,28 +478,27 @@
         return !!(sub && sub.visible && (!sub.isOpen || sub.isOpen()));
     };
 
-    Sprite_BattlerEdgeSnake.prototype._ensureBoxSize = function(battlerSprite) {
-        var fw = 48;
-        var fh = 48;
-        if (battlerSprite) {
-            if (battlerSprite._frame && battlerSprite._frame.width > 0 && battlerSprite._frame.height > 0) {
-                fw = battlerSprite._frame.width;
-                fh = battlerSprite._frame.height;
-            } else if (battlerSprite.bitmap && battlerSprite.bitmap.isReady() &&
-                       battlerSprite.bitmap.width > 0 && battlerSprite.bitmap.height > 0) {
-                fw = battlerSprite.bitmap.width;
-                fh = battlerSprite.bitmap.height;
-            }
+    Sprite_BattlerEdgeSnake.prototype._frameRect = function(battlerSprite) {
+        if (battlerSprite && battlerSprite._frame &&
+            battlerSprite._frame.width > 0 && battlerSprite._frame.height > 0) {
+            var f = battlerSprite._frame;
+            return { x: f.x, y: f.y, width: f.width, height: f.height };
         }
+        if (battlerSprite && battlerSprite.bitmap && battlerSprite.bitmap.isReady() &&
+            battlerSprite.bitmap.width > 0 && battlerSprite.bitmap.height > 0) {
+            return { x: 0, y: 0, width: battlerSprite.bitmap.width, height: battlerSprite.bitmap.height };
+        }
+        return { x: 0, y: 0, width: 48, height: 48 };
+    };
 
+    Sprite_BattlerEdgeSnake.prototype._ensureBoxSize = function(frame) {
         var thick = Math.max(1, Math.round(EDGE_SNAKE_THICKNESS));
-        var pad = Math.max(EDGE_SNAKE_PAD, thick);
-        var w = Math.max(thick * 2 + 2, Math.ceil(fw) + pad * 2);
-        var h = Math.max(thick * 2 + 2, Math.ceil(fh) + pad * 2);
-
-        this.x = -Math.ceil(fw * 0.5) - pad;
-        this.y = -Math.ceil(fh) - pad;
-
+        var pad = thick + 1;
+        var w = Math.ceil(frame.width) + pad * 2;
+        var h = Math.ceil(frame.height) + pad * 2;
+        this.x = -Math.ceil(frame.width * 0.5) - pad;
+        this.y = -Math.ceil(frame.height) - pad;
+        this._pad = pad;
         if (!this.bitmap || this._boxW !== w || this._boxH !== h) {
             this._boxW = w;
             this._boxH = h;
@@ -503,47 +506,154 @@
         }
     };
 
-    Sprite_BattlerEdgeSnake.prototype._perimeterLength = function() {
-        return Math.max(4, 2 * (this._boxW + this._boxH));
+    // Marching squares over frame alpha. Returns resampled 1px-spaced
+    // points {x, y, nx, ny} on the outer boundary, normal pointing
+    // outward, coordinates in frame space. Null on failure.
+    Sprite_BattlerEdgeSnake.prototype._traceContour = function(battlerSprite, frame) {
+        var bmp = battlerSprite && battlerSprite.bitmap;
+        if (!bmp || !bmp.isReady() || !bmp._context) return null;
+        var fw = Math.floor(frame.width), fh = Math.floor(frame.height);
+        if (fw < 2 || fh < 2) return null;
+        var data;
+        try {
+            data = bmp._context.getImageData(Math.floor(frame.x), Math.floor(frame.y), fw, fh).data;
+        } catch (e) { return null; }
+        var W = fw + 2, H = fh + 2; // transparent padding border
+        var mask = new Array(W * H);
+        var i, x, y;
+        for (i = 0; i < W * H; i++) mask[i] = 0;
+        for (y = 0; y < fh; y++) {
+            for (x = 0; x < fw; x++) {
+                if (data[(y * fw + x) * 4 + 3] > 16) mask[(y + 1) * W + (x + 1)] = 1;
+            }
+        }
+        // Segment table: cell corners TL=1 TR=2 BR=4 BL=8.
+        // Edges: 0 top, 1 right, 2 bottom, 3 left. Pairs per case.
+        var table = {
+            1: [[3,0]], 2: [[0,1]], 3: [[3,1]], 4: [[1,2]],
+            5: [[3,0],[1,2]], 6: [[0,2]], 7: [[3,2]], 8: [[2,3]],
+            9: [[0,2]], 10: [[0,1],[2,3]], 11: [[1,2]], 12: [[1,3]],
+            13: [[0,1]], 14: [[3,0]]
+        };
+        function edgePoint(cx, cy, edge) {
+            // Cell spans pixel centers (cx,cy)..(cx+1,cy+1) in padded
+            // coords; convert to frame coords (subtract padding 1,
+            // pixel center offset 0.5).
+            if (edge === 0) return [cx + 0.5 - 0.5, cy - 0.5];
+            if (edge === 1) return [cx + 1 - 0.5, cy + 0.5 - 0.5];
+            if (edge === 2) return [cx + 0.5 - 0.5, cy + 1 - 0.5];
+            return [cx - 0.5, cy + 0.5 - 0.5];
+        }
+        var segs = [];
+        for (y = 0; y < H - 1; y++) {
+            for (x = 0; x < W - 1; x++) {
+                var idx = mask[y * W + x] | (mask[y * W + x + 1] << 1) |
+                          (mask[(y + 1) * W + x + 1] << 2) | (mask[(y + 1) * W + x] << 3);
+                var pairs = table[idx];
+                if (!pairs) continue;
+                for (i = 0; i < pairs.length; i++) {
+                    segs.push([edgePoint(x, y, pairs[i][0]), edgePoint(x, y, pairs[i][1])]);
+                }
+            }
+        }
+        if (segs.length < 8) return null;
+        // Chain segments by shared endpoints; keep longest loop (outer).
+        function key(pt) { return Math.round(pt[0] * 2) + ',' + Math.round(pt[1] * 2); }
+        var byEnd = {};
+        for (i = 0; i < segs.length; i++) {
+            var k0 = key(segs[i][0]), k1 = key(segs[i][1]);
+            (byEnd[k0] = byEnd[k0] || []).push(i);
+            (byEnd[k1] = byEnd[k1] || []).push(i);
+        }
+        var used = new Array(segs.length);
+        var bestLoop = null;
+        for (i = 0; i < segs.length; i++) {
+            if (used[i]) continue;
+            var loop = [segs[i][0], segs[i][1]];
+            used[i] = 1;
+            var guard = segs.length + 2;
+            while (guard-- > 0) {
+                var tail = loop[loop.length - 1];
+                var cands = byEnd[key(tail)] || [];
+                var next = -1;
+                for (var c = 0; c < cands.length; c++) {
+                    if (!used[cands[c]]) { next = cands[c]; break; }
+                }
+                if (next < 0) break;
+                used[next] = 1;
+                var s = segs[next];
+                loop.push(key(s[0]) === key(tail) ? s[1] : s[0]);
+            }
+            if (!bestLoop || loop.length > bestLoop.length) bestLoop = loop;
+        }
+        if (!bestLoop || bestLoop.length < 8) return null;
+        // Signed area decides winding; want interior on right of travel
+        // (y-down), outward normal = left of direction... verified:
+        // clockwise in y-down has positive shoelace sum; outward is
+        // (dy, -dx) normalized for clockwise travel.
+        var area = 0;
+        for (i = 0; i < bestLoop.length - 1; i++) {
+            area += bestLoop[i][0] * bestLoop[i + 1][1] - bestLoop[i + 1][0] * bestLoop[i][1];
+        }
+        if (area < 0) bestLoop.reverse();
+        // Resample at 1px spacing with outward normals.
+        var pts = [];
+        var carry = 0;
+        for (i = 0; i < bestLoop.length - 1; i++) {
+            var ax = bestLoop[i][0], ay = bestLoop[i][1];
+            var bx = bestLoop[i + 1][0], by = bestLoop[i + 1][1];
+            var dx = bx - ax, dy = by - ay;
+            var segLen = Math.sqrt(dx * dx + dy * dy);
+            if (segLen < 0.001) continue;
+            var nx = dy / segLen, ny = -dx / segLen;
+            var d = carry;
+            while (d < segLen) {
+                var t = d / segLen;
+                pts.push({ x: ax + dx * t, y: ay + dy * t, nx: nx, ny: ny });
+                d += 1;
+            }
+            carry = d - segLen;
+        }
+        return pts.length >= 8 ? pts : null;
     };
 
-    Sprite_BattlerEdgeSnake.prototype._pointAtDistance = function(dist, perim, thick) {
-        var d = ((dist % perim) + perim) % perim;
-        var w = this._boxW;
-        var h = this._boxH;
-        var spanX = Math.max(1, w - thick);
-        var spanY = Math.max(1, h - thick);
-
-        if (d < w) {
-            return { x: Math.min(spanX, Math.floor(d)), y: 0 };
+    Sprite_BattlerEdgeSnake.prototype._getContour = function(battlerSprite, frame) {
+        var bmp = battlerSprite && battlerSprite.bitmap;
+        var url = bmp ? (bmp._url || bmp.url || '') : '';
+        var cacheKey = url + '|' + frame.x + ',' + frame.y + ',' + frame.width + ',' + frame.height;
+        if (this._contourCache.hasOwnProperty(cacheKey)) return this._contourCache[cacheKey];
+        var pts = this._traceContour(battlerSprite, frame);
+        if (!pts) {
+            // Fallback: rectangle path around frame.
+            pts = [];
+            var fw = frame.width, fh = frame.height, x, y;
+            for (x = 0; x < fw; x++) pts.push({ x: x, y: 0, nx: 0, ny: -1 });
+            for (y = 0; y < fh; y++) pts.push({ x: fw, y: y, nx: 1, ny: 0 });
+            for (x = fw; x > 0; x--) pts.push({ x: x, y: fh, nx: 0, ny: 1 });
+            for (y = fh; y > 0; y--) pts.push({ x: 0, y: y, nx: -1, ny: 0 });
         }
-        d -= w;
-
-        if (d < h) {
-            return { x: spanX, y: Math.min(spanY, Math.floor(d)) };
-        }
-        d -= h;
-
-        if (d < w) {
-            return { x: Math.max(0, Math.min(spanX, w - 1 - Math.floor(d))), y: spanY };
-        }
-        d -= w;
-
-        return { x: 0, y: Math.max(0, Math.min(spanY, h - 1 - Math.floor(d))) };
+        this._contourCache[cacheKey] = pts;
+        return pts;
     };
 
-    Sprite_BattlerEdgeSnake.prototype._drawSingleSnake = function(ctx, startDist, perim, thick) {
+    Sprite_BattlerEdgeSnake.prototype._drawSingleSnake = function(ctx, pts, headIndex, thick) {
+        var perim = pts.length;
         var len = Math.max(1, Math.min(EDGE_SNAKE_LENGTH, Math.floor(perim * 0.45)));
+        var pad = this._pad || 0;
         for (var s = 0; s < len; s++) {
             var frac = len > 1 ? (s / (len - 1)) : 0;
             var alpha = EDGE_SNAKE_MAX_ALPHA + (EDGE_SNAKE_MIN_ALPHA - EDGE_SNAKE_MAX_ALPHA) * frac;
             var r = Math.round(EDGE_SNAKE_HEAD_RGB[0] + (EDGE_SNAKE_TAIL_RGB[0] - EDGE_SNAKE_HEAD_RGB[0]) * frac);
             var g = Math.round(EDGE_SNAKE_HEAD_RGB[1] + (EDGE_SNAKE_TAIL_RGB[1] - EDGE_SNAKE_HEAD_RGB[1]) * frac);
             var b = Math.round(EDGE_SNAKE_HEAD_RGB[2] + (EDGE_SNAKE_TAIL_RGB[2] - EDGE_SNAKE_HEAD_RGB[2]) * frac);
-
-            var pt = this._pointAtDistance(startDist - s, perim, thick);
+            var idx = ((headIndex - s) % perim + perim) % perim;
+            var pt = pts[idx];
+            // Band flush outward from boundary: center offset by
+            // normal * thick/2, rect spans [0, thick] outward.
+            var cx = pt.x + pad + pt.nx * thick * 0.5;
+            var cy = pt.y + pad + pt.ny * thick * 0.5;
             ctx.fillStyle = 'rgba(' + r + ',' + g + ',' + b + ',' + alpha.toFixed(3) + ')';
-            ctx.fillRect(pt.x, pt.y, thick, thick);
+            ctx.fillRect(Math.round(cx - thick * 0.5), Math.round(cy - thick * 0.5), thick, thick);
         }
     };
 
@@ -552,27 +662,25 @@
             this.visible = false;
             return;
         }
-
-        this._ensureBoxSize(battlerSprite);
+        var frame = this._frameRect(battlerSprite);
+        this._ensureBoxSize(frame);
         if (!this.bitmap) {
             this.visible = false;
             return;
         }
-
+        var pts = this._getContour(battlerSprite, frame);
+        var perim = pts.length;
         var thick = Math.max(1, Math.round(EDGE_SNAKE_THICKNESS));
-        var perim = this._perimeterLength();
-        this._headDist = (this._headDist + EDGE_SNAKE_SPEED) % perim;
-
+        this._headFrac = (this._headFrac + EDGE_SNAKE_SPEED / perim) % 1;
+        var headIndex = Math.floor(this._headFrac * perim);
         var bmp = this.bitmap;
         var ctx = bmp._context;
         bmp.clear();
-
         ctx.save();
-        this._drawSingleSnake(ctx, this._headDist, perim, thick);
-        this._drawSingleSnake(ctx, this._headDist + perim * 0.5, perim, thick);
+        this._drawSingleSnake(ctx, pts, headIndex, thick);
+        this._drawSingleSnake(ctx, pts, headIndex + Math.floor(perim * 0.5), thick);
         ctx.restore();
         bmp._setDirty();
-
         this.visible = true;
         this.opacity = 255;
     };

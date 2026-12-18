@@ -905,6 +905,35 @@ N6. Scene_Map running sprite/animation flickers disappear/still/running
   Actual: Flicker cycle: disappear -> still -> running.
 
 
+N7. Counter stance trigger: noticeable delay before actor retaliates
+  STATUS: OPEN - reported by OP 2026-12-18, not yet investigated.
+  Mechanism: When counter stance gets triggered, a noticeable delay happens
+             before the actor retaliates.
+  Repro: Trigger counter stance in battle, observe retaliation timing.
+  Expected: Retaliation follows promptly after trigger.
+  Actual: Noticeable delay before retaliation.
+
+N8. BattleSubMenu close: ESC flickers, submenu stays visible/accessible
+  STATUS: OPEN - reported by OP 2026-12-18, not yet investigated.
+  Mechanism: When BattleSubMenu is opened (Skill, Item, or Special), it only
+             successfully closes on 'M2' (presumed mouse button 2 / right
+             click). Pressing ESC flickers: diamond menu comes into view
+             again, but submenu is still visible and accessible.
+  Repro: Open Skill/Item/Special submenu, press ESC.
+  Expected: Submenu closes, diamond menu returns.
+  Actual: Flicker; diamond menu visible while submenu remains visible and
+          accessible. Only M2 closes it successfully.
+
+N9. Enemy action bar trailing highlight follows behind current fill
+  STATUS: OPEN - reported by OP 2026-12-18, not yet investigated.
+  Mechanism: Enemy action bar: the trailing highlight that follows the
+             action bar charge is not displaying correctly; it follows
+             behind the current fill.
+  Repro: Watch enemy action bar charging in battle.
+  Expected: Trailing highlight at/ahead of charge front as designed.
+  Actual: Highlight trails behind current fill position.
+
+
 TEST CHECKLIST (check off during at-home testing)
 ----------------------------------------------------------------------------------------------------
 
@@ -956,4 +985,4 @@ TEST CHECKLIST (check off during at-home testing)
 [ ] 44. (M30) W in actor menu -- pass: PageDown works
 [ ] 45. (m1) Idle battle/menu frame profile -- pass: No per-frame rebuilds
 
-End of file. 63 audit findings: K1-K4, C1-C11, M1-M30, m1-m18; plus N1-N6 reported by OP 2026-12-18, open.
+End of file. 63 audit findings: K1-K4, C1-C11, M1-M30, m1-m18; plus N1-N9 reported by OP 2026-12-18, open.
