@@ -77,12 +77,6 @@
     var FONT_SIZE_GAUGE_MAX  = 12;
     var FONT_SIZE_GAUGE_MIN  = 10;
     var FONT_SIZE_TOOLTIP    = 14;
-    var FONT_SIZE_SKILL_LIST = 13;
-    var SKILL_LIST_LINE_H    = 16;
-    var SKILL_LIST_MAX_LINES = 8;
-    var SKILL_LIST_GAP_Y     = 6;
-    var HEADER_GAP_X         = 8;  // name -> Lv gap
-    var STAT_VALUE_GAP_X     = 10; // stat label -> value gap
     var TEXT_OUTLINE_WIDTH   = 2;
     var GAUGE_OUTLINE_WIDTH  = 2;
     var SMALL_OUTLINE_WIDTH  = 2;
@@ -99,16 +93,16 @@
     var GAUGE_TEXT_OFFSET_Y  = 0;
 
     // Animation, Tactile Feedback, Dimming & Snake Cursor Constants
-    var PAGE_TRANS_SPEED     = 1 / 12; // 200ms (S19)
+    var PAGE_TRANS_SPEED     = 0.065;
     var PAGE_SLIDE_X         = 28;
     var CURSOR_GLIDE_SPD     = 0.36;
     var COLOR_LERP_SPD       = 0.26;
 
     var KO_DIM_OPACITY       = 145;
-    var BTN_VIBRATE_FRAMES   = 6; // 100ms press (S6/S19)
+    var BTN_VIBRATE_FRAMES   = 7;
     var BTN_VIBRATE_AMP_X    = 2.2;
     var BTN_VIBRATE_AMP_Y    = 1.4;
-    var WIGGLE_DURATION      = 12; // 200ms (S19)
+    var WIGGLE_DURATION      = 18;
     var WIGGLE_AMPLITUDE_X   = 6;
     var WIGGLE_FREQ          = 1.25;
 
@@ -406,15 +400,6 @@
         this._mpTextSpr.y = hpY;
         this.addChild(this._mpTextSpr);
 
-        this._skillsY = bottomY + PORTRAIT_SIZE + SKILL_LIST_GAP_Y;
-        this._skillsBmp = new Bitmap(this._colW,
-            SKILL_LIST_LINE_H * (SKILL_LIST_MAX_LINES + 2));
-        this._skillsSpr = new Sprite(this._skillsBmp);
-        this._skillsSpr.x = 0;
-        this._skillsSpr.y = this._skillsY;
-        this.addChild(this._skillsSpr);
-        this._skillsH = SKILL_LIST_LINE_H * 2;
-
         this._totalH = 0;
         this.refresh();
     };
@@ -490,20 +475,6 @@
     Sprite_ActorStatusColumn.prototype.refresh = function() {
         var actor = this._actor;
         if (!actor) return;
-        // S15: redraw only when displayed state or bitmap readiness changes.
-        var ptReady = loadPortraitBitmap(actor);
-        var sig = [actor.name(), actor.level, actor.hp, actor.mhp, actor.mp, actor.mmp,
-            actor.atk, actor.agi, actor.def, actor.luk,
-            actor.isDead && actor.isDead() ? 1 : 0, this._colW,
-            ptReady && ptReady.isReady() ? ptReady.width : 0,
-            this._frameBmp && this._frameBmp.isReady() ? 1 : 0,
-            this._hpEmptyBmp && this._hpEmptyBmp.isReady() ? 1 : 0,
-            this._mpEmptyBmp && this._mpEmptyBmp.isReady() ? 1 : 0,
-            (actor.skills ? actor.skills() : []).map(function(sk) {
-                return sk ? sk.id : 0;
-            }).join(',')].join('|');
-        if (sig === this._refreshSig) return;
-        this._refreshSig = sig;
 
         var isDead = !!(actor.isDead && actor.isDead());
         this._targetOpacity = isDead ? KO_DIM_OPACITY : 255;
@@ -516,20 +487,16 @@
         var lvW = Math.ceil(hBmp.measureTextWidth(lvText)) + 6;
         hBmp.textColor = '#ffd83b';
         hBmp.outlineColor = 'rgba(0, 0, 0, 0.85)';
-        hBmp.fontSize = FONT_SIZE_ACTOR_NAME;
-        var nameW = Math.ceil(hBmp.measureTextWidth(actor.name() || ''));
-        var lvX = Math.round(Math.min(this._colW - lvW,
-            ACTOR_NAME_OFFSET_X + nameW + HEADER_GAP_X) + LEVEL_TEXT_OFFSET_X);
+        var lvX = Math.round(this._colW - lvW + LEVEL_TEXT_OFFSET_X);
         var lvY = Math.round(LEVEL_TEXT_OFFSET_Y);
-        hBmp.fontSize = FONT_SIZE_LEVEL;
-        hBmp.drawText(lvText, lvX, lvY, lvW, 20, 'left');
+        hBmp.drawText(lvText, lvX, lvY, lvW, 20, 'right');
 
         hBmp.fontSize = FONT_SIZE_ACTOR_NAME;
         hBmp.outlineWidth = TEXT_OUTLINE_WIDTH;
         hBmp.textColor = isDead ? '#9aa3b2' : '#f7f9ff';
         var nameX = Math.round(ACTOR_NAME_OFFSET_X);
         var nameY = Math.round(ACTOR_NAME_OFFSET_Y);
-        hBmp.drawText(actor.name() || '', nameX, nameY, Math.max(24, lvX - nameX - HEADER_GAP_X), 22, 'left');
+        hBmp.drawText(actor.name() || '', nameX, nameY, Math.max(24, this._colW - lvW - nameX - 6), 22, 'left');
         hBmp._setDirty();
 
         var sBmp = this._statsBmp;
@@ -540,14 +507,9 @@
             { label: 'DEF', val: actor.def, tint: 'rgba(130, 235, 155, 0.58)' },
             { label: 'LCK', val: actor.luk, tint: 'rgba(255, 185, 115, 0.58)' }
         ];
-        sBmp.fontSize = FONT_SIZE_STAT_LABEL;
-        var labelW = 0;
-        for (var li = 0; li < stats.length; li++) {
-            labelW = Math.max(labelW, Math.ceil(sBmp.measureTextWidth(stats[li].label)));
-        }
-        var labelColW = labelW + 2;
-        var valColX = Math.round(STAT_LABEL_OFFSET_X + labelColW + STAT_VALUE_GAP_X);
-        var valColW = Math.max(24, this._colW - valColX);
+        var labelColW = Math.floor(this._colW * 0.48);
+        var valColX = Math.floor(this._colW * 0.45);
+        var valColW = Math.floor(this._colW * 0.53);
         for (var i = 0; i < stats.length; i++) {
             var y = Math.round(i * STAT_LINE_H);
             sBmp.fontSize = FONT_SIZE_STAT_LABEL;
@@ -572,7 +534,7 @@
                 Math.round(y + STAT_VALUE_OFFSET_Y),
                 valColW,
                 STAT_LINE_H,
-                'left'
+                'right'
             );
         }
         sBmp._setDirty();
@@ -638,45 +600,7 @@
             '#459eff'
         );
 
-        var kBmp = this._skillsBmp;
-        kBmp.clear();
-        kBmp.fontSize = FONT_SIZE_SKILL_LIST;
-        kBmp.outlineWidth = TEXT_OUTLINE_WIDTH;
-        kBmp.outlineColor = 'rgba(0, 0, 0, 0.85)';
-        kBmp.textColor = isDead ? '#9aa3b2' : '#ffd83b';
-        kBmp.drawText('Skills:', 0, 0, this._colW, SKILL_LIST_LINE_H, 'left');
-        var rawSkills = actor.skills ? actor.skills() : [];
-        var seenSkill = {};
-        var skillNames = [];
-        for (var si = 0; si < rawSkills.length; si++) {
-            var sk = rawSkills[si];
-            if (!sk || !sk.name || sk.stypeId === 0 || seenSkill[sk.id]) continue;
-            seenSkill[sk.id] = true;
-            skillNames.push(sk.name);
-        }
-        kBmp.textColor = isDead ? '#8d96a5' : '#eef3fc';
-        var shown = Math.min(skillNames.length, SKILL_LIST_MAX_LINES);
-        if (!skillNames.length) {
-            kBmp.textColor = '#8d96a5';
-            kBmp.drawText('None', 0, SKILL_LIST_LINE_H, this._colW, SKILL_LIST_LINE_H, 'left');
-            shown = 1;
-        } else {
-            for (var sj = 0; sj < shown; sj++) {
-                kBmp.drawText(skillNames[sj], 0, SKILL_LIST_LINE_H * (sj + 1),
-                    this._colW, SKILL_LIST_LINE_H, 'left');
-            }
-            if (skillNames.length > shown) {
-                kBmp.textColor = '#8d96a5';
-                kBmp.drawText('+' + (skillNames.length - shown) + ' more', 0,
-                    SKILL_LIST_LINE_H * (shown + 1), this._colW, SKILL_LIST_LINE_H, 'left');
-                shown += 1;
-            }
-        }
-        kBmp._setDirty();
-        this._skillsH = SKILL_LIST_LINE_H * (shown + 1);
-
-        var blockBottom = Math.max(this._bottomY + PORTRAIT_SIZE, mpY + mpH,
-            this._skillsY + this._skillsH);
+        var blockBottom = Math.max(this._bottomY + PORTRAIT_SIZE, mpY + mpH);
         this._totalH = blockBottom;
     };
 
@@ -705,9 +629,8 @@
             var vDecay = this._vibrateFrames / Math.max(1, BTN_VIBRATE_FRAMES);
             var step = BTN_VIBRATE_FRAMES - this._vibrateFrames;
             var dir = (step % 2 === 0) ? 1 : -1;
-            var pressT = step / Math.max(1, BTN_VIBRATE_FRAMES);
-            var jx = 0;
-            var jy = Math.sin(pressT * Math.PI) * 3; // 3px depress (S6)
+            var jx = dir * BTN_VIBRATE_AMP_X * vDecay;
+            var jy = Math.abs(vDecay) * BTN_VIBRATE_AMP_Y * 0.6;
             this.x = Math.round(this._anchorX + jx);
             this.y = Math.round(this._anchorY + jy);
             if (this._vibrateFrames === 0) {
@@ -914,7 +837,7 @@
 
     PartyMenu_StatusSubViewController.prototype._applyOpenTransform = function(openProgress) {
         var p = Math.max(0, Math.min(1, openProgress != null ? openProgress : 1));
-        var eased = 1 - Math.pow(1 - p, 3); // easeOutCubic (S1/S20)
+        var eased = 1 - Math.pow(1 - p, 4);
         var slideOffset = Math.round((1 - eased) * PAGE_SLIDE_X);
         this._panelRoot.x = this._panelBaseX + slideOffset;
         this._panelRoot.y = this._panelBaseY;
@@ -1308,9 +1231,6 @@
         this._applyOpenTransform(this._openProgress);
 
         for (var i = 0; i < this._columns.length; i++) {
-            var colLift = (i === this._selectedIndex);
-            this._columns[i].setBasePos(this._columns[i]._anchorX,
-                PANEL_PAD_Y - (colLift ? 2 : 0)); // S7 lift
             this._columns[i].refresh();
         }
 

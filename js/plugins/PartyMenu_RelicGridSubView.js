@@ -60,7 +60,7 @@
     var BTN_PAD_X          = 2;
     var BTN_GAP_X          = 2;
 
-    var BTN_VIBRATE_FRAMES = 6; // 100ms press (S6/S19)
+    var BTN_VIBRATE_FRAMES = 7;
     var BTN_VIBRATE_AMP_X  = 2.2;
     var BTN_VIBRATE_AMP_Y  = 1.4;
 
@@ -97,12 +97,6 @@
     var TOOLTIP_HOVER_FRAMES   = 60;
 
     var ROTATE_BTN_SIZE    = 28;
-    var ATTR_COLORS        = {
-        ATK: 'rgba(255, 130, 130, 0.58)',
-        AGI: 'rgba(130, 185, 255, 0.58)',
-        DEF: 'rgba(130, 235, 155, 0.58)',
-        LCK: 'rgba(255, 185, 115, 0.58)'
-    };
     var ROTATE_BTN_GAP_X   = 4;
 
     var PORTRAIT_BOX_SIZE  = 44;
@@ -122,15 +116,15 @@
     var LIFT_OFFSET_Y      = 4;
     var LIFT_SCALE_BOOST   = 0.08;
     var LIFT_EASE_SPEED    = 0.24;
-    var FLASH_WHITE_FRAMES = 6; // 100ms (S19)
+    var FLASH_WHITE_FRAMES = 5;
     var DROP_BOUNCE_AMP    = 2.6;
     var DROP_SETTLE_SPEED  = 0.26;
 
-    var WIGGLE_DURATION    = 12; // 200ms (S19)
+    var WIGGLE_DURATION    = 18;
     var WIGGLE_AMPLITUDE_X = 6;
     var WIGGLE_FREQ        = 1.25;
 
-    var PAGE_TRANS_SPEED   = 1 / 12; // 200ms (S19)
+    var PAGE_TRANS_SPEED   = 0.065;
     var PAGE_SLIDE_X       = 28;
 
     var SNAKE_THICKNESS    = 2;
@@ -150,25 +144,6 @@
 
     function getModeAccentColor(mode) {
         return mode === 'unlock' ? MODE_UNLOCK_COLOR : MODE_EDIT_COLOR;
-    }
-
-    // Draw text with ATK/AGI/DEF/LCK letters in OP attribute colors.
-    function drawAttributeText(bmp, text, x, y, maxWidth, lineH, baseColor, align) {
-        var str = String(text || '');
-        var parts = str.split(/(ATK|AGI|DEF|LCK)/g);
-        var totalW = Math.ceil(bmp.measureTextWidth(str));
-        var cx = Math.round(x);
-        if (align === 'center') cx = Math.round(x + Math.max(0, (maxWidth - totalW) * 0.5));
-        for (var i = 0; i < parts.length; i++) {
-            var part = parts[i];
-            if (!part) continue;
-            var w = Math.ceil(bmp.measureTextWidth(part)) + 2;
-            bmp.textColor = ATTR_COLORS[part] || baseColor;
-            bmp.drawText(part, cx, y, w, lineH, 'left');
-            cx += Math.ceil(bmp.measureTextWidth(part));
-            if (cx > x + maxWidth) break;
-        }
-        bmp.textColor = baseColor;
     }
 
     function loadGridBitmap(name) {
@@ -1160,28 +1135,23 @@
             this._syncSlices();
         }
         this.opacity = (this._focused || this._selectedMode) ? 255 : 225;
-        if (this._liftTone !== this._focused) {
-            this._liftTone = this._focused;
-            this.setColorTone(this._focused ? [13, 13, 13, 0] : [0, 0, 0, 0]); // S7 +5%
-        }
 
         if (this._vibrateFrames > 0) {
             this._vibrateFrames--;
             var decay = this._vibrateFrames / Math.max(1, BTN_VIBRATE_FRAMES);
             var step = BTN_VIBRATE_FRAMES - this._vibrateFrames;
             var dir = (step % 2 === 0) ? 1 : -1;
-            var pressT = step / Math.max(1, BTN_VIBRATE_FRAMES);
-            var jx = 0;
-            var jy = Math.sin(pressT * Math.PI) * 3; // 3px depress (S6)
+            var jx = dir * BTN_VIBRATE_AMP_X * decay;
+            var jy = Math.abs(decay) * BTN_VIBRATE_AMP_Y * 0.6;
             this.x = Math.round(this._anchorX + jx);
-            this.y = Math.round(this._anchorY - (this._focused ? 2 : 0) + jy);
+            this.y = Math.round(this._anchorY + jy);
             if (this._vibrateFrames === 0) {
                 this.x = this._anchorX;
-                this.y = this._anchorY - (this._focused ? 2 : 0);
+                this.y = this._anchorY;
             }
         } else {
             this.x = this._anchorX;
-            this.y = this._anchorY - (this._focused ? 2 : 0); // S7 lift
+            this.y = this._anchorY;
         }
     };
 
@@ -1363,10 +1333,6 @@
             this._btnCancel.computeRequiredRepeats(),
             this._btnSave.computeRequiredRepeats()
         );
-        // Cap equal button width so the 4-button row fits the right column
-        // with margin (Save must stay fully on screen).
-        var maxBtnW = Math.floor((rightColW - 16 - BTN_GAP_X * 3) / 4);
-        while (maxRep > 1 && this._btnUnlock.widthForRepeats(maxRep) > maxBtnW) maxRep--;
         var equalBtnW = this._btnUnlock.widthForRepeats(maxRep);
         this._btnUnlock.applyRepeats(maxRep);
         this._btnEdit.applyRepeats(maxRep);
@@ -1377,17 +1343,16 @@
         this._rotateFallbackBmp = getFallbackRotateBitmap();
         this._rotateSpr = new Sprite();
 
-        var totalControlsW = equalBtnW * 4 + BTN_GAP_X * 3;
+        var totalControlsW = ROTATE_BTN_SIZE + ROTATE_BTN_GAP_X + equalBtnW * 4 + BTN_GAP_X * 3;
         var startX = rightColX + Math.max(0, Math.floor((rightColW - totalControlsW) * 0.5));
         var controlsY = gridY + gridBoardH - BTN_RENDER_H;
 
-        // Rotate sits at top, right above the rightmost grid cell.
-        this._rotateBaseX = Math.round(gridX + gridBoardW - ROTATE_BTN_SIZE);
-        this._rotateBaseY = Math.round(gridY - ROTATE_BTN_SIZE - 4);
+        var curX = startX;
+        this._rotateBaseX = curX;
+        this._rotateBaseY = controlsY + Math.round((BTN_RENDER_H - ROTATE_BTN_SIZE) * 0.5);
         this._rotateSpr.x = this._rotateBaseX;
         this._rotateSpr.y = this._rotateBaseY;
-
-        var curX = startX;
+        curX += ROTATE_BTN_SIZE + ROTATE_BTN_GAP_X;
 
         this._btnUnlock.setBasePos(curX, controlsY);
         curX += equalBtnW + BTN_GAP_X;
@@ -1688,7 +1653,7 @@
 
     PartyMenu_RelicGridSubViewController.prototype._applyTransition = function(progress) {
         var p = Math.max(0, Math.min(1, progress));
-        var eased = 1 - Math.pow(1 - p, 3); // easeOutCubic (S1/S20)
+        var eased = 1 - Math.pow(1 - p, 4);
         this._pageRoot.opacity = Math.round(255 * eased);
         this._pageRoot.x = Math.round((1 - eased) * PAGE_SLIDE_X);
         this._pageRoot.y = 0;
@@ -2160,7 +2125,7 @@
             mat: 'MAT',
             mdf: 'MDF',
             agi: 'AGI',
-            luk: 'LCK'
+            luk: 'LUK'
         };
         var statParts = [];
         var order = ['mhp', 'mmp', 'atk', 'def', 'mat', 'mdf', 'agi', 'luk'];
@@ -2202,7 +2167,7 @@
             mat: 'MAT',
             mdf: 'MDF',
             agi: 'AGI',
-            luk: 'LCK'
+            luk: 'LUK'
         };
         var parts = [];
         var order = ['mhp', 'mmp', 'atk', 'def', 'mat', 'mdf', 'agi', 'luk'];
@@ -2296,9 +2261,10 @@
         bmp.fillRect(boxW - 1, 0, 1, boxH, '#ffd83b');
 
         bmp.fontSize = TOOLTIP_FONT_SIZE;
+        bmp.textColor = '#ffffff';
         bmp.outlineColor = 'rgba(0, 0, 0, 0.9)';
         bmp.outlineWidth = SMALL_OUTLINE_WIDTH;
-        drawAttributeText(bmp, text, 7, 2, boxW - 14, boxH - 3, '#ffffff', 'center');
+        bmp.drawText(text, 7, 2, boxW - 14, boxH - 3, 'center');
         bmp._setDirty();
 
         var tx = Math.max(PAGE_MARGIN + 4, Math.min(this._winRect.x + this._winRect.w - boxW - 6, Math.round(px + 10)));
@@ -2514,10 +2480,15 @@
         var bonusText = this._formatRelicBonusesText(inspectedRelic);
         bmp.fontSize = INV_BONUS_FONT_SIZE;
         bmp.outlineWidth = SMALL_OUTLINE_WIDTH;
-        drawAttributeText(bmp, bonusText.statsLine,
+        bmp.textColor = '#e6f0ff';
+        bmp.drawText(
+            bonusText.statsLine,
             Math.round(16 + INV_BONUS_OFFSET_X),
             Math.round(bonusY + 5 + INV_BONUS_OFFSET_Y),
-            Math.max(20, bmp.width - 32), 17, '#e6f0ff', 'left');
+            Math.max(20, bmp.width - 32),
+            17,
+            'left'
+        );
         bmp.textColor = '#9cf5b2';
         bmp.drawText(
             bonusText.skillsLine,
@@ -2554,11 +2525,11 @@
             var decay = this._rotateVibrateFrames / Math.max(1, BTN_VIBRATE_FRAMES);
             var step = BTN_VIBRATE_FRAMES - this._rotateVibrateFrames;
             var dir = (step % 2 === 0) ? 1 : -1;
-            this._rotateSpr.x = this._rotateBaseX;
-            this._rotateSpr.y = Math.round(this._rotateBaseY - (this._focusTarget === 'btn_rotate' ? 2 : 0) + Math.sin((step / Math.max(1, BTN_VIBRATE_FRAMES)) * Math.PI) * 3); // S6/S7
+            this._rotateSpr.x = Math.round(this._rotateBaseX + dir * BTN_VIBRATE_AMP_X * decay);
+            this._rotateSpr.y = Math.round(this._rotateBaseY + Math.abs(decay) * BTN_VIBRATE_AMP_Y * 0.6);
         } else {
             this._rotateSpr.x = this._rotateBaseX;
-            this._rotateSpr.y = this._rotateBaseY - (this._focusTarget === 'btn_rotate' ? 2 : 0);
+            this._rotateSpr.y = this._rotateBaseY;
         }
     };
 
