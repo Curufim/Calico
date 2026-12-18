@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v3.0 Pixel Dither Dissolve transition from Scene_Map to Scene_Battle.
+ * @plugindesc v3.1 Pixel Dither Dissolve between Scene_Map and Scene_Battle.
  * Requires BattleEngine. Place after BattleTarget.
  * @author
  *
@@ -8,7 +8,7 @@
  * @default true
  *
  * @param Pixelate Frames
- * @desc Map pixelation time through sizes 1, 2, 4, 8, 16.
+ * @desc Source-scene pixelation time through sizes 1, 2, 4, 8, 16.
  * 18 frames = 300ms at 60 FPS.
  * @default 18
  *
@@ -16,6 +16,11 @@
  * @desc Minimum opaque hold while Scene_Battle fully renders underneath.
  * Reveal also waits for assets, battlers, and start phase completion.
  * @default 30
+ *
+ * @param Map Settle Frames
+ * @desc Minimum opaque hold while Scene_Map fully renders underneath
+ * after battle ends. Reveal also waits for map assets and sprites.
+ * @default 18
  *
  * @param Reveal Frames
  * @desc Bayer dither reveal and reverse pixel-size time.
@@ -55,6 +60,22 @@
  *   7. Live battle updates pause during the captured reveal, preventing a
  *      visual jump when the native-resolution scene resumes.
  *
+ * Battle end runs the opposite effect for victory, escape, and defeat
+ * when the party can lose and return to the map:
+ *
+ *   1. The battle image freezes after the normal end outro.
+ *   2. Battle pixel size increases through 1, 2, 4, 8, 16.
+ *   3. Rewards, callback, and map audio restoration run underneath the
+ *      opaque 16px battle layer as Scene_Map starts.
+ *   4. Scene_Map settles and renders completely underneath.
+ *   5. Only then is the map captured and shown through the reverse Bayer
+ *      pattern while pixel size returns through 16, 8, 4, 2, 1.
+ *   6. Live map updates pause during the captured reveal, then resume at
+ *      native resolution without a visual jump.
+ *
+ * Defeat without can-lose still goes to Scene_Gameover without the map
+ * return transition.
+ *
  * Map or troop note tags:
  *   <BattleTransition: pixel-dither>
  *   <BattleTransition: dither>
@@ -63,7 +84,7 @@
  *   <BattleTransition: stock>
  *
  * Troop tag overrides map tag. No tag uses the Enabled parameter.
- * Battles started without Scene_Map keep their existing behavior.
+ * The same tag controls both directions.
  *
  * Archived inactive transitions:
  *   js/plugins/_archive/BattleTransition_SnakeDiamondIris.js
@@ -96,6 +117,9 @@
     var PIXELATE_FRAMES = Math.round(numberParam('Pixelate Frames', 18, 5, 90));
     var BATTLE_SETTLE_FRAMES = Math.round(
         numberParam('Battle Settle Frames', 30, 6, 180)
+    );
+    var MAP_SETTLE_FRAMES = Math.round(
+        numberParam('Map Settle Frames', 18, 6, 180)
     );
     var REVEAL_FRAMES = Math.round(numberParam('Reveal Frames', 42, 12, 180));
     var DITHER_BLOCK = Math.round(numberParam('Dither Block', 4, 2, 16));
@@ -380,8 +404,12 @@
         }
     }
 
-    function pixelBlendForMapFrame(transition) {
-        var frame = clamp(transition.frame, 0, transition.pixelateFrames);
+    function pixelBlendForPixelateFrame(transition) {
+        var frame = clamp(
+            transition.pixelateFrame || 0,
+            0,
+            transition.pixelateFrames
+        );
         var segment = transition.pixelateFrames / PIXEL_SIZES.length;
         var index = Math.min(
             PIXEL_SIZES.length - 1,
@@ -447,29 +475,32 @@
         var gridAlpha = 0;
         var vignetteAlpha = 0;
 
-        if (transition.phase === 'pixelate') {
-            var mapBlend = pixelBlendForMapFrame(transition);
-            transition.currentPixelSize = mapBlend.blend > 0.5
-                ? mapBlend.nextSize
-                : mapBlend.size;
-            drawPixelSet(ctx, transition.mapPixels, mapBlend);
+        if (transition.phase === 'pixelate' ||
+                transition.phase === 'return-pixelate') {
+            var sourceBlend = pixelBlendForPixelateFrame(transition);
+            transition.currentPixelSize = sourceBlend.blend > 0.5
+                ? sourceBlend.nextSize
+                : sourceBlend.size;
+            drawPixelSet(ctx, transition.sourcePixels, sourceBlend);
             var pixelateT = clamp(
-                transition.frame / transition.pixelateFrames,
+                (transition.pixelateFrame || 0) / transition.pixelateFrames,
                 0,
                 1
             );
             gridAlpha = easeOutCubic(pixelateT) * 0.72;
             vignetteAlpha = easeOutCubic(pixelateT) * 0.82;
-        } else if (transition.phase === 'battle-settle') {
+        } else if (transition.phase === 'battle-settle' ||
+                transition.phase === 'map-settle') {
             transition.currentPixelSize = 16;
-            drawPixelSet(ctx, transition.mapPixels, {
+            drawPixelSet(ctx, transition.sourcePixels, {
                 size: 16,
                 nextSize: 16,
                 blend: 0
             });
             gridAlpha = 0.72;
             vignetteAlpha = 0.82;
-        } else if (transition.phase === 'reveal') {
+        } else if (transition.phase === 'reveal' ||
+                transition.phase === 'return-reveal') {
             var progress = easeInOutCubic(
                 transition.revealFrame / transition.revealFrames
             );
@@ -479,7 +510,7 @@
                 ? revealBlend.nextSize
                 : revealBlend.size;
 
-            drawPixelSet(ctx, transition.battlePixels, revealBlend);
+            drawPixelSet(ctx, transition.targetPixels, revealBlend);
 
             var temp = transition.tempBitmap;
             var tempCtx = temp.context;
@@ -487,7 +518,7 @@
             tempCtx.globalCompositeOperation = 'source-over';
             tempCtx.globalAlpha = 1;
             tempCtx.clearRect(0, 0, width, height);
-            drawPixelSet(tempCtx, transition.mapPixels, revealBlend);
+            drawPixelSet(tempCtx, transition.sourcePixels, revealBlend);
             tempCtx.globalCompositeOperation = 'destination-out';
             fillMaskRings(tempCtx, transition, progress);
             tempCtx.restore();
@@ -603,17 +634,37 @@
         return checks;
     }
 
-    function beginReveal(scene, transition, timedOut) {
-        var snapshot = captureScene(scene, false);
-        snapshot.smooth = false;
-        transition.battleSnapshot = snapshot;
-        transition.battlePixels = makePixelSet(snapshot, true);
-        transition.phase = 'reveal';
-        transition.revealFrame = 0;
-        transition.revealProgress = 0;
-        transition.battleReady = true;
-        transition.readinessTimedOut = !!timedOut;
-        renderTransition(transition);
+    function mapReadiness(scene, transition) {
+        var checks = {
+            settleFrames: transition.mapSettleFrame >= MAP_SETTLE_FRAMES,
+            imagesReady: !window.ImageManager || ImageManager.isReady(),
+            mapLoaded: !!scene._mapLoaded,
+            spritesetReady: !!scene._spriteset,
+            playerSpriteReady: false,
+            fadeClear: !scene._fadeSprite || scene._fadeSprite.opacity <= 0
+        };
+
+        var sprites = scene._spriteset
+            ? scene._spriteset._characterSprites
+            : null;
+        if (sprites) {
+            for (var i = 0; i < sprites.length; i++) {
+                var sprite = sprites[i];
+                if (!sprite || sprite._character !== $gamePlayer) continue;
+                checks.playerSpriteReady = !sprite.bitmap ||
+                    !sprite.bitmap.isReady ||
+                    sprite.bitmap.isReady();
+                break;
+            }
+        }
+
+        checks.ready = checks.settleFrames && checks.imagesReady &&
+            checks.mapLoaded && checks.spritesetReady &&
+            checks.playerSpriteReady && checks.fadeClear;
+        return checks;
+    }
+
+    function playDissolveSe(transition) {
         if (DISSOLVE_SE && !transition.dissolveSePlayed) {
             AudioManager.playSe({
                 name: DISSOLVE_SE,
@@ -623,6 +674,52 @@
             });
             transition.dissolveSePlayed = true;
         }
+    }
+
+    function beginReveal(scene, transition, timedOut) {
+        var snapshot = captureScene(scene, false);
+        snapshot.smooth = false;
+        transition.battleSnapshot = snapshot;
+        transition.battlePixels = makePixelSet(snapshot, true);
+        transition.targetPixels = transition.battlePixels;
+        transition.phase = 'reveal';
+        transition.revealFrame = 0;
+        transition.revealProgress = 0;
+        transition.battleReady = true;
+        transition.targetReady = true;
+        transition.readinessTimedOut = !!timedOut;
+        renderTransition(transition);
+        playDissolveSe(transition);
+    }
+
+    function beginReturnReveal(scene, transition, timedOut) {
+        var snapshot = captureScene(scene, false);
+        snapshot.smooth = false;
+        transition.mapSnapshot = snapshot;
+        transition.mapPixels = makePixelSet(snapshot, false);
+        transition.targetPixels = transition.mapPixels;
+        transition.phase = 'return-reveal';
+        transition.revealFrame = 0;
+        transition.revealProgress = 0;
+        transition.mapReady = true;
+        transition.targetReady = true;
+        transition.readinessTimedOut = !!timedOut;
+        renderTransition(transition);
+        playDissolveSe(transition);
+    }
+
+    function attachTransitionOverlay(scene, transition) {
+        scene._battleTransition = transition;
+        if (!scene._battleTransitionOverlay) {
+            scene._battleTransitionOverlay =
+                new Sprite_BattleTransitionDither(transition);
+        } else if (scene._battleTransitionOverlay.parent) {
+            scene._battleTransitionOverlay.parent.removeChild(
+                scene._battleTransitionOverlay
+            );
+        }
+        scene.addChild(scene._battleTransitionOverlay);
+        renderTransition(transition);
     }
 
     var _BT_Scene_Map_launchBattle = Scene_Map.prototype.launchBattle;
@@ -661,8 +758,11 @@
             maxRadius = Math.max(maxRadius, Math.sqrt(dx * dx + dy * dy));
         }
 
+        var mapPixels = makePixelSet(snapshot, false);
         pendingTransition = {
             style: 'pixel-dither-dissolve',
+            direction: 'map-to-battle',
+            result: null,
             phase: 'pixelate',
             width: width,
             height: height,
@@ -670,25 +770,33 @@
             centerY: centerY,
             maxRadius: maxRadius,
             frame: 0,
+            pixelateFrame: 0,
             pixelateFrames: PIXELATE_FRAMES,
             battleSettleFrame: 0,
+            mapSettleFrame: 0,
             revealFrame: 0,
             revealFrames: REVEAL_FRAMES,
             revealProgress: 0,
             currentPixelSize: 1,
             mapSnapshot: snapshot,
-            mapPixels: makePixelSet(snapshot, false),
+            mapPixels: mapPixels,
             battleSnapshot: null,
             battlePixels: null,
+            sourcePixels: mapPixels,
+            targetPixels: null,
             overlayBitmap: new Bitmap(width, height),
             tempBitmap: new Bitmap(width, height),
             accentBitmap: new Bitmap(width, height),
             gridBitmap: makeGridBitmap(width, height),
             vignetteBitmap: makeVignetteBitmap(width, height),
             battleReady: false,
+            mapReady: false,
+            targetReady: false,
             readiness: null,
             readinessTimedOut: false,
-            dissolveSePlayed: false
+            dissolveSePlayed: false,
+            deferredFinish: null,
+            deferredFinishFrame: 0
         };
         pendingTransition.overlayBitmap.smooth = false;
         pendingTransition.tempBitmap.smooth = false;
@@ -708,13 +816,87 @@
         if (this._battleTransition && this._encounterEffectDuration > 0) {
             this._encounterEffectDuration--;
             this._battleTransition.frame++;
-            if (this._battleTransition.frame >= this._battleTransition.pixelateFrames) {
+            this._battleTransition.pixelateFrame++;
+            if (this._battleTransition.pixelateFrame >=
+                    this._battleTransition.pixelateFrames) {
                 this._battleTransition.phase = 'battle-settle';
             }
             renderTransition(this._battleTransition);
             return;
         }
         _BT_Scene_Map_updateEncounterEffect.call(this);
+    };
+
+    var _BT_Scene_Map_create = Scene_Map.prototype.create;
+    Scene_Map.prototype.create = function() {
+        _BT_Scene_Map_create.call(this);
+        if (pendingTransition &&
+                pendingTransition.direction === 'battle-to-map') {
+            this._battleTransition = pendingTransition;
+        }
+    };
+
+    var _BT_Scene_Map_needsFadeIn = Scene_Map.prototype.needsFadeIn;
+    Scene_Map.prototype.needsFadeIn = function() {
+        if (pendingTransition &&
+                pendingTransition.direction === 'battle-to-map') {
+            return false;
+        }
+        return _BT_Scene_Map_needsFadeIn.call(this);
+    };
+
+    var _BT_Scene_Map_start = Scene_Map.prototype.start;
+    Scene_Map.prototype.start = function() {
+        _BT_Scene_Map_start.call(this);
+        if (!pendingTransition ||
+                pendingTransition.direction !== 'battle-to-map') {
+            return;
+        }
+        if (this._fadeSprite) this._fadeSprite.opacity = 0;
+        this.menuCalling = false;
+        attachTransitionOverlay(this, pendingTransition);
+    };
+
+    var _BT_Scene_Map_update = Scene_Map.prototype.update;
+    Scene_Map.prototype.update = function() {
+        if (!pendingTransition ||
+                pendingTransition.direction !== 'battle-to-map' ||
+                this._battleTransition !== pendingTransition) {
+            _BT_Scene_Map_update.call(this);
+            return;
+        }
+
+        if (pendingTransition.phase === 'map-settle') {
+            if ($gameScreen) $gameScreen.update();
+            Scene_Base.prototype.update.call(this);
+            if (this._fadeSprite) this._fadeSprite.opacity = 0;
+            pendingTransition.frame++;
+            pendingTransition.mapSettleFrame++;
+            pendingTransition.readiness =
+                mapReadiness(this, pendingTransition);
+            if (pendingTransition.readiness.ready) {
+                beginReturnReveal(this, pendingTransition, false);
+            } else if (pendingTransition.mapSettleFrame >=
+                    READINESS_TIMEOUT_FRAMES) {
+                beginReturnReveal(this, pendingTransition, true);
+            } else {
+                renderTransition(pendingTransition);
+            }
+            return;
+        }
+
+        if (pendingTransition.phase === 'return-reveal') {
+            pendingTransition.frame++;
+            pendingTransition.revealFrame++;
+            renderTransition(pendingTransition);
+            if (pendingTransition.revealFrame >=
+                    pendingTransition.revealFrames) {
+                clearTransition(this);
+            }
+            return;
+        }
+
+        _BT_Scene_Map_update.call(this);
     };
 
     var _BT_Scene_Map_terminate = Scene_Map.prototype.terminate;
@@ -729,7 +911,8 @@
     var _BT_Scene_Battle_create = Scene_Battle.prototype.create;
     Scene_Battle.prototype.create = function() {
         _BT_Scene_Battle_create.call(this);
-        if (!pendingTransition) return;
+        if (!pendingTransition ||
+                pendingTransition.direction !== 'map-to-battle') return;
         pendingTransition.phase = 'battle-settle';
         this._battleTransition = pendingTransition;
         this._battleTransitionOverlay =
@@ -741,7 +924,8 @@
     var _BT_Scene_Battle_start = Scene_Battle.prototype.start;
     Scene_Battle.prototype.start = function() {
         _BT_Scene_Battle_start.call(this);
-        if (!pendingTransition) return;
+        if (!pendingTransition ||
+                pendingTransition.direction !== 'map-to-battle') return;
         pendingTransition.phase = 'battle-settle';
         this._battleTransition = pendingTransition;
         if (!this._battleTransitionOverlay) {
@@ -768,6 +952,116 @@
         _BT_Scene_Battle_updateStartPhase.call(this);
     };
 
+    var _BT_Scene_Battle_finishBattle = Scene_Battle.prototype.finishBattle;
+    Scene_Battle.prototype.finishBattle = function() {
+        if (pendingTransition ||
+                styleForBattle() !== 'pixel-dither-dissolve' ||
+                typeof _BT_Scene_Battle_finishBattle !== 'function') {
+            _BT_Scene_Battle_finishBattle.call(this);
+            return;
+        }
+
+        var result = this._endResult;
+        if (!result) {
+            if (!this._hasActiveEnemies() ||
+                    ($gameTroop && typeof $gameTroop.isAllDead === 'function' &&
+                    $gameTroop.isAllDead())) {
+                result = 'victory';
+            } else if (!this._hasActiveAllies() ||
+                    ($gameParty && typeof $gameParty.isAllDead === 'function' &&
+                    $gameParty.isAllDead())) {
+                result = 'defeat';
+            } else {
+                result = 'victory';
+            }
+        }
+
+        var returnsToMap = result === 'victory' || result === 'escape' ||
+            (result === 'defeat' && BattleManager.canLose &&
+            BattleManager.canLose());
+        if (!returnsToMap) {
+            _BT_Scene_Battle_finishBattle.call(this);
+            return;
+        }
+
+        var snapshot;
+        try {
+            snapshot = captureScene(this, false);
+            snapshot.smooth = false;
+        } catch (e) {
+            _BT_Scene_Battle_finishBattle.call(this);
+            return;
+        }
+
+        var width = Graphics.width;
+        var height = Graphics.height;
+        var centerX = clamp(
+            $gamePlayer ? $gamePlayer.screenX() : width * 0.5,
+            0,
+            width
+        );
+        var centerY = clamp(
+            $gamePlayer ? $gamePlayer.screenY() - 24 : height * 0.5,
+            0,
+            height
+        );
+        var corners = [[0, 0], [width, 0], [0, height], [width, height]];
+        var maxRadius = 0;
+        for (var i = 0; i < corners.length; i++) {
+            var dx = corners[i][0] - centerX;
+            var dy = corners[i][1] - centerY;
+            maxRadius = Math.max(maxRadius, Math.sqrt(dx * dx + dy * dy));
+        }
+
+        var battlePixels = makePixelSet(snapshot, true);
+        var scene = this;
+        pendingTransition = {
+            style: 'pixel-dither-dissolve',
+            direction: 'battle-to-map',
+            result: result,
+            phase: 'return-pixelate',
+            width: width,
+            height: height,
+            centerX: centerX,
+            centerY: centerY,
+            maxRadius: maxRadius,
+            frame: 0,
+            pixelateFrame: 0,
+            pixelateFrames: PIXELATE_FRAMES,
+            battleSettleFrame: 0,
+            mapSettleFrame: 0,
+            revealFrame: 0,
+            revealFrames: REVEAL_FRAMES,
+            revealProgress: 0,
+            currentPixelSize: 1,
+            mapSnapshot: null,
+            mapPixels: null,
+            battleSnapshot: snapshot,
+            battlePixels: battlePixels,
+            sourcePixels: battlePixels,
+            targetPixels: null,
+            overlayBitmap: new Bitmap(width, height),
+            tempBitmap: new Bitmap(width, height),
+            accentBitmap: new Bitmap(width, height),
+            gridBitmap: makeGridBitmap(width, height),
+            vignetteBitmap: makeVignetteBitmap(width, height),
+            battleReady: true,
+            mapReady: false,
+            targetReady: false,
+            readiness: null,
+            readinessTimedOut: false,
+            dissolveSePlayed: false,
+            deferredFinish: function() {
+                _BT_Scene_Battle_finishBattle.call(scene);
+            },
+            deferredFinishFrame: 0
+        };
+        pendingTransition.overlayBitmap.smooth = false;
+        pendingTransition.tempBitmap.smooth = false;
+        pendingTransition.accentBitmap.smooth = false;
+        attachTransitionOverlay(this, pendingTransition);
+    };
+
     var _BT_Scene_Battle_update = Scene_Battle.prototype.update;
     Scene_Battle.prototype.update = function() {
         if (!pendingTransition || this._battleTransition !== pendingTransition) {
@@ -781,6 +1075,33 @@
             renderTransition(pendingTransition);
             if (pendingTransition.revealFrame >= pendingTransition.revealFrames) {
                 clearTransition(this);
+            }
+            return;
+        }
+
+        if (pendingTransition.phase === 'return-pixelate') {
+            pendingTransition.frame++;
+            pendingTransition.pixelateFrame++;
+            if (pendingTransition.pixelateFrame >=
+                    pendingTransition.pixelateFrames) {
+                pendingTransition.phase = 'map-settle';
+                renderTransition(pendingTransition);
+                var deferredFinish = pendingTransition.deferredFinish;
+                pendingTransition.deferredFinish = null;
+                if (deferredFinish) deferredFinish();
+            } else {
+                renderTransition(pendingTransition);
+            }
+            return;
+        }
+
+        if (pendingTransition.phase === 'map-settle') {
+            pendingTransition.frame++;
+            pendingTransition.deferredFinishFrame++;
+            renderTransition(pendingTransition);
+            if (pendingTransition.deferredFinishFrame > 10) {
+                clearTransition(this);
+                _BT_Scene_Battle_update.call(this);
             }
             return;
         }
@@ -801,7 +1122,15 @@
 
     var _BT_Scene_Battle_terminate = Scene_Battle.prototype.terminate;
     Scene_Battle.prototype.terminate = function() {
-        clearTransition(this);
+        var keepForMap = pendingTransition &&
+            pendingTransition.direction === 'battle-to-map' &&
+            SceneManager.isNextScene(Scene_Map);
+        if (!keepForMap) {
+            clearTransition(this);
+        } else {
+            this._battleTransitionOverlay = null;
+            this._battleTransition = null;
+        }
         _BT_Scene_Battle_terminate.call(this);
     };
 
@@ -813,11 +1142,16 @@
             if (!pendingTransition) return null;
             return {
                 style: pendingTransition.style,
+                direction: pendingTransition.direction,
+                result: pendingTransition.result,
                 phase: pendingTransition.phase,
                 frame: pendingTransition.frame,
+                pixelateFrame: pendingTransition.pixelateFrame,
                 pixelateFrames: pendingTransition.pixelateFrames,
                 battleSettleFrame: pendingTransition.battleSettleFrame,
                 battleSettleFramesRequired: BATTLE_SETTLE_FRAMES,
+                mapSettleFrame: pendingTransition.mapSettleFrame,
+                mapSettleFramesRequired: MAP_SETTLE_FRAMES,
                 revealFrame: pendingTransition.revealFrame,
                 revealFrames: pendingTransition.revealFrames,
                 revealProgress: pendingTransition.revealProgress,
@@ -825,6 +1159,8 @@
                 ditherBlock: DITHER_BLOCK,
                 waveStrength: WAVE_STRENGTH,
                 battleReady: pendingTransition.battleReady,
+                mapReady: pendingTransition.mapReady,
+                targetReady: pendingTransition.targetReady,
                 readiness: pendingTransition.readiness,
                 readinessTimedOut: pendingTransition.readinessTimedOut,
                 centerX: pendingTransition.centerX,
