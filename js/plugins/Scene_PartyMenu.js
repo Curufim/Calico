@@ -102,19 +102,29 @@
     var BOTTOM_Y        = SCREEN_H - BOTTOM_MARGIN_Y - BTN_RENDER_H;
     var TOP_Y           = Math.max(8, Math.floor((BOTTOM_Y - (STATUS_H + SECTION_GAP_Y + ITEM_H)) * 0.5));
 
-    // Open, slide, tint, vibration, wiggle & tooltip constants
-    var PAGE_TRANS_SPEED  = 0.065;
-    var PAGE_SLIDE_X      = 28;
+    // Doctrine timing scale (S19, 60 FPS): fast 100ms, standard 200ms,
+    // emphasis 400ms. Open entrance: 200ms per group, 50ms stagger (S2),
+    // five groups, 400ms total. Tooltip delay remains a deliberate hover
+    // dwell, not an animation duration.
+    var TIME_FAST_FRAMES     = 6;
+    var TIME_STANDARD_FRAMES = 12;
+    var STAGGER_FRAMES       = 3;
+    var OPEN_TOTAL_FRAMES    = TIME_STANDARD_FRAMES + STAGGER_FRAMES * 4;
+    var PAGE_TRANS_SPEED  = 1 / OPEN_TOTAL_FRAMES;
     var OPEN_SLIDE_Y      = 14;
-    var POPOUT_SPEED      = 0.24;
+    var TAB_SLIDE_X       = 14;
+    var POPOUT_SPEED      = 1 / TIME_STANDARD_FRAMES;
     var POPOUT_OFFSET_Y   = 36;
     var COLOR_LERP_SPD    = 0.26;
     var DIMMED_PANEL_OPAC = 148;
+    var HOVER_LIFT_Y      = 2;
+    var HOVER_TONE        = 13; // +5% brightness (S7)
+    var PRESS_DEPTH_Y     = 3;
 
-    var BTN_VIBRATE_FRAMES = 7;
+    var BTN_VIBRATE_FRAMES = TIME_FAST_FRAMES;
     var BTN_VIBRATE_AMP_X  = 2.2;
     var BTN_VIBRATE_AMP_Y  = 1.4;
-    var WIGGLE_DURATION    = 18;
+    var WIGGLE_DURATION    = TIME_STANDARD_FRAMES;
     var WIGGLE_AMPLITUDE_X = 6;
     var WIGGLE_FREQ        = 1.25;
 
@@ -157,6 +167,17 @@
             return performance.now();
         }
         return Date.now();
+    }
+
+    function clamp01(value) {
+        return Math.max(0, Math.min(1, value));
+    }
+
+    // Shared easing family (S1, S20): ease-out cubic for entrances,
+    // pop-outs, banner and tab travel.
+    function easeOutCubic(value) {
+        var t = clamp01(value);
+        return 1 - Math.pow(1 - t, 3);
     }
 
     function loadUiBitmap(name) {
@@ -367,6 +388,9 @@
         this._anchorY = 0;
         this._vibrateFrames = 0;
         this._wiggleFrames = 0;
+        this._pressFrames = 0;
+        this._pressDepthY = 0;
+        this._focusLift = 0;
 
         this._leftSpr = new Sprite();
         this._midContainer = new Sprite();
@@ -387,14 +411,20 @@
     Sprite_ThreeSliceButton.prototype.setBasePos = function(x, y) {
         this._anchorX = Math.round(x);
         this._anchorY = Math.round(y);
-        if (this._vibrateFrames <= 0 && this._wiggleFrames <= 0) {
+        if (this._vibrateFrames <= 0 && this._wiggleFrames <= 0 && this._pressFrames <= 0) {
             this.x = this._anchorX;
-            this.y = this._anchorY;
+            this.y = this._anchorY - Math.round(this._focusLift);
         }
     };
 
     Sprite_ThreeSliceButton.prototype.triggerPressVibration = function() {
-        this._vibrateFrames = BTN_VIBRATE_FRAMES;
+        // S6 press depth: depress over the fast timing tier, spring back.
+        this._pressFrames = TIME_FAST_FRAMES;
+        this._vibrateFrames = 0;
+    };
+
+    Sprite_ThreeSliceButton.prototype._doctrineOffsetY = function() {
+        return -Math.round(this._focusLift) + Math.round(this._pressDepthY);
     };
 
     Sprite_ThreeSliceButton.prototype.triggerWiggle = function() {
@@ -462,6 +492,10 @@
         bmp.outlineColor = 'rgba(0, 0, 0, 0.85)';
         bmp.outlineWidth = 2;
         bmp.drawText(this._label, 0, Math.round(BTN_TEXT_OFFSET_Y), this._btnW, this._btnH, 'center');
+        if (!this._enabled) {
+            // S10: disabled state legible without color alone.
+            bmp.fillRect(8, Math.floor(this._btnH * 0.5), Math.max(0, this._btnW - 16), 2, 'rgba(154, 162, 178, 0.9)');
+        }
         bmp._setDirty();
     };
 
@@ -500,6 +534,7 @@
             this._midContainer.addChild(mSpr);
             this._midSprites.push(mSpr);
             cursorX += midUnitW;
+            this._lastTone = null;
         }
 
         this._rightSpr.bitmap = sheet;
@@ -525,33 +560,47 @@
         }
         this.opacity = this._enabled ? (this._focused ? 255 : 228) : 130;
 
+        // S7 hover/focus lift, response starts within one frame (S16).
+        var liftTarget = (this._focused && this._enabled) ? HOVER_LIFT_Y : 0;
+        if (this._focusLift < liftTarget) this._focusLift = Math.min(liftTarget, this._focusLift + 1);
+        else if (this._focusLift > liftTarget) this._focusLift = Math.max(liftTarget, this._focusLift - 1);
+
+        // S6 press depth with spring return; tone darkens as the
+        // shadow-reduction substitute (no shadow sprite in this design).
+        if (this._pressFrames > 0) {
+            this._pressFrames--;
+            var pressT = 1 - (this._pressFrames / TIME_FAST_FRAMES);
+            this._pressDepthY = Math.sin(pressT * Math.PI) * PRESS_DEPTH_Y;
+            if (this._pressFrames === 0) this._pressDepthY = 0;
+        } else {
+            this._pressDepthY = 0;
+        }
+        var tone = (this._focused && this._enabled) ? HOVER_TONE : 0;
+        tone -= Math.round(this._pressDepthY * 4);
+        if (tone !== this._lastTone) {
+            this._lastTone = tone;
+            var toneParts = [this._leftSpr, this._rightSpr, this._labelSpr].concat(this._midSprites);
+            for (var tp = 0; tp < toneParts.length; tp++) {
+                if (toneParts[tp] && toneParts[tp].setColorTone) {
+                    toneParts[tp].setColorTone([tone, tone, tone, 0]);
+                }
+            }
+        }
+
         if (this._wiggleFrames > 0) {
             this._wiggleFrames--;
             var wDecay = this._wiggleFrames / Math.max(1, WIGGLE_DURATION);
             var wPhase = (WIGGLE_DURATION - this._wiggleFrames) * WIGGLE_FREQ;
             var dx = Math.sin(wPhase) * WIGGLE_AMPLITUDE_X * wDecay;
             this.x = Math.round(this._anchorX + dx);
-            this.y = this._anchorY;
+            this.y = this._anchorY + this._doctrineOffsetY();
             if (this._wiggleFrames === 0) {
                 this.x = this._anchorX;
-                this.y = this._anchorY;
-            }
-        } else if (this._vibrateFrames > 0) {
-            this._vibrateFrames--;
-            var vDecay = this._vibrateFrames / Math.max(1, BTN_VIBRATE_FRAMES);
-            var step = BTN_VIBRATE_FRAMES - this._vibrateFrames;
-            var dir = (step % 2 === 0) ? 1 : -1;
-            var jx = dir * BTN_VIBRATE_AMP_X * vDecay;
-            var jy = Math.abs(vDecay) * BTN_VIBRATE_AMP_Y * 0.6;
-            this.x = Math.round(this._anchorX + jx);
-            this.y = Math.round(this._anchorY + jy);
-            if (this._vibrateFrames === 0) {
-                this.x = this._anchorX;
-                this.y = this._anchorY;
+                this.y = this._anchorY + this._doctrineOffsetY();
             }
         } else {
             this.x = this._anchorX;
-            this.y = this._anchorY;
+            this.y = this._anchorY + this._doctrineOffsetY();
         }
     };
 
@@ -600,6 +649,12 @@
             btn_formation: 0,
             btn_save: 0
         };
+        this._popoutOffsetY = {};
+        this._popoutOpacity = {};
+        this._popoutHidden = {};
+        this._tabSlideFrames = 0;
+        this._tabSlideDir = 0;
+        this._bannerProgress = 0;
 
         // Hover tooltip state
         this._hoverX = null;
@@ -609,6 +664,8 @@
         this._hoverFrames = 0;
         this._tooltipVisible = false;
         this._tooltipText = '';
+        this._tooltipOpacity = 0;
+        this._tooltipRenderKey = '';
 
         this._onHoverMove = function(event) {
             if (!event || !window.Graphics) return;
@@ -645,6 +702,8 @@
             this._tooltipVisible = false;
             if (this._tooltipSpr) this._tooltipSpr.visible = false;
         }
+        this._tooltipOpacity = 0;
+        this._tooltipRenderKey = '';
     };
 
     Scene_PartyMenu.prototype._getCursorXY = function() {
@@ -678,8 +737,8 @@
         this._createSnakeCursor();
         this._createSubPanelBanner();
         this._createTooltip();
-        this._applyOpenAnimation(0);
         this._refreshAll();
+        this._applyOpenAnimation(0);
     };
 
     Scene_PartyMenu.prototype._partyMembers = function() {
@@ -902,6 +961,7 @@
 
     Scene_PartyMenu.prototype._createSnakeCursor = function() {
         this._snakeSprite = new Sprite(new Bitmap(64, 32));
+        this._snakeSprite.visible = false;
         this._contentRoot.addChild(this._snakeSprite);
         this._snakeRect = { x: 0, y: 0, w: 64, h: 32, init: false };
     };
@@ -921,14 +981,120 @@
         this.addChild(this._tooltipSpr);
     };
 
+    Scene_PartyMenu.prototype._openGroupState = function(groupIndex) {
+        var frames = this._openProgress * OPEN_TOTAL_FRAMES;
+        var local = clamp01((frames - groupIndex * STAGGER_FRAMES) / TIME_STANDARD_FRAMES);
+        var eased = easeOutCubic(local);
+        return {
+            offsetY: Math.round((1 - eased) * OPEN_SLIDE_Y),
+            opacity: Math.round(255 * eased)
+        };
+    };
+
     Scene_PartyMenu.prototype._applyOpenAnimation = function(progress) {
-        var p = Math.max(0, Math.min(1, progress));
-        var eased = 1 - Math.pow(1 - p, 4);
-        var slideX = Math.round((1 - eased) * PAGE_SLIDE_X);
-        var slideY = Math.round((1 - eased) * OPEN_SLIDE_Y);
-        this._contentRoot.opacity = Math.round(255 * eased);
-        this._contentRoot.x = slideX;
-        this._contentRoot.y = slideY;
+        this._openProgress = clamp01(progress);
+        this._contentRoot.opacity = 255;
+        this._contentRoot.x = 0;
+        this._contentRoot.y = 0;
+
+        var focusKey = this._currentFocusKey();
+        var tabOffsetX = 0;
+        if (this._tabSlideFrames > 0) {
+            tabOffsetX = Math.round(this._tabSlideDir * TAB_SLIDE_X *
+                easeOutCubic(this._tabSlideFrames / TIME_STANDARD_FRAMES));
+            this._tabSlideFrames--;
+        }
+
+        // S2 stagger / S4 hierarchy: panels first, then buttons, then
+        // arrows and gold. S7 focus lift and +5% tone on focused panel.
+        var panelDefs = [
+            { key: 'status', group: 0, panel: this._statusPanel, content: this._statusContentSpr },
+            { key: 'grid',   group: 1, panel: this._gridPanel,   content: this._gridPreviewSpr },
+            { key: 'item',   group: 2, panel: this._itemPanel,   content: this._itemPreviewSpr }
+        ];
+        for (var i = 0; i < panelDefs.length; i++) {
+            var def = panelDefs[i];
+            if (!def.panel || !def.content) continue;
+            var state = this._openGroupState(def.group);
+            var popOffset = this._popoutOffsetY[def.key] || 0;
+            var popOpacity = this._popoutOpacity[def.key] != null ? this._popoutOpacity[def.key] : 255;
+            var lift = (!this._activeSubPanel && focusKey === def.key) ? HOVER_LIFT_Y : 0;
+            var opacity = Math.min(popOpacity, state.opacity);
+            var visible = !this._popoutHidden[def.key] && state.opacity > 0;
+            def.panel.x = def.panel._anchorX + tabOffsetX;
+            def.panel.y = def.panel._anchorY + popOffset + state.offsetY - lift;
+            def.panel.opacity = opacity;
+            def.panel.visible = visible;
+            def.content.x = def.content._anchorX + tabOffsetX;
+            def.content.y = def.content._anchorY + popOffset + state.offsetY - lift;
+            def.content.opacity = opacity;
+            def.content.visible = visible;
+            var tone = lift ? HOVER_TONE : 0;
+            if (def.panel._lastDoctrineTone !== tone) {
+                def.panel._lastDoctrineTone = tone;
+                if (def.content.setColorTone) def.content.setColorTone([tone, tone, tone, 0]);
+                if (def.panel._parts) {
+                    for (var pp = 0; pp < def.panel._parts.length; pp++) {
+                        if (def.panel._parts[pp].setColorTone) {
+                            def.panel._parts[pp].setColorTone([tone, tone, tone, 0]);
+                        }
+                    }
+                }
+            }
+        }
+
+        var btnState = this._openGroupState(3);
+        if (this._buttons) {
+            for (var b = 0; b < this._buttons.length; b++) {
+                var btn = this._buttons[b];
+                var btnPop = this._popoutOffsetY[btn._keyName] || 0;
+                btn.y = btn._anchorY + btnPop + btn._doctrineOffsetY() + btnState.offsetY;
+                btn.opacity = Math.min(btn.opacity, btnState.opacity);
+                if (btnState.opacity <= 0) btn.visible = false;
+                else if (!this._popoutHidden[btn._keyName]) btn.visible = true;
+            }
+        }
+
+        var hudState = this._openGroupState(4);
+        var arrows = [this._leftArrow, this._rightArrow];
+        for (var a = 0; a < arrows.length; a++) {
+            if (!arrows[a]) continue;
+            arrows[a].y += hudState.offsetY;
+            arrows[a].opacity = Math.min(arrows[a].opacity, hudState.opacity);
+            arrows[a].visible = hudState.opacity > 0;
+        }
+        if (this._goldHudContainer) {
+            this._goldHudContainer.y = Math.round(GOLD_HUD_TOP_MARGIN) + hudState.offsetY;
+            this._goldHudContainer.opacity = hudState.opacity;
+            this._goldHudContainer.visible = hudState.opacity > 0;
+        }
+
+        // Snake travels with its focus group (S18) and focus lift.
+        if (this._snakeSprite && this._snakeSprite.visible) {
+            var snakeGroup = 4;
+            if (focusKey === 'status') snakeGroup = 0;
+            else if (focusKey === 'grid') snakeGroup = 1;
+            else if (focusKey === 'item') snakeGroup = 2;
+            else if (focusKey.indexOf('btn_') === 0) snakeGroup = 3;
+            var snakeState = this._openGroupState(snakeGroup);
+            this._snakeSprite.y += snakeState.offsetY - HOVER_LIFT_Y;
+            this._snakeSprite.x += (snakeGroup <= 2 ? tabOffsetX : 0);
+            this._snakeSprite.opacity = snakeState.opacity;
+        }
+
+        // S18 banner travel/fade instead of instant visibility.
+        var bannerTarget = this._activeSubPanel ? 1 : 0;
+        if (this._bannerProgress < bannerTarget) {
+            this._bannerProgress = Math.min(bannerTarget, this._bannerProgress + 1 / TIME_STANDARD_FRAMES);
+        } else if (this._bannerProgress > bannerTarget) {
+            this._bannerProgress = Math.max(bannerTarget, this._bannerProgress - 1 / TIME_STANDARD_FRAMES);
+        }
+        if (this._subPanelBanner) {
+            var bannerEased = easeOutCubic(this._bannerProgress);
+            this._subPanelBanner.visible = this._bannerProgress > 0;
+            this._subPanelBanner.opacity = Math.round(255 * bannerEased);
+            this._subPanelBanner.y = 4 - Math.round((1 - bannerEased) * 8);
+        }
     };
 
     // ================================================================
@@ -962,12 +1128,15 @@
                 this._popoutProgress[k] = cur;
             }
             if (cur > 0.001) anyPopped = true;
-            var easedPop = 1 - Math.pow(1 - cur, 3);
+            var easedPop = easeOutCubic(cur);
             var outOffsetY = Math.round(easedPop * (SCREEN_H + POPOUT_OFFSET_Y));
             var baseOp = Math.round(255 * (1 - easedPop));
             var focusDim = (!this._activeSubPanel && anyPopped) ? DIMMED_PANEL_OPAC : 255;
             var finalOp = Math.min(baseOp, focusDim);
             var isHidden = cur >= 0.999;
+            this._popoutOffsetY[k] = outOffsetY;
+            this._popoutOpacity[k] = finalOp;
+            this._popoutHidden[k] = isHidden;
 
             if (k === 'status') {
                 this._statusPanel.x = this._statusPanel._anchorX;
@@ -1002,7 +1171,7 @@
             } else {
                 var btn = this._findButtonByKey(k);
                 if (btn) {
-                    btn.y = btn._anchorY + outOffsetY;
+                    btn.y = btn._anchorY + outOffsetY + btn._doctrineOffsetY();
                     btn.visible = !isHidden;
                     if (isHidden) {
                         btn.opacity = 0;
@@ -1056,6 +1225,8 @@
         var list = this._partyMembers();
         if (list.length <= 1) return;
         this._tabIndex = (this._tabIndex + delta + list.length) % list.length;
+        this._tabSlideDir = delta > 0 ? 1 : -1;
+        this._tabSlideFrames = TIME_STANDARD_FRAMES;
         SoundManager.playCursor();
         this._refreshAll();
     };
@@ -1065,6 +1236,8 @@
         var list = this._partyMembers();
         if (list.length > 1) {
             this._tabIndex = (this._tabIndex + dir + list.length) % list.length;
+            this._tabSlideDir = dir > 0 ? 1 : -1;
+            this._tabSlideFrames = TIME_STANDARD_FRAMES;
             SoundManager.playCursor();
             this._refreshAll();
         }
@@ -1101,6 +1274,9 @@
 
             bmp.fillRect(2, ry + 2, bmp.width - 4, Math.max(20, rowH - 4),
                          isSelected ? 'rgba(255, 216, 59, 0.14)' : 'rgba(10, 14, 22, 0.45)');
+            if (isSelected) {
+                bmp.fillRect(2, ry + 2, 3, Math.max(20, rowH - 4), '#ffd83b');
+            }
 
             bmp.fontSize = 14;
             bmp.textColor = isSelected ? '#ffffff' : '#8e98ab';
@@ -1211,13 +1387,9 @@
     };
 
     Scene_PartyMenu.prototype._refreshSubPanelBanner = function() {
+        if (!this._activeSubPanel) return;
         var bmp = this._subPanelBanner.bitmap;
         bmp.clear();
-        if (!this._activeSubPanel) {
-            this._subPanelBanner.visible = false;
-            return;
-        }
-        this._subPanelBanner.visible = true;
         bmp.fillRect(0, 0, bmp.width, bmp.height, 'rgba(12, 16, 26, 0.92)');
         bmp.fontSize = 15;
         bmp.textColor = '#ffd83b';
@@ -1485,6 +1657,12 @@
             this._tooltipSpr.visible = false;
             return;
         }
+        var renderKey = text + '|' + Math.round(px) + '|' + Math.round(py);
+        if (this._tooltipSpr.visible && this._tooltipRenderKey === renderKey) {
+            this._tooltipSpr.opacity = Math.round(this._tooltipOpacity);
+            return;
+        }
+        this._tooltipRenderKey = renderKey;
         var bmp = this._tooltipBmp;
         bmp.fontSize = TOOLTIP_FONT_SIZE;
         bmp.outlineWidth = 2;
@@ -1513,6 +1691,7 @@
         var ty = Math.max(8, Math.min(SCREEN_H - boxH - 8, Math.round(py - boxH - 6)));
         this._tooltipSpr.x = tx;
         this._tooltipSpr.y = ty;
+        this._tooltipSpr.opacity = Math.round(this._tooltipOpacity);
         this._tooltipSpr.visible = true;
     };
 
@@ -1541,6 +1720,7 @@
             this._tooltipVisible = true;
         }
         if (this._tooltipVisible) {
+            this._tooltipOpacity = Math.min(255, this._tooltipOpacity + 255 / TIME_FAST_FRAMES);
             this._renderTooltip(this._tooltipText, pos.x, pos.y);
         }
     };
@@ -1589,6 +1769,11 @@
 
         spr.scale.x = spr._dirSign * mag;
         spr.scale.y = mag;
+        var arrowTone = focused ? HOVER_TONE : 0;
+        if (spr.setColorTone && spr._lastDoctrineTone !== arrowTone) {
+            spr._lastDoctrineTone = arrowTone;
+            spr.setColorTone([arrowTone, arrowTone, arrowTone, 0]);
+        }
         spr.opacity = Math.max(120, Math.min(255, Math.round(
             (focused ? 255 : 225) + breatheWave * ARROW_BREATHE_ALPHA
         )));
@@ -1599,10 +1784,11 @@
             var step = BTN_VIBRATE_FRAMES - spr._vibrateFrames;
             var dir = (step % 2 === 0) ? 1 : -1;
             spr.x = Math.round(spr._anchorX + dir * BTN_VIBRATE_AMP_X * decay);
-            spr.y = Math.round(spr._anchorY + Math.abs(decay) * BTN_VIBRATE_AMP_Y * 0.5);
+            spr.y = Math.round(spr._anchorY - (focused ? HOVER_LIFT_Y : 0) +
+                Math.abs(decay) * BTN_VIBRATE_AMP_Y * 0.5);
         } else {
             spr.x = spr._anchorX;
-            spr.y = spr._anchorY;
+            spr.y = spr._anchorY - (focused ? HOVER_LIFT_Y : 0);
         }
     };
 
@@ -1745,7 +1931,6 @@
         if (this._openProgress < 1) {
             this._openProgress = Math.min(1, this._openProgress + PAGE_TRANS_SPEED);
         }
-        this._applyOpenAnimation(this._openProgress);
 
         if (typeof TouchInput !== 'undefined' && TouchInput && TouchInput.wheelY) {
             this._handleWheelScroll(TouchInput.wheelY > 0 ? 1 : -1);
@@ -1759,16 +1944,18 @@
         }
 
         if (!this._activeSubPanel) {
-            if (Input.isRepeated('up'))    { this._handleDirectionalMove('up'); return; }
-            if (Input.isRepeated('down'))  { this._handleDirectionalMove('down'); return; }
-            if (Input.isRepeated('left'))  { this._handleDirectionalMove('left'); return; }
-            if (Input.isRepeated('right')) { this._handleDirectionalMove('right'); return; }
+            var moved = false;
+            if (Input.isRepeated('up'))         { this._handleDirectionalMove('up'); moved = true; }
+            else if (Input.isRepeated('down'))  { this._handleDirectionalMove('down'); moved = true; }
+            else if (Input.isRepeated('left'))  { this._handleDirectionalMove('left'); moved = true; }
+            else if (Input.isRepeated('right')) { this._handleDirectionalMove('right'); moved = true; }
 
-            this._updateMouseInput();
-
-            if (Input.isTriggered('ok')) {
-                this._activateCurrentFocus();
-                return;
+            if (!moved) {
+                this._updateMouseInput();
+                if (Input.isTriggered('ok')) {
+                    this._activateCurrentFocus();
+                    if (!this._activeSubPanel) return;
+                }
             }
         }
 
@@ -1776,6 +1963,7 @@
         this._updateArrowsAndButtons();
         this._updateSnakeCursor();
         this._updateHoverTooltip();
+        this._applyOpenAnimation(this._openProgress);
     };
 
     window.Scene_PartyMenu = Scene_PartyMenu;

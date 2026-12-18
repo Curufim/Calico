@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.4 Battle UI: TP gauge, party status HUD, announcement banner, combo counter, diamond action menu, snake focus cursor, hover tooltips, and ally highlight/dimming.
+ * @plugindesc v1.4 Battle UI: TP gauge, party status HUD, announcement banner, combo counter, diamond action menu, hover tooltips, and ally highlight/dimming.
  * @author
  *
  * @param Party Panel Background
@@ -49,7 +49,7 @@
  * @help
  * BattleUI.js (v1.4)
  * ===================================
- * Home to HUD elements, diamond command UI, chasing snake focus cursor,
+ * Home to HUD elements, diamond command UI,
  * active-ally edge-glow snake, and dim/desaturation on unselected allies.
  * Pairs with BattleSubMenu.js and requires BattleEngine.js.
  */
@@ -218,17 +218,6 @@
     var POINTER_NUDGE_DIST     = 4;
     var POINTER_NUDGE_FRAMES   = 7;
     var POINTER_CONFIRM_RECOIL = 4;
-
-    // Snake focus cursor tuning
-    var CURSOR_GLIDE_SPD    = 0.36;
-    var SELECTION_PAD       = 4;
-    var SNAKE_THICKNESS     = 2;
-    var SNAKE_LENGTH        = 56;
-    var SNAKE_SPEED         = 2.2;
-    var SNAKE_TAIL_DESAT    = 0.55;
-    var SNAKE_TAIL_DARKEN   = 0.78;
-    var SNAKE_MIN_ALPHA     = 0.14;
-    var SNAKE_MAX_ALPHA     = 1.00;
 
     // Node idle float, focus shift, vibration, bounce, wiggle, dim/desaturate & confirm
     var NODE_IDLE_FLOAT_AMP      = 1.25;
@@ -438,100 +427,6 @@
         2: loadBattleSprite('actionmenu_icon2'),
         3: loadBattleSprite('actionmenu_icon3'),
         4: loadBattleSprite('actionmenu_icon4')
-    };
-
-    // ================================================================
-    // Sprite_DiamondSnakeCursor – smooth snake border around _getFocusBounds()
-    // ================================================================
-    function Sprite_DiamondSnakeCursor() { this.initialize.apply(this, arguments); }
-    Sprite_DiamondSnakeCursor.prototype = Object.create(Sprite.prototype);
-    Sprite_DiamondSnakeCursor.prototype.constructor = Sprite_DiamondSnakeCursor;
-
-    Sprite_DiamondSnakeCursor.prototype.initialize = function() {
-        Sprite.prototype.initialize.call(this);
-        this._rect = { x: 0, y: 0, w: 64, h: 32, init: false };
-        this._snakeHeadDist = 0;
-        this._bmp = new Bitmap(72, 40);
-        this.bitmap = this._bmp;
-        this.visible = false;
-    };
-
-    Sprite_DiamondSnakeCursor.prototype.reset = function() {
-        this._rect.init = false;
-        this._snakeHeadDist = 0;
-        this.visible = false;
-    };
-
-    Sprite_DiamondSnakeCursor.prototype._pointAtDistance = function(dist, w, h, thick) {
-        var perim = Math.max(4, 2 * (w + h));
-        var d = ((dist % perim) + perim) % perim;
-        var spanX = Math.max(1, w - thick);
-        var spanY = Math.max(1, h - thick);
-        if (d < w) return { x: Math.min(spanX, Math.floor(d)), y: 0 };
-        d -= w;
-        if (d < h) return { x: spanX, y: Math.min(spanY, Math.floor(d)) };
-        d -= h;
-        if (d < w) return { x: Math.max(0, Math.min(spanX, w - 1 - Math.floor(d))), y: spanY };
-        d -= w;
-        return { x: 0, y: Math.max(0, Math.min(spanY, h - 1 - Math.floor(d))) };
-    };
-
-    Sprite_DiamondSnakeCursor.prototype._drawSingleSnake = function(ctx, startDist, w, h, thick, headRgb, tailRgb) {
-        var perim = Math.max(4, 2 * (w + h));
-        var len = Math.max(1, Math.min(SNAKE_LENGTH, Math.floor(perim * 0.45)));
-        for (var s = 0; s < len; s++) {
-            var frac = len > 1 ? (s / (len - 1)) : 0;
-            var alpha = SNAKE_MAX_ALPHA + (SNAKE_MIN_ALPHA - SNAKE_MAX_ALPHA) * frac;
-            var r = Math.round(headRgb[0] + (tailRgb[0] - headRgb[0]) * frac);
-            var g = Math.round(headRgb[1] + (tailRgb[1] - headRgb[1]) * frac);
-            var b = Math.round(headRgb[2] + (tailRgb[2] - headRgb[2]) * frac);
-            var pt = this._pointAtDistance(startDist - s, w, h, thick);
-            ctx.fillStyle = 'rgba(' + r + ',' + g + ',' + b + ',' + alpha.toFixed(3) + ')';
-            ctx.fillRect(pt.x, pt.y, thick, thick);
-        }
-    };
-
-    Sprite_DiamondSnakeCursor.prototype.updateCursor = function(bounds, headRgb, instant) {
-        if (!bounds || bounds.w <= 0 || bounds.h <= 0) {
-            this.visible = false;
-            return;
-        }
-        this.visible = true;
-        if (instant || !this._rect.init) {
-            this._rect.x = bounds.x;
-            this._rect.y = bounds.y;
-            this._rect.w = bounds.w;
-            this._rect.h = bounds.h;
-            this._rect.init = true;
-        } else {
-            this._rect.x += (bounds.x - this._rect.x) * CURSOR_GLIDE_SPD;
-            this._rect.y += (bounds.y - this._rect.y) * CURSOR_GLIDE_SPD;
-            this._rect.w += (bounds.w - this._rect.w) * CURSOR_GLIDE_SPD;
-            this._rect.h += (bounds.h - this._rect.h) * CURSOR_GLIDE_SPD;
-        }
-
-        var thick = Math.max(1, Math.round(SNAKE_THICKNESS));
-        var bw = Math.max(16, Math.round(this._rect.w + SELECTION_PAD * 2));
-        var bh = Math.max(16, Math.round(this._rect.h + SELECTION_PAD * 2));
-        if (this._bmp.width !== bw || this._bmp.height !== bh) {
-            this._bmp = new Bitmap(bw, bh);
-            this.bitmap = this._bmp;
-        }
-        var ctx = this._bmp._context;
-        this._bmp.clear();
-        var perim = Math.max(4, 2 * (bw + bh));
-        this._snakeHeadDist = (this._snakeHeadDist + SNAKE_SPEED) % perim;
-        var safeHead = headRgb || [255, 216, 59];
-        var tailRgb = desaturateRgb(safeHead, SNAKE_TAIL_DESAT, SNAKE_TAIL_DARKEN);
-
-        ctx.save();
-        this._drawSingleSnake(ctx, this._snakeHeadDist, bw, bh, thick, safeHead, tailRgb);
-        this._drawSingleSnake(ctx, this._snakeHeadDist + perim * 0.5, bw, bh, thick, safeHead, tailRgb);
-        ctx.restore();
-        this._bmp._setDirty();
-
-        this.x = Math.round(this._rect.x - SELECTION_PAD);
-        this.y = Math.round(this._rect.y - SELECTION_PAD);
     };
 
     // ================================================================
@@ -2093,9 +1988,6 @@
             self._nodes.push(n);
         }
 
-        this._snakeCursor = new Sprite_DiamondSnakeCursor();
-        this._nodesContainer.addChild(this._snakeCursor);
-
         this._pointerSprite = new Sprite(COMPASS_POINTER_BMP);
         this._pointerSprite.anchor.x = 0.5;
         this._pointerSprite.anchor.y = 1.0;
@@ -2503,7 +2395,6 @@
         this._nodesContainer.opacity = 0;
         this._nodesContainer.x = PAGE_SLIDE_X;
         this._hideUnderlyingCursors();
-        if (this._snakeCursor) this._snakeCursor.reset();
         for (var i = 0; i < this._nodes.length; i++) {
             this._nodes[i].visible = true;
             this._nodes[i].resetTransientEffects();
@@ -2525,7 +2416,6 @@
         this._nodesContainer.x = 0;
         this._resetHoverTooltip();
         this._restoreUnderlyingCursors();
-        if (this._snakeCursor) this._snakeCursor.reset();
         for (var i = 0; i < this._nodes.length; i++) {
             this._nodes[i].visible = false;
             this._nodes[i].resetTransientEffects();
@@ -2594,7 +2484,6 @@
         this._updateModeTint();
 
         if (!this._active) {
-            if (this._snakeCursor) this._snakeCursor.visible = false;
             return;
         }
 
@@ -2616,9 +2505,6 @@
             for (var c = 0; c < this._nodes.length; c++) {
                 this._nodes[c].setSelected(c === this._selectedIndex);
                 this._nodes[c].updateVisual(this._pulseFrame);
-            }
-            if (this._snakeCursor) {
-                this._snakeCursor.updateCursor(this._getFocusBounds(), this._currentModeTint, false);
             }
             this._updateCompassPointer();
 
@@ -2685,9 +2571,6 @@
         for (var i = 0; i < this._nodes.length; i++) {
             this._nodes[i].setSelected(i === this._selectedIndex);
             this._nodes[i].updateVisual(this._pulseFrame);
-        }
-        if (this._snakeCursor) {
-            this._snakeCursor.updateCursor(this._getFocusBounds(), this._currentModeTint, this._openProgress <= PAGE_TRANS_SPEED);
         }
         this._updateCompassPointer();
         this._updateHoverTooltip();
@@ -2892,5 +2775,4 @@
     window.Sprite_DiamondActionNode = Sprite_DiamondActionNode;
     window.Window_BattleCommand     = Window_BattleCommand;
     window.Sprite_BattlerEdgeSnake  = Sprite_BattlerEdgeSnake;
-    window.Sprite_DiamondSnakeCursor = Sprite_DiamondSnakeCursor;
 })();
