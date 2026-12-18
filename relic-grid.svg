@@ -1,0 +1,240 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="760" viewBox="0 0 1200 760" role="img" aria-label="Relic Grid concept: polyomino relics placed on an expanding per-actor grid">
+<rect width="1200" height="760" fill="#181820"/>
+<style>text{font-family:Verdana,DejaVu Sans,sans-serif}.title{font-size:40px;font-weight:700;fill:#e8eaf2;letter-spacing:1px}.sub{font-size:21px;fill:#aab0c0}.h{font-size:36px;font-weight:700;fill:#e8eaf2;letter-spacing:1px}.body{font-size:20px;fill:#c9cedd}.legend{font-size:17px;fill:#d7dae6}.foot{font-size:17px;fill:#7d8499}.plus{font-size:20px;fill:#5a5f6e;text-anchor:middle}</style>
+<text x="48" y="72" class="title">RELIC GRID</text>
+<text x="48" y="106" class="sub">Polyomino relics placed on an expanding per-actor grid</text>
+<rect x="48" y="140" width="43" height="43" fill="#22242e"/>
+<text x="69.5" y="168" class="plus">+</text>
+<rect x="92" y="140" width="43" height="43" fill="#22242e"/>
+<text x="113.5" y="168" class="plus">+</text>
+<rect x="136" y="140" width="43" height="43" fill="#22242e"/>
+<text x="157.5" y="168" class="plus">+</text>
+<rect x="180" y="140" width="43" height="43" fill="#22242e"/>
+<text x="201.5" y="168" class="plus">+</text>
+<rect x="224" y="140" width="43" height="43" fill="#22242e"/>
+<text x="245.5" y="168" class="plus">+</text>
+<rect x="268" y="140" width="43" height="43" fill="#22242e"/>
+<text x="289.5" y="168" class="plus">+</text>
+<rect x="312" y="140" width="43" height="43" fill="#22242e"/>
+<text x="333.5" y="168" class="plus">+</text>
+<rect x="356" y="140" width="43" height="43" fill="#22242e"/>
+<text x="377.5" y="168" class="plus">+</text>
+<rect x="400" y="140" width="43" height="43" fill="#22242e"/>
+<text x="421.5" y="168" class="plus">+</text>
+<rect x="444" y="140" width="43" height="43" fill="#22242e"/>
+<text x="465.5" y="168" class="plus">+</text>
+<rect x="488" y="140" width="43" height="43" fill="#22242e"/>
+<text x="509.5" y="168" class="plus">+</text>
+<rect x="532" y="140" width="43" height="43" fill="#22242e"/>
+<text x="553.5" y="168" class="plus">+</text>
+<rect x="48" y="184" width="43" height="43" fill="#22242e"/>
+<text x="69.5" y="212" class="plus">+</text>
+<rect x="92" y="184" width="43" height="43" fill="#22242e"/>
+<text x="113.5" y="212" class="plus">+</text>
+<rect x="136" y="184" width="43" height="43" fill="#22242e"/>
+<text x="157.5" y="212" class="plus">+</text>
+<rect x="180" y="184" width="43" height="43" fill="#22242e"/>
+<text x="201.5" y="212" class="plus">+</text>
+<rect x="224" y="184" width="43" height="43" fill="#22242e"/>
+<text x="245.5" y="212" class="plus">+</text>
+<rect x="268" y="184" width="43" height="43" fill="#343848"/>
+<rect x="312" y="184" width="43" height="43" fill="#343848"/>
+<rect x="356" y="184" width="43" height="43" fill="#22242e"/>
+<text x="377.5" y="212" class="plus">+</text>
+<rect x="400" y="184" width="43" height="43" fill="#22242e"/>
+<text x="421.5" y="212" class="plus">+</text>
+<rect x="444" y="184" width="43" height="43" fill="#22242e"/>
+<text x="465.5" y="212" class="plus">+</text>
+<rect x="488" y="184" width="43" height="43" fill="#22242e"/>
+<text x="509.5" y="212" class="plus">+</text>
+<rect x="532" y="184" width="43" height="43" fill="#22242e"/>
+<text x="553.5" y="212" class="plus">+</text>
+<rect x="48" y="228" width="43" height="43" fill="#22242e"/>
+<text x="69.5" y="256" class="plus">+</text>
+<rect x="92" y="228" width="43" height="43" fill="#22242e"/>
+<text x="113.5" y="256" class="plus">+</text>
+<rect x="136" y="228" width="43" height="43" fill="#343848"/>
+<rect x="180" y="228" width="43" height="43" fill="#343848"/>
+<rect x="224" y="228" width="43" height="43" fill="#343848"/>
+<rect x="268" y="228" width="43" height="43" fill="#343848"/>
+<rect x="312" y="228" width="43" height="43" fill="#343848"/>
+<rect x="356" y="228" width="43" height="43" fill="#343848"/>
+<rect x="400" y="228" width="43" height="43" fill="#343848"/>
+<rect x="444" y="228" width="43" height="43" fill="#343848"/>
+<rect x="488" y="228" width="43" height="43" fill="#22242e"/>
+<text x="509.5" y="256" class="plus">+</text>
+<rect x="532" y="228" width="43" height="43" fill="#22242e"/>
+<text x="553.5" y="256" class="plus">+</text>
+<rect x="48" y="272" width="43" height="43" fill="#22242e"/>
+<text x="69.5" y="300" class="plus">+</text>
+<rect x="92" y="272" width="43" height="43" fill="#22242e"/>
+<text x="113.5" y="300" class="plus">+</text>
+<rect x="136" y="272" width="43" height="43" fill="#343848"/>
+<rect x="180" y="272" width="43" height="43" fill="#e91e63"/>
+<rect x="224" y="272" width="43" height="43" fill="#e91e63"/>
+<rect x="268" y="272" width="43" height="43" fill="#e91e63"/>
+<rect x="312" y="272" width="43" height="43" fill="#343848"/>
+<rect x="356" y="272" width="43" height="43" fill="#00bcd4"/>
+<rect x="400" y="272" width="43" height="43" fill="#343848"/>
+<rect x="444" y="272" width="43" height="43" fill="#343848"/>
+<rect x="488" y="272" width="43" height="43" fill="#22242e"/>
+<text x="509.5" y="300" class="plus">+</text>
+<rect x="532" y="272" width="43" height="43" fill="#22242e"/>
+<text x="553.5" y="300" class="plus">+</text>
+<rect x="48" y="316" width="43" height="43" fill="#22242e"/>
+<text x="69.5" y="344" class="plus">+</text>
+<rect x="92" y="316" width="43" height="43" fill="#22242e"/>
+<text x="113.5" y="344" class="plus">+</text>
+<rect x="136" y="316" width="43" height="43" fill="#343848"/>
+<rect x="180" y="316" width="43" height="43" fill="#343848"/>
+<rect x="224" y="316" width="43" height="43" fill="#e91e63"/>
+<rect x="268" y="316" width="43" height="43" fill="#343848"/>
+<rect x="312" y="316" width="43" height="43" fill="#343848"/>
+<rect x="356" y="316" width="43" height="43" fill="#00bcd4"/>
+<rect x="400" y="316" width="43" height="43" fill="#343848"/>
+<rect x="444" y="316" width="43" height="43" fill="#343848"/>
+<rect x="488" y="316" width="43" height="43" fill="#22242e"/>
+<text x="509.5" y="344" class="plus">+</text>
+<rect x="532" y="316" width="43" height="43" fill="#22242e"/>
+<text x="553.5" y="344" class="plus">+</text>
+<rect x="48" y="360" width="43" height="43" fill="#22242e"/>
+<text x="69.5" y="388" class="plus">+</text>
+<rect x="92" y="360" width="43" height="43" fill="#343848"/>
+<rect x="136" y="360" width="43" height="43" fill="#343848"/>
+<rect x="180" y="360" width="43" height="43" fill="#343848"/>
+<rect x="224" y="360" width="43" height="43" fill="#343848"/>
+<rect x="268" y="360" width="43" height="43" fill="#9c27b0"/>
+<rect x="312" y="360" width="43" height="43" fill="#9c27b0"/>
+<rect x="356" y="360" width="43" height="43" fill="#00bcd4"/>
+<rect x="400" y="360" width="43" height="43" fill="#00bcd4"/>
+<rect x="444" y="360" width="43" height="43" fill="#343848"/>
+<rect x="488" y="360" width="43" height="43" fill="#22242e"/>
+<text x="509.5" y="388" class="plus">+</text>
+<rect x="532" y="360" width="43" height="43" fill="#22242e"/>
+<text x="553.5" y="388" class="plus">+</text>
+<rect x="48" y="404" width="43" height="43" fill="#22242e"/>
+<text x="69.5" y="432" class="plus">+</text>
+<rect x="92" y="404" width="43" height="43" fill="#22242e"/>
+<text x="113.5" y="432" class="plus">+</text>
+<rect x="136" y="404" width="43" height="43" fill="#343848"/>
+<rect x="180" y="404" width="43" height="43" fill="#ff9800"/>
+<rect x="224" y="404" width="43" height="43" fill="#343848"/>
+<rect x="268" y="404" width="43" height="43" fill="#343848"/>
+<rect x="312" y="404" width="43" height="43" fill="#343848"/>
+<rect x="356" y="404" width="43" height="43" fill="#343848"/>
+<rect x="400" y="404" width="43" height="43" fill="#343848"/>
+<rect x="444" y="404" width="43" height="43" fill="#343848"/>
+<rect x="488" y="404" width="43" height="43" fill="#343848"/>
+<rect x="532" y="404" width="43" height="43" fill="#22242e"/>
+<text x="553.5" y="432" class="plus">+</text>
+<rect x="48" y="448" width="43" height="43" fill="#22242e"/>
+<text x="69.5" y="476" class="plus">+</text>
+<rect x="92" y="448" width="43" height="43" fill="#22242e"/>
+<text x="113.5" y="476" class="plus">+</text>
+<rect x="136" y="448" width="43" height="43" fill="#343848"/>
+<rect x="180" y="448" width="43" height="43" fill="#ff9800"/>
+<rect x="224" y="448" width="43" height="43" fill="#ff9800"/>
+<rect x="268" y="448" width="43" height="43" fill="#343848"/>
+<rect x="312" y="448" width="43" height="43" fill="#4caf50"/>
+<rect x="356" y="448" width="43" height="43" fill="#4caf50"/>
+<rect x="400" y="448" width="43" height="43" fill="#4caf50"/>
+<rect x="444" y="448" width="43" height="43" fill="#343848"/>
+<rect x="488" y="448" width="43" height="43" fill="#22242e"/>
+<text x="509.5" y="476" class="plus">+</text>
+<rect x="532" y="448" width="43" height="43" fill="#22242e"/>
+<text x="553.5" y="476" class="plus">+</text>
+<rect x="48" y="492" width="43" height="43" fill="#22242e"/>
+<text x="69.5" y="520" class="plus">+</text>
+<rect x="92" y="492" width="43" height="43" fill="#22242e"/>
+<text x="113.5" y="520" class="plus">+</text>
+<rect x="136" y="492" width="43" height="43" fill="#343848"/>
+<rect x="180" y="492" width="43" height="43" fill="#ff9800"/>
+<rect x="224" y="492" width="43" height="43" fill="#ff9800"/>
+<rect x="268" y="492" width="43" height="43" fill="#343848"/>
+<rect x="312" y="492" width="43" height="43" fill="#343848"/>
+<rect x="356" y="492" width="43" height="43" fill="#343848"/>
+<rect x="400" y="492" width="43" height="43" fill="#4caf50"/>
+<rect x="444" y="492" width="43" height="43" fill="#343848"/>
+<rect x="488" y="492" width="43" height="43" fill="#22242e"/>
+<text x="509.5" y="520" class="plus">+</text>
+<rect x="532" y="492" width="43" height="43" fill="#22242e"/>
+<text x="553.5" y="520" class="plus">+</text>
+<rect x="48" y="536" width="43" height="43" fill="#22242e"/>
+<text x="69.5" y="564" class="plus">+</text>
+<rect x="92" y="536" width="43" height="43" fill="#22242e"/>
+<text x="113.5" y="564" class="plus">+</text>
+<rect x="136" y="536" width="43" height="43" fill="#343848"/>
+<rect x="180" y="536" width="43" height="43" fill="#343848"/>
+<rect x="224" y="536" width="43" height="43" fill="#343848"/>
+<rect x="268" y="536" width="43" height="43" fill="#343848"/>
+<rect x="312" y="536" width="43" height="43" fill="#343848"/>
+<rect x="356" y="536" width="43" height="43" fill="#343848"/>
+<rect x="400" y="536" width="43" height="43" fill="#343848"/>
+<rect x="444" y="536" width="43" height="43" fill="#343848"/>
+<rect x="488" y="536" width="43" height="43" fill="#22242e"/>
+<text x="509.5" y="564" class="plus">+</text>
+<rect x="532" y="536" width="43" height="43" fill="#22242e"/>
+<text x="553.5" y="564" class="plus">+</text>
+<rect x="48" y="580" width="43" height="43" fill="#22242e"/>
+<text x="69.5" y="608" class="plus">+</text>
+<rect x="92" y="580" width="43" height="43" fill="#22242e"/>
+<text x="113.5" y="608" class="plus">+</text>
+<rect x="136" y="580" width="43" height="43" fill="#22242e"/>
+<text x="157.5" y="608" class="plus">+</text>
+<rect x="180" y="580" width="43" height="43" fill="#22242e"/>
+<text x="201.5" y="608" class="plus">+</text>
+<rect x="224" y="580" width="43" height="43" fill="#22242e"/>
+<text x="245.5" y="608" class="plus">+</text>
+<rect x="268" y="580" width="43" height="43" fill="#22242e"/>
+<text x="289.5" y="608" class="plus">+</text>
+<rect x="312" y="580" width="43" height="43" fill="#343848"/>
+<rect x="356" y="580" width="43" height="43" fill="#22242e"/>
+<text x="377.5" y="608" class="plus">+</text>
+<rect x="400" y="580" width="43" height="43" fill="#22242e"/>
+<text x="421.5" y="608" class="plus">+</text>
+<rect x="444" y="580" width="43" height="43" fill="#22242e"/>
+<text x="465.5" y="608" class="plus">+</text>
+<rect x="488" y="580" width="43" height="43" fill="#22242e"/>
+<text x="509.5" y="608" class="plus">+</text>
+<rect x="532" y="580" width="43" height="43" fill="#22242e"/>
+<text x="553.5" y="608" class="plus">+</text>
+<rect x="48" y="624" width="43" height="43" fill="#22242e"/>
+<text x="69.5" y="652" class="plus">+</text>
+<rect x="92" y="624" width="43" height="43" fill="#22242e"/>
+<text x="113.5" y="652" class="plus">+</text>
+<rect x="136" y="624" width="43" height="43" fill="#22242e"/>
+<text x="157.5" y="652" class="plus">+</text>
+<rect x="180" y="624" width="43" height="43" fill="#22242e"/>
+<text x="201.5" y="652" class="plus">+</text>
+<rect x="224" y="624" width="43" height="43" fill="#22242e"/>
+<text x="245.5" y="652" class="plus">+</text>
+<rect x="268" y="624" width="43" height="43" fill="#22242e"/>
+<text x="289.5" y="652" class="plus">+</text>
+<rect x="312" y="624" width="43" height="43" fill="#22242e"/>
+<text x="333.5" y="652" class="plus">+</text>
+<rect x="356" y="624" width="43" height="43" fill="#22242e"/>
+<text x="377.5" y="652" class="plus">+</text>
+<rect x="400" y="624" width="43" height="43" fill="#22242e"/>
+<text x="421.5" y="652" class="plus">+</text>
+<rect x="444" y="624" width="43" height="43" fill="#22242e"/>
+<text x="465.5" y="652" class="plus">+</text>
+<rect x="488" y="624" width="43" height="43" fill="#22242e"/>
+<text x="509.5" y="652" class="plus">+</text>
+<rect x="532" y="624" width="43" height="43" fill="#22242e"/>
+<text x="553.5" y="652" class="plus">+</text>
+<text x="640" y="176" class="h">HOW IT WORKS</text>
+<text x="640" y="214" class="body">Relics are items with polyomino shapes</text>
+<text x="640" y="244" class="body">defined by note tags, up to 6x6.</text>
+<text x="640" y="302" class="body">Each actor owns a 20x20 grid. Level-ups</text>
+<text x="640" y="332" class="body">grant unlock points. Unlocked cells</text>
+<text x="640" y="362" class="body">expand placement space.</text>
+<text x="640" y="420" class="body">Placed relics grant flat stats and</text>
+<text x="640" y="450" class="body">skills while active. R rotates.</text>
+<text x="640" y="480" class="body">Fixed relics activate when any cell</text>
+<text x="640" y="510" class="body">of their footprint is unlocked.</text>
+<rect x="640" y="540" width="24" height="24" fill="#e91e63"/><text x="676" y="559" class="legend">ATK +4</text>
+<rect x="640" y="574" width="24" height="24" fill="#00bcd4"/><text x="676" y="593" class="legend">Skill: Gale</text>
+<rect x="640" y="608" width="24" height="24" fill="#ff9800"/><text x="676" y="627" class="legend">DEF +3</text>
+<rect x="640" y="642" width="24" height="24" fill="#4caf50"/><text x="676" y="661" class="legend">AGI +2</text>
+<rect x="640" y="676" width="24" height="24" fill="#9c27b0"/><text x="676" y="695" class="legend">LCK +2</text>
+<text x="48" y="726" class="foot">Concept render of the relic grid system. Layout and balance subject to change.</text></svg>

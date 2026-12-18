@@ -21,7 +21,7 @@ Calico is a systems-engineering project: a charge-time battle engine with its ow
 
 ## Relic Grid
 
-![Relic Grid](relic-grid.png)
+![Relic Grid](relic-grid.svg)
 
 The centerpiece progression system. Character growth is spatial: power comes from fitting shaped relics into a personal grid, not from flat level-up numbers alone.
 
