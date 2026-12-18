@@ -103,8 +103,31 @@
     var TOP_Y           = Math.max(8, Math.floor((BOTTOM_Y - (STATUS_H + SECTION_GAP_Y + ITEM_H)) * 0.5));
 
     // Open animation tuning
-    var OPEN_SPEED      = 0.14;
     var OPEN_SLIDE_Y    = 14;
+
+    // Doctrine S19/S20: one timing scale (100/200/400ms at 60fps) and one
+    // easing family for all menu motion. S1: no linear UI motion.
+    var TIME_FAST_FRAMES     = 6;   // 100ms
+    var TIME_STANDARD_FRAMES = 12;  // 200ms
+    var TIME_EMPHASIS_FRAMES = 24;  // 400ms
+    var STAGGER_FRAMES       = 3;   // Doctrine S2: ~50ms grouped-entrance offset
+    var HOVER_LIFT_PX        = 2;   // Doctrine S7
+    var HOVER_BRIGHTNESS     = 13;  // Doctrine S7: +5% of 255, via color tone
+    var PRESS_DEPTH_PX       = 3;   // Doctrine S6: 2-4px press depth
+
+    function clamp01(v) { return Math.max(0, Math.min(1, v)); }
+    function easeOutCubic(v) { var p = clamp01(v); return 1 - Math.pow(1 - p, 3); }
+    function easeInCubic(v) { var p = clamp01(v); return p * p * p; }
+    function easeInOutCubic(v) {
+        var p = clamp01(v);
+        return p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
+    }
+    // Doctrine S3: small overshoot reserved for confirm settle.
+    function easeOutBack(v) {
+        var p = clamp01(v);
+        var c = 1.70158;
+        return 1 + (c + 1) * Math.pow(p - 1, 3) + c * Math.pow(p - 1, 2);
+    }
 
     // Two chasing snakes selection highlight (2px thick, clean transparent track)
     var SNAKE_THICKNESS   = 2;
@@ -338,6 +361,17 @@
         this._repeats = Math.max(1, Math.round(BTN_MIN_INNER / BTN_MID_W));
         this._focused = false;
         this._enabled = true;
+        // Doctrine S6/S7/S10 interaction state
+        this._hoverAmt = 0;
+        this._pressAmt = 0;
+        this._pressed = false;
+        this._pressT = 0;
+        this._restY = null;
+        this._entranceAlpha = 1;
+        this._entranceOffsetY = 0;
+        this._shadowBmp = new Bitmap(64, 8);
+        this._shadowSpr = new Sprite(this._shadowBmp);
+        this.addChild(this._shadowSpr);
 
         this._leftSpr = new Sprite();
         this._midContainer = new Sprite();
@@ -389,6 +423,15 @@
         this._focused = !!flag;
     };
 
+    // Doctrine S6: press state, driven by mouse hold or confirm pulse.
+    Sprite_ThreeSliceButton.prototype.setPressed = function(flag) {
+        this._pressed = !!flag;
+    };
+
+    Sprite_ThreeSliceButton.prototype.triggerPress = function() {
+        this._pressT = 1;
+    };
+
     Sprite_ThreeSliceButton.prototype.setEnabled = function(flag) {
         var next = !!flag;
         if (this._enabled !== next) {
@@ -416,6 +459,12 @@
         bmp.outlineColor = 'rgba(0, 0, 0, 0.85)';
         bmp.outlineWidth = 2;
         bmp.drawText(this._label, 0, Math.round(BTN_TEXT_OFFSET_Y), this._btnW, this._btnH, 'center');
+        if (!this._enabled) {
+            // Doctrine S10: disabled is marked by a strike line, not color alone.
+            var tw = Math.round(bmp.measureTextWidth(this._label));
+            bmp.fillRect(Math.round((this._btnW - tw) * 0.5), Math.round(this._btnH * 0.52),
+                         tw, 1, 'rgba(154, 162, 178, 0.8)');
+        }
         bmp._setDirty();
     };
 
@@ -477,7 +526,36 @@
         if (this._dirty) {
             this._syncSlices();
         }
-        this.opacity = this._enabled ? (this._focused ? 255 : 228) : 130;
+        if (this._restY === null) this._restY = this.y;
+        // Doctrine S7/S16: hover response starts this frame, eases to lift.
+        var hoverTarget = (this._enabled && this._focused) ? 1 : 0;
+        this._hoverAmt += (hoverTarget - this._hoverAmt) * 0.45;
+        if (Math.abs(hoverTarget - this._hoverAmt) < 0.01) this._hoverAmt = hoverTarget;
+        // Doctrine S6: press depth with spring release (S3 settle).
+        if (this._pressT > 0) this._pressT = Math.max(0, this._pressT - 1 / TIME_FAST_FRAMES);
+        var pressTarget = this._pressed ? 1 : 0;
+        this._pressAmt += (pressTarget - this._pressAmt) * 0.55;
+        if (Math.abs(pressTarget - this._pressAmt) < 0.01) this._pressAmt = pressTarget;
+        var pressCurve = Math.max(this._pressAmt, Math.sin(this._pressT * Math.PI));
+        var lift = easeOutCubic(this._hoverAmt) * HOVER_LIFT_PX;
+        var depth = pressCurve * PRESS_DEPTH_PX;
+        // P2: resting position rounded; no fractional shimmer at rest.
+        this.y = Math.round(this._restY - lift + depth + this._entranceOffsetY);
+        if (this.setColorTone) {
+            var tone = Math.round(HOVER_BRIGHTNESS * easeOutCubic(this._hoverAmt) * (1 - pressCurve * 0.5));
+            this.setColorTone([tone, tone, tone, 0]);
+        }
+        // Doctrine S6: shadow shrinks as the button depresses.
+        if (this._shadowBmp.width !== this._btnW) {
+            this._shadowBmp.resize(this._btnW, 8);
+            this._shadowBmp.clear();
+            this._shadowBmp.fillRect(4, 2, Math.max(0, this._btnW - 8), 4, 'rgba(0, 0, 0, 0.55)');
+            this._shadowBmp._setDirty();
+        }
+        this._shadowSpr.x = 0;
+        this._shadowSpr.y = this._btnH - 2 + Math.round(lift - depth);
+        this._shadowSpr.opacity = Math.round(150 * (1 - pressCurve * 0.6) * this._entranceAlpha);
+        this.opacity = Math.round((this._enabled ? (this._focused ? 255 : 228) : 130) * this._entranceAlpha);
     };
 
     // ================================================================
@@ -508,6 +586,13 @@
         this._pendingLeftFromFormation = false;
         this._pulseTick = 0;
         this._openProgress = 0;
+        this._entranceT = 0;        // Doctrine S2 staggered entrance clock
+        this._entranceDone = false;
+        this._tabSlideT = 1;        // Doctrine S18 tab content travel
+        this._tabSlideDir = 1;
+        this._bannerT = 1;          // Doctrine S18 banner slide
+        this._pressPanelKey = null; // Doctrine S3/S6 panel confirm pulse
+        this._pressPanelT = 0;
         this._snakeHeadDist = 0;
         this._lastGold = null;
         this._lastMouseX = (typeof TouchInput !== 'undefined' && TouchInput) ? TouchInput.x : -1;
@@ -525,7 +610,9 @@
         this._createGoldHud();
         this._createSnakeCursor();
         this._createSubPanelBanner();
+        this._registerEntranceItems();
         this._applyOpenAnimation(0);
+        this._applyEntrance();
         this._refreshAll();
     };
 
@@ -744,9 +831,81 @@
         this.addChild(this._subPanelBanner);
     };
 
+    // Doctrine S2/S18: grouped elements enter staggered; tab switches and
+    // panel confirms reuse the same offset registry so elements travel.
+    Scene_PartyMenu.prototype._registerEntranceItems = function() {
+        var groups = [
+            { sprs: [this._statusPanel, this._statusContentSpr], content: this._statusContentSpr, key: 'status' },
+            { sprs: [this._gridPanel, this._gridPreviewSpr], content: this._gridPreviewSpr, key: 'grid' },
+            { sprs: [this._itemPanel, this._itemPreviewSpr], content: this._itemPreviewSpr, key: 'item' },
+            { sprs: [this._leftArrow], key: 'arrow_left' },
+            { sprs: [this._rightArrow], key: 'arrow_right' },
+            { sprs: [this._goldHudContainer], key: 'gold' }
+        ];
+        for (var i = 0; i < this._buttons.length; i++) {
+            groups.push({ sprs: [this._buttons[i]], key: this._buttons[i]._keyName, button: this._buttons[i] });
+        }
+        this._entranceItems = [];
+        for (var g = 0; g < groups.length; g++) {
+            var item = groups[g];
+            item.delay = g * STAGGER_FRAMES;
+            item.rest = [];
+            for (var s = 0; s < item.sprs.length; s++) {
+                item.rest.push({ x: item.sprs[s].x, y: item.sprs[s].y });
+            }
+            this._entranceItems.push(item);
+        }
+    };
+
+    Scene_PartyMenu.prototype._applyEntrance = function() {
+        if (!this._entranceItems) return;
+        var tabEased = easeOutCubic(this._tabSlideT);
+        var tabOffsetX = Math.round(this._tabSlideDir * 14 * (1 - tabEased));
+        for (var g = 0; g < this._entranceItems.length; g++) {
+            var item = this._entranceItems[g];
+            var local = clamp01((this._entranceT - item.delay) / TIME_STANDARD_FRAMES);
+            var eased = easeOutCubic(local);
+            var offsetY = Math.round((1 - eased) * 10);
+            // Doctrine S3/S6: confirm pulse depresses the activated panel.
+            if (this._pressPanelKey === item.key && this._pressPanelT > 0) {
+                offsetY += Math.round(Math.sin(this._pressPanelT * Math.PI) * PRESS_DEPTH_PX);
+            }
+            for (var s = 0; s < item.sprs.length; s++) {
+                var spr = item.sprs[s];
+                var rest = item.rest[s];
+                var extraX = (spr === item.content) ? tabOffsetX : 0;
+                if (item.button) {
+                    spr._entranceOffsetY = offsetY;
+                    spr._entranceAlpha = eased;
+                } else {
+                    // Doctrine S7: focused arrow lifts 2px above its rest line.
+                    var arrowLift = spr._focusAmt ? Math.round(HOVER_LIFT_PX * easeOutCubic(spr._focusAmt)) : 0;
+                    spr.x = Math.round(rest.x + extraX);
+                    spr.y = Math.round(rest.y + offsetY - arrowLift);
+                    if (item.key !== 'arrow_left' && item.key !== 'arrow_right') {
+                        spr.opacity = Math.round(255 * eased);
+                    } else {
+                        spr._entranceAlpha = eased;
+                    }
+                }
+            }
+        }
+        var total = (this._entranceItems.length - 1) * STAGGER_FRAMES + TIME_STANDARD_FRAMES;
+        this._entranceDone = this._entranceT >= total;
+    };
+
+    // Doctrine S5/S16: any input finishes the entrance immediately.
+    Scene_PartyMenu.prototype._skipEntrance = function() {
+        if (this._entranceDone) return;
+        this._entranceT = 999;
+        this._openProgress = 1;
+        this._applyOpenAnimation(1);
+        this._applyEntrance();
+    };
+
     Scene_PartyMenu.prototype._applyOpenAnimation = function(progress) {
         var p = Math.max(0, Math.min(1, progress));
-        var eased = 1 - Math.pow(1 - p, 3);
+        var eased = easeOutCubic(p); // Doctrine S20 shared easing family
         var scale = 0.96 + 0.04 * eased;
         this._contentRoot.opacity = Math.round(255 * eased);
         this._contentRoot.scale.x = scale;
@@ -776,7 +935,9 @@
         var list = this._partyMembers();
         if (list.length <= 1) return;
         this._tabIndex = (this._tabIndex + delta + list.length) % list.length;
-        SoundManager.playCursor();
+        this._tabSlideDir = delta >= 0 ? 1 : -1;
+        this._tabSlideT = 0;
+        SoundManager.playCursor(); // Doctrine S9: paired with content travel
         this._refreshAll();
     };
 
@@ -811,6 +972,10 @@
 
             bmp.fillRect(2, ry + 2, bmp.width - 4, Math.max(20, rowH - 4),
                          isSelected ? 'rgba(255, 216, 59, 0.14)' : 'rgba(10, 14, 22, 0.45)');
+            if (isSelected) {
+                // Doctrine S10: selection marked by an accent bar, not color alone.
+                bmp.fillRect(2, ry + 2, 3, Math.max(20, rowH - 4), '#ffd83b');
+            }
 
             bmp.fontSize = 14;
             bmp.textColor = isSelected ? '#ffffff' : '#8e98ab';
@@ -926,8 +1091,10 @@
         bmp.clear();
         if (!this._activeSubPanel) {
             this._subPanelBanner.visible = false;
+            this._bannerT = 0;
             return;
         }
+        if (!this._subPanelBanner.visible) this._bannerT = 0;
         this._subPanelBanner.visible = true;
         bmp.fillRect(0, 0, bmp.width, bmp.height, 'rgba(12, 16, 26, 0.92)');
         bmp.fontSize = 15;
@@ -1055,7 +1222,15 @@
             return;
         }
 
-        SoundManager.playOk();
+        SoundManager.playOk(); // Doctrine S9
+        // Doctrine S3/S6: confirm depresses the activated element, then settles.
+        for (var bi = 0; bi < this._buttons.length; bi++) {
+            if (this._buttons[bi]._keyName === key) this._buttons[bi].triggerPress();
+        }
+        if (key === 'status' || key === 'grid' || key === 'item') {
+            this._pressPanelKey = key;
+            this._pressPanelT = 1;
+        }
         if (key === 'status') {
             this._activeSubPanel = 'status';
         } else if (key === 'grid') {
@@ -1175,6 +1350,12 @@
             }
         }
 
+        // Doctrine S6: holding the mouse on a button keeps it depressed.
+        var heldKey = (TouchInput.isPressed && TouchInput.isPressed()) ? this._hitTestTargetAt(mx, my) : null;
+        for (var hb = 0; hb < this._buttons.length; hb++) {
+            this._buttons[hb].setPressed(heldKey === this._buttons[hb]._keyName);
+        }
+
         if (TouchInput.isTriggered()) {
             var clicked = this._hitTestTargetAt(mx, my);
             if (clicked) {
@@ -1196,14 +1377,26 @@
         spr.setFrame(0, 0, sw, sh);
 
         var breatheWave = Math.sin(this._pulseTick * ARROW_BREATHE_SPD);
-        var focusBoost = focused ? 0.10 : 0;
+        // Doctrine S7/S16: focus lift starts this frame, eases in; +5% brightness.
+        if (spr._focusAmt === undefined) spr._focusAmt = 0;
+        if (spr._restY === undefined) spr._restY = spr.y;
+        var focusTarget = focused ? 1 : 0;
+        spr._focusAmt += (focusTarget - spr._focusAmt) * 0.45;
+        if (Math.abs(focusTarget - spr._focusAmt) < 0.01) spr._focusAmt = focusTarget;
+        var focusEased = easeOutCubic(spr._focusAmt);
+        var focusBoost = focusEased * 0.10;
         var mag = spr._baseScale + focusBoost + breatheWave * ARROW_BREATHE_SCALE;
 
         spr.scale.x = spr._dirSign * mag;
         spr.scale.y = mag;
-        spr.opacity = Math.max(120, Math.min(255, Math.round(
+        if (spr.setColorTone) {
+            var tone = Math.round(HOVER_BRIGHTNESS * focusEased);
+            spr.setColorTone([tone, tone, tone, 0]);
+        }
+        var entranceAlpha = spr._entranceAlpha !== undefined ? spr._entranceAlpha : 1;
+        spr.opacity = Math.round(Math.max(120, Math.min(255,
             (focused ? 255 : 225) + breatheWave * ARROW_BREATHE_ALPHA
-        )));
+        )) * entranceAlpha);
     };
 
     Scene_PartyMenu.prototype._updateArrowsAndButtons = function() {
@@ -1272,10 +1465,15 @@
             this._snakeRect.h = b.h;
             this._snakeRect.init = true;
         } else {
+            // Doctrine P3/S13: eased travel, exact snap at rest (no shimmer).
             this._snakeRect.x += (b.x - this._snakeRect.x) * 0.36;
             this._snakeRect.y += (b.y - this._snakeRect.y) * 0.36;
             this._snakeRect.w += (b.w - this._snakeRect.w) * 0.36;
             this._snakeRect.h += (b.h - this._snakeRect.h) * 0.36;
+            if (Math.abs(b.x - this._snakeRect.x) < 0.5) this._snakeRect.x = b.x;
+            if (Math.abs(b.y - this._snakeRect.y) < 0.5) this._snakeRect.y = b.y;
+            if (Math.abs(b.w - this._snakeRect.w) < 0.5) this._snakeRect.w = b.w;
+            if (Math.abs(b.h - this._snakeRect.h) < 0.5) this._snakeRect.h = b.h;
         }
 
         var thick = Math.max(1, Math.round(SNAKE_THICKNESS));
@@ -1336,10 +1534,32 @@
             this._refreshGoldHud();
         }
 
+        // Doctrine S19: open animation runs on the standard 200ms step.
         if (this._openProgress < 1) {
-            this._openProgress = Math.min(1, this._openProgress + OPEN_SPEED);
+            this._openProgress = Math.min(1, this._openProgress + 1 / TIME_STANDARD_FRAMES);
         }
         this._applyOpenAnimation(this._openProgress);
+        if (!this._entranceDone) this._entranceT++;
+        if (this._tabSlideT < 1) this._tabSlideT = Math.min(1, this._tabSlideT + 1 / TIME_STANDARD_FRAMES);
+        if (this._pressPanelT > 0) this._pressPanelT = Math.max(0, this._pressPanelT - 1 / TIME_FAST_FRAMES);
+        this._applyEntrance();
+        // Doctrine P1/S18: sub-panel banner slides in, never cuts.
+        if (this._subPanelBanner.visible && this._bannerT < 1) {
+            this._bannerT = Math.min(1, this._bannerT + 1 / TIME_STANDARD_FRAMES);
+        }
+        if (this._subPanelBanner.visible) {
+            var bannerEased = easeOutCubic(this._bannerT);
+            this._subPanelBanner.y = Math.round(4 - (1 - bannerEased) * 38);
+            this._subPanelBanner.opacity = Math.round(255 * bannerEased);
+        }
+        // Doctrine S5: first input skips entrance; control is never locked.
+        if (!this._entranceDone &&
+            (Input.isTriggered('ok') || Input.isTriggered('cancel') ||
+             Input.isRepeated('up') || Input.isRepeated('down') ||
+             Input.isRepeated('left') || Input.isRepeated('right') ||
+             TouchInput.isTriggered())) {
+            this._skipEntrance();
+        }
 
         this._pollTabKeys();
 
