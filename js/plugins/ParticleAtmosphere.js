@@ -248,6 +248,7 @@
         }
 
         var p = window.ParticleCore.spawn({
+            tag: 'mist',
             image: pickCloudImage(spriteIndex),
             frames: 1,
             layer: cfg.layer || MIST_LAYER,
@@ -303,6 +304,7 @@
             timer: cfg.interval,
             counter: seeds.length + 1
         });
+        syncAmbientSaveState();
     }
 
     function startCloudLayers(customLayers) {
@@ -338,11 +340,17 @@
                 counter: i + 3
             });
         }
+        syncAmbientSaveState();
     }
 
     function stopCloudLayers() {
         _cloudRunning = false;
         _cloudTimers = [];
+        // M22: stop kills live mist particles, not only the timers.
+        if (window.ParticleCore && typeof window.ParticleCore.killByTag === 'function') {
+            window.ParticleCore.killByTag('mist');
+        }
+        syncAmbientSaveState();
     }
 
     function updateCloudLayers() {
@@ -391,6 +399,7 @@
         if (!window.ParticleCore || typeof window.ParticleCore.spawn !== 'function') return;
         var o = opts || {};
         window.ParticleCore.spawn({
+            tag: 'ripple',
             image: o.image || RIPPLE_SPRITE,
             frames: 1,
             layer: o.layer || RIPPLE_LAYER,
@@ -416,12 +425,17 @@
         }
         _waterRunning = true;
         _rippleTimer = 1;
+        syncAmbientSaveState();
         return true;
     }
 
     function stopWaterRipples() {
         _waterRunning = false;
         _rippleTimer = 0;
+        if (window.ParticleCore && typeof window.ParticleCore.killByTag === 'function') {
+            window.ParticleCore.killByTag('ripple');
+        }
+        syncAmbientSaveState();
     }
 
     function updateWaterRipples() {
@@ -463,6 +477,72 @@
     }
 
     // ================================================================
+    // M17/M24: ambient snapshot across scene push/pop and save/load
+    // ================================================================
+    var _ambientStack = [];
+    var _pendingAmbient = null;
+    var _suspendingAmbient = false;
+    var _ambientInPush = false;
+
+    function captureAmbient() {
+        var cloud = null;
+        if (_cloudRunning && _cloudTimers.length > 0) {
+            cloud = [];
+            for (var i = 0; i < _cloudTimers.length; i++) {
+                cloud.push(JSON.parse(JSON.stringify(_cloudTimers[i].cfg)));
+            }
+        }
+        return { cloud: cloud, water: !!_waterRunning };
+    }
+
+    function ambientIsActive(data) {
+        return !!(data && (data.cloud || data.water));
+    }
+
+    function applyAmbient(data) {
+        if (!ambientIsActive(data)) return;
+        if (data.cloud) startCloudLayers(data.cloud);
+        if (data.water) startWaterRipples();
+    }
+
+    function syncAmbientSaveState() {
+        if (_suspendingAmbient) return;
+        if (typeof $gameSystem !== 'undefined' && $gameSystem) {
+            $gameSystem._particleAmbientAtmosphere = captureAmbient();
+        }
+    }
+
+    function suspendAmbient() {
+        _suspendingAmbient = true;
+        stopAll();
+        _suspendingAmbient = false;
+    }
+
+    function currentMapId() {
+        return (typeof $gameMap !== 'undefined' && $gameMap && $gameMap.mapId)
+            ? $gameMap.mapId() : null;
+    }
+
+    if (typeof DataManager !== 'undefined') {
+        var _PA_makeSaveContents = DataManager.makeSaveContents;
+        DataManager.makeSaveContents = function() {
+            var contents = _PA_makeSaveContents.call(this);
+            var data = captureAmbient();
+            if (!ambientIsActive(data) && _ambientStack.length > 0) {
+                data = _ambientStack[_ambientStack.length - 1].data;
+            }
+            contents.particleAmbientAtmosphere = data;
+            return contents;
+        };
+        var _PA_extractSaveContents = DataManager.extractSaveContents;
+        DataManager.extractSaveContents = function(contents) {
+            _PA_extractSaveContents.call(this, contents);
+            _ambientStack = [];
+            _pendingAmbient = contents ? contents.particleAmbientAtmosphere : null;
+        };
+    }
+
+    // ================================================================
     // Scene Hooks (Ephemeral Cleanup on Scene / Map Change)
     // ================================================================
     if (typeof Scene_Base !== 'undefined' && Scene_Base.prototype) {
@@ -470,6 +550,11 @@
         Scene_Base.prototype.update = function() {
             _PA_update.call(this);
             if (SceneManager._scene === this) {
+                if (_pendingAmbient) {
+                    var pending = _pendingAmbient;
+                    _pendingAmbient = null;
+                    applyAmbient(pending);
+                }
                 updateCloudLayers();
                 updateWaterRipples();
             }
@@ -477,21 +562,41 @@
 
         var _PA_terminate = Scene_Base.prototype.terminate;
         Scene_Base.prototype.terminate = function() {
-            stopAll();
+            suspendAmbient();
             _PA_terminate.call(this);
         };
     }
 
     var _PA_goto = SceneManager.goto;
     SceneManager.goto = function(sceneClass) {
-        stopAll();
+        // SceneManager.push internally calls goto; that is not a return.
+        if (_ambientInPush) {
+            suspendAmbient();
+            _PA_goto.call(this, sceneClass);
+            return;
+        }
+        var top = _ambientStack[_ambientStack.length - 1];
+        if (top && top.sceneClass === sceneClass && top.mapId === currentMapId()) {
+            _pendingAmbient = top.data;
+            _ambientStack.pop();
+        } else if (top) {
+            _ambientStack = [];
+        }
+        suspendAmbient();
         _PA_goto.call(this, sceneClass);
     };
 
     var _PA_push = SceneManager.push;
     SceneManager.push = function(sceneClass) {
-        stopAll();
+        _ambientStack.push({
+            sceneClass: SceneManager._scene ? SceneManager._scene.constructor : null,
+            mapId: currentMapId(),
+            data: captureAmbient()
+        });
+        suspendAmbient();
+        _ambientInPush = true;
         _PA_push.call(this, sceneClass);
+        _ambientInPush = false;
     };
 
     window.ParticleAtmosphere = {

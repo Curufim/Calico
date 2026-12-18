@@ -161,6 +161,7 @@
         var y = (o.y != null) ? o.y : (vp.h * (0.12 + Math.random() * 0.35));
 
         window.ParticleCore.spawn({
+            tag: 'godrays',
             image: img,
             frames: 1,
             layer: o.layer || 'overlay',
@@ -197,12 +198,15 @@
         spawnSingleGodRay(o, 0);
         spawnSingleGodRay(o, 1);
         _rayState.idx = 2;
+        syncAmbientSaveState();
     }
 
     function stopGodRays() {
         _rayState.active = false;
         _rayState.timer = 0;
         _rayState.opts = null;
+        killTagged('godrays');
+        syncAmbientSaveState();
     }
 
     function updateGodRays() {
@@ -221,6 +225,7 @@
         _spotState.opts = opts || {};
         _spotState.timer = 1;
         _spotState.phase = 0;
+        syncAmbientSaveState();
     }
 
     function stopSpotlight() {
@@ -228,6 +233,8 @@
         _spotState.timer = 0;
         _spotState.target = null;
         _spotState.opts = null;
+        killTagged('spotlight');
+        syncAmbientSaveState();
     }
 
     function updateSpotlight() {
@@ -249,6 +256,7 @@
         var opAmp = o.opacityAmp != null ? Number(o.opacityAmp) : SPOTLIGHT_OPACITY_AMP;
 
         window.ParticleCore.spawn({
+            tag: 'spotlight',
             image: o.image || SPOTLIGHT_SPRITE,
             frames: 1,
             layer: o.layer || 'ground',
@@ -298,6 +306,7 @@
         var rotDir = Math.random() < 0.5 ? -1 : 1;
 
         window.ParticleCore.spawn({
+            tag: 'foliage',
             image: img,
             frames: 1,
             layer: o.layer || 'overlay',
@@ -317,7 +326,7 @@
             onUpdate: function(p) {
                 var sway = Math.cos(p.age * swayFreq + localPhase) * swayAmp;
                 p.x += sway;
-                p.rotation += rotSpeed * rotDir;
+                p.rotation += rotSpeed * rotDir * Math.PI / 180;
 
                 var prog = p.life > 0 ? (p.age / p.life) : 1;
                 var fade = Math.sin(Math.min(1, prog) * Math.PI);
@@ -338,12 +347,15 @@
         spawnFoliageLeaf(o, 1, 0.55);
         spawnFoliageLeaf(o, 2, 0.8);
         _foliageState.idx = 3;
+        syncAmbientSaveState();
     }
 
     function stopWindFoliage() {
         _foliageState.active = false;
         _foliageState.timer = 0;
         _foliageState.opts = null;
+        killTagged('foliage');
+        syncAmbientSaveState();
     }
 
     function updateWindFoliage() {
@@ -400,6 +412,7 @@
         _vigState.phase = 0;
         _vigState.timer = 0;
         ensureVignetteSprite(_vigState.opts);
+        syncAmbientSaveState();
     }
 
     function stopVignette() {
@@ -412,6 +425,7 @@
         }
         _vigState.sprite = null;
         _vigState.bitmap = null;
+        syncAmbientSaveState();
     }
 
     function updateVignette() {
@@ -476,6 +490,7 @@
         _swarmState.target = targetOrPt || 'player';
         _swarmState.opts = o;
         _swarmState.boids = boids;
+        syncAmbientSaveState();
     }
 
     function stopSwarm() {
@@ -483,6 +498,8 @@
         _swarmState.target = null;
         _swarmState.opts = null;
         _swarmState.boids = [];
+        killTagged('swarm');
+        syncAmbientSaveState();
     }
 
     function updateSwarm() {
@@ -580,6 +597,7 @@
 
             var img = o.image || sprites[b.spriteIdx % sprites.length];
             window.ParticleCore.spawn({
+                tag: 'swarm',
                 image: img,
                 frames: 1,
                 layer: o.layer || 'world',
@@ -608,6 +626,97 @@
     }
 
     // ================================================================
+    // M17/M24: ambient snapshot across scene push/pop and save/load
+    // ================================================================
+    var _ambientStack = [];
+    var _pendingAmbient = null;
+    var _suspendingAmbient = false;
+    var _ambientInPush = false;
+
+    function killTagged(tag) {
+        if (window.ParticleCore && typeof window.ParticleCore.killByTag === 'function') {
+            window.ParticleCore.killByTag(tag);
+        }
+    }
+
+    function serializableTarget(target) {
+        if (typeof target === 'string' || typeof target === 'number') return target;
+        return 'player';
+    }
+
+    function cloneOpts(opts) {
+        if (!opts) return {};
+        try {
+            return JSON.parse(JSON.stringify(opts));
+        } catch (e) {
+            return {};
+        }
+    }
+
+    function captureAmbient() {
+        return {
+            godRays: _rayState.active ? cloneOpts(_rayState.opts) : null,
+            spotlight: _spotState.active
+                ? { target: serializableTarget(_spotState.target), opts: cloneOpts(_spotState.opts) } : null,
+            foliage: _foliageState.active ? cloneOpts(_foliageState.opts) : null,
+            vignette: _vigState.active ? cloneOpts(_vigState.opts) : null,
+            swarm: _swarmState.active
+                ? { target: serializableTarget(_swarmState.target), opts: cloneOpts(_swarmState.opts) } : null
+        };
+    }
+
+    function ambientIsActive(data) {
+        return !!(data && (data.godRays || data.spotlight || data.foliage ||
+            data.vignette || data.swarm));
+    }
+
+    function applyAmbient(data) {
+        if (!ambientIsActive(data)) return;
+        if (data.godRays) startGodRays(data.godRays);
+        if (data.spotlight) startSpotlight(data.spotlight.target, data.spotlight.opts);
+        if (data.foliage) startWindFoliage(data.foliage);
+        if (data.vignette) startVignette(data.vignette);
+        if (data.swarm) startSwarm(data.swarm.target, data.swarm.opts);
+    }
+
+    function syncAmbientSaveState() {
+        if (_suspendingAmbient) return;
+        if (typeof $gameSystem !== 'undefined' && $gameSystem) {
+            $gameSystem._particleAmbientEffects = captureAmbient();
+        }
+    }
+
+    function suspendAmbient() {
+        _suspendingAmbient = true;
+        stopAll();
+        _suspendingAmbient = false;
+    }
+
+    function currentMapId() {
+        return (typeof $gameMap !== 'undefined' && $gameMap && $gameMap.mapId)
+            ? $gameMap.mapId() : null;
+    }
+
+    if (typeof DataManager !== 'undefined') {
+        var _PE_makeSaveContents = DataManager.makeSaveContents;
+        DataManager.makeSaveContents = function() {
+            var contents = _PE_makeSaveContents.call(this);
+            var data = captureAmbient();
+            if (!ambientIsActive(data) && _ambientStack.length > 0) {
+                data = _ambientStack[_ambientStack.length - 1].data;
+            }
+            contents.particleAmbientEffects = data;
+            return contents;
+        };
+        var _PE_extractSaveContents = DataManager.extractSaveContents;
+        DataManager.extractSaveContents = function(contents) {
+            _PE_extractSaveContents.call(this, contents);
+            _ambientStack = [];
+            _pendingAmbient = contents ? contents.particleAmbientEffects : null;
+        };
+    }
+
+    // ================================================================
     // Scene Hooks (Ephemeral Cleanup on Scene / Map Change)
     // ================================================================
     if (typeof Scene_Base !== 'undefined' && Scene_Base.prototype) {
@@ -615,6 +724,11 @@
         Scene_Base.prototype.update = function() {
             _PE_update.call(this);
             if (SceneManager._scene === this) {
+                if (_pendingAmbient) {
+                    var pending = _pendingAmbient;
+                    _pendingAmbient = null;
+                    applyAmbient(pending);
+                }
                 updateGodRays();
                 updateSpotlight();
                 updateWindFoliage();
@@ -625,21 +739,40 @@
 
         var _PE_terminate = Scene_Base.prototype.terminate;
         Scene_Base.prototype.terminate = function() {
-            stopAll();
+            suspendAmbient();
             _PE_terminate.call(this);
         };
     }
 
     var _PE_goto = SceneManager.goto;
     SceneManager.goto = function(sceneClass) {
-        stopAll();
+        if (_ambientInPush) {
+            suspendAmbient();
+            _PE_goto.call(this, sceneClass);
+            return;
+        }
+        var top = _ambientStack[_ambientStack.length - 1];
+        if (top && top.sceneClass === sceneClass && top.mapId === currentMapId()) {
+            _pendingAmbient = top.data;
+            _ambientStack.pop();
+        } else if (top) {
+            _ambientStack = [];
+        }
+        suspendAmbient();
         _PE_goto.call(this, sceneClass);
     };
 
     var _PE_push = SceneManager.push;
     SceneManager.push = function(sceneClass) {
-        stopAll();
+        _ambientStack.push({
+            sceneClass: SceneManager._scene ? SceneManager._scene.constructor : null,
+            mapId: currentMapId(),
+            data: captureAmbient()
+        });
+        suspendAmbient();
+        _ambientInPush = true;
         _PE_push.call(this, sceneClass);
+        _ambientInPush = false;
     };
 
     window.ParticleEffects = {

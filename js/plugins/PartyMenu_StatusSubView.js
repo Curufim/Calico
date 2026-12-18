@@ -159,7 +159,7 @@
         if (!actor) return 'actor1';
         var dataActor = actor.actor ? actor.actor() : null;
         var note = dataActor && dataActor.note ? String(dataActor.note) : '';
-        var match = note.match(/\$portrait\s*:\s*([^\s\r\n<>]+)/i);
+        var match = note.match(/\$portrait\s*:\s*([^\s\r\n<>,]+)/i);
         if (match && match[1]) {
             return match[1].replace(/\.png$/i, '').trim();
         }
@@ -510,6 +510,30 @@
 
         var isDead = !!(actor.isDead && actor.isDead());
         this._targetOpacity = isDead ? KO_DIM_OPACITY : 255;
+
+        // m1: skip the double bitmap redraw when nothing displayed changed.
+        // Bitmap readiness is part of the signature so async loads redraw.
+        var ptReady = false;
+        var ptBmp0 = loadPortraitBitmap(actor);
+        if (ptBmp0 && ptBmp0.isReady() && ptBmp0.width > 0) ptReady = true;
+        var frameReady = !!(this._frameBmp && this._frameBmp.isReady() &&
+                            this._frameBmp.width > 0);
+        var gaugeReady = [this._hpEmptyBmp, this._hpFullBmp,
+                          this._mpEmptyBmp, this._mpFullBmp].map(function(b) {
+            return (b && b.isReady() && b.width > 0) ? '1' : '0';
+        }).join('');
+        var skillIds = '';
+        var raw0 = (actor.skills && actor.skills()) || [];
+        for (var ri = 0; ri < raw0.length; ri++) {
+            if (raw0[ri]) skillIds += raw0[ri].id + ',';
+        }
+        var refreshSig = [actor.actorId ? actor.actorId() : 0, actor.name(),
+            actor.level, actor.atk, actor.agi, actor.def, actor.luk,
+            actor.hp, actor.mhp, actor.mp, actor.mmp, isDead ? 1 : 0,
+            ptReady ? 1 : 0, frameReady ? 1 : 0, gaugeReady, skillIds,
+            this._colW].join('|');
+        if (refreshSig === this._refreshSig && this._totalH > 0) return;
+        this._refreshSig = refreshSig;
 
         var hBmp = this._headerBmp;
         hBmp.clear();

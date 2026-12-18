@@ -973,11 +973,13 @@
 
             var tpCost = getSkillTpCost(sk);
             var mpCost = sk.mpCost || 0;
-            var canPay = tpCost > 0 ? (groupTp >= tpCost) : (actor.mp >= mpCost);
+            var canPay = (groupTp >= tpCost) && (actor.mp >= mpCost);
             var canUse = actor.canUse ? actor.canUse(sk) : true;
 
             var costLabel = '';
-            if (tpCost > 0) {
+            if (tpCost > 0 && mpCost > 0) {
+                costLabel = Math.max(1, Math.round(tpCost / 333)) + '★ ' + mpCost + 'MP';
+            } else if (tpCost > 0) {
                 costLabel = Math.max(1, Math.round(tpCost / 333)) + '★';
             } else if (mpCost > 0) {
                 costLabel = mpCost + ' MP';
@@ -990,7 +992,7 @@
                 name: sk.name,
                 description: sk.description || '',
                 costText: costLabel,
-                enabled: !!(canPay && canUse),
+                enabled: !!(canPay && canUse && !(mode === 'magic' && actor.hasSvStatus && actor.hasSvStatus('silence'))),
                 category: resolveEntryCategory(sk, mode)
             });
         }

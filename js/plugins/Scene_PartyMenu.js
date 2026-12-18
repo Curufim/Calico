@@ -1143,7 +1143,10 @@
             }
             if (cur > 0.001) anyPopped = true;
             var easedPop = easeOutCubic(cur);
-            var outOffsetY = Math.round(easedPop * (SCREEN_H + POPOUT_OFFSET_Y));
+            // Item window fades in place; downward travel read as a bug
+            // because it crossed the button row while disappearing.
+            var outOffsetY = (k === 'item') ? 0 :
+                Math.round(easedPop * (SCREEN_H + POPOUT_OFFSET_Y));
             var baseOp = Math.round(255 * (1 - easedPop));
             var focusDim = (!this._activeSubPanel && anyPopped) ? DIMMED_PANEL_OPAC : 255;
             var finalOp = Math.min(baseOp, focusDim);

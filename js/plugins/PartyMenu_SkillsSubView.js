@@ -229,7 +229,7 @@
         if (!actor) return 'actor1';
         var dataActor = actor.actor ? actor.actor() : null;
         var note = dataActor && dataActor.note ? String(dataActor.note) : '';
-        var match = note.match(/\$portrait\s*:\s*([^\s\r\n<>]+)/i);
+        var match = note.match(/\$portrait\s*:\s*([^\s\r\n<>,]+)/i);
         if (match && match[1]) {
             return match[1].replace(/\.png$/i, '').trim();
         }
@@ -257,7 +257,7 @@
 
     function resolveSkillCategory(skill) {
         var note = (skill && skill.note) ? String(skill.note) : '';
-        if (/\$special\b/i.test(note) || /\$lb:[123]/i.test(note)) return 'special';
+        if (/\$special\b/i.test(note) || /\$lb:[123](?![0-9])/i.test(note)) return 'special';
         if (/\$fire\b/i.test(note) || /\$element:fire\b/i.test(note)) return 'fire';
         if (/\$water\b/i.test(note) || /\$element:water\b/i.test(note)) return 'water';
         if (/\$air\b/i.test(note) || /\$element:air\b/i.test(note)) return 'air';
@@ -276,7 +276,7 @@
     function getSkillTpCost(skill) {
         if (!skill) return 0;
         if (skill.note) {
-            var m = String(skill.note).match(/\$lb:([123])/i);
+            var m = String(skill.note).match(/\$lb:([123])(?![0-9])/i);
             if (m) return Number(m[1]) * 333;
         }
         return skill.tpCost || 0;
@@ -1380,7 +1380,7 @@
         var members = $gameParty ? $gameParty.battleMembers() : [];
         var entry = this._getSelectedEntry();
         var skill = entry ? entry.obj : null;
-        var isPartyScope = skill && (skill.scope === 2 || skill.scope === 8 || skill.scope === 10);
+        var isPartyScope = skill && (skill.scope === 8 || skill.scope === 10);
 
         for (var i = 0; i < this._dropdownCards.length; i++) {
             var card = this._dropdownCards[i];
@@ -1900,8 +1900,9 @@
             return;
         }
 
-        var isPartyScope = (skill.scope === 2 || skill.scope === 8 || skill.scope === 10);
-        var targets = isPartyScope ? ($gameParty ? $gameParty.members() : [user]) : [target || user];
+        var isPartyScope = (skill.scope === 8 || skill.scope === 10);
+        var targets = isPartyScope ? ($gameParty ? $gameParty.members() : [user]) :
+            (skill.scope === 11 ? [user] : [target || user]);
         var action = new Game_Action(user);
         action.setSkill(skill.id);
 
@@ -1963,9 +1964,15 @@
 
         var skill = entry.obj;
         var user = this._actor;
-        var isAllyScope = !!(skill && [1, 2, 7, 8, 9, 10, 11].indexOf(skill.scope) >= 0);
+        var isAllyScope = !!(skill && [7, 8, 9, 10, 11].indexOf(skill.scope) >= 0);
 
         if (!isAllyScope) {
+            // M11: enemy/random/none scopes are not caster-applied.
+            if (activeCell) activeCell.triggerWiggle();
+            SoundManager.playBuzzer();
+            return;
+        }
+        if (skill.scope === 11) {
             this._applySkillToTarget(entry, user, -1);
             return;
         }

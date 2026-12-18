@@ -753,13 +753,6 @@
         // popup pool once per frame. Skip here to prevent 2x animation speed.
         if (this.isHitStopActive && this.isHitStopActive()) return;
 
-        if (this._damagePopupPool) {
-            for (var i = 0; i < this._damagePopupPool.length; i++) {
-                if (this._damagePopupPool[i].isActive()) {
-                    this._damagePopupPool[i].update();
-                }
-            }
-        }
     };
 
     // ================================================================

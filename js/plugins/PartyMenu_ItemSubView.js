@@ -177,7 +177,7 @@
         if (!actor) return 'actor1';
         var dataActor = actor.actor ? actor.actor() : null;
         var note = dataActor && dataActor.note ? String(dataActor.note) : '';
-        var match = note.match(/\$portrait\s*:\s*([^\s\r\n<>]+)/i);
+        var match = note.match(/\$portrait\s*:\s*([^\s\r\n<>,]+)/i);
         if (match && match[1]) {
             return match[1].replace(/\.png$/i, '').trim();
         }
@@ -1078,6 +1078,8 @@
         if (item.occasion === 1 || item.occasion === 3) return false;
         if (!$gameParty.canUse(item)) return false;
         if (window.RelicGridCore && window.RelicGridCore.isRelicItem(item)) return false;
+        // M11: enemy/random/none scopes have no menu target.
+        if ([7, 8, 9, 10, 11].indexOf(item.scope) < 0) return false;
         return true;
     };
 
@@ -1260,7 +1262,7 @@
         if (!this._dropdownOpen || !this._dropdownCards.length) return;
         var members = $gameParty ? $gameParty.battleMembers() : [];
         var item = this._items()[this._selectedIndex] || null;
-        var isPartyScope = item && item.scope === 2;
+        var isPartyScope = item && (item.scope === 8 || item.scope === 10);
 
         for (var i = 0; i < this._dropdownCards.length; i++) {
             var card = this._dropdownCards[i];
@@ -1773,8 +1775,10 @@
             SoundManager.playBuzzer();
             return;
         }
-        var targets = item.scope === 2 ? $gameParty.members() : [actor];
-        var action = new Game_Action(actor);
+        var user = (this._scene && this._scene.currentActor) ? this._scene.currentActor() : actor;
+        var targets = (item.scope === 8 || item.scope === 10) ? $gameParty.members() :
+            (item.scope === 11 ? [user] : [actor]);
+        var action = new Game_Action(user);
         action.setItemObject(item);
         var used = false;
         for (var i = 0; i < targets.length; i++) {

@@ -396,10 +396,6 @@
             }
         }
 
-        _tickBattlerTags(battler, function(tag) {
-            return isNegativeTag(tag);
-        });
-
         return {
             skipTurn: wasAsleep && battler.isAlive(),
             diedFromDot: battler.isDead()
@@ -421,10 +417,6 @@
             }
         }
 
-        _tickBattlerTags(battler, function(tag) {
-            return !isNegativeTag(tag);
-        });
-
         return { healedAmount: healedAmount };
     }
 
@@ -445,8 +437,22 @@
     }
 
     function processBattlerTurnEnd(battler, scene) {
-        if (!battler) return;
+        if (!battler || !battler.isAlive()) return;
         battler._ensureSvStatusData();
+        _tickBattlerTags(battler, function(tag) { return tag.indexOf('counter_stance_') !== 0; });
+        var keys = Object.keys(battler._svStatusTurns);
+        for (var i = 0; i < keys.length; i++) {
+            var m = keys[i].match(/^counter_stance_(\d+)$/);
+            if (!m) continue;
+            var left = (battler._svStatusTurns[keys[i]] || 0) - 1;
+            if (left <= 0) {
+                delete battler._svStatusTurns[keys[i]];
+                var sid = Number(m[1]);
+                if (battler.isStateAffected(sid) && battler.removeState) battler.removeState(sid);
+            } else {
+                battler._svStatusTurns[keys[i]] = left;
+            }
+        }
     }
 
     var _BS_BM_startBattle = BattleManager.startBattle;

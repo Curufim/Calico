@@ -957,6 +957,7 @@
             var rotVal = spec.faceVelocity ? segAngleRad : ((beamAngleDeg * Math.PI) / 180);
 
             window.ParticleCore.spawn({
+                tag:          'beam',
                 image:        spec.image || 'spark',
                 frames:       spec.frames === 3 ? 3 : 1,
                 frameIndex:   spec.frameIndex,
@@ -997,7 +998,9 @@
             fireBeam(resolvePoint(startProvider, true), resolvePoint(endProvider, false), spec, 0);
             handle.timer = handle.interval;
         } else {
-            handle.timer = handle.delay;
+            // M22: fire once when age passes delay (timer counts only
+            // after delay in updateBeamEmitters).
+            handle.timer = 1;
         }
 
         _activeBeamEmitters.push(handle);
@@ -1029,7 +1032,12 @@
                     h.timer = h.interval;
                 }
             }
-            if (h.age >= h.delay + h.duration) {
+            // M22: duration 0 = single shot (immediate or delayed),
+            // not removal before the delayed shot fires.
+            var expired = h.duration > 0
+                ? h.age >= h.delay + h.duration
+                : h.age > h.delay;
+            if (expired) {
                 h.active = false;
                 _activeBeamEmitters.splice(i, 1);
             }
@@ -1044,8 +1052,9 @@
             if (_anchorOverlay.parent) {
                 _anchorOverlay.parent.removeChild(_anchorOverlay);
             }
-            if (_anchorOverlay.bitmap) {
-                _anchorOverlay.bitmap.dispose();
+            if (_anchorOverlay.bitmap && typeof _anchorOverlay.bitmap.clear === 'function') {
+                // K4: MV Bitmap has no dispose(); clear() is the safe call.
+                _anchorOverlay.bitmap.clear();
             }
             _anchorOverlay = null;
         }
@@ -1192,8 +1201,10 @@
         var startPt = getBattlerPoint(attacker, selfScene, true, originName);
 
         for (var t = 0; t < targets.length; t++) {
-            var target = targets[t];
-            if (!target) continue;
+            // M18: bind target per iteration; provider closures and ctx
+            // getAnchor resolve after the loop.
+            (function(target) {
+            if (!target) return;
             var endPt = getBattlerPoint(target, selfScene, false, targetName);
             var targetAnchors = getBattlerAnchors(target, selfScene);
             var attackerAnchors = getBattlerAnchors(attacker, selfScene);
@@ -1224,6 +1235,7 @@
                     spec
                 );
             }
+            })(targets[t]);
         }
     }
 

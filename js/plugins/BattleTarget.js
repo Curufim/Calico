@@ -49,7 +49,7 @@
             return BattleEngine.getActionScope(action, attacker);
         }
         var obj = getActionDatabaseObject(action, attacker);
-        return obj ? (obj.scope || 1) : 1;
+        return obj ? (obj.scope != null ? obj.scope : 1) : 1;
     }
 
     function isAllTargetScope(scope) {
@@ -263,19 +263,9 @@
             var allies = isActor ? $gameParty.battleMembers() : $gameTroop.members();
 
             if (isDeadAllyScope(scope)) {
-                if (isRevive && scope === 10) {
-                    return allies.slice();
-                }
-                if (isRevive && scope === 9) {
-                    return allies.filter(function(a) {
-                        return a.isDead() && a !== actor;
-                    });
-                }
-                var deadAllies = allies.filter(function(a) {
-                    return a.isDead() && a !== actor;
+                return allies.filter(function(a) {
+                    return a.isDead() && (!a.hasFled || !a.hasFled());
                 });
-                if (deadAllies.length > 0) return deadAllies;
-                return allies.filter(function(a) { return a.isAlive(); });
             }
             return allies.filter(function(a) { return a.isAlive(); });
         }
@@ -303,11 +293,21 @@
         if (!actor || !actionData) return;
 
         var scope = getActionScope(actionData, actor);
-        var rawPool = this._buildTargetPoolForScope(scope, actor, actionData);
+        var rawPool = (scope === 0) ? [actor] : this._buildTargetPoolForScope(scope, actor, actionData);
         if (rawPool.length === 0) {
             SoundManager.playBuzzer();
+            if (this._phase === 'turn_queue') {
+                this.onTurnQueueTargetCancelled(returnSource || 'command');
+            } else if (returnSource === 'submenu' && this._subMenuWindow) {
+                this._phase = 'command';
+                this._subMenuWindow.open();
+                this._subMenuWindow.activate();
+            } else if (typeof this.openCommandMenu === 'function') {
+                this.openCommandMenu();
+            }
             return;
         }
+        this._targetInputGuardFrame = (typeof Graphics !== 'undefined') ? Graphics.frameCount : -1;
 
         var sortedPool = this._sortTargetPoolVisualOrder(rawPool);
         this._pendingTargetAction = actionData;
@@ -329,6 +329,15 @@
 
         if (this._phase !== 'turn_queue') {
             this._phase = 'target_select';
+        }
+        if (scope >= 3 && scope <= 6) {
+            var autoTargets = [];
+            for (var ri = 0; ri < scope - 2; ri++) {
+                autoTargets.push(sortedPool[Math.floor(Math.random() * sortedPool.length)]);
+            }
+            this._targetAutoTargets = autoTargets;
+            this._confirmTargetSelection();
+            return;
         }
         this._updateTargetCursor();
     };
@@ -356,6 +365,9 @@
 
     Scene_Battle.prototype.updateTargetSelectPhase = function() {
         this._updateTargetCursor();
+        if (typeof Graphics !== 'undefined' && this._targetInputGuardFrame === Graphics.frameCount) {
+            return;
+        }
 
         if (Input.isTriggered('cancel') || TouchInput.isCancelled()) {
             this._cancelTargetSelection();
@@ -435,9 +447,12 @@
         var actor = this._getActiveSelectionBattler();
         if (!action || !actor || !this._targetPool || this._targetPool.length === 0) return;
 
-        var chosenTargets = this._targetAllMode
-            ? this._targetPool.slice()
-            : [this._targetPool[this._targetIndex]].filter(Boolean);
+        var chosenTargets = (this._targetAutoTargets && this._targetAutoTargets.length > 0)
+            ? this._targetAutoTargets.slice()
+            : (this._targetAllMode
+                ? this._targetPool.slice()
+                : [this._targetPool[this._targetIndex]].filter(Boolean));
+        this._targetAutoTargets = null;
 
         if (chosenTargets.length === 0) {
             SoundManager.playBuzzer();
@@ -447,19 +462,16 @@
         if (action.type === 'skill' && action.skillId) {
             var skill = $dataSkills[action.skillId];
             if (!skill) return;
-            if (action.tpCost > 0) {
-                if ($gameParty.groupTp() < action.tpCost) {
-                    SoundManager.playBuzzer();
-                    return;
-                }
-                $gameParty.gainGroupTp(-action.tpCost);
-            } else if (action.mpCost > 0) {
-                if (actor.mp < action.mpCost) {
-                    SoundManager.playBuzzer();
-                    return;
-                }
-                actor.gainMp(-action.mpCost);
+            if (action.tpCost > 0 && $gameParty.groupTp() < action.tpCost) {
+                SoundManager.playBuzzer();
+                return;
             }
+            if (action.mpCost > 0 && actor.mp < action.mpCost) {
+                SoundManager.playBuzzer();
+                return;
+            }
+            if (action.tpCost > 0) $gameParty.gainGroupTp(-action.tpCost);
+            if (action.mpCost > 0) actor.gainMp(-action.mpCost);
         } else if (action.type === 'item' && action.itemId) {
             var item = $dataItems[action.itemId];
             if (!item || !$gameParty.hasItem(item)) {
@@ -541,7 +553,8 @@
         var actor = this._getActiveSelectionBattler();
         if (!skill || !actor) return;
         var mpCost = skill.mpCost || 0;
-        if (actor.mp < mpCost) {
+        var tpCost = getSkillTpCost(skill);
+        if (actor.mp < mpCost || $gameParty.groupTp() < tpCost) {
             SoundManager.playBuzzer();
             return;
         }
@@ -549,7 +562,7 @@
             type: 'skill',
             skillId: skillId,
             mpCost: mpCost,
-            tpCost: 0
+            tpCost: tpCost
         }, 'submenu');
     };
 
@@ -558,14 +571,15 @@
         var actor = this._getActiveSelectionBattler();
         if (!skill || !actor) return;
         var cost = getSkillTpCost(skill);
-        if (cost <= 0 || $gameParty.groupTp() < cost) {
+        var spMpCost = skill.mpCost || 0;
+        if ($gameParty.groupTp() < cost || actor.mp < spMpCost) {
             SoundManager.playBuzzer();
             return;
         }
         this._beginTargetSelection({
             type: 'skill',
             skillId: skillId,
-            mpCost: 0,
+            mpCost: spMpCost,
             tpCost: cost
         }, 'submenu');
     };

@@ -32,7 +32,7 @@
 
     var _dashEchoTintCache = {};
     function getDashEchoBitmap(srcBmp, frameRect, tintHex) {
-        if (!srcBmp || !srcBmp.isReady() || !frameRect || frameRect.width <= 0 || frameRect.height <= 0) {
+        if (!srcBmp || typeof srcBmp.isReady !== 'function' || !srcBmp.isReady() || !frameRect || frameRect.width <= 0 || frameRect.height <= 0) {
             return null;
         }
         var fw = Math.max(1, Math.round(frameRect.width));
@@ -413,8 +413,8 @@
     };
 
     Scene_Battle.prototype._finishDashAction = function() {
-        if (this._phase === 'turn_queue' && typeof this._completeTurnQueueAction === 'function') {
-            this._completeTurnQueueAction();
+        if (this._phase === 'turn_queue') {
+            this._activeStep = null;
             return;
         }
         if (typeof this.finishTurn === 'function') {

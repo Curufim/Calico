@@ -279,6 +279,9 @@
     };
 
     BattlerSV.prototype._onOneShotComplete = function(stateName) {
+        if (stateName === 'dead' && !this._isEnemy) {
+            this._allyDeathHold = true;
+        }
         if (stateName === 'dead' && this._isEnemy && this._pendingShatter) {
             this._pendingShatter = false;
             this._deathStarted = false;
@@ -357,16 +360,20 @@
             return false;
         }
         this._deadStatePlayed = true;
+        if (this._isLegacySheet()) {
+            if (typeof _BS_startCustomDeathAnim === 'function') {
+                return _BS_startCustomDeathAnim.call(this);
+            }
+            return false;
+        }
         this.playState('dead');
 
         if (this._isEnemy) {
             this._pendingShatter = true;
             this._deathStarted = true;
             return false;
-        } else {
-            this._allyDeathHold = true;
-            return false;
         }
+        return false;
     };
 
     // ================================================================

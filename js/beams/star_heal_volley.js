@@ -156,8 +156,11 @@
     var initPt = getPos(attackerRef, 'hand', true, { x: 240, y: 260 });
     var launched = [false, false, false];
     var fallbackClock = 0;
+    var lastFrame = 0;
 
     window.ParticleCore.spawn({
+        tag: 'conductor',
+        protected: true,
         image: 'stars',
         frames: 3,
         frameIndex: 0,
@@ -171,9 +174,13 @@
         scaleStart: 0.01,
         scaleEnd: 0.01,
         onUpdate: function(p) {
-            var curFrame = (typeof sceneRef._multiHitElapsedFrames === 'number' && sceneRef._multiHitElapsedFrames > 0)
-                ? sceneRef._multiHitElapsedFrames
-                : fallbackClock++;
+            // M25: monotonic clock; source switching must not bunch
+            // launches when the multihit clock appears mid-sequence.
+            var elapsed = (typeof sceneRef._multiHitElapsedFrames === 'number' &&
+                sceneRef._multiHitElapsedFrames > 0)
+                ? sceneRef._multiHitElapsedFrames : 0;
+            var curFrame = Math.max(lastFrame, elapsed, fallbackClock++);
+            lastFrame = curFrame;
 
             for (var i = 0; i < STAR_SCHEDULE.length; i++) {
                 if (!launched[i] && curFrame >= STAR_SCHEDULE[i].launchFrame) {

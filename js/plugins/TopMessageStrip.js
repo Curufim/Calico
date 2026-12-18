@@ -36,8 +36,10 @@
         ? rawParams
         : PluginManager.parameters('TopStripMessage');
 
-    var OPEN_SE        = String(params['Open SE'] || '');
-    var CLOSE_SE       = String(params['Close SE'] || '');
+    var OPEN_SE        = String(params['Open SE'] || params['Appear SE'] || '');
+    var CLOSE_SE       = String(params['Close SE'] || params['Disappear SE'] || '');
+    var OPEN_SE_VOLUME = Number(params['Appear SE Volume'] || 85);
+    var CLOSE_SE_VOLUME = Number(params['Disappear SE Volume'] || 85);
     var STRIP_POSITION = String(params['Strip Position'] || 'top').toLowerCase();
 
     // ================================================================
@@ -72,12 +74,17 @@
     var SE_VOLUME           = 85;
     var SE_PITCH            = 100;
 
-    function playStripSe(name) {
+    function playStripSe(name, volume) {
         if (!name) return;
-        AudioManager.playSe({ name: name, volume: SE_VOLUME, pitch: SE_PITCH, pan: 0 });
+        var vol = (typeof volume === 'number' && !isNaN(volume)) ? volume : SE_VOLUME;
+        AudioManager.playSe({ name: name, volume: vol, pitch: SE_PITCH, pan: 0 });
     }
 
     function hasDialogueLines() {
+        if (typeof $gameMessage !== 'undefined' && $gameMessage &&
+            typeof $gameMessage.scrollMode === 'function' && $gameMessage.scrollMode()) {
+            return false; // Scroll Text belongs to stock Window_ScrollText
+        }
         return !!(
             typeof $gameMessage !== 'undefined' &&
             $gameMessage &&
@@ -94,6 +101,35 @@
         } catch (e) {
             return Array.isArray($gameMessage._texts) ? $gameMessage._texts.join('\n') : '';
         }
+    }
+
+    // Substitute stock MV escape codes the strip can render as plain text;
+    // strip the rest instead of showing them literally (M29).
+    function convertEscapeCodes(text) {
+        var s = String(text || '');
+        s = s.replace(/\\V\[(\d+)\]/gi, function(m, n) {
+            return (typeof $gameVariables !== 'undefined' && $gameVariables)
+                ? String($gameVariables.value(Number(n))) : '0';
+        });
+        s = s.replace(/\\N\[(\d+)\]/gi, function(m, n) {
+            var actor = (typeof $gameActors !== 'undefined' && $gameActors)
+                ? $gameActors.actor(Number(n)) : null;
+            return actor ? actor.name() : '';
+        });
+        s = s.replace(/\\P\[(\d+)\]/gi, function(m, n) {
+            var member = (typeof $gameParty !== 'undefined' && $gameParty)
+                ? $gameParty.members()[Number(n) - 1] : null;
+            return member ? member.name() : '';
+        });
+        s = s.replace(/\\G/gi, function() {
+            return (typeof $dataSystem !== 'undefined' && $dataSystem)
+                ? String($dataSystem.currencyUnit || '') : '';
+        });
+        // Color / icon / font-size / wait / skip codes: no strip equivalent, remove.
+        s = s.replace(/\\[CI]\[\d+\]/gi, '');
+        s = s.replace(/\\[{}.|!^><$]/g, '');
+        s = s.replace(/\\\\/g, '\\');
+        return s;
     }
 
     function extractSpeakerName(rawText, faceName, faceIndex) {
@@ -125,12 +161,16 @@
             if (hasQueuedShowTextInInterpreter(interp._childInterpreter)) return true;
         }
         var startIdx = (typeof interp._index === 'number') ? interp._index + 1 : 0;
-        for (var i = startIdx; i < interp._list.length; i++) {
+        var scanned = 0;
+        for (var i = startIdx; i < interp._list.length && scanned < 24; i++, scanned++) {
             var cmd = interp._list[i];
             if (!cmd) continue;
             if (cmd.code === 101) return true;
-            if (cmd.code === 401 || cmd.code === 108 || cmd.code === 408 || cmd.code === 0) continue;
-            break;
+            // Stop at commands that visibly break dialogue flow.
+            if (cmd.code === 201 || cmd.code === 230 || cmd.code === 301 ||
+                cmd.code === 302 || cmd.code === 303 || cmd.code === 351 ||
+                cmd.code === 352 || cmd.code === 353 || cmd.code === 354 ||
+                cmd.code === 115 || cmd.code === 117) break;
         }
         return false;
     }
@@ -141,6 +181,25 @@
         }
         if (typeof $gameTroop !== 'undefined' && $gameTroop && $gameTroop._interpreter && $gameTroop._interpreter.isRunning()) {
             if (hasQueuedShowTextInInterpreter($gameTroop._interpreter)) return true;
+        }
+        // Parallel map events / common events may queue dialogue too.
+        if (typeof $gameMap !== 'undefined' && $gameMap && typeof $gameMap.events === 'function') {
+            var events = $gameMap.events();
+            for (var i = 0; i < events.length; i++) {
+                var ev = events[i];
+                if (ev && ev._interpreter && ev._interpreter.isRunning &&
+                    ev._interpreter.isRunning() &&
+                    hasQueuedShowTextInInterpreter(ev._interpreter)) return true;
+            }
+        }
+        if (typeof $gameMap !== 'undefined' && $gameMap &&
+            Array.isArray($gameMap._commonEvents)) {
+            for (var j = 0; j < $gameMap._commonEvents.length; j++) {
+                var ce = $gameMap._commonEvents[j];
+                if (ce && ce._interpreter && ce._interpreter.isRunning &&
+                    ce._interpreter.isRunning() &&
+                    hasQueuedShowTextInInterpreter(ce._interpreter)) return true;
+            }
         }
         return false;
     }
@@ -191,6 +250,11 @@
 
         this._contentSprite = new Sprite(new Bitmap(this._width, this._height));
         this.addChild(this._contentSprite);
+
+        // Text on its own layer: typewriter redraws must not repaint the
+        // portrait/name layer every character (m1).
+        this._textSprite = new Sprite(new Bitmap(this._width, this._height));
+        this.addChild(this._textSprite);
     };
 
     Sprite_TopMessageStrip.prototype._redrawBackground = function() {
@@ -234,7 +298,7 @@
         this._revealedChars = this._fullText.length;
         this._typeTimer = 0;
         this._typingDone = true;
-        this._redrawContent();
+        this._redrawText();
     };
 
     Sprite_TopMessageStrip.prototype.showCurrentMessage = function() {
@@ -246,7 +310,39 @@
 
         var parsed = extractSpeakerName(rawText, faceName, faceIndex);
         this._speakerName = parsed.name;
-        this._lines = parsed.text.split(/\r?\n/);
+        var plainText = convertEscapeCodes(parsed.text);
+        // Word-wrap long lines instead of horizontally squishing them.
+        // GameFont is Dogica (1em per glyph), so chars = px / fontSize.
+        var wrapFace = !!faceName;
+        var wrapNameCol = (!wrapFace && this._speakerName) ? 156 : 0;
+        var wrapAreaX = wrapFace ? (STRIP_PADDING_X + PORTRAIT_SIZE + 28)
+                                 : (STRIP_PADDING_X + wrapNameCol);
+        var wrapAreaW = Math.max(100, this._width - wrapAreaX - STRIP_PADDING_X);
+        var maxChars = Math.max(8, Math.floor(wrapAreaW / MESSAGE_FONT_SIZE));
+        var wrapped = [];
+        var rawLines = plainText.split(/\r?\n/);
+        for (var li = 0; li < rawLines.length; li++) {
+            var words = rawLines[li].split(' ');
+            var cur = '';
+            for (var wi = 0; wi < words.length; wi++) {
+                var word = words[wi];
+                while (word.length > maxChars) {
+                    if (cur) { wrapped.push(cur); cur = ''; }
+                    wrapped.push(word.slice(0, maxChars));
+                    word = word.slice(maxChars);
+                }
+                if (!cur) {
+                    cur = word;
+                } else if (cur.length + 1 + word.length <= maxChars) {
+                    cur += ' ' + word;
+                } else {
+                    wrapped.push(cur);
+                    cur = word;
+                }
+            }
+            wrapped.push(cur);
+        }
+        this._lines = wrapped;
         this._fullText = this._lines.join('\n');
 
         this._faceName = faceName;
@@ -260,7 +356,7 @@
         if (!this._isShowing) {
             this._isShowing = true;
             this.visible = true;
-            playStripSe(OPEN_SE);
+            playStripSe(OPEN_SE, OPEN_SE_VOLUME);
         }
 
         if (TYPEWRITER_ENABLED && this._fullText.length > 0) {
@@ -286,7 +382,8 @@
         this._typingDone = true;
         this.visible = false;
         this._contentSprite.bitmap.clear();
-        playStripSe(CLOSE_SE);
+        if (this._textSprite) this._textSprite.bitmap.clear();
+        playStripSe(CLOSE_SE, CLOSE_SE_VOLUME);
     };
 
     Sprite_TopMessageStrip.prototype._redrawContent = function() {
@@ -331,18 +428,35 @@
             ctx.restore();
         }
 
+        bmp._setDirty();
+        this._redrawText();
+    };
+
+    Sprite_TopMessageStrip.prototype._redrawText = function() {
+        var bmp = this._textSprite.bitmap;
+        var ctx = bmp._context;
+        bmp.clear();
+        var hasFace = !!(this._faceName && this._faceBmp);
+        var portraitX = STRIP_PADDING_X;
+
         // Left-anchored inside the text area so characters never shift while typing.
         // Vertical centering stays locked to the full line count.
-        var textAreaX = hasFace ? (portraitX + PORTRAIT_SIZE + 28) : STRIP_PADDING_X;
+        var nameColW = (!hasFace && this._speakerName) ? 156 : 0;
+        var textAreaX = hasFace ? (portraitX + PORTRAIT_SIZE + 28)
+                                : (STRIP_PADDING_X + nameColW);
         var textAreaW = Math.max(100, this._width - textAreaX - STRIP_PADDING_X);
 
         var totalLines = this._lines.length > 0 ? this._lines.length : 1;
-        var totalTextH = totalLines * MESSAGE_LINE_HEIGHT;
-        var startY = (this._height - totalTextH) * 0.5 + MESSAGE_LINE_HEIGHT * 0.5;
+        // More than 4 lines: shrink font/line-height to fit instead of clipping.
+        var fitScale = totalLines > 4 ? Math.max(0.6, 4 / totalLines) : 1;
+        var lineH = Math.floor(MESSAGE_LINE_HEIGHT * fitScale);
+        var fontPx = Math.max(12, Math.floor(MESSAGE_FONT_SIZE * fitScale));
+        var totalTextH = totalLines * lineH;
+        var startY = (this._height - totalTextH) * 0.5 + lineH * 0.5;
         var visibleLines = this._getVisibleLines();
 
         ctx.save();
-        ctx.font = MESSAGE_FONT_SIZE + 'px GameFont, sans-serif';
+        ctx.font = fontPx + 'px GameFont, sans-serif';
         ctx.fillStyle = MESSAGE_TEXT_COLOR;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
@@ -353,8 +467,8 @@
 
         for (var i = 0; i < totalLines; i++) {
             var lineText = visibleLines[i] || '';
-            var drawY = startY + i * MESSAGE_LINE_HEIGHT;
-            ctx.fillText(lineText, textAreaX, drawY, textAreaW);
+            var drawY = startY + i * lineH;
+            ctx.fillText(lineText, textAreaX, drawY);
         }
         ctx.restore();
 
@@ -372,7 +486,7 @@
         if (this._revealedChars < this._fullText.length) {
             var nextChar = this._fullText.charAt(this._revealedChars);
             this._revealedChars++;
-            this._redrawContent();
+            this._redrawText();
 
             if (this._revealedChars >= this._fullText.length) {
                 this._typingDone = true;
@@ -404,7 +518,13 @@
             if (!this._typingDone) {
                 this._revealAllText();
             } else {
-                $gameMessage.clear();
+                var scene = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
+                if (scene && scene._messageWindow &&
+                    typeof scene._messageWindow.terminateMessage === 'function') {
+                    scene._messageWindow.terminateMessage();
+                } else {
+                    $gameMessage.clear();
+                }
             }
         }
     };
@@ -427,7 +547,7 @@
         var allText = hasText ? safeAllText() : '';
         var faceName = ($gameMessage && $gameMessage.faceName) ? ($gameMessage.faceName() || '') : '';
         var faceIndex = ($gameMessage && $gameMessage.faceIndex) ? ($gameMessage.faceIndex() || 0) : 0;
-        var sig = allText + '|' + faceName + '|' + faceIndex;
+        var sig = _tsmMessageGen + '|' + allText + '|' + faceName + '|' + faceIndex;
 
         if (hasText) {
             strip._hideGraceTimer = 0;
@@ -461,11 +581,38 @@
         updateTopMessageStrip(this);
     };
 
+    var _tsmMessageGen = 0;
+    var _TSM_Game_Message_add = Game_Message.prototype.add;
+    Game_Message.prototype.add = function(text) {
+        if (this._texts.length === 0) _tsmMessageGen++;
+        _TSM_Game_Message_add.call(this, text);
+    };
+
     var _TSM_Window_Message_update = Window_Message.prototype.update;
     Window_Message.prototype.update = function() {
-        if (hasDialogueLines() && SceneManager._scene && SceneManager._scene._topMessageStrip) {
-            this.visible = false;
-            return;
+        if (SceneManager._scene && SceneManager._scene._topMessageStrip) {
+            if (hasDialogueLines()) {
+                this.visible = false;
+                return;
+            }
+            var inputPending = !!($gameMessage &&
+                ((typeof $gameMessage.isChoice === 'function' && $gameMessage.isChoice()) ||
+                 (typeof $gameMessage.isNumberInput === 'function' && $gameMessage.isNumberInput()) ||
+                 (typeof $gameMessage.isItemChoice === 'function' && $gameMessage.isItemChoice())));
+            if (inputPending) {
+                // Show Choices / Number / Item after Show Text: the strip
+                // cleared the text, so stock startMessage never runs and
+                // the input window would never open. Start it directly.
+                var inputActive = (this._choiceWindow && this._choiceWindow.active) ||
+                                  (this._numberWindow && this._numberWindow.active) ||
+                                  (this._itemWindow && this._itemWindow.active);
+                if (!inputActive && typeof this.startInput === 'function') {
+                    this.startInput();
+                }
+                _TSM_Window_Message_update.call(this);
+                return;
+            }
+            this.visible = true;
         }
         _TSM_Window_Message_update.call(this);
     };

@@ -93,7 +93,17 @@
     // Helper: Detect '$' 17x8 Sheet & Idle Eligibility
     //-------------------------------------------------------------------------
     Game_CharacterBase.prototype.isEightDir17x8Sheet = function() {
-        return !this.isTile() && ImageManager.isBigCharacter(this.characterName());
+        if (this.isTile() || !ImageManager.isBigCharacter(this.characterName())) {
+            return false;
+        }
+        // Only sheets actually laid out 17x8 with square cells; stock $
+        // sheets (3x4) must keep stock slicing. Unknown until loaded.
+        var bmp = ImageManager.loadCharacter(this.characterName());
+        if (!bmp || !bmp.isReady() || bmp.width <= 0 || bmp.height <= 0) {
+            return false;
+        }
+        return bmp.width % 17 === 0 && bmp.height % 8 === 0 &&
+               (bmp.width / 17) === (bmp.height / 8);
     };
 
     Game_CharacterBase.prototype.supports17x8Idle = function() {
@@ -116,16 +126,10 @@
     };
 
     Game_CharacterBase.prototype.isActivelyRunning17x8 = function() {
-        if (this.isMoving()) {
-            return true;
-        }
-        if (this._moveRouteForcing) {
-            return true;
-        }
-        if (this.hasDirectionalInput17x8() && typeof this.canMove === 'function' && this.canMove()) {
-            return true;
-        }
-        return false;
+        // Only actual motion: holding a direction against a wall, or a
+        // move-route Wait, must not play the run cycle in place.
+        if (this._waitCount > 0) return false;
+        return this.isMoving();
     };
 
     //-------------------------------------------------------------------------
@@ -152,7 +156,8 @@
     var _GCB_setDirection = Game_CharacterBase.prototype.setDirection;
     Game_CharacterBase.prototype.setDirection = function(d) {
         if (this.isEightDir17x8Sheet()) {
-            if (this._lockedDiagDir17x8 > 0 && this.isActivelyRunning17x8()) {
+            if (typeof this.isDirectionFixed === 'function' && this.isDirectionFixed()) {
+                _GCB_setDirection.call(this, d);
                 return;
             }
             var prevDir = this._lockedDiagDir17x8 || this._direction;
@@ -185,11 +190,12 @@
     var _GCB_moveDiagonally = Game_CharacterBase.prototype.moveDiagonally;
     Game_CharacterBase.prototype.moveDiagonally = function(horz, vert) {
         var diagDir = getDiagonalDir(horz, vert);
-        if (this.isEightDir17x8Sheet() && diagDir > 0) {
+        var dirFixed = typeof this.isDirectionFixed === 'function' && this.isDirectionFixed();
+        if (this.isEightDir17x8Sheet() && diagDir > 0 && !dirFixed) {
             this._lockedDiagDir17x8 = diagDir;
         }
         _GCB_moveDiagonally.call(this, horz, vert);
-        if (this.isEightDir17x8Sheet() && diagDir > 0) {
+        if (this.isEightDir17x8Sheet() && diagDir > 0 && !dirFixed) {
             this._lockedDiagDir17x8 = diagDir;
             _GCB_setDirection.call(this, diagDir);
         }
@@ -203,7 +209,11 @@
         if (sx !== 0 && sy !== 0) {
             var horz = sx > 0 ? 4 : 6;
             var vert = sy > 0 ? 8 : 2;
-            if (this.canPassDiagonally(this._x, this._y, horz, vert)) {
+            var tx = $gameMap.roundXWithDirection(this._x, horz);
+            var ty = $gameMap.roundYWithDirection(this._y, vert);
+            var blocked = typeof this.isCollidedWithCharacters === 'function' &&
+                          this.isCollidedWithCharacters(tx, ty);
+            if (!blocked && this.canPassDiagonally(this._x, this._y, horz, vert)) {
                 this.moveDiagonally(horz, vert);
                 this.setMoveSpeed($gamePlayer.realMoveSpeed());
                 return;
@@ -215,6 +225,15 @@
     var _GCB_update = Game_CharacterBase.prototype.update;
     Game_CharacterBase.prototype.update = function() {
         _GCB_update.call(this);
+        if (this._state17x8 === undefined) {
+            // Character restored from a pre-plugin save: init state fields.
+            this._state17x8 = STATE_STAND;
+            this._col17x8 = 0;
+            this._tick17x8 = 0;
+            this._idleTimer17x8 = 0;
+            this._lockedDiagDir17x8 = 0;
+            this._lastDir17x8 = this._direction || 2;
+        }
         if (this.isEightDir17x8Sheet()) {
             this.update17x8State();
         }
@@ -223,6 +242,13 @@
     Game_CharacterBase.prototype.update17x8State = function() {
         var running = this.isActivelyRunning17x8();
         var canIdle = this.supports17x8Idle();
+
+        if (running && typeof this.hasWalkAnime === 'function' && !this.hasWalkAnime()) {
+            this._state17x8 = STATE_STAND;
+            this._col17x8 = 0;
+            this._tick17x8 = 0;
+            return;
+        }
 
         if (running) {
             this._idleTimer17x8 = 0;
@@ -251,10 +277,35 @@
         }
 
         if (!canIdle) {
+            // Stepping-animation events cycle in place (stock behavior).
+            if (typeof this.hasStepAnime === 'function' && this.hasStepAnime()) {
+                if (this._state17x8 !== STATE_RUN) {
+                    this._state17x8 = STATE_RUN;
+                    this._col17x8 = 1;
+                    this._tick17x8 = 0;
+                }
+                this._tick17x8++;
+                if (this._tick17x8 >= RUN_INTERVAL) {
+                    this._tick17x8 = 0;
+                    this._col17x8++;
+                    if (this._col17x8 > 8) this._col17x8 = 1;
+                }
+                return;
+            }
             this._state17x8 = STATE_STAND;
             this._col17x8 = 0;
             this._tick17x8 = 0;
             this._idleTimer17x8 = 0;
+            return;
+        }
+
+        if (typeof $gameMessage !== 'undefined' && $gameMessage &&
+            typeof $gameMessage.isBusy === 'function' && $gameMessage.isBusy()) {
+            this._idleTimer17x8 = 0;
+            if (this._state17x8 === STATE_IDLIN) {
+                this._state17x8 = STATE_STAND;
+                this._col17x8 = 0;
+            }
             return;
         }
 
@@ -318,7 +369,10 @@
     var _Sprite_Character_characterPatternY = Sprite_Character.prototype.characterPatternY;
     Sprite_Character.prototype.characterPatternY = function() {
         if (this._character && this._character.isEightDir17x8Sheet()) {
-            var dir = this._character._lockedDiagDir17x8 || this._character.direction();
+            var dir = (typeof this._character.isDirectionFixed === 'function' &&
+                       this._character.isDirectionFixed())
+                ? this._character.direction()
+                : (this._character._lockedDiagDir17x8 || this._character.direction());
             var row = DIR_TO_ROW[dir];
             return row !== undefined ? row : 0;
         }
@@ -334,7 +388,17 @@
             var ph = this.patternHeight();
             var sx = this.characterPatternX() * pw;
             var sy = this.characterPatternY() * ph;
-            this.setFrame(sx, sy, pw, ph);
+            if (typeof this.updateHalfBodySprites === 'function') {
+                this.updateHalfBodySprites();
+            }
+            if (this._bushDepth > 0 && this._upperBody && this._lowerBody) {
+                var d = this._bushDepth;
+                this._upperBody.setFrame(sx, sy, pw, ph - d);
+                this._lowerBody.setFrame(sx, sy + ph - d, pw, d);
+                this.setFrame(sx, sy, 0, ph);
+            } else {
+                this.setFrame(sx, sy, pw, ph);
+            }
         }
 
         return true;

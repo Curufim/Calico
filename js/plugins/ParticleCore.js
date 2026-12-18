@@ -217,6 +217,10 @@
         return {
             sprite: spr,
             emitter: null,
+            tag: null,
+            protected: false,
+            opacity: null,
+            life: 30,
             active: false,
             space: 'screen',
             layer: 'overlay',
@@ -283,25 +287,38 @@
         }
     }
 
-    function acquireParticle() {
+    function acquireParticle(ownerEmitter, tag) {
         initPool();
         for (var i = 0; i < _pool.length; i++) {
             if (!_pool[i].active) {
                 return _pool[i];
             }
         }
-        if (_activeParticles.length > 0) {
-            var oldest = _activeParticles.shift();
-            releaseParticle(oldest, false);
-            return oldest;
+        // M20: pool exhaustion recycles only the oldest particle of the
+        // same owner/tag; unrelated systems are never stolen from.
+        // Protected particles (delayed-shot conductors) are exempt.
+        // Otherwise the new spawn degrades (dropped) before frame rate.
+        for (var a = 0; a < _activeParticles.length; a++) {
+            var cand = _activeParticles[a];
+            if (!cand || cand.protected) continue;
+            var sameOwner = ownerEmitter && cand.emitter === ownerEmitter;
+            var sameTag = tag && cand.tag === tag;
+            if (sameOwner || sameTag) {
+                _activeParticles.splice(a, 1);
+                releaseParticle(cand, false);
+                return cand;
+            }
         }
-        return createPoolEntry();
+        return null;
     }
 
     function releaseParticle(p, removeFromActiveList) {
         if (!p) return;
         p.active = false;
         p.emitter = null;
+        p.tag = null;
+        p.protected = false;
+        p.opacity = null;
         p.onUpdate = null;
         p.data = null;
         if (p.sprite) {
@@ -529,6 +546,10 @@
     }
 
     function spawn(presetOrConfig, opts, ownerEmitter) {
+        if (typeof presetOrConfig === 'string' && !getPreset(presetOrConfig)) {
+            console.warn('[ParticleCore] Unknown preset "' + presetOrConfig + '"; spawn skipped.');
+            return null;
+        }
         var cfg = mergeConfig(presetOrConfig, opts);
         var layerName = cfg.layer || 'overlay';
         var container = getLayerContainer(layerName);
@@ -540,7 +561,8 @@
             }
         }
 
-        var p = acquireParticle();
+        var p = acquireParticle(ownerEmitter, cfg.tag || cfg.owner || null);
+        if (!p) return null;
         var spr = p.sprite;
 
         var bmp = loadParticleBitmap(cfg.image || cfg.texture);
@@ -550,10 +572,14 @@
         spr.anchor.y = cfg.anchorY != null ? Number(cfg.anchorY) : 0.5;
 
         p.emitter = ownerEmitter || null;
+        p.tag = cfg.tag || cfg.owner || null;
+        p.protected = !!cfg.protected;
+        p.opacity = null;
         p.space = cfg.space || (layerName === 'overlay' ? 'screen' : 'world');
         p.layer = layerName;
         p.age = 0;
         p.maxLife = Math.max(1, randIntRange(cfg.lifeMin, cfg.lifeMax, cfg.life != null ? cfg.life : (cfg.lifetime != null ? cfg.lifetime : 30)));
+        p.life = p.maxLife;
         p.easing = cfg.easing || 'linear';
 
         var baseAngle = cfg.angle != null ? Number(cfg.angle) : randRange(cfg.angleMin, cfg.angleMax, 0);
@@ -679,6 +705,10 @@
     }
 
     function createEmitter(presetOrConfig, opts) {
+        if (typeof presetOrConfig === 'string' && !getPreset(presetOrConfig)) {
+            console.warn('[ParticleCore] Unknown preset "' + presetOrConfig + '"; emitter skipped.');
+            return null;
+        }
         var cfg = mergeConfig(presetOrConfig, opts);
         ensureSceneLayers(SceneManager._scene);
 
@@ -699,8 +729,8 @@
             _hasTravel: hasExplicitTarget && travelDur > 0,
             _travelDuration: travelDur,
             _travelArc: Number(cfg.travelArc || 0),
-            vx: Number(cfg.emitterVx != null ? cfg.emitterVx : (cfg.vx != null && cfg.follow == null && cfg.speed == null ? 0 : (cfg.emitterVx || 0))),
-            vy: Number(cfg.emitterVy != null ? cfg.emitterVy : (cfg.emitterVy || 0)),
+            vx: Number(cfg.emitterVx != null ? cfg.emitterVx : (cfg.vx || 0)),
+            vy: Number(cfg.emitterVy != null ? cfg.emitterVy : (cfg.vy || 0)),
             follow: cfg.follow || null,
             followOffsetX: Number(cfg.followOffsetX || 0),
             followOffsetY: Number(cfg.followOffsetY || 0),
@@ -720,18 +750,25 @@
 
         syncEmitterPosition(emitter);
 
-        if (emitter.delay <= 0 && cfg.immediate !== false) {
-            emitNow(emitter);
+        // M23: register before first emission so onSpawn can stop the
+        // emitter; initialBurst waits for delay like regular emission.
+        emitter._pendingInitialBurst = (cfg.initialBurst && Number(cfg.initialBurst) > 0)
+            ? Math.floor(Number(cfg.initialBurst)) : 0;
+        _activeEmitters.push(emitter);
+
+        if (emitter.delay <= 0) {
+            if (cfg.immediate !== false) {
+                emitNow(emitter);
+            }
+            if (emitter._pendingInitialBurst > 0 && emitter.active) {
+                emitCount(emitter, emitter._pendingInitialBurst);
+            }
+            emitter._pendingInitialBurst = 0;
             emitter.timer = computeNextInterval(emitter);
         } else {
-            emitter.timer = emitter.delay > 0 ? emitter.delay : computeNextInterval(emitter);
+            emitter.timer = emitter.delay;
         }
 
-        if (cfg.initialBurst && Number(cfg.initialBurst) > 0) {
-            emitCount(emitter, Math.floor(Number(cfg.initialBurst)));
-        }
-
-        _activeEmitters.push(emitter);
         return emitter;
     }
 
@@ -776,6 +813,7 @@
     function emitCount(emitter, count) {
         if (!emitter || !emitter.active) return;
         for (var i = 0; i < count; i++) {
+            if (!emitter.active) break;
             if (emitter.maxParticles > 0 && countEmitterParticles(emitter) >= emitter.maxParticles) {
                 break;
             }
@@ -828,6 +866,18 @@
         }
     }
 
+    function killParticlesByTag(tag) {
+        if (!tag) return 0;
+        var killed = 0;
+        for (var i = _activeParticles.length - 1; i >= 0; i--) {
+            if (_activeParticles[i].tag === tag && !_activeParticles[i].protected) {
+                releaseParticle(_activeParticles[i], true);
+                killed++;
+            }
+        }
+        return killed;
+    }
+
     function clearAllParticlesAndEmitters() {
         for (var i = _activeParticles.length - 1; i >= 0; i--) {
             releaseParticle(_activeParticles[i], false);
@@ -873,6 +923,11 @@
             syncEmitterPosition(em);
 
             if (em.age > em.delay) {
+                if (em._pendingInitialBurst > 0) {
+                    emitCount(em, em._pendingInitialBurst);
+                    em._pendingInitialBurst = 0;
+                    em.timer = computeNextInterval(em);
+                }
                 em.timer--;
                 if (em.timer <= 0) {
                     emitNow(em);
@@ -954,6 +1009,9 @@
             if (p.opacityPulseAmp !== 0) {
                 op += Math.sin(p.age * p.opacityPulseFreq) * p.opacityPulseAmp;
             }
+            // M19: onUpdate may set p.opacity as an explicit override
+            // (god rays / foliage bell curves); honor it.
+            if (p.opacity != null) op = p.opacity;
 
             spr.x = pos.x;
             spr.y = pos.y;
@@ -1010,6 +1068,7 @@
         setEmitterTarget:     setEmitterTarget,
         setLayerBehindSprite: setLayerBehindSprite,
         clearSceneParticles:  clearAllParticlesAndEmitters,
+        killByTag:            killParticlesByTag,
         getLayerContainer:    getLayerContainer,
         loadBitmap:           loadParticleBitmap
     };

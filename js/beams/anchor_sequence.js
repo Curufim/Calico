@@ -32,6 +32,8 @@ function scheduleAnchorShot(delayFrames, fromName, toName) {
 
     if (window.ParticleCore && typeof window.ParticleCore.spawn === 'function') {
         window.ParticleCore.spawn({
+            tag: 'conductor',
+            protected: true,
             image: 'glow',
             layer: 'world',
             space: 'world',

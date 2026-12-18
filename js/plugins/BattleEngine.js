@@ -296,7 +296,7 @@
 
     function getActionScope(action, attacker) {
         var obj = getActionDatabaseObject(action, attacker);
-        return obj ? (obj.scope || 1) : 1;
+        return obj ? (obj.scope != null ? obj.scope : 1) : 1;
     }
 
     function isAllTargetScope(scope) {
@@ -311,7 +311,7 @@
         if (action && (action.type === 'flee' || action.type === 'escape')) return 'flee';
         var obj = getActionDatabaseObject(action, attacker);
         var dmgType = (obj && obj.damage) ? obj.damage.type : 1;
-        var scope = obj ? (obj.scope || 1) : 1;
+        var scope = obj ? (obj.scope != null ? obj.scope : 1) : 1;
         if ((scope === 9 || scope === 10) && dmgType === 3) return 'revive';
         if (dmgType === 3 || dmgType === 4) return 'heal';
         if (dmgType === 0 && isAllyTargetScope(scope)) return 'buff';
@@ -614,6 +614,17 @@
     };
 
     BattleCTB.prototype.update = function() {
+        var roster = $gameParty.battleMembers().concat($gameTroop.members());
+        for (var ri = 0; ri < roster.length; ri++) {
+            if (this._battlers.indexOf(roster[ri]) < 0) {
+                roster[ri]._charge = roster[ri]._charge || 0;
+                roster[ri]._fled = !!roster[ri]._fled;
+                roster[ri]._battleTurnCount = roster[ri]._battleTurnCount || 0;
+                roster[ri]._itemUsedThisTurn = false;
+                roster[ri]._chargeJitter = roster[ri]._chargeJitter || 1;
+                this._battlers.push(roster[ri]);
+            }
+        }
         if (this._active) {
             if (!this._active.isActiveCombatant || !this._active.isActiveCombatant()) {
                 this.consume(this._active);
@@ -740,10 +751,6 @@
 
     BattleField.prototype.update = function() {
         Sprite.prototype.update.call(this);
-        for (var i = 0; i < this.children.length; i++) {
-            var child = this.children[i];
-            if (child && child.update) child.update();
-        }
     };
 
     function Sprite_BattlerSV() { this.initialize.apply(this, arguments); }
@@ -922,7 +929,7 @@
         bmp.fontSize = 10;
         bmp.drawText('(no $sv)', 0, 80, 120, 20, 'center');
         this.bitmap = bmp;
-        this._placeholderBitmap = true;
+        this._placeholderBitmap = bmp;
     };
 
     Sprite_BattlerSV.prototype.reviveFromDeath = function() {
@@ -1357,6 +1364,8 @@
         if (this._updateHitStop()) return;
 
         Scene_Base.prototype.update.call(this);
+        if ($gameTroop && $gameTroop.updateInterpreter) $gameTroop.updateInterpreter();
+        if ($gameTroop && $gameTroop.setupBattleEvent) $gameTroop.setupBattleEvent();
         this._updateBattlebackScale(this._back1Sprite);
         this._updateBattlebackScale(this._back2Sprite);
         BattleManager.updateAnnouncement();
@@ -1400,7 +1409,7 @@
     Scene_Battle.prototype._battlerUid = function(battler) {
         if (!battler) return '';
         if (battler.isActor && battler.isActor()) return 'actor_' + battler._actorId;
-        if (battler.isEnemy && battler.isEnemy()) return 'enemy_' + (battler._enemyId || battler.index());
+        if (battler.isEnemy && battler.isEnemy()) return 'enemy_' + battler.index() + '_' + (battler._enemyId || 0);
         return 'b_' + (battler.index ? battler.index() : 0);
     };
 
@@ -1497,6 +1506,11 @@
             return;
         }
 
+        if (battler.restriction && battler.restriction() >= 4) {
+            this._turnQueue = [{ kind: 'turn_end_status', battler: battler }];
+            this._activeStep = null;
+            return;
+        }
         if (battler.isActor && battler.isActor()) {
             if (!step.menuOpened) {
                 step.menuOpened = true;
@@ -1526,10 +1540,14 @@
             chosenAction = { type: 'attack' };
             if (battler.enemy && battler.enemy().actions && battler.enemy().actions.length > 0 && typeof $dataSkills !== 'undefined') {
                 var validActions = battler.enemy().actions.filter(function(act) {
-                    return !!(act && act.skillId && $dataSkills[act.skillId]);
+                    if (!act || !act.skillId || !$dataSkills[act.skillId]) return false;
+                    if (battler.isActionValid && !battler.isActionValid(act)) return false;
+                    return true;
                 });
                 if (validActions.length > 0) {
-                    var pick = validActions[Math.floor(Math.random() * validActions.length)];
+                    var maxRating = Math.max.apply(null, validActions.map(function(a) { return a.rating || 5; }));
+                    var rated = validActions.filter(function(a) { return (a.rating || 5) > maxRating - 3; });
+                    var pick = rated[Math.floor(Math.random() * rated.length)];
                     var sk = $dataSkills[pick.skillId];
                     chosenAction = {
                         type: 'skill',
@@ -1612,6 +1630,10 @@
         if (this._resolveTimer == null) this._resolveTimer = 20;
         this._resolveTimer--;
         if (this._resolveTimer > 0) {
+            return;
+        }
+        step.animWaitFrames = (step.animWaitFrames || 0) + 1;
+        if (this._isAnyBattleAnimPlaying && this._isAnyBattleAnimPlaying() && step.animWaitFrames < 240) {
             return;
         }
 
@@ -1887,9 +1909,7 @@
 
         var attackerSprite = this._spriteFor(attacker);
         var scope = getActionScope(action, attacker);
-        var targets = (fxSpec.travelMode && isAllTargetScope(scope) && Array.isArray(action && action.targets) && action.targets.length > 0)
-            ? action.targets.filter(function(t) { return t && (!t.hasFled || !t.hasFled()); })
-            : [targetBattler];
+        var targets = [targetBattler];
 
         if (!targets || targets.length === 0) targets = [targetBattler];
 
@@ -2090,10 +2110,29 @@
         if (action.type === 'flee' || action.type === 'escape') {
             return attacker ? [attacker] : [];
         }
+        var scope = getActionScope(action, attacker);
+        if (scope === 0) return [];
+        if (scope === 11) return attacker ? [attacker] : [];
+        if (isAllTargetScope(scope)) {
+            var allPicked = this._autoPickTarget(attacker, {
+                type: action.type, skillId: action.skillId, itemId: action.itemId
+            });
+            if (Array.isArray(allPicked) && allPicked.length > 0) return allPicked;
+        }
         if (Array.isArray(action.targets) && action.targets.length > 0) {
-            return action.targets.filter(function(t) {
+            var valid = action.targets.filter(function(t) {
                 return t && (!t.hasFled || !t.hasFled());
             });
+            if (scope >= 3 && scope <= 6 && valid.length < scope - 2) {
+                var poolPick = this._autoPickTarget(attacker, {
+                    type: action.type, skillId: action.skillId, itemId: action.itemId
+                });
+                if (Array.isArray(poolPick) && poolPick.length > 0) return poolPick;
+            }
+            if (scope === 9 && valid.length > 0) {
+                valid = valid.filter(function(t) { return t.isDead && t.isDead(); });
+            }
+            return valid;
         }
         if (action.target) {
             return [action.target];
@@ -2140,6 +2179,10 @@
     };
 
     Scene_Battle.prototype.onCommandEscape = function() {
+        if (BattleManager.canEscape && !BattleManager.canEscape()) {
+            SoundManager.playBuzzer();
+            return;
+        }
         if (this._commandWindow) {
             this._commandWindow.deactivate();
             this._commandWindow.close();
@@ -2360,7 +2403,7 @@
                 });
             }
             if (deadPool.length === 0) return [];
-            return isAllTargetScope(scope) ? deadPool : [deadPool[0]];
+            return isAllTargetScope(scope) ? deadPool : [deadPool[Math.floor(Math.random() * deadPool.length)]];
         }
 
         var isActor = !!(attacker && attacker.isActor && attacker.isActor());
@@ -2377,8 +2420,17 @@
         }
 
         if (!pool || pool.length === 0) return [];
+        if (scope === 0) return [];
+        if (scope === 11) return attacker ? [attacker] : [];
         if (isAllTargetScope(scope)) return pool;
-        return [pool[0]];
+        if (scope >= 3 && scope <= 6) {
+            var picks = [];
+            for (var pi = 0; pi < scope - 2; pi++) {
+                picks.push(pool[Math.floor(Math.random() * pool.length)]);
+            }
+            return picks;
+        }
+        return [pool[Math.floor(Math.random() * pool.length)]];
     };
 
     Scene_Battle.prototype._playBattlerAnimation = function(target, animId, behindSprite) {
@@ -2741,6 +2793,24 @@
             baseDamage = Math.max(1, Math.floor(attacker.atk * 4 - target.def * 2));
         }
         action.element = element;
+        var dmgDbObj = getActionDatabaseObject(action, attacker);
+        if (dmgDbObj && dmgDbObj.damage) {
+            if (dmgDbObj.damage.type === 0) {
+                baseDamage = 0;
+            } else {
+                if (dmgDbObj.damage.elementId > 0 && target.elementRate) {
+                    baseDamage = Math.floor(baseDamage * target.elementRate(dmgDbObj.damage.elementId));
+                }
+                if (dmgDbObj.damage.variance > 0) {
+                    var amp = Math.floor(Math.max(Math.abs(baseDamage) * dmgDbObj.damage.variance / 100, 0));
+                    if (amp > 0) baseDamage += Math.floor(Math.random() * (amp * 2 + 1)) - amp;
+                }
+                if (dmgDbObj.hitType === 1 && target.pdr != null) baseDamage = Math.floor(baseDamage * target.pdr);
+                if (dmgDbObj.hitType === 2 && target.mdr != null) baseDamage = Math.floor(baseDamage * target.mdr);
+                if (target.isGuard && target.isGuard()) baseDamage = Math.floor(baseDamage / 2);
+                baseDamage = Math.max(1, baseDamage);
+            }
+        }
 
         this._playBattlerAnimation(target, animId);
 
@@ -2787,6 +2857,23 @@
         }
     }
 
+    Scene_Battle.prototype._applyDatabaseEffects = function(attacker, action, target, dbObj) {
+        if (!dbObj || !Array.isArray(dbObj.effects) || dbObj.effects.length === 0) return;
+        if (action.type !== 'skill' && action.type !== 'item') return;
+        var ga = new Game_Action(attacker);
+        if (action.type === 'item') ga.setItem(action.itemId); else ga.setSkill(action.skillId);
+        for (var i = 0; i < dbObj.effects.length; i++) {
+            var eff = dbObj.effects[i];
+            if (eff.code === Game_Action.EFFECT_COMMON_EVENT) continue;
+            try { ga.applyItemEffect(target, eff); } catch (e) {}
+        }
+        if (!action._globalEffectsApplied) {
+            action._globalEffectsApplied = true;
+            try { ga.applyGlobal(); } catch (e2) {}
+            try { ga.applyItemUserEffect(target); } catch (e3) {}
+        }
+    };
+
     Scene_Battle.prototype._beginAction = function(action) {
         var attacker = (this._activeStep && this._activeStep.battler) || (action && action.attacker) || this._currentBattler;
         if (!attacker) {
@@ -2810,7 +2897,19 @@
 
         var targets = this._normalizeActionTargets(attacker, action);
         action.targets = targets;
+        if (targets.length === 0 && getActionScope(action, attacker) === 0) {
+            targets = [attacker];
+            action.targets = targets;
+        }
         if (targets.length === 0) {
+            if (!action._costRefunded) {
+                action._costRefunded = true;
+                if (action.mpCost > 0 && attacker.gainMp) attacker.gainMp(action.mpCost);
+                if (action.tpCost > 0 && $gameParty.gainGroupTp) $gameParty.gainGroupTp(action.tpCost);
+                if (action.type === 'item' && action.itemId && $dataItems[action.itemId]) {
+                    $gameParty.gainItem($dataItems[action.itemId], 1);
+                }
+            }
             this._resolveTimer = 1;
             return;
         }
@@ -2842,13 +2941,16 @@
         for (var tIdx = 0; tIdx < targets.length; tIdx++) {
             var target = targets[tIdx];
             if (!target || (target.hasFled && target.hasFled())) continue;
+            this._applyDatabaseEffects(attacker, action, target, dbObj);
 
             if (window.BattleStatus && BattleStatus.applyActionStatuses && dbObj) {
                 BattleStatus.applyActionStatuses(dbObj, target);
                 applyCounterStanceFromAction(dbObj, attacker, target);
             }
 
-            if (category === 'revive') {
+            if (getActionScope(action, attacker) === 0) {
+                this._playBattlerAnimation(target, animId);
+            } else if (category === 'revive') {
                 this._resolveReviveTarget(attacker, action, target, animId);
             } else if (category === 'heal' && (action.type === 'item' || action.type === 'skill')) {
                 this._resolveHealTarget(attacker, action, dbObj, target, animId, multiHitEntries, frameStep, maxTriggerRef);
@@ -2894,7 +2996,7 @@
     Scene_Battle.prototype._maybeQueueCounterAttack = function(attacker, target, damage, action) {
         var act = action || this._pendingAction;
         var dmgSource = (act && act.source) ? act.source : 'action';
-        if (dmgSource === 'status') return;
+        if (dmgSource === 'status' || dmgSource === 'counter') return;
         if (!attacker || !target || attacker === target) return;
         if (areSameSideBattlers(attacker, target)) return;
         if (!damage || Number(damage) <= 0) return;
@@ -2969,6 +3071,10 @@
         var act = action || this._pendingAction;
         var dmgSource = (act && act.source) ? act.source : 'action';
         target.gainHp(-damage);
+        var drainObj = act ? getActionDatabaseObject(act, attacker) : null;
+        if (drainObj && drainObj.damage && drainObj.damage.type === 5 && attacker && attacker.gainHp) {
+            attacker.gainHp(Math.max(0, damage));
+        }
 
         var isAllyAttack = !!(attacker && attacker.isActor && attacker.isActor());
         if (isAllyAttack && window.BattleDamage && BattleDamage.addComboDamage) {
@@ -3075,6 +3181,18 @@
 
         try {
             if (result === 'victory') {
+                if (!this._rewardsGranted) {
+                    this._rewardsGranted = true;
+                    var exp = $gameTroop.expTotal ? $gameTroop.expTotal() : 0;
+                    var gold = $gameTroop.goldTotal ? $gameTroop.goldTotal() : 0;
+                    if (gold > 0) $gameParty.gainGold(gold);
+                    var drops = $gameTroop.makeDropItems ? $gameTroop.makeDropItems() : [];
+                    for (var di = 0; di < drops.length; di++) $gameParty.gainItem(drops[di], 1);
+                    var members = $gameParty.battleMembers();
+                    for (var mi = 0; mi < members.length; mi++) {
+                        if (members[mi].isAlive && members[mi].isAlive() && exp > 0) members[mi].gainExp(exp);
+                    }
+                }
                 if ($gameParty && $gameParty.performVictory) $gameParty.performVictory();
                 if (typeof cb === 'function') cb(0);
                 if ($dataSystem && $dataSystem.victoryMe) AudioManager.playMe($dataSystem.victoryMe);
@@ -3082,10 +3200,15 @@
                 if ($gamePlayer && $gamePlayer.makeEncounterCount) $gamePlayer.makeEncounterCount();
             } else if (result === 'defeat') {
                 if (typeof cb === 'function') cb(2);
-                AudioManager.stopBgm();
-                AudioManager.stopBgs();
-                SceneManager.goto(Scene_Gameover);
-                return;
+                if (BattleManager.canLose && BattleManager.canLose()) {
+                    restoreMapAudioAfterBattle();
+                    if ($gamePlayer && $gamePlayer.makeEncounterCount) $gamePlayer.makeEncounterCount();
+                } else {
+                    AudioManager.stopBgm();
+                    AudioManager.stopBgs();
+                    SceneManager.goto(Scene_Gameover);
+                    return;
+                }
             } else if (result === 'escape') {
                 if ($gameParty && $gameParty.performEscape) $gameParty.performEscape();
                 if (typeof cb === 'function') cb(1);

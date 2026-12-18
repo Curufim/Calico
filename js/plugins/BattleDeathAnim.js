@@ -512,6 +512,7 @@
         var _BDA_Gauge_update = Sprite_ChargeGauge.prototype.update;
         Sprite_ChargeGauge.prototype.update = function() {
             if (this._battler && this._battler.isDead()) {
+                if (this._gaugeBaseY == null) this._gaugeBaseY = this.y;
                 this._deathFadeTimer = (this._deathFadeTimer || 0) + 1;
                 var p = Math.min(1, this._deathFadeTimer / GAUGE_SHATTER_DUR);
                 this.opacity = Math.max(0, Math.round(255 * (1 - DeathEase.outQuad(p))));
@@ -525,6 +526,9 @@
                 return;
             }
             this._deathFadeTimer = 0;
+            this.opacity = 255;
+            this.visible = true;
+            if (this._gaugeBaseY != null) this.y = this._gaugeBaseY;
             _BDA_Gauge_update.call(this);
         };
     }
@@ -644,14 +648,6 @@
     var _BDA_Scene_Battle_update = Scene_Battle.prototype.update;
     Scene_Battle.prototype.update = function() {
         if (this._phase === 'death_anim') {
-            if (this._battlerSprites) {
-                for (var i = 0; i < this._battlerSprites.length; i++) {
-                    var sp = this._battlerSprites[i];
-                    if (sp && sp._deathEffect && !sp._deathEffect._done) {
-                        sp._deathEffect.update();
-                    }
-                }
-            }
             if (this._cameraController) {
                 this._cameraController.update();
             }
@@ -670,7 +666,6 @@
                 } else {
                     var res = this._pendingDeathResult || 'victory';
                     this._pendingDeathResult = null;
-                    this._phase = 'end';
                     if (typeof this.endBattle === 'function') {
                         this.endBattle(res);
                     }

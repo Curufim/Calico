@@ -94,6 +94,14 @@
         return Math.max(min, Math.min(max, val));
     }
 
+    // C8: BetterCamera is the single camera authority when present.
+    // CameraControl then only redirects its API/commands to $gameCamera
+    // and passes display positions through (zoom-aware), instead of
+    // double-applying zoom, offset and smoothing.
+    function betterCam() {
+        return (typeof window !== 'undefined' && window.$gameCamera) || null;
+    }
+
     function lerp(current, target, factor) {
         if (Math.abs(target - current) < 0.0005) return target;
         return current + (target - current) * factor;
@@ -119,6 +127,8 @@
 
         setZoom: function(scale, durationFrames) {
             var clamped = clamp(Number(scale), MIN_ZOOM, MAX_ZOOM);
+            var bc = betterCam();
+            if (bc) { bc.targetZoom = clamped; this._targetZoom = clamped; return; }
             this._targetZoom = clamped;
             var frames = Math.floor(Number(durationFrames) || 0);
             if (frames > 0) {
@@ -132,6 +142,12 @@
 
         snapZoom: function(scale) {
             var clamped = clamp(Number(scale), MIN_ZOOM, MAX_ZOOM);
+            var bc = betterCam();
+            if (bc) {
+                bc.zoom = clamped; bc.targetZoom = clamped;
+                this._zoom = clamped; this._targetZoom = clamped;
+                return;
+            }
             this._zoom = clamped;
             this._targetZoom = clamped;
             this._zoomCountdown = 0;
@@ -142,6 +158,14 @@
         setOffset: function(tileX, tileY) {
             this._offsetX = Number(tileX) || 0;
             this._offsetY = Number(tileY) || 0;
+            var bc = betterCam();
+            if (bc) {
+                bc.offsetX = this._offsetX;
+                bc.offsetY = this._offsetY;
+                bc.manualPan = false;
+                this._offsetX = 0;
+                this._offsetY = 0;
+            }
         },
 
         setTarget: function(characterOrBattler) {
@@ -152,12 +176,16 @@
             this._customTarget = null;
             this._offsetX = 0;
             this._offsetY = 0;
+            var bc = betterCam();
+            if (bc) { bc.manualPan = false; bc.offsetX = 0; bc.offsetY = 0; }
         },
 
         reset: function(durationFrames) {
             this._customTarget = null;
             this._offsetX = 0;
             this._offsetY = 0;
+            var bc = betterCam();
+            if (bc) { bc.manualPan = false; bc.offsetX = 0; bc.offsetY = 0; }
             this.setZoom(DEFAULT_ZOOM, durationFrames || 0);
         },
 
@@ -172,6 +200,7 @@
         },
 
         updateZoom: function() {
+            if (betterCam()) return; // BetterCamera eases its own zoom
             if (this._zoomCountdown > 0) {
                 this._zoom = clamp(this._zoom + this._zoomStepPerFrame, MIN_ZOOM, MAX_ZOOM);
                 this._zoomCountdown--;
@@ -255,6 +284,38 @@
 
     var _Game_Map_setDisplayPos = Game_Map.prototype.setDisplayPos;
     Game_Map.prototype.setDisplayPos = function(x, y) {
+        var bc = betterCam();
+        if (bc) {
+            // Single authority: apply once, zoom-aware clamp, loop mod.
+            var screenTX = Graphics.width / this.tileWidth();
+            var screenTY = Graphics.height / this.tileHeight();
+            var viewTX = screenTX / (bc.zoom || 1);
+            var viewTY = screenTY / (bc.zoom || 1);
+            var fx, fy;
+            if (this.isLoopHorizontal()) {
+                fx = x.mod(this.width());
+            } else if (this.width() > viewTX) {
+                fx = clamp(x, (viewTX - screenTX) / 2,
+                           this.width() - screenTX - (viewTX - screenTX) / 2);
+            } else {
+                fx = (this.width() - screenTX) / 2;
+            }
+            if (this.isLoopVertical()) {
+                fy = y.mod(this.height());
+            } else if (this.height() > viewTY) {
+                fy = clamp(y, (viewTY - screenTY) / 2,
+                           this.height() - screenTY - (viewTY - screenTY) / 2);
+            } else {
+                fy = (this.height() - screenTY) / 2;
+            }
+            this._displayX = fx;
+            this._parallaxX = this.isLoopHorizontal() ? x : fx;
+            this._displayY = fy;
+            this._parallaxY = this.isLoopVertical() ? y : fy;
+            this._smoothDisplayX = fx;
+            this._smoothDisplayY = fy;
+            return;
+        }
         var targetX = this.clampCameraX(x + CameraControl._offsetX);
         var targetY = this.clampCameraY(y + CameraControl._offsetY);
 
@@ -290,7 +351,7 @@
     var _Game_Player_locate = Game_Player.prototype.locate;
     Game_Player.prototype.locate = function(x, y) {
         _Game_Player_locate.call(this, x, y);
-        if ($gameMap) {
+        if ($gameMap && !betterCam()) {
             var snapX = $gameMap.clampCameraX(this._realX - this.centerX() + CameraControl._offsetX);
             var snapY = $gameMap.clampCameraY(this._realY - this.centerY() + CameraControl._offsetY);
             $gameMap._smoothDisplayX = snapX;
@@ -306,15 +367,23 @@
 
         if (sceneActive && CameraControl._customTarget && typeof CameraControl._customTarget._realX === 'number') {
             var chara = CameraControl._customTarget;
-            var centeredX = chara._realX - $gameMap.visibleWidthTiles() / 2 + 0.5;
-            var centeredY = chara._realY - $gameMap.visibleHeightTiles() / 2 + 0.5;
-            this.setDisplayPos(centeredX, centeredY);
+            var bc = betterCam();
+            if (bc) {
+                bc.manualPan = true;
+                bc.panFramesLeft = 0;
+                bc.panEndX = chara._realX + 0.5;
+                bc.panEndY = chara._realY + 0.5;
+            } else {
+                var centeredX = chara._realX - $gameMap.visibleWidthTiles() / 2 + 0.5;
+                var centeredY = chara._realY - $gameMap.visibleHeightTiles() / 2 + 0.5;
+                this.setDisplayPos(centeredX, centeredY);
+            }
         }
     };
 
     var _Game_Player_centerX = Game_Player.prototype.centerX;
     Game_Player.prototype.centerX = function() {
-        if (CameraControl.zoom() !== 1) {
+        if (!betterCam() && CameraControl.zoom() !== 1) {
             return ($gameMap.visibleWidthTiles() - 1) / 2.0;
         }
         return _Game_Player_centerX.call(this);
@@ -322,7 +391,7 @@
 
     var _Game_Player_centerY = Game_Player.prototype.centerY;
     Game_Player.prototype.centerY = function() {
-        if (CameraControl.zoom() !== 1) {
+        if (!betterCam() && CameraControl.zoom() !== 1) {
             return ($gameMap.visibleHeightTiles() - 1) / 2.0;
         }
         return _Game_Player_centerY.call(this);
@@ -344,6 +413,16 @@
     };
 
     Spriteset_Map.prototype.updateCameraZoom = function() {
+        if (betterCam()) {
+            // BetterCamera zooms the tilemap only; pictures/weather unscaled.
+            if (this.scale.x !== 1 || this.scale.y !== 1 || this.x !== 0 || this.y !== 0) {
+                this.scale.x = 1;
+                this.scale.y = 1;
+                this.x = 0;
+                this.y = 0;
+            }
+            return;
+        }
         var z = CameraControl.zoom();
         var cx = Graphics.width / 2;
         var cy = Graphics.height / 2;

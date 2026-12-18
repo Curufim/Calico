@@ -68,9 +68,15 @@
  *  shift while staying inside safe tilemap bounds.
  */
 (function() {
-    var params = PluginManager.parameters('SmoothCamera');
+    var params = PluginManager.parameters('BetterCamera');
+    if (!params || Object.keys(params).length === 0) {
+        params = PluginManager.parameters('SmoothCamera');
+    }
     var defaultEasing = Number(params['Default Easing'] || 0.12);
+    if (isNaN(defaultEasing) || defaultEasing <= 0 || defaultEasing > 1) defaultEasing = 0.12;
     var defaultZoom   = Number(params['Default Zoom']   || 1.0);
+    if (isNaN(defaultZoom) || defaultZoom <= 0) defaultZoom = 1.0;
+    defaultZoom = Math.max(0.5, Math.min(2.5, defaultZoom));
 
     var cam = {
         x: 0, y: 0,
@@ -86,6 +92,33 @@
     };
     window.$gameCamera = cam;
 
+    function resetCamera() {
+        cam._initialized = false;
+        cam.manualPan = false;
+        cam.panFramesLeft = 0;
+        cam.offsetX = 0;
+        cam.offsetY = 0;
+        cam.zoom = defaultZoom;
+        cam.targetZoom = defaultZoom;
+        cam.easing = defaultEasing;
+    }
+    cam.reset = resetCamera;
+
+    // C11: camera state must not leak across save loads / new games.
+    if (typeof DataManager !== 'undefined') {
+        var _DataManager_loadGame = DataManager.loadGame;
+        DataManager.loadGame = function(savefileId) {
+            var result = _DataManager_loadGame.call(this, savefileId);
+            if (result) resetCamera();
+            return result;
+        };
+        var _DataManager_setupNewGame = DataManager.setupNewGame;
+        DataManager.setupNewGame = function() {
+            _DataManager_setupNewGame.call(this);
+            resetCamera();
+        };
+    }
+
     // ----------------------------------------------------------------
     // Player scroll override — this is the camera
     // ----------------------------------------------------------------
@@ -98,6 +131,18 @@
             cam.x = cam.targetX = this._realX + 0.5;
             cam.y = cam.targetY = this._realY + 0.5;
             cam._initialized = true;
+        }
+
+        // Stock Scroll Map command: do not fight it. Sync to the scrolled
+        // position and hold there (manualPan) when it finishes.
+        if (typeof map.isScrolling === 'function' && map.isScrolling()) {
+            cam.x = cam.targetX = map.displayX() + Graphics.width / tileW / 2;
+            cam.y = cam.targetY = map.displayY() + Graphics.height / tileH / 2;
+            cam.manualPan = true;
+            cam.panFramesLeft = 0;
+            cam.panEndX = cam.x;
+            cam.panEndY = cam.y;
+            return;
         }
 
         var skipEase = false;
@@ -130,18 +175,24 @@
         cam.zoom += (cam.targetZoom - cam.zoom) * cam.easing;
         if (Math.abs(cam.targetZoom - cam.zoom) < 0.0005) cam.zoom = cam.targetZoom;
 
-        // Clamp camera center
+        // Clamp camera center (zoom-aware; loop axes unclamped)
         var screenTilesX = Graphics.width  / tileW;
         var screenTilesY = Graphics.height / tileH;
-        if (map.width() > screenTilesX) {
-            cam.x = cam.x.clamp(screenTilesX / 2, map.width() - screenTilesX / 2);
-            cam.targetX = cam.targetX.clamp(screenTilesX / 2, map.width() - screenTilesX / 2);
+        var viewTilesX = screenTilesX / cam.zoom;
+        var viewTilesY = screenTilesY / cam.zoom;
+        if (map.isLoopHorizontal()) {
+            // no clamp: stock setDisplayPos mods the display position
+        } else if (map.width() > viewTilesX) {
+            cam.x = cam.x.clamp(viewTilesX / 2, map.width() - viewTilesX / 2);
+            cam.targetX = cam.targetX.clamp(viewTilesX / 2, map.width() - viewTilesX / 2);
         } else {
             cam.x = cam.targetX = map.width() / 2;
         }
-        if (map.height() > screenTilesY) {
-            cam.y = cam.y.clamp(screenTilesY / 2, map.height() - screenTilesY / 2);
-            cam.targetY = cam.targetY.clamp(screenTilesY / 2, map.height() - screenTilesY / 2);
+        if (map.isLoopVertical()) {
+            // no clamp
+        } else if (map.height() > viewTilesY) {
+            cam.y = cam.y.clamp(viewTilesY / 2, map.height() - viewTilesY / 2);
+            cam.targetY = cam.targetY.clamp(viewTilesY / 2, map.height() - viewTilesY / 2);
         } else {
             cam.y = cam.targetY = map.height() / 2;
         }
@@ -176,12 +227,7 @@
     var _Game_Player_performTransfer = Game_Player.prototype.performTransfer;
     Game_Player.prototype.performTransfer = function() {
         _Game_Player_performTransfer.call(this);
-        cam._initialized = false;
-        cam.manualPan = false;
-        cam.offsetX = 0;
-        cam.offsetY = 0;
-        cam.targetZoom = defaultZoom;
-        cam.zoom = defaultZoom;
+        resetCamera();
     };
 
     // ----------------------------------------------------------------
@@ -197,7 +243,9 @@
             case 'panto': {
                 var tx = Number(args[1]);
                 var ty = Number(args[2]);
+                if (isNaN(tx) || isNaN(ty)) break;
                 var frames = (args[3] !== undefined) ? Number(args[3]) : 0;
+                if (isNaN(frames) || frames < 0) frames = 0;
                 cam.manualPan = true;
                 cam.panStartX = cam.x;
                 cam.panStartY = cam.y;
@@ -214,7 +262,9 @@
                 break;
             case 'zoom': {
                 var z = Number(args[1]);
-                if (!isNaN(z) && z > 0) cam.targetZoom = z;
+                if (!isNaN(z) && z > 0) {
+                    cam.targetZoom = Math.max(0.5, Math.min(2.5, z));
+                }
                 break;
             }
             case 'easing': {
@@ -228,14 +278,23 @@
                 cam.offsetY = 0;
                 cam.targetZoom = defaultZoom;
                 break;
-            case 'instant':
+            case 'instant': {
+                // Common events have no character: fall back to the player.
+                var ch = (typeof this.character === 'function') ? this.character() : null;
+                if (!ch && typeof $gamePlayer !== 'undefined') ch = $gamePlayer;
                 cam.manualPan = false;
                 cam.offsetX = 0;
                 cam.offsetY = 0;
-                cam.x = cam.targetX = this.character()._realX + 0.5;
-                cam.y = cam.targetY = this.character()._realY + 0.5;
+                if (ch) {
+                    cam.x = cam.targetX = ch._realX + 0.5;
+                    cam.y = cam.targetY = ch._realY + 0.5;
+                    cam._initialized = true;
+                } else {
+                    cam._initialized = false;
+                }
                 cam.zoom = cam.targetZoom = defaultZoom;
                 break;
+            }
         }
     };
 })();

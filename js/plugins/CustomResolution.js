@@ -277,6 +277,12 @@
     Scene_Base.prototype.update = function() {
         _Scene_Base_update.call(this);
         if (_resBoxSprite && this === SceneManager._scene) {
+            // Box is added in Scene_Base.create, before subclass windows;
+            // keep it topmost so windows do not cover it.
+            if (_resBoxSprite.parent === this &&
+                this.children[this.children.length - 1] !== _resBoxSprite) {
+                this.addChild(_resBoxSprite);
+            }
             var margin = 8;
             _resBoxSprite.x = Math.max(0, Graphics.width - _resBoxBitmap.width - margin);
             _resBoxSprite.y = margin;

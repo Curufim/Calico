@@ -63,6 +63,10 @@
     var _decalLayer = null;
     var _attachedMapId = null;
     var _trackerMap = Object.create(null);
+    var _regionScanCache = { mapId: null, hasRegions: false };
+    var _decalStack = [];
+    var _pendingDecals = null;
+    var _decalInPush = false;
 
     function getRegionImageName(regionId) {
         var id = Number(regionId);
@@ -72,17 +76,23 @@
     function tilesetHasTargetRegions() {
         if (typeof $gameMap === 'undefined' || !$gameMap) return false;
         if (typeof $gameMap.tileset !== 'function' || !$gameMap.tileset()) return false;
+        // M21: full-map region scan cached per map, not per frame.
+        var mapId = $gameMap.mapId ? $gameMap.mapId() : null;
+        if (_regionScanCache.mapId === mapId) return _regionScanCache.hasRegions;
         var w = $gameMap.width ? $gameMap.width() : 0;
         var h = $gameMap.height ? $gameMap.height() : 0;
-        for (var x = 0; x < w; x++) {
+        var found = false;
+        for (var x = 0; x < w && !found; x++) {
             for (var y = 0; y < h; y++) {
-                var rid = $gameMap.regionId(x, y);
-                if (getRegionImageName(rid)) {
-                    return true;
+                if (getRegionImageName($gameMap.regionId(x, y))) {
+                    found = true;
+                    break;
                 }
             }
         }
-        return false;
+        _regionScanCache.mapId = mapId;
+        _regionScanCache.hasRegions = found;
+        return found;
     }
 
     function resolveBlendMode(mode) {
@@ -322,6 +332,8 @@
 
         entry.worldX = foot.x;
         entry.worldY = foot.y;
+        entry.regionId = rid;
+        entry.rotation = spr.rotation;
         entry.age = 0;
         entry.maxLife = Math.max(0, Math.round(DECAL_DURATION));
         entry.baseOpacity = DECAL_OPACITY;
@@ -377,13 +389,20 @@
 
     function updateDecals(scene) {
         if (!scene || !scene._spriteset || typeof $gameMap === 'undefined' || !$gameMap) return;
-        if (!tilesetHasTargetRegions()) return;
+        if (_pendingDecals) {
+            var pending = _pendingDecals;
+            _pendingDecals = null;
+            restoreDecals(pending);
+        }
+        // M21: manual decals age/fade even on region-free maps; only
+        // step tracking requires target regions.
+        var hasRegions = tilesetHasTargetRegions();
 
         var layer = ensureDecalLayer(scene);
         if (!layer) return;
 
         // Track player movement evenly across speeds
-        if (typeof $gamePlayer !== 'undefined' && $gamePlayer) {
+        if (hasRegions && typeof $gamePlayer !== 'undefined' && $gamePlayer) {
             updateCharacterStepTracker($gamePlayer, 'player');
             if (INCLUDE_FOLLOWERS && $gamePlayer.followers && typeof $gamePlayer.followers().forEach === 'function') {
                 $gamePlayer.followers().forEach(function(fl, idx) {
@@ -395,7 +414,7 @@
             }
         }
 
-        if (INCLUDE_EVENTS && typeof $gameMap.events === 'function') {
+        if (hasRegions && INCLUDE_EVENTS && typeof $gameMap.events === 'function') {
             var events = $gameMap.events();
             for (var e = 0; e < events.length; e++) {
                 var ev = events[e];
@@ -432,6 +451,108 @@
             }
         }
     }
+
+    // ================================================================
+    // M17/M24: decal snapshot across scene push/pop and save/load
+    // ================================================================
+    function captureDecals() {
+        var list = [];
+        for (var i = 0; i < _activeDecals.length; i++) {
+            var e = _activeDecals[i];
+            if (!e || !e.active) continue;
+            list.push({
+                worldX: e.worldX, worldY: e.worldY, age: e.age,
+                maxLife: e.maxLife, baseOpacity: e.baseOpacity,
+                regionId: e.regionId || REGION_FOOTPRINT_ID,
+                rotation: e.rotation || 0
+            });
+        }
+        return list;
+    }
+
+    function restoreDecals(list) {
+        if (!Array.isArray(list) || list.length === 0) return;
+        var scene = SceneManager._scene;
+        var layer = ensureDecalLayer(scene);
+        if (!layer) return;
+        for (var i = 0; i < list.length; i++) {
+            var d = list[i];
+            var imgName = getRegionImageName(d.regionId);
+            if (!imgName) continue;
+            var bmp = loadDecalBitmap(imgName);
+            if (!bmp) continue;
+            var entry = acquireDecalEntry();
+            var spr = entry.sprite;
+            spr.bitmap = bmp;
+            spr.blendMode = resolveBlendMode(DECAL_BLEND_MODE);
+            spr.scale.x = DECAL_SCALE_X;
+            spr.scale.y = DECAL_SCALE_Y;
+            spr.rotation = d.rotation || 0;
+            spr.opacity = Math.max(0, Math.min(255, Math.round(d.baseOpacity || DECAL_OPACITY)));
+            spr.visible = true;
+            entry.worldX = d.worldX;
+            entry.worldY = d.worldY;
+            entry.age = d.age || 0;
+            entry.maxLife = d.maxLife != null ? d.maxLife : DECAL_DURATION;
+            entry.baseOpacity = d.baseOpacity || DECAL_OPACITY;
+            entry.regionId = d.regionId;
+            entry.rotation = d.rotation || 0;
+            entry.active = true;
+            var pt = worldToMapLayerCoords(entry.worldX, entry.worldY);
+            spr.x = pt.x;
+            spr.y = pt.y;
+            if (!spr.parent) layer.addChild(spr);
+            if (_activeDecals.indexOf(entry) === -1) _activeDecals.push(entry);
+        }
+    }
+
+    if (typeof DataManager !== 'undefined') {
+        var _PD_makeSaveContents = DataManager.makeSaveContents;
+        DataManager.makeSaveContents = function() {
+            var contents = _PD_makeSaveContents.call(this);
+            var list = captureDecals();
+            if (list.length === 0 && _decalStack.length > 0) {
+                list = _decalStack[_decalStack.length - 1].data;
+            }
+            contents.particleDecals = list;
+            return contents;
+        };
+        var _PD_extractSaveContents = DataManager.extractSaveContents;
+        DataManager.extractSaveContents = function(contents) {
+            _PD_extractSaveContents.call(this, contents);
+            _decalStack = [];
+            _pendingDecals = contents ? contents.particleDecals : null;
+        };
+    }
+
+    var _PD_goto = SceneManager.goto;
+    SceneManager.goto = function(sceneClass) {
+        if (!_decalInPush) {
+            var top = _decalStack[_decalStack.length - 1];
+            var mapId = (typeof $gameMap !== 'undefined' && $gameMap && $gameMap.mapId)
+                ? $gameMap.mapId() : null;
+            if (top && top.sceneClass === sceneClass && top.mapId === mapId) {
+                _pendingDecals = top.data;
+                _decalStack.pop();
+            } else if (top) {
+                _decalStack = [];
+            }
+        }
+        _PD_goto.call(this, sceneClass);
+    };
+
+    var _PD_push = SceneManager.push;
+    SceneManager.push = function(sceneClass) {
+        _decalStack.push({
+            sceneClass: SceneManager._scene ? SceneManager._scene.constructor : null,
+            mapId: (typeof $gameMap !== 'undefined' && $gameMap && $gameMap.mapId)
+                ? $gameMap.mapId() : null,
+            data: captureDecals()
+        });
+        _decalInPush = true;
+        _PD_push.call(this, sceneClass);
+        _decalInPush = false;
+    };
 
     // ================================================================
     // Scene_Map Lifecycle Hooks

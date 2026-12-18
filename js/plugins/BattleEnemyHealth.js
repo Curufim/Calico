@@ -417,6 +417,7 @@
 
     Sprite_EnemyHearts.prototype._redraw = function() {
         if (this._battler.isDead() || this._displayRatio <= 0) {
+            this._lastRenderedKey = null;
             this._activeHeartCount = 0;
             this._heartBasePositions = [];
             for (var i = 0; i < MAX_HEARTS; i++) {
@@ -506,14 +507,14 @@
     Sprite_EnemyHearts.prototype.disposeHearts = function() {
         for (var i = 0; i < this._heartSprites.length; i++) {
             if (this._heartSprites[i] && this._heartSprites[i].bitmap) {
-                this._heartSprites[i].bitmap.dispose();
+                if (this._heartSprites[i].bitmap.dispose) this._heartSprites[i].bitmap.dispose();
             }
         }
         if (this._trailSprite && this._trailSprite.bitmap) {
-            this._trailSprite.bitmap.dispose();
+            if (this._trailSprite.bitmap.dispose) this._trailSprite.bitmap.dispose();
         }
         if (this._statusSprite && this._statusSprite.bitmap) {
-            this._statusSprite.bitmap.dispose();
+            if (this._statusSprite.bitmap.dispose) this._statusSprite.bitmap.dispose();
         }
         if (this.parent) {
             this.parent.removeChild(this);

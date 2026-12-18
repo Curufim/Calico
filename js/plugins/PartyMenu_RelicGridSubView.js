@@ -102,7 +102,8 @@
     var PORTRAIT_BOX_SIZE  = 44;
     var PORTRAIT_GAP_X     = 12;
 
-    var GRID_DIM           = 20;
+    var GRID_DIM           = (window.RelicGridCore && typeof window.RelicGridCore.gridSize === 'function')
+        ? Math.max(4, Math.min(20, window.RelicGridCore.gridSize())) : 20;
     var CELL_SPRITE_SIZE   = 20;
     var GRID_CELL_GAP      = 1;
     var RELIC_MAX_BOX      = 6;
@@ -391,7 +392,7 @@
         };
     }
 
-    function restoreRelicSessionSnapshot(actor, gridState, snapshot) {
+    function restoreRelicSessionSnapshot(actor, gridState, snapshot, skipPartyCounts) {
         if (!snapshot) return;
         if (gridState && snapshot.gridState) {
             var src = snapshot.gridState;
@@ -411,7 +412,7 @@
             }
         }
 
-        if (snapshot.partyCounts && window.$dataItems && window.$gameParty) {
+        if (!skipPartyCounts && snapshot.partyCounts && window.$dataItems && window.$gameParty) {
             for (var idStr in snapshot.partyCounts) {
                 if (!snapshot.partyCounts.hasOwnProperty(idStr)) continue;
                 var itemId = Number(idStr);
@@ -1209,6 +1210,7 @@
         this._heldRelic = null;
         this._invIndex = 0;
         this._sessionSnapshot = null;
+        this._sessionSnapshots = {};
 
         this._hoverX = null;
         this._hoverY = null;
@@ -1606,7 +1608,9 @@
         this._invIndex = 0;
         this._wheelDeltaAccum = 0;
         this._rotateVibrateFrames = 0;
+        this._sessionSnapshots = {};
         this._sessionSnapshot = captureRelicSessionSnapshot(actor, state);
+        if (actor) this._sessionSnapshots[actor.actorId()] = this._sessionSnapshot;
         this._snakeRect.init = false;
         this._snakeHeadDist = 0;
         this._hoverKey = '';
@@ -1641,6 +1645,7 @@
         this._heldRelic = null;
         this._dragRelicSpr.visible = false;
         this._sessionSnapshot = null;
+        this._sessionSnapshots = {};
         this._resetHoverTooltip();
 
         if (this._scene._contentRoot) this._scene._contentRoot.visible = true;
@@ -1669,7 +1674,20 @@
         this._heldRelic = null;
         this._dragRelicSpr.visible = false;
         this._resetHoverTooltip();
-        if (this._sessionSnapshot) {
+        // M13: restore every actor edited this session, not only the
+        // actor current at Cancel; party counts restore once from the
+        // snapshot taken at open.
+        var restoredParty = false;
+        for (var actorId in this._sessionSnapshots) {
+            if (!this._sessionSnapshots.hasOwnProperty(actorId)) continue;
+            var snap = this._sessionSnapshots[actorId];
+            var snapActor = (window.$gameActors) ? $gameActors.actor(Number(actorId)) : null;
+            var snapState = snapActor ? this._getGridState(snapActor) : null;
+            var isOpenSnapshot = (snap === this._sessionSnapshot);
+            restoreRelicSessionSnapshot(snapActor, snapState, snap, !isOpenSnapshot);
+            if (isOpenSnapshot) restoredParty = true;
+        }
+        if (!restoredParty && this._sessionSnapshot) {
             restoreRelicSessionSnapshot(actor, state, this._sessionSnapshot);
         }
         SoundManager.playCancel();
@@ -2683,7 +2701,10 @@
         if (window.RelicGridCore && typeof window.RelicGridCore.getRelics === 'function' && nextActor) {
             window.RelicGridCore.getRelics(nextActor);
         }
-        this._sessionSnapshot = captureRelicSessionSnapshot(nextActor, nextState);
+        if (nextActor && !this._sessionSnapshots[nextActor.actorId()]) {
+            this._sessionSnapshots[nextActor.actorId()] =
+                captureRelicSessionSnapshot(nextActor, nextState);
+        }
         this._refreshAll();
     };
 

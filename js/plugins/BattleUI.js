@@ -107,7 +107,7 @@
     var COMBO_GLYPH_ORDER     = '0123456789!+';
     var COMBO_GLYPH_SPACING   = -2;
     var COMBO_FLOAT_SCALE     = 1.25;
-    var COMBO_POP_FRAMES      = 10;
+    var COMBO_POP_FRAMES      = 12;
     var COMBO_FLOAT_BOB_AMP   = 3;
     var COMBO_FLOAT_BOB_SPEED = 0.08;
     var COMBO_FADE_FRAMES     = 12;
@@ -216,7 +216,7 @@
     var POINTER_POS_LERP       = 0.36;
     var POINTER_ROT_LERP       = 0.38;
     var POINTER_NUDGE_DIST     = 4;
-    var POINTER_NUDGE_FRAMES   = 7;
+    var POINTER_NUDGE_FRAMES   = 6;
     var POINTER_CONFIRM_RECOIL = 4;
 
     // Node idle float, focus shift, vibration, bounce, wiggle, dim/desaturate & confirm
@@ -234,15 +234,15 @@
     var NODE_DESATURATE_UNSEL    = 0.35;
     var NODE_DESATURATE_DISABLED = 0.90;
 
-    var BTN_VIBRATE_FRAMES    = 7;
+    var BTN_VIBRATE_FRAMES    = 6;
     var BTN_VIBRATE_AMP_X     = 2.2;
     var BTN_VIBRATE_AMP_Y     = 1.4;
-    var WIGGLE_DURATION       = 18;
+    var WIGGLE_DURATION       = 12;
     var WIGGLE_AMPLITUDE_X    = 6;
     var WIGGLE_FREQ           = 1.25;
-    var CONFIRM_BOUNCE_FRAMES = 10;
+    var CONFIRM_BOUNCE_FRAMES = 12;
 
-    var CONFIRM_ANIM_FRAMES = 8;
+    var CONFIRM_ANIM_FRAMES = 6;
     var CONFIRM_KICK_DIST   = 6;
     var CONFIRM_FLASH_COLOR = 'rgba(255, 246, 195, 0.85)';
     var HOVER_HIT_HALF_W    = 64;
@@ -1861,10 +1861,8 @@
         } else if (this._vibrateFrames > 0) {
             this._vibrateFrames--;
             var vDecay = this._vibrateFrames / Math.max(1, BTN_VIBRATE_FRAMES);
-            var step = BTN_VIBRATE_FRAMES - this._vibrateFrames;
-            var dir = (step % 2 === 0) ? 1 : -1;
-            jx = dir * BTN_VIBRATE_AMP_X * vDecay;
-            jy = Math.abs(vDecay) * BTN_VIBRATE_AMP_Y * 0.6;
+            jx = 0;
+            jy = Math.sin((1 - vDecay) * Math.PI) * 3;
         }
 
         var selScale = (this._selected && this._enabled) ? NODE_SELECTED_SCALE : 1.0;
@@ -2154,7 +2152,7 @@
             this._openProgress = Math.min(1, this._openProgress + PAGE_TRANS_SPEED);
         }
         var p = this._openProgress;
-        var eased = 1 - Math.pow(1 - p, 4);
+        var eased = 1 - Math.pow(1 - p, 3);
         this._nodesContainer.opacity = Math.round(255 * eased);
         this._nodesContainer.x = Math.round((1 - eased) * PAGE_SLIDE_X);
     };

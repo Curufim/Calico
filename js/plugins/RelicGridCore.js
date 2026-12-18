@@ -71,7 +71,7 @@
     var MAX_SHAPE_DIM    = 6;
 
     var PARAM_ALIASES = {
-        mhp: 'hp', maxhp: 'mhp', hp: 'mhp',
+        mhp: 'mhp', maxhp: 'mhp', hp: 'mhp',
         mmp: 'mmp', maxmp: 'mmp', mp: 'mmp',
         atk: 'atk', attack: 'atk',
         def: 'def', defense: 'def',
@@ -415,13 +415,26 @@
 
             if (!valid || cells.length === 0) continue;
 
+            // M16: a fixed relic overlapping an earlier fixed relic would
+            // have its cells overwritten and become unreachable; first wins.
+            var overlapsFixed = false;
+            var allStarterUnlocked = true;
+            for (var oc = 0; oc < cells.length; oc++) {
+                var existingCell = grid[cells[oc].row][cells[oc].col];
+                if (existingCell.fixedRelicId) overlapsFixed = true;
+                if (!existingCell.unlocked) allStarterUnlocked = false;
+            }
+            if (overlapsFixed) continue;
+
             fixedDefinitions[bp.fixedId] = {
                 fixedId: bp.fixedId,
                 itemId: bp.itemId,
                 anchorRow: bp.row,
                 anchorCol: bp.col,
                 rotStep: bp.rotStep,
-                unlocked: false,
+                // M16: fixed relic fully inside starter cells grants at once;
+                // canUnlockCell would reject its already-unlocked cells.
+                unlocked: allStarterUnlocked,
                 cells: cells
             };
 
@@ -439,6 +452,118 @@
             equipped: {},
             relics: []
         };
+    }
+
+    // M15: reconcile saved state with current params and repair malformed
+    // shapes so unguarded state.cells[r][c] access cannot crash.
+    function validateActorState(state, actorId, actorObj) {
+        if (!state || typeof state !== 'object') return;
+        if (!Array.isArray(state.relics)) state.relics = [];
+        if (!state.equipped || typeof state.equipped !== 'object') state.equipped = {};
+        if (!state.fixedDefinitions || typeof state.fixedDefinitions !== 'object') state.fixedDefinitions = {};
+        if (typeof state.unlockPoints !== 'number' || isNaN(state.unlockPoints) || state.unlockPoints < 0) {
+            state.unlockPoints = 0;
+        }
+        state.unlockPoints = Math.floor(state.unlockPoints);
+
+        var sizeOk = state.size === GRID_SIZE && Array.isArray(state.cells) &&
+            state.cells.length === GRID_SIZE;
+        if (sizeOk) {
+            for (var r = 0; r < GRID_SIZE && sizeOk; r++) {
+                if (!Array.isArray(state.cells[r]) || state.cells[r].length !== GRID_SIZE) {
+                    sizeOk = false;
+                    break;
+                }
+                for (var c = 0; c < GRID_SIZE; c++) {
+                    var cell = state.cells[r][c];
+                    if (!cell || typeof cell !== 'object') { sizeOk = false; break; }
+                    cell.row = r;
+                    cell.col = c;
+                    cell.unlocked = !!cell.unlocked;
+                    if (cell.occupantId === undefined) cell.occupantId = null;
+                    if (cell.fixedRelicId === undefined) cell.fixedRelicId = null;
+                }
+            }
+        }
+        if (!sizeOk) {
+            // Resize/migrate: preserve unlocked overlap, drop placements
+            // that no longer fit, rebuild fixed relics from blueprint.
+            var oldCells = Array.isArray(state.cells) ? state.cells : [];
+            var fresh = createActorGridState(actorId);
+            var overlap = Math.min(GRID_SIZE, oldCells.length);
+            for (var mr = 0; mr < overlap; mr++) {
+                if (!Array.isArray(oldCells[mr])) continue;
+                var overlapC = Math.min(GRID_SIZE, oldCells[mr].length);
+                for (var mc = 0; mc < overlapC; mc++) {
+                    if (oldCells[mr][mc] && oldCells[mr][mc].unlocked) {
+                        fresh.cells[mr][mc].unlocked = true;
+                    }
+                }
+            }
+            for (var fKey in fresh.fixedDefinitions) {
+                if (!fresh.fixedDefinitions.hasOwnProperty(fKey)) continue;
+                var oldDef = state.fixedDefinitions[fKey];
+                if (oldDef && oldDef.unlocked) {
+                    fresh.fixedDefinitions[fKey].unlocked = true;
+                    var fCells = fresh.fixedDefinitions[fKey].cells;
+                    for (var fi = 0; fi < fCells.length; fi++) {
+                        fresh.cells[fCells[fi].row][fCells[fi].col].unlocked = true;
+                    }
+                }
+            }
+            state.size = GRID_SIZE;
+            state.cells = fresh.cells;
+            state.fixedDefinitions = fresh.fixedDefinitions;
+            state.equipped = {};
+        } else {
+            // Fixed-relic param changes: drop definitions no longer in the
+            // blueprint, add new ones, keep unlocked flags by fixedId.
+            var blueprintIds = {};
+            for (var bi = 0; bi < FIXED_RELIC_BLUEPRINT.length; bi++) {
+                blueprintIds[FIXED_RELIC_BLUEPRINT[bi].fixedId] = true;
+            }
+            var stale = false;
+            for (var sKey in state.fixedDefinitions) {
+                if (state.fixedDefinitions.hasOwnProperty(sKey) && !blueprintIds[sKey]) stale = true;
+            }
+            for (var bj = 0; bj < FIXED_RELIC_BLUEPRINT.length; bj++) {
+                if (!state.fixedDefinitions[FIXED_RELIC_BLUEPRINT[bj].fixedId]) stale = true;
+            }
+            if (stale) {
+                var rebuilt = createActorGridState(actorId);
+                for (var rKey in rebuilt.fixedDefinitions) {
+                    if (!rebuilt.fixedDefinitions.hasOwnProperty(rKey)) continue;
+                    var prevDef = state.fixedDefinitions[rKey];
+                    if (prevDef && prevDef.unlocked) {
+                        rebuilt.fixedDefinitions[rKey].unlocked = true;
+                    }
+                }
+                for (var rr = 0; rr < GRID_SIZE; rr++) {
+                    for (var cc = 0; cc < GRID_SIZE; cc++) {
+                        state.cells[rr][cc].fixedRelicId =
+                            rebuilt.cells[rr][cc].fixedRelicId;
+                        if (rebuilt.fixedDefinitions[state.cells[rr][cc].fixedRelicId] &&
+                            rebuilt.fixedDefinitions[state.cells[rr][cc].fixedRelicId].unlocked) {
+                            state.cells[rr][cc].unlocked = true;
+                        }
+                    }
+                }
+                state.fixedDefinitions = rebuilt.fixedDefinitions;
+            }
+        }
+
+        if (typeof state._highestLevelRewarded !== 'number' ||
+            isNaN(state._highestLevelRewarded)) {
+            // Never resolve via $gameActors.actor here: during
+            // Game_Actor.setup the actor is not registered yet, so
+            // actor() constructs a new one and recurses forever.
+            var actor = actorObj || null;
+            if (!actor && typeof $gameActors !== 'undefined' && $gameActors &&
+                $gameActors._data && $gameActors._data[actorId]) {
+                actor = $gameActors._data[actorId];
+            }
+            state._highestLevelRewarded = actor && actor._level ? actor._level : 1;
+        }
     }
 
     var RelicGridManager = {};
@@ -467,7 +592,8 @@
             $gameSystem._relicGridStates[actorId] = createActorGridState(actorId);
         }
         var state = $gameSystem._relicGridStates[actorId];
-        if (!Array.isArray(state.relics)) state.relics = [];
+        validateActorState(state, actorId,
+            (typeof actorOrId === 'object' && actorOrId) ? actorOrId : null);
         return state;
     };
 
@@ -573,9 +699,6 @@
         if (row < 0 || row >= state.size || col < 0 || col >= state.size) {
             return { ok: false, reason: 'out_of_bounds' };
         }
-        if (state.unlockPoints <= 0) {
-            return { ok: false, reason: 'no_points' };
-        }
         var cell = state.cells[row][col];
         if (cell.unlocked) {
             return { ok: false, reason: 'already_unlocked' };
@@ -583,7 +706,21 @@
         if (!this.hasAdjacentUnlocked(state, row, col)) {
             return { ok: false, reason: 'not_adjacent' };
         }
-        return { ok: true, fixedRelicId: cell.fixedRelicId || null };
+        // M16: unlocking a fixed relic costs one point per locked cell,
+        // not one point for the whole multi-cell relic.
+        var cost = 1;
+        if (cell.fixedRelicId && state.fixedDefinitions[cell.fixedRelicId]) {
+            var fDef = state.fixedDefinitions[cell.fixedRelicId];
+            cost = 0;
+            for (var i = 0; i < fDef.cells.length; i++) {
+                if (!state.cells[fDef.cells[i].row][fDef.cells[i].col].unlocked) cost++;
+            }
+            cost = Math.max(1, cost);
+        }
+        if (state.unlockPoints < cost) {
+            return { ok: false, reason: 'no_points', cost: cost };
+        }
+        return { ok: true, fixedRelicId: cell.fixedRelicId || null, cost: cost };
     };
 
     RelicGridManager.unlockCell = function(actorOrId, row, col) {
@@ -606,7 +743,7 @@
             cell.unlocked = true;
         }
 
-        state.unlockPoints -= 1;
+        state.unlockPoints -= (check.cost || 1);
         this.refreshActorGrants(state.actorId);
 
         return {
@@ -1044,7 +1181,14 @@
     Game_Actor.prototype.levelUp = function() {
         _RGC_Game_Actor_levelUp.call(this);
         if (POINTS_PER_LEVEL > 0) {
-            RelicGridManager.grantUnlockPoints(this, POINTS_PER_LEVEL);
+            // M15: grant once per level ever reached; level down/up
+            // cycles must not farm unlock points.
+            var state = RelicGridManager.getActorState(this);
+            if (state && this._level > state._highestLevelRewarded) {
+                var gained = this._level - state._highestLevelRewarded;
+                state._highestLevelRewarded = this._level;
+                RelicGridManager.grantUnlockPoints(this, POINTS_PER_LEVEL * gained);
+            }
         }
     };
 
@@ -1075,12 +1219,26 @@
 
         for (var g = 0; g < targetSkills.length; g++) {
             var sid = targetSkills[g];
-            if (this._relicGrantedSkills.indexOf(sid) === -1) {
-                this._relicGrantedSkills.push(sid);
-            }
+            // M14: only claim provenance for skills the relic actually
+            // added. A naturally learned skill already in _skills must
+            // survive relic removal.
             if (this._skills && this._skills.indexOf(sid) === -1) {
                 this._skills.push(sid);
+                if (this._relicGrantedSkills.indexOf(sid) === -1) {
+                    this._relicGrantedSkills.push(sid);
+                }
             }
+        }
+    };
+
+    var _RGC_Game_Actor_learnSkill = Game_Actor.prototype.learnSkill;
+    Game_Actor.prototype.learnSkill = function(skillId) {
+        _RGC_Game_Actor_learnSkill.call(this, skillId);
+        // M14: learning a relic-granted skill naturally transfers
+        // ownership; later relic removal must not delete it.
+        if (this._relicGrantedSkills) {
+            var idx = this._relicGrantedSkills.indexOf(skillId);
+            if (idx >= 0) this._relicGrantedSkills.splice(idx, 1);
         }
     };
 

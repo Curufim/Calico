@@ -609,69 +609,91 @@
             return enemy ? [enemy] : [];
         }
 
+        var scope = 1;
+        if (act.type === 'skill' && act.skillId && $dataSkills[act.skillId]) {
+            var skObj = $dataSkills[act.skillId];
+            scope = (skObj.scope != null) ? skObj.scope : 1;
+        }
+        if (scope === 0) return enemy ? [enemy] : [];
+        if (scope === 11) return enemy ? [enemy] : [];
+
         var foes = getContextFoes(ctx);
+        var rawAllies = (ctx.allies && ctx.allies.length) ? ctx.allies.slice()
+            : (($gameTroop && $gameTroop.members) ? $gameTroop.members().slice() : []);
+        var allyScope = (scope === 7 || scope === 8 || scope === 9 || scope === 10);
+        var deadScope = (scope === 9 || scope === 10);
+        var pool;
+        if (deadScope) {
+            pool = rawAllies.filter(function(b) {
+                return b && b.isDead && b.isDead() && (!b.hasFled || !b.hasFled());
+            });
+        } else if (allyScope) {
+            pool = rawAllies.filter(isBattlerAlive);
+        } else {
+            pool = foes;
+        }
+        if (scope === 2 || scope === 8 || scope === 10) return pool.slice();
+        if (scope >= 3 && scope <= 6) {
+            if (!pool.length) return [];
+            var picks = [];
+            for (var pi = 0; pi < scope - 2; pi++) picks.push(pickRandomElement(pool));
+            return picks;
+        }
+
         var selector = (rule && rule.targetText) ? String(rule.targetText).trim().toLowerCase() : '';
 
         if (!selector) {
             if (ctx.matchedTargets && ctx.matchedTargets.length > 0) {
-                var validMatched = ctx.matchedTargets.filter(isBattlerAlive);
+                var validMatched = ctx.matchedTargets.filter(function(b) {
+                    return pool.indexOf(b) >= 0;
+                });
                 if (validMatched.length > 0) return [pickRandomElement(validMatched)];
             }
-            if (act.type === 'skill' && act.skillId && $dataSkills[act.skillId]) {
-                var sk = $dataSkills[act.skillId];
-                if (sk.scope === 11) {
-                    return enemy ? [enemy] : [];
-                }
-                if (sk.scope === 7 || sk.scope === 8 || sk.scope === 9 || sk.scope === 10) {
-                    var allies = getContextAllies(ctx);
-                    return allies.length > 0 ? [allies[0]] : [];
-                }
-            }
-            var defaultPick = pickRandomElement(foes);
+            var defaultPick = pickRandomElement(pool);
             return defaultPick ? [defaultPick] : [];
         }
 
         if (CUSTOM_TARGET_SELECTORS[selector]) {
             var customRes = CUSTOM_TARGET_SELECTORS[selector](enemy, rule, act, ctx);
-            if (Array.isArray(customRes)) return customRes.filter(isBattlerAlive);
-            return customRes ? [customRes] : [];
+            if (Array.isArray(customRes)) return customRes.filter(function(b) { return pool.indexOf(b) >= 0; });
+            return (customRes && pool.indexOf(customRes) >= 0) ? [customRes] : [];
         }
 
         if (selector === 'self') {
-            return isBattlerAlive(enemy) ? [enemy] : [];
+            return (enemy && pool.indexOf(enemy) >= 0) ? [enemy] : (isBattlerAlive(enemy) && !allyScope ? [enemy] : []);
         }
 
         if (selector === 'random') {
-            var randFoe = pickRandomElement(foes);
-            return randFoe ? [randFoe] : [];
+            var randPick = pickRandomElement(pool);
+            return randPick ? [randPick] : [];
         }
 
         if (selector === 'foe: undead' || selector === 'foe:undead') {
-            var undeadFoes = foes.filter(function(f) { return isBattlerUndead(f); });
-            var pickedUndead = pickRandomElement(undeadFoes);
+            var undeadPool = pool.filter(function(f) { return isBattlerUndead(f); });
+            var pickedUndead = pickRandomElement(undeadPool);
             return pickedUndead ? [pickedUndead] : [];
         }
 
         if (selector === 'target') {
             if (ctx.matchedTargets && ctx.matchedTargets.length > 0) {
-                var validPool = ctx.matchedTargets.filter(isBattlerAlive);
+                var validPool = ctx.matchedTargets.filter(function(b) { return pool.indexOf(b) >= 0; });
                 if (validPool.length > 0) {
                     return [pickRandomElement(validPool)];
                 }
             }
-            var fallbackFoe = pickRandomElement(foes);
-            return fallbackFoe ? [fallbackFoe] : [];
+            var fallbackPick = pickRandomElement(pool);
+            return fallbackPick ? [fallbackPick] : [];
         }
 
         if (STAT_SELECTORS[selector]) {
             var spec = STAT_SELECTORS[selector];
-            var statPick = selectExtremumByStat(foes, spec.stat, spec.mode);
+            var statPick = selectExtremumByStat(pool, spec.stat, spec.mode);
             return statPick ? [statPick] : [];
         }
 
-        console.warn('[BattleEnemyRule] Unknown target selector "' + selector + '", falling back to random foe.');
-        var anyFoe = pickRandomElement(foes);
-        return anyFoe ? [anyFoe] : [];
+        console.warn('[BattleEnemyRule] Unknown target selector "' + selector + '", falling back to random target in scope pool.');
+        var anyPick = pickRandomElement(pool);
+        return anyPick ? [anyPick] : [];
     }
 
     // ================================================================
