@@ -542,6 +542,7 @@
         this._startAnimFrame = 0;
         this._deathOutroTimer = 0;
         this._pendingDeathResult = null;
+        this._deathOutroDone = false;
         if (this._battlerSprites) {
             this._battlerSprites.forEach(function(sprite) {
                 if (!sprite) return;
@@ -666,6 +667,7 @@
                 } else {
                     var res = this._pendingDeathResult || 'victory';
                     this._pendingDeathResult = null;
+                    this._deathOutroDone = true;
                     if (typeof this.endBattle === 'function') {
                         this.endBattle(res);
                     }
@@ -675,6 +677,31 @@
         }
 
         _BDA_Scene_Battle_update.call(this);
+    };
+
+    // N5: other finishTurn wrappers (e.g. BattleEnemyAI) call endBattle
+    // directly when no enemies remain, bypassing the death_anim outro and
+    // cutting the death animation. Defer victory/defeat until it completes.
+    var _BDA_Scene_Battle_endBattle = Scene_Battle.prototype.endBattle;
+    Scene_Battle.prototype.endBattle = function(result) {
+        if ((result === 'victory' || result === 'defeat') && !this._deathOutroDone &&
+            this._phase !== 'end') {
+            var deathPending = (this._phase === 'death_anim');
+            if (!deathPending && this._battlerSprites) {
+                for (var i = 0; i < this._battlerSprites.length; i++) {
+                    var sp = this._battlerSprites[i];
+                    if (sp && sp._battler && sp._battler.isDead() && !sp._deathFinished) {
+                        deathPending = true;
+                        break;
+                    }
+                }
+            }
+            if (deathPending) {
+                if (this._phase !== 'death_anim') this._triggerDeathOutro(result);
+                return;
+            }
+        }
+        _BDA_Scene_Battle_endBattle.call(this, result);
     };
 
     window.BattleDeathAnim = {

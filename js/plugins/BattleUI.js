@@ -2889,6 +2889,28 @@
         this._updateAllyTurnHighlightAndDimming();
     };
 
+    // N9: enemy action-bar tip highlight trails behind the fill.
+    // BattleEngine Sprite_ChargeGauge applies the 0.8 scale twice to
+    // the tip position (NATIVE_W = 97*0.8, then barWidth = NATIVE_W*0.8
+    // = 62) while the fill sprite renders at 97*0.8 = 77.6px wide, so
+    // the tip lags the fill front by up to ~16px at full charge.
+    // Reposition the tip from the fill sprite's actual rendered width.
+    if (window.Sprite_ChargeGauge) {
+        var _BUI_ChargeGauge_update = window.Sprite_ChargeGauge.prototype.update;
+        window.Sprite_ChargeGauge.prototype.update = function() {
+            _BUI_ChargeGauge_update.call(this);
+            if (this._tipSprite && this._tipSprite.visible &&
+                this._fillSprite && this._fillSprite.visible) {
+                // Sprite.width is the unscaled frame width in MV;
+                // multiply by scale for rendered width.
+                var fillW = (this._fillSprite.width || 0) * (this._fillSprite.scale.x || 1);
+                var tipW = (this._tipSprite.width || 0) * (this._tipSprite.scale.x || 1);
+                this._tipSprite.x = Math.round(this._fillSprite.x +
+                    Math.max(0, fillW - tipW));
+            }
+        };
+    }
+
     window.Window_TPGauge           = Window_TPGauge;
     window.Sprite_AnnouncementBanner  = Sprite_AnnouncementBanner;
     window.Sprite_ComboFloating     = Sprite_ComboFloating;

@@ -346,7 +346,7 @@
             return;
         }
 
-        if (TouchInput.isTriggered() && !this._targetAllMode && this._targetPool && this._targetPool.length > 0) {
+        if (TouchInput.isTriggered() && this._targetPool && this._targetPool.length > 0) {
             var tx = TouchInput.x;
             var ty = TouchInput.y;
             for (var i = 0; i < this._targetPool.length; i++) {
@@ -359,7 +359,7 @@
                 var top = sp.y - fh - 16;
                 var bottom = sp.y + 12;
                 if (tx >= left && tx <= right && ty >= top && ty <= bottom) {
-                    if (this._targetIndex === i) {
+                    if (this._targetAllMode || this._targetIndex === i) {
                         this._confirmTargetSelection();
                     } else {
                         this._targetIndex = i;

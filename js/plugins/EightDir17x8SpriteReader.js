@@ -129,8 +129,52 @@
         // Only actual motion: holding a direction against a wall, or a
         // move-route Wait, must not play the run cycle in place.
         if (this._waitCount > 0) return false;
-        return this.isMoving();
+        if (this.isMoving()) {
+            this._runGrace17x8 = 6;
+            return true;
+        }
+        // N6: at tile boundaries isMoving() drops for a frame before the
+        // next step starts; without grace the sprite flickers to the
+        // standing frame each tile. Keep the run cycle while directional
+        // input is held and motion resumed within the grace window.
+        if (this._runGrace17x8 > 0 && this.hasDirectionalInput17x8()) {
+            this._runGrace17x8--;
+            return true;
+        }
+        this._runGrace17x8 = 0;
+        return false;
     };
+
+    // N6: some 17x8 sheets leave cells blank (e.g. $asha diagonal rows
+    // have only the standing column; idle columns exist only on the
+    // south row). Drawing a blank cell makes the sprite disappear.
+    // Sample cell alpha once per bitmap and cache the blank map.
+    var _blankCellCache17x8 = {};
+    function cellIsBlank17x8(bmp, col, row) {
+        if (!bmp || !bmp.isReady() || bmp.width <= 0) return false;
+        var key = bmp.url || bmp._url || '';
+        var entry = _blankCellCache17x8[key];
+        if (!entry || entry.w !== bmp.width || entry.h !== bmp.height) {
+            entry = { w: bmp.width, h: bmp.height, cells: {} };
+            _blankCellCache17x8[key] = entry;
+        }
+        var ck = col + ',' + row;
+        if (entry.cells[ck] !== undefined) return entry.cells[ck];
+        var blank = false;
+        try {
+            var cw = bmp.width / 17, ch = bmp.height / 8;
+            var ctx = bmp._context;
+            var data = ctx.getImageData(col * cw, row * ch, cw, ch).data;
+            blank = true;
+            for (var i = 3; i < data.length; i += 16) {
+                if (data[i] > 16) { blank = false; break; }
+            }
+        } catch (e) {
+            blank = false;
+        }
+        entry.cells[ck] = blank;
+        return blank;
+    }
 
     //-------------------------------------------------------------------------
     // Game_CharacterBase: State Machine & Diagonal Facing Persistence
@@ -386,8 +430,25 @@
         if (this.bitmap && this.bitmap.isReady()) {
             var pw = this.patternWidth();
             var ph = this.patternHeight();
-            var sx = this.characterPatternX() * pw;
-            var sy = this.characterPatternY() * ph;
+            var col = this.characterPatternX();
+            var row = this.characterPatternY();
+            // N6 blank-cell fallback: diagonal row -> vertical cardinal
+            // row (SW/SE -> south, NW/NE -> north); blank idle/run
+            // column -> standing column of the resolved row.
+            if (cellIsBlank17x8(this.bitmap, col, row)) {
+                if (row >= 4) {
+                    row = (row <= 5) ? 0 : 3;
+                }
+                if (cellIsBlank17x8(this.bitmap, col, row)) {
+                    col = 0;
+                }
+                if (cellIsBlank17x8(this.bitmap, col, row)) {
+                    row = 0;
+                    col = 0;
+                }
+            }
+            var sx = col * pw;
+            var sy = row * ph;
             if (typeof this.updateHalfBodySprites === 'function') {
                 this.updateHalfBodySprites();
             }

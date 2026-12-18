@@ -338,9 +338,6 @@
             if (Input.isTriggered('cancel') || Input.isTriggered('escape')) {
                 return true;
             }
-            if (Input._currentState && (Input._currentState[27] || Input._currentState[88])) {
-                return true;
-            }
         }
         if (typeof TouchInput !== 'undefined' && TouchInput) {
             if (TouchInput.isCancelled() || TouchInput._cancelled) {
@@ -355,6 +352,19 @@
             if (TouchInput._cancelled !== undefined) TouchInput._cancelled = false;
             if (TouchInput._triggered !== undefined) TouchInput._triggered = false;
             if (TouchInput._released !== undefined) TouchInput._released = false;
+        }
+        // N8: consume the keyboard cancel so the same ESC press cannot be
+        // re-read by the diamond command window (or any later consumer)
+        // after the submenu closes and the diamond reopens in response.
+        if (typeof Input !== 'undefined' && Input) {
+            if (Input._latestButton === 'escape' || Input._latestButton === 'cancel' ||
+                Input._latestButton === 'menu') {
+                Input._latestButton = null;
+                Input._pressedTime = 0;
+            }
+            // _currentState/_previousState intentionally left intact:
+            // clearing them while ESC is held would let key autorepeat
+            // re-register a fresh trigger on the next frame.
         }
     }
 

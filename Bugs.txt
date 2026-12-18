@@ -848,11 +848,11 @@ m18. Unchecked battler API in beams
 
 ----------------------------------------------------------------------------------------------------
 ----------------------------------------------------------------------------------------------------
-NEW BUGS REPORTED BY OP 2026-12-18 (post-sweep, in-game) - TO BE ADDRESSED LATER
+NEW BUGS REPORTED BY OP 2026-12-18 (post-sweep, in-game) - FIXED 2026-12-18, OP TEST PENDING
 ----------------------------------------------------------------------------------------------------
 
 N1. Skill animation final frames burned on screen
-  STATUS: OPEN - reported by OP 2026-12-18, not yet investigated.
+  STATUS: RESOLVED 2026-12-18 - animation sprites self-remove at duration end (BattleEngine). Headless verified. OP in-game test pending.
   Mechanism: When skills are used in battle, their last / few-last frames
              are 'burned' on the screen and never disappear.
   Repro: Use a skill in battle, watch animation end.
@@ -860,7 +860,7 @@ N1. Skill animation final frames burned on screen
   Actual: Final frame(s) persist on screen indefinitely.
 
 N2. HP/MP recovered via items - numbers
-  STATUS: OPEN - reported by OP 2026-12-18, not yet investigated.
+  STATUS: RESOLVED 2026-12-18 - recover-effect HP/MP delta now spawns heal/mp popup (BattleDamage). Headless verified. OP in-game test pending.
   Mechanism: OP report verbatim: "HP/MP recovered via items does show
              numbers". Recorded as reported; presumed intended meaning is
              recovery numbers do NOT show for item HP/MP recovery in
@@ -870,7 +870,7 @@ N2. HP/MP recovered via items - numbers
   Actual: No numbers displayed (presumed).
 
 N3. All-target skill target selection: click does not confirm
-  STATUS: OPEN - reported by OP 2026-12-18, not yet investigated.
+  STATUS: RESOLVED 2026-12-18 - all-mode click on pooled target confirms (BattleTarget). Headless verified. OP in-game test pending.
   Mechanism: When target selecting via a skill that targets all allies or
              all enemies, clicking is not available as confirm.
   Repro: Select all-allies or all-enemies skill, attempt mouse click to
@@ -879,7 +879,7 @@ N3. All-target skill target selection: click does not confirm
   Actual: Click does not confirm.
 
 N4. $magical casting animation sometimes plays twice
-  STATUS: OPEN - reported by OP 2026-12-18, not yet investigated.
+  STATUS: RESOLVED 2026-12-18 - cast replay skipped after magical cast hold completes (BattleSprite). OP in-game test pending.
   Mechanism: Once a $magical skill is used, the 'casting' animation from
              BattleSprite should play only once. Most of the time it does,
              but there are instances where it plays twice.
@@ -888,7 +888,7 @@ N4. $magical casting animation sometimes plays twice
   Actual: Occasionally twice.
 
 N5. Battle-end transition starts before enemy death animation finishes
-  STATUS: OPEN - reported by OP 2026-12-18, not yet investigated.
+  STATUS: RESOLVED 2026-12-18 - victory/defeat deferred until death outro completes (BattleDeathAnim). Victory pose may play during outro. OP in-game test pending.
   Mechanism: On battle end, when all enemies are defeated, transition to
              map scene starts before enemies' death animation is finished.
   Repro: Defeat all enemies, watch transition timing vs death animation.
@@ -897,7 +897,7 @@ N5. Battle-end transition starts before enemy death animation finishes
 
 
 N6. Scene_Map running sprite/animation flickers disappear/still/running
-  STATUS: OPEN - reported by OP 2026-12-18, not yet investigated.
+  STATUS: RESOLVED 2026-12-18 - blank sheet cells fall back to cardinal rows; 6-frame run grace at tile boundaries (EightDir17x8SpriteReader). Diagonal art absent: south/north rows shown. OP in-game test pending.
   Mechanism: On Scene_Map, the running sprite/animation flickers between
              disappearing, still frame, and running animation.
   Repro: Run on map, watch player sprite.
@@ -906,7 +906,7 @@ N6. Scene_Map running sprite/animation flickers disappear/still/running
 
 
 N7. Counter stance trigger: noticeable delay before actor retaliates
-  STATUS: OPEN - reported by OP 2026-12-18, not yet investigated.
+  STATUS: RESOLVED 2026-12-18 - resolve timer capped at 6 frames when counter queued next (BattleStatus). OP in-game test pending.
   Mechanism: When counter stance gets triggered, a noticeable delay happens
              before the actor retaliates.
   Repro: Trigger counter stance in battle, observe retaliation timing.
@@ -914,7 +914,7 @@ N7. Counter stance trigger: noticeable delay before actor retaliates
   Actual: Noticeable delay before retaliation.
 
 N8. BattleSubMenu close: ESC flickers, submenu stays visible/accessible
-  STATUS: OPEN - reported by OP 2026-12-18, not yet investigated.
+  STATUS: RESOLVED (partial) 2026-12-18 - not reproduced headless; dead cancel check removed, ESC trigger consumed on close (BattleSubMenu). OP in-game retest required to close.
   Mechanism: When BattleSubMenu is opened (Skill, Item, or Special), it only
              successfully closes on 'M2' (presumed mouse button 2 / right
              click). Pressing ESC flickers: diamond menu comes into view
@@ -925,7 +925,7 @@ N8. BattleSubMenu close: ESC flickers, submenu stays visible/accessible
           accessible. Only M2 closes it successfully.
 
 N9. Enemy action bar trailing highlight follows behind current fill
-  STATUS: OPEN - reported by OP 2026-12-18, not yet investigated.
+  STATUS: RESOLVED 2026-12-18 - tip repositioned from rendered fill width (BattleUI). Headless verified exact alignment. OP in-game test pending.
   Mechanism: Enemy action bar: the trailing highlight that follows the
              action bar charge is not displaying correctly; it follows
              behind the current fill.

@@ -447,7 +447,11 @@
             if (mode === 'melee') {
                 if (!attackerSpr._dashPhase) attackerSpr.playState('dashing');
             } else if (mode === 'magical') {
-                attackerSpr.playState('casting');
+                // N4: BattleEngine's magical cast hold already played 'casting'
+                // for this action; replaying here doubles the animation whenever
+                // the one-shot finished before _beginAction.
+                var castAlreadyPlayed = !!(this._magicalCastState && this._magicalCastState.completed);
+                if (!castAlreadyPlayed) attackerSpr.playState('casting');
             }
         }
     };

@@ -743,6 +743,35 @@
         }
     };
 
+    // N2: HP/MP recovery delivered through database effects (code 11/12,
+    // e.g. Pocao/Tonico with damage type 0) bypasses the heal-formula path
+    // in BattleEngine, so no popup was spawned. Hook applyItemEffect and
+    // show the actual recovered delta in battle. Menu use is excluded.
+    if (typeof Game_Action !== 'undefined' && Game_Action.prototype.applyItemEffect &&
+        !Game_Action.prototype._bdRecoverPopupHooked) {
+        Game_Action.prototype._bdRecoverPopupHooked = true;
+        var _BD_applyItemEffect = Game_Action.prototype.applyItemEffect;
+        Game_Action.prototype.applyItemEffect = function(target, effect) {
+            var code = effect ? effect.code : 0;
+            var isHp = (code === Game_Action.EFFECT_RECOVER_HP);
+            var isMp = (code === Game_Action.EFFECT_RECOVER_MP);
+            var before = target ? (isHp ? target.hp : (isMp ? target.mp : 0)) : 0;
+            _BD_applyItemEffect.call(this, target, effect);
+            if ((isHp || isMp) && target &&
+                SceneManager._scene instanceof Scene_Battle &&
+                SceneManager._scene.spawnDamagePopup) {
+                var delta = (isHp ? target.hp : target.mp) - before;
+                if (delta > 0) {
+                    if (isMp) {
+                        SceneManager._scene.spawnDamagePopup(target, delta, 'mp', false, 0, 0, 1);
+                    } else {
+                        SceneManager._scene.spawnDamagePopup(target, delta, 'hit', true, 0, 0, 1);
+                    }
+                }
+            }
+        };
+    }
+
     var _BD_Scene_Battle_update = Scene_Battle.prototype.update;
     Scene_Battle.prototype.update = function() {
         _BD_Scene_Battle_update.call(this);

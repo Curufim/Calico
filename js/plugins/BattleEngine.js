@@ -2530,6 +2530,17 @@
                 }
             };
 
+            // N1: stock MV removes finished animations from Sprite_Battler.update;
+            // these sprites live on the battleField, so self-remove at duration end
+            // or the final frame stays burned on screen.
+            var origAnimUpdate = animSprite.update;
+            animSprite.update = function() {
+                if (origAnimUpdate) origAnimUpdate.call(this);
+                if (this._duration <= 0 && this.parent) {
+                    this.remove();
+                }
+            };
+
             if (behindSprite) {
                 var spIdx = sp.parent.children.indexOf(sp);
                 if (spIdx >= 0 && typeof sp.parent.addChildAt === 'function') {
