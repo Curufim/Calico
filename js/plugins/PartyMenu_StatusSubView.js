@@ -14,6 +14,14 @@
  * @desc Target key in Scene_PartyMenu that opens the Status sub-view (default: status).
  * @default status
  *
+ * @param Left Arrow Key
+ * @desc Keyboard key code for cycling to previous actor tab (default 81 = Q).
+ * @default 81
+ *
+ * @param Right Arrow Key
+ * @desc Keyboard key code for cycling to next actor tab (default 69 = E).
+ * @default 69
+ *
  * @help
  * PartyMenu_StatusSubView.js (Phase 3 - Part 3)
  * ==============================================
@@ -38,6 +46,8 @@
     var IMG_DIR          = String(params['Image Directory'] || 'img/battle/');
     var DIM_OPACITY      = Math.max(0, Math.min(255, Number(params['Dim Opacity'] != null ? params['Dim Opacity'] : 135)));
     var STATUS_BTN_KEY   = String(params['Status Button Key'] || 'status');
+    var KEY_LEFT_TAB     = Number(params['Left Arrow Key'] != null ? params['Left Arrow Key'] : 81);
+    var KEY_RIGHT_TAB    = Number(params['Right Arrow Key'] != null ? params['Right Arrow Key'] : 69);
 
     // ================================================================
     // Layout, Typography, Gauge & Portrait Constants
@@ -54,20 +64,22 @@
     var HORIZONTAL_OFFSET_X  = 0;
 
     var PORTRAIT_SIZE        = 48;
-    var GAUGE_OVERLAP_X      = 1;      // 1px overlap into the 48x48 portrait/frame
-    var GAUGE_GAP_Y          = 2;      // Tighter vertical gap between HP and MP gauges
-    var STATS_TO_BOTTOM_GAP  = 8;      // Compact spacing between attributes and bottom block
+    var GAUGE_OVERLAP_X      = 1;
+    var GAUGE_GAP_Y          = 2;
+    var STATS_TO_BOTTOM_GAP  = 8;
     var GAUGE_TEXT_PAD_L     = 6;
 
     // Typography — Font Sizes & Text X/Y Offsets
-    var FONT_SIZE_ACTOR_NAME = 15;     // Actor name in column header (13-15 range)
-    var FONT_SIZE_LEVEL      = 13;     // Level label in column header (13-15 range)
-    var FONT_SIZE_STAT_LABEL = 13;     // Stat labels ATK/AGI/DEF/LCK (13-15 range)
-    var FONT_SIZE_STAT_VALUE = 13;     // Stat numeric values (13-15 range)
-    var FONT_SIZE_GAUGE_MAX  = 12;     // Max font size clamped to bar height
-    var FONT_SIZE_GAUGE_MIN  = 10;     // Min font size clamped to bar height
-    var TEXT_OUTLINE_WIDTH   = 2;      // Proportional outline thickness for 13-15px text
-    var GAUGE_OUTLINE_WIDTH  = 2;      // Proportional outline thickness for gauge text
+    var FONT_SIZE_ACTOR_NAME = 15;
+    var FONT_SIZE_LEVEL      = 13;
+    var FONT_SIZE_STAT_LABEL = 13;
+    var FONT_SIZE_STAT_VALUE = 13;
+    var FONT_SIZE_GAUGE_MAX  = 12;
+    var FONT_SIZE_GAUGE_MIN  = 10;
+    var FONT_SIZE_TOOLTIP    = 14;
+    var TEXT_OUTLINE_WIDTH   = 2;
+    var GAUGE_OUTLINE_WIDTH  = 2;
+    var SMALL_OUTLINE_WIDTH  = 2;
 
     var ACTOR_NAME_OFFSET_X  = 0;
     var ACTOR_NAME_OFFSET_Y  = 0;
@@ -80,10 +92,43 @@
     var GAUGE_TEXT_OFFSET_X  = 0;
     var GAUGE_TEXT_OFFSET_Y  = 0;
 
-    var OPEN_FADE_SPEED      = 0.24;
+    // Animation, Tactile Feedback, Dimming & Snake Cursor Constants
+    var PAGE_TRANS_SPEED     = 0.065;
+    var PAGE_SLIDE_X         = 28;
+    var CURSOR_GLIDE_SPD     = 0.36;
+    var COLOR_LERP_SPD       = 0.26;
+
+    var KO_DIM_OPACITY       = 145;
+    var BTN_VIBRATE_FRAMES   = 7;
+    var BTN_VIBRATE_AMP_X    = 2.2;
+    var BTN_VIBRATE_AMP_Y    = 1.4;
+    var WIGGLE_DURATION      = 18;
+    var WIGGLE_AMPLITUDE_X   = 6;
+    var WIGGLE_FREQ          = 1.25;
+
+    var TOOLTIP_HOVER_MS     = 1000;
+    var TOOLTIP_HOVER_FRAMES = 60;
+
+    var SELECTION_PAD        = 2;
+    var SNAKE_THICKNESS      = 2;
+    var SNAKE_LENGTH         = 36;
+    var SNAKE_SPEED          = 0.85;
+    var SNAKE_TAIL_DESAT     = 0.55;
+    var SNAKE_TAIL_DARKEN    = 0.78;
+    var SNAKE_MIN_ALPHA      = 0.14;
+    var SNAKE_MAX_ALPHA      = 1.00;
+    var SNAKE_HEAD_RGB       = { r: 255, g: 216, b: 59 };
+    var SNAKE_KO_RGB         = { r: 155, g: 165, b: 185 };
 
     var _bmpCache = {};
     var _fallbackCache = {};
+
+    function nowMs() {
+        if (typeof performance !== 'undefined' && performance.now) {
+            return performance.now();
+        }
+        return Date.now();
+    }
 
     function loadStatusBitmap(name) {
         if (_bmpCache[name]) return _bmpCache[name];
@@ -160,6 +205,17 @@
         bmp.fillRect(0, 0, bmp.width, bmp.height, color);
         _fallbackCache[k] = bmp;
         return bmp;
+    }
+
+    function desaturateRgb(rgb, amount, darkenFactor) {
+        var sat = Math.max(0, Math.min(1, amount || 0));
+        var shade = darkenFactor != null ? darkenFactor : 1;
+        var lum = 0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b;
+        return {
+            r: Math.max(0, Math.min(255, (rgb.r * (1 - sat) + lum * sat) * shade)),
+            g: Math.max(0, Math.min(255, (rgb.g * (1 - sat) + lum * sat) * shade)),
+            b: Math.max(0, Math.min(255, (rgb.b * (1 - sat) + lum * sat) * shade))
+        };
     }
 
     // ================================================================
@@ -254,6 +310,7 @@
 
     // ================================================================
     // Sprite_ActorStatusColumn – Name, Lv, Tight Stats, Full-Width Gauges
+    // with separate base coordinates, contextual dimming & press vibration
     // ================================================================
     function Sprite_ActorStatusColumn() {
         this.initialize.apply(this, arguments);
@@ -265,10 +322,16 @@
     var STAT_COUNT  = 4;
     var STATS_H     = STAT_LINE_H * STAT_COUNT;
 
-    Sprite_ActorStatusColumn.prototype.initialize = function(actor, colW) {
+    Sprite_ActorStatusColumn.prototype.initialize = function(actor, colW, colIndex) {
         Sprite.prototype.initialize.call(this);
         this._actor = actor;
         this._colW = Math.round(colW);
+        this._colIndex = colIndex || 0;
+        this._anchorX = 0;
+        this._anchorY = 0;
+        this._vibrateFrames = 0;
+        this._wiggleFrames = 0;
+        this._targetOpacity = 255;
 
         this._frameBmp = loadStatusBitmap('empty_icon_frame');
         this._hpEmptyBmp = loadStatusBitmap('health_bar_empty');
@@ -341,6 +404,23 @@
         this.refresh();
     };
 
+    Sprite_ActorStatusColumn.prototype.setBasePos = function(x, y) {
+        this._anchorX = Math.round(x);
+        this._anchorY = Math.round(y);
+        if (this._vibrateFrames <= 0 && this._wiggleFrames <= 0) {
+            this.x = this._anchorX;
+            this.y = this._anchorY;
+        }
+    };
+
+    Sprite_ActorStatusColumn.prototype.triggerPressVibration = function() {
+        this._vibrateFrames = BTN_VIBRATE_FRAMES;
+    };
+
+    Sprite_ActorStatusColumn.prototype.triggerWiggle = function() {
+        this._wiggleFrames = WIGGLE_DURATION;
+    };
+
     Sprite_ActorStatusColumn.prototype.getContentHeight = function() {
         return this._totalH || (this._bottomY + PORTRAIT_SIZE);
     };
@@ -397,8 +477,8 @@
         if (!actor) return;
 
         var isDead = !!(actor.isDead && actor.isDead());
+        this._targetOpacity = isDead ? KO_DIM_OPACITY : 255;
 
-        // Name & Lv header
         var hBmp = this._headerBmp;
         hBmp.clear();
         var lvText = 'Lv.' + (actor.level || 1);
@@ -419,7 +499,6 @@
         hBmp.drawText(actor.name() || '', nameX, nameY, Math.max(24, this._colW - lvW - nameX - 6), 22, 'left');
         hBmp._setDirty();
 
-        // Tighter attributes list with faint tints: ATK (red), AGI (blue), DEF (green), LCK (orange)
         var sBmp = this._statsBmp;
         sBmp.clear();
         var stats = [
@@ -460,7 +539,6 @@
         }
         sBmp._setDirty();
 
-        // Portrait frame + $portrait from img/battle/
         var fBmp = (this._frameBmp && this._frameBmp.isReady() && this._frameBmp.width > 0)
             ? this._frameBmp
             : getFallbackFrameBitmap();
@@ -488,7 +566,6 @@
             this._portraitSpr.visible = false;
         }
 
-        // Full-width HP & MP gauges (no horizontal compression) with 1px portrait overlap & tight vertical gap
         var hpY = this._bottomY + 3;
         var hpH = this._applyFullWidthGauge(
             this._hpBgSpr,
@@ -530,6 +607,40 @@
     Sprite_ActorStatusColumn.prototype.update = function() {
         Sprite.prototype.update.call(this);
         this.refresh();
+
+        if (this.opacity !== this._targetOpacity) {
+            this.opacity += Math.sign(this._targetOpacity - this.opacity) *
+                            Math.min(Math.abs(this._targetOpacity - this.opacity), 20);
+        }
+
+        if (this._wiggleFrames > 0) {
+            this._wiggleFrames--;
+            var wDecay = this._wiggleFrames / Math.max(1, WIGGLE_DURATION);
+            var wPhase = (WIGGLE_DURATION - this._wiggleFrames) * WIGGLE_FREQ;
+            var dx = Math.sin(wPhase) * WIGGLE_AMPLITUDE_X * wDecay;
+            this.x = Math.round(this._anchorX + dx);
+            this.y = this._anchorY;
+            if (this._wiggleFrames === 0) {
+                this.x = this._anchorX;
+                this.y = this._anchorY;
+            }
+        } else if (this._vibrateFrames > 0) {
+            this._vibrateFrames--;
+            var vDecay = this._vibrateFrames / Math.max(1, BTN_VIBRATE_FRAMES);
+            var step = BTN_VIBRATE_FRAMES - this._vibrateFrames;
+            var dir = (step % 2 === 0) ? 1 : -1;
+            var jx = dir * BTN_VIBRATE_AMP_X * vDecay;
+            var jy = Math.abs(vDecay) * BTN_VIBRATE_AMP_Y * 0.6;
+            this.x = Math.round(this._anchorX + jx);
+            this.y = Math.round(this._anchorY + jy);
+            if (this._vibrateFrames === 0) {
+                this.x = this._anchorX;
+                this.y = this._anchorY;
+            }
+        } else {
+            this.x = this._anchorX;
+            this.y = this._anchorY;
+        }
     };
 
     // ================================================================
@@ -539,9 +650,80 @@
         this._scene = scene;
         this._visible = false;
         this._openProgress = 0;
+        this._selectedIndex = 0;
+        this._snakeHeadDist = 0;
         this._columns = [];
+        this._panelBaseX = 0;
+        this._panelBaseY = 0;
+        this._lastMouseX = -1;
+        this._lastMouseY = -1;
+        this._prevLeftHeld = false;
+        this._prevRightHeld = false;
+
+        this._hoverX = null;
+        this._hoverY = null;
+        this._hoverKey = '';
+        this._hoverActor = null;
+        this._hoverStartMs = 0;
+        this._hoverFrames = 0;
+        this._tooltipVisible = false;
+        this._tooltipText = '';
+
+        this._selRect = { x: 0, y: 0, w: MIN_COLUMN_W, h: 120, init: false };
+        this._curSnakeRgb = { r: SNAKE_HEAD_RGB.r, g: SNAKE_HEAD_RGB.g, b: SNAKE_HEAD_RGB.b };
+
+        this._onHoverMove = function(event) {
+            if (!event || !window.Graphics) return;
+            this._hoverX = Graphics.pageToCanvasX(event.pageX);
+            this._hoverY = Graphics.pageToCanvasY(event.pageY);
+            this._resetHoverTooltip();
+        }.bind(this);
+        this._onMouseDown = function() {
+            this._resetHoverTooltip();
+        }.bind(this);
+        this._onWheel = function(event) {
+            if (!this._visible || !event) return;
+            var deltaY = event.deltaY || 0;
+            if (deltaY !== 0) {
+                this._moveColumnSelection(deltaY > 0 ? 1 : -1);
+            }
+        }.bind(this);
+
+        if (typeof document !== 'undefined' && document.addEventListener) {
+            document.addEventListener('mousemove', this._onHoverMove);
+            document.addEventListener('mousedown', this._onMouseDown);
+            document.addEventListener('wheel', this._onWheel, { passive: true });
+        }
+
         this._createLayers();
     }
+
+    PartyMenu_StatusSubViewController.prototype._resetHoverTooltip = function() {
+        this._hoverStartMs = nowMs();
+        this._hoverFrames = 0;
+        if (this._tooltipVisible) {
+            this._tooltipVisible = false;
+            if (this._tooltipSpr) this._tooltipSpr.visible = false;
+        }
+    };
+
+    PartyMenu_StatusSubViewController.prototype._getCursorXY = function() {
+        if (this._hoverX != null && this._hoverY != null) {
+            return { x: this._hoverX, y: this._hoverY };
+        }
+        if (typeof TouchInput !== 'undefined' && TouchInput) {
+            return { x: TouchInput.x || 0, y: TouchInput.y || 0 };
+        }
+        return { x: 0, y: 0 };
+    };
+
+    PartyMenu_StatusSubViewController.prototype.detachListeners = function() {
+        if (typeof document !== 'undefined' && document.removeEventListener) {
+            if (this._onHoverMove) document.removeEventListener('mousemove', this._onHoverMove);
+            if (this._onMouseDown) document.removeEventListener('mousedown', this._onMouseDown);
+            if (this._onWheel) document.removeEventListener('wheel', this._onWheel);
+        }
+    };
 
     PartyMenu_StatusSubViewController.prototype._createLayers = function() {
         this._rootLayer = new Sprite();
@@ -562,6 +744,16 @@
 
         this._columnsContainer = new Sprite();
         this._panelRoot.addChild(this._columnsContainer);
+
+        this._snakeBorder = new Sprite();
+        this._snakeBorder._bmp = new Bitmap(MIN_COLUMN_W + SELECTION_PAD * 2, 120 + SELECTION_PAD * 2);
+        this._snakeBorder.bitmap = this._snakeBorder._bmp;
+        this._panelRoot.addChild(this._snakeBorder);
+
+        this._tooltipBmp = new Bitmap(220, 22);
+        this._tooltipSpr = new Sprite(this._tooltipBmp);
+        this._tooltipSpr.visible = false;
+        this._rootLayer.addChild(this._tooltipSpr);
     };
 
     PartyMenu_StatusSubViewController.prototype.isVisible = function() {
@@ -588,13 +780,23 @@
         var members = this._partyMembers();
         var count = Math.max(1, members.length);
 
+        var activeActor = (this._scene && typeof this._scene.currentActor === 'function')
+            ? this._scene.currentActor()
+            : null;
+        this._selectedIndex = 0;
+        if (activeActor) {
+            for (var a = 0; a < members.length; a++) {
+                if (members[a] && members[a].actorId && activeActor.actorId &&
+                    members[a].actorId() === activeActor.actorId()) {
+                    this._selectedIndex = a;
+                    break;
+                }
+            }
+        }
+
         var gaugeX = PORTRAIT_SIZE - GAUGE_OVERLAP_X;
-        var hpBmp = (this._hpEmptyBmp && this._hpEmptyBmp.isReady() && this._hpEmptyBmp.width > 0)
-            ? this._hpEmptyBmp
-            : loadStatusBitmap('health_bar_empty');
-        var mpBmp = (this._mpEmptyBmp && this._mpEmptyBmp.isReady() && this._mpEmptyBmp.width > 0)
-            ? this._mpEmptyBmp
-            : loadStatusBitmap('mana_bar_empty');
+        var hpBmp = loadStatusBitmap('health_bar_empty');
+        var mpBmp = loadStatusBitmap('mana_bar_empty');
         var barW = Math.max(
             (hpBmp && hpBmp.width > 0) ? hpBmp.width : 112,
             (mpBmp && mpBmp.width > 0) ? mpBmp.width : 112
@@ -613,9 +815,8 @@
         var maxColH = 120;
 
         for (var i = 0; i < members.length; i++) {
-            var col = new Sprite_ActorStatusColumn(members[i], colW);
-            col.x = Math.round(startX + i * (colW + COLUMN_GAP_X));
-            col.y = Math.round(startY);
+            var col = new Sprite_ActorStatusColumn(members[i], colW, i);
+            col.setBasePos(startX + i * (colW + COLUMN_GAP_X), startY);
             this._columnsContainer.addChild(col);
             this._columns.push(col);
             if (col.getContentHeight() > maxColH) {
@@ -623,29 +824,356 @@
             }
         }
 
+        for (var j = 0; j < this._columns.length; j++) {
+            this._columns[j]._colH = maxColH;
+        }
+
         var winH = Math.max(CORNER_SIZE * 2, maxColH + PANEL_PAD_Y * 2);
         this._windowSpr.setSize(winW, winH);
-        this._panelRoot.x = Math.round((Graphics.width - winW) * 0.5 + HORIZONTAL_OFFSET_X);
-        this._panelRoot.y = Math.round((Graphics.height - winH) * 0.5 + VERTICAL_OFFSET_Y);
+        this._panelBaseX = Math.round((Graphics.width - winW) * 0.5 + HORIZONTAL_OFFSET_X);
+        this._panelBaseY = Math.round((Graphics.height - winH) * 0.5 + VERTICAL_OFFSET_Y);
+        this._applyOpenTransform(0);
+    };
+
+    PartyMenu_StatusSubViewController.prototype._applyOpenTransform = function(openProgress) {
+        var p = Math.max(0, Math.min(1, openProgress != null ? openProgress : 1));
+        var eased = 1 - Math.pow(1 - p, 4);
+        var slideOffset = Math.round((1 - eased) * PAGE_SLIDE_X);
+        this._panelRoot.x = this._panelBaseX + slideOffset;
+        this._panelRoot.y = this._panelBaseY;
+        this._panelRoot.opacity = Math.round(255 * eased);
+        this._dimSprite.opacity = Math.round(DIM_OPACITY * eased);
     };
 
     PartyMenu_StatusSubViewController.prototype.open = function() {
         this._visible = true;
         this._rootLayer.visible = true;
         this._openProgress = 0;
+        this._snakeHeadDist = 0;
+        this._selRect.init = false;
+        this._curSnakeRgb = { r: SNAKE_HEAD_RGB.r, g: SNAKE_HEAD_RGB.g, b: SNAKE_HEAD_RGB.b };
+        this._hoverKey = '';
+        this._hoverActor = null;
+        this._resetHoverTooltip();
+
+        if (this._scene._subPanelBanner) this._scene._subPanelBanner.visible = false;
+        if (this._scene._snakeSprite) this._scene._snakeSprite.visible = false;
+
         this._rebuildLayout();
-        this._panelRoot.opacity = 0;
-        this._dimSprite.opacity = 0;
+        this._syncSnakeCursor(true);
     };
 
     PartyMenu_StatusSubViewController.prototype.close = function() {
         this._visible = false;
         this._rootLayer.visible = false;
         this._openProgress = 0;
+        this._resetHoverTooltip();
+
+        if (this._scene._snakeSprite) this._scene._snakeSprite.visible = true;
+    };
+
+    // ================================================================
+    // Live Focus Bounds & Two-Snake Perimeter Focus Cursor
+    // ================================================================
+    PartyMenu_StatusSubViewController.prototype._getFocusBounds = function() {
+        var col = this._columns[this._selectedIndex] || this._columns[0];
+        if (!col) {
+            return { x: PANEL_PAD_X, y: PANEL_PAD_Y, w: MIN_COLUMN_W, h: 120 };
+        }
+        var w = (col._colW || MIN_COLUMN_W) * (col.scale ? col.scale.x : 1);
+        var h = (col._colH || col.getContentHeight() || 120) * (col.scale ? col.scale.y : 1);
+        var ax = col.anchor ? col.anchor.x : 0;
+        var ay = col.anchor ? col.anchor.y : 0;
+        return {
+            x: col.x - ax * w,
+            y: col.y - ay * h,
+            w: w,
+            h: h
+        };
+    };
+
+    PartyMenu_StatusSubViewController.prototype._snakePointAtDistance = function(dist, w, h, thick) {
+        var perim = Math.max(4, 2 * (w + h));
+        var d = ((dist % perim) + perim) % perim;
+        var spanX = Math.max(1, w - thick);
+        var spanY = Math.max(1, h - thick);
+
+        if (d < w) return { x: Math.min(spanX, Math.floor(d)), y: 0 };
+        d -= w;
+        if (d < h) return { x: spanX, y: Math.min(spanY, Math.floor(d)) };
+        d -= h;
+        if (d < w) return { x: Math.max(0, Math.min(spanX, w - 1 - Math.floor(d))), y: spanY };
+        d -= w;
+        return { x: 0, y: Math.max(0, Math.min(spanY, h - 1 - Math.floor(d))) };
+    };
+
+    PartyMenu_StatusSubViewController.prototype._drawSingleSnake = function(ctx, startDist, w, h, thick, headRgb, tailRgb) {
+        var perim = Math.max(4, 2 * (w + h));
+        var len = Math.max(1, Math.min(SNAKE_LENGTH, Math.floor(perim * 0.45)));
+        for (var s = 0; s < len; s++) {
+            var frac = len > 1 ? (s / (len - 1)) : 0;
+            var alpha = SNAKE_MAX_ALPHA + (SNAKE_MIN_ALPHA - SNAKE_MAX_ALPHA) * frac;
+            var r = Math.round(headRgb.r + (tailRgb.r - headRgb.r) * frac);
+            var g = Math.round(headRgb.g + (tailRgb.g - headRgb.g) * frac);
+            var b = Math.round(headRgb.b + (tailRgb.b - headRgb.b) * frac);
+            var pt = this._snakePointAtDistance(startDist - s, w, h, thick);
+            ctx.fillStyle = 'rgba(' + r + ',' + g + ',' + b + ',' + alpha.toFixed(3) + ')';
+            ctx.fillRect(pt.x, pt.y, thick, thick);
+        }
+    };
+
+    PartyMenu_StatusSubViewController.prototype._syncSnakeCursor = function(instant) {
+        if (!this._columns.length) {
+            this._snakeBorder.visible = false;
+            return;
+        }
+
+        var g = this._getFocusBounds();
+
+        if (instant || !this._selRect.init) {
+            this._selRect.x = g.x;
+            this._selRect.y = g.y;
+            this._selRect.w = g.w;
+            this._selRect.h = g.h;
+            this._selRect.init = true;
+        } else {
+            this._selRect.x += (g.x - this._selRect.x) * CURSOR_GLIDE_SPD;
+            this._selRect.y += (g.y - this._selRect.y) * CURSOR_GLIDE_SPD;
+            this._selRect.w += (g.w - this._selRect.w) * CURSOR_GLIDE_SPD;
+            this._selRect.h += (g.h - this._selRect.h) * CURSOR_GLIDE_SPD;
+        }
+
+        var activeCol = this._columns[this._selectedIndex] || this._columns[0];
+        var isDead = !!(activeCol && activeCol._actor && activeCol._actor.isDead && activeCol._actor.isDead());
+        var targetRgb = isDead ? SNAKE_KO_RGB : SNAKE_HEAD_RGB;
+        this._curSnakeRgb.r += (targetRgb.r - this._curSnakeRgb.r) * COLOR_LERP_SPD;
+        this._curSnakeRgb.g += (targetRgb.g - this._curSnakeRgb.g) * COLOR_LERP_SPD;
+        this._curSnakeRgb.b += (targetRgb.b - this._curSnakeRgb.b) * COLOR_LERP_SPD;
+
+        var thick = Math.max(1, Math.round(SNAKE_THICKNESS));
+        var bw = Math.max(16, Math.round(this._selRect.w + SELECTION_PAD * 2));
+        var bh = Math.max(16, Math.round(this._selRect.h + SELECTION_PAD * 2));
+
+        if (!this._snakeBorder._bmp || this._snakeBorder._bmp.width !== bw || this._snakeBorder._bmp.height !== bh) {
+            this._snakeBorder._bmp = new Bitmap(bw, bh);
+            this._snakeBorder.bitmap = this._snakeBorder._bmp;
+        }
+
+        var bmp = this._snakeBorder._bmp;
+        var ctx = bmp._context;
+        bmp.clear();
+
+        var perim = Math.max(4, 2 * (bw + bh));
+        this._snakeHeadDist = (this._snakeHeadDist + SNAKE_SPEED) % perim;
+        var tailRgb = desaturateRgb(this._curSnakeRgb, SNAKE_TAIL_DESAT, SNAKE_TAIL_DARKEN);
+
+        ctx.save();
+        this._drawSingleSnake(ctx, this._snakeHeadDist, bw, bh, thick, this._curSnakeRgb, tailRgb);
+        this._drawSingleSnake(ctx, this._snakeHeadDist + perim * 0.5, bw, bh, thick, this._curSnakeRgb, tailRgb);
+        ctx.restore();
+        bmp._setDirty();
+
+        this._snakeBorder.visible = true;
+        this._snakeBorder.x = Math.round(this._selRect.x - SELECTION_PAD);
+        this._snakeBorder.y = Math.round(this._selRect.y - SELECTION_PAD);
+    };
+
+    // ================================================================
+    // Delayed Dynamic-Width Hover Tooltip (Fixed Font Size)
+    // ================================================================
+    PartyMenu_StatusSubViewController.prototype._getHoveredColumnAt = function(px, py) {
+        var localX = px - this._panelRoot.x;
+        var localY = py - this._panelRoot.y;
+        for (var i = 0; i < this._columns.length; i++) {
+            var col = this._columns[i];
+            var cw = col._colW || MIN_COLUMN_W;
+            var ch = col._colH || col.getContentHeight() || 120;
+            if (localX >= col._anchorX - 2 && localX <= col._anchorX + cw + 2 &&
+                localY >= col._anchorY - 2 && localY <= col._anchorY + ch + 2) {
+                return { index: i, actor: col._actor };
+            }
+        }
+        return null;
+    };
+
+    PartyMenu_StatusSubViewController.prototype._formatTooltipText = function(actor) {
+        if (!actor) return '';
+        var clsName = (actor.currentClass && actor.currentClass()) ? actor.currentClass().name : '';
+        var statusTag = (actor.isDead && actor.isDead()) ? 'KO' : 'Active';
+        var parts = [actor.name() || 'Actor'];
+        if (clsName) parts.push(clsName);
+        parts.push(statusTag);
+        return parts.join(' · ');
+    };
+
+    PartyMenu_StatusSubViewController.prototype._renderTooltip = function(text, px, py) {
+        if (!text) {
+            this._tooltipSpr.visible = false;
+            return;
+        }
+        var bmp = this._tooltipBmp;
+        bmp.fontSize = FONT_SIZE_TOOLTIP;
+        bmp.outlineWidth = SMALL_OUTLINE_WIDTH;
+        var textW = Math.ceil(bmp.measureTextWidth(text));
+        var boxW = Math.max(40, textW + 16);
+        var boxH = Math.max(22, FONT_SIZE_TOOLTIP + 8);
+
+        if (bmp.width !== boxW || bmp.height !== boxH) {
+            bmp.resize(boxW, boxH);
+        }
+        bmp.clear();
+        bmp.fillRect(0, 0, boxW, boxH, 'rgba(10, 15, 24, 0.95)');
+        bmp.fillRect(0, 0, boxW, 1, '#ffd83b');
+        bmp.fillRect(0, boxH - 1, boxW, 1, '#ffd83b');
+        bmp.fillRect(0, 0, 1, boxH, '#ffd83b');
+        bmp.fillRect(boxW - 1, 0, 1, boxH, '#ffd83b');
+
+        bmp.fontSize = FONT_SIZE_TOOLTIP;
+        bmp.textColor = '#ffffff';
+        bmp.outlineColor = 'rgba(0, 0, 0, 0.9)';
+        bmp.outlineWidth = SMALL_OUTLINE_WIDTH;
+        bmp.drawText(text, 8, 2, boxW - 16, boxH - 4, 'center');
+        bmp._setDirty();
+
+        var tx = Math.max(8, Math.min(Graphics.width - boxW - 8, Math.round(px + 10)));
+        var ty = Math.max(8, Math.min(Graphics.height - boxH - 8, Math.round(py - boxH - 6)));
+        this._tooltipSpr.x = tx;
+        this._tooltipSpr.y = ty;
+        this._tooltipSpr.visible = true;
+    };
+
+    PartyMenu_StatusSubViewController.prototype._updateHoverTooltip = function() {
+        var pos = this._getCursorXY();
+        var hit = this._getHoveredColumnAt(pos.x, pos.y);
+        if (!hit || !hit.actor) {
+            this._hoverKey = '';
+            this._hoverActor = null;
+            this._resetHoverTooltip();
+            return;
+        }
+        var key = 'col_' + hit.index + '_' + (hit.actor.actorId ? hit.actor.actorId() : hit.index);
+        if (key !== this._hoverKey) {
+            this._hoverKey = key;
+            this._hoverActor = hit.actor;
+            this._resetHoverTooltip();
+            return;
+        }
+
+        this._hoverFrames += 1;
+        var elapsedMs = nowMs() - this._hoverStartMs;
+        if (!this._tooltipVisible && (elapsedMs >= TOOLTIP_HOVER_MS || this._hoverFrames >= TOOLTIP_HOVER_FRAMES)) {
+            this._tooltipText = this._formatTooltipText(this._hoverActor);
+            this._tooltipVisible = true;
+        }
+        if (this._tooltipVisible) {
+            this._renderTooltip(this._tooltipText, pos.x, pos.y);
+        }
+    };
+
+    // ================================================================
+    // Navigation, Action Feedback & Unified Hit-Testing
+    // ================================================================
+    PartyMenu_StatusSubViewController.prototype._syncSceneActor = function() {
+        var col = this._columns[this._selectedIndex];
+        if (!col || !col._actor || !this._scene) return;
+        if (typeof this._scene._setFocusKey === 'function') {
+            var members = this._partyMembers();
+            for (var i = 0; i < members.length; i++) {
+                if (members[i] === col._actor && this._scene._actorKeys && this._scene._actorKeys[i]) {
+                    this._scene._setFocusKey(this._scene._actorKeys[i], false);
+                    break;
+                }
+            }
+        }
+    };
+
+    PartyMenu_StatusSubViewController.prototype._moveColumnSelection = function(delta) {
+        if (this._columns.length <= 1) return;
+        var next = (this._selectedIndex + delta + this._columns.length) % this._columns.length;
+        if (next !== this._selectedIndex) {
+            this._selectedIndex = next;
+            SoundManager.playCursor();
+            this._syncSceneActor();
+        }
+    };
+
+    PartyMenu_StatusSubViewController.prototype._cycleActorTab = function(delta) {
+        if (!this._scene || typeof this._scene.cyclePartyTab !== 'function') return;
+        this._resetHoverTooltip();
+        this._scene.cyclePartyTab(delta);
+        var members = this._partyMembers();
+        var activeActor = (typeof this._scene.currentActor === 'function') ? this._scene.currentActor() : null;
+        if (activeActor && members.length > 0) {
+            for (var i = 0; i < members.length; i++) {
+                if (members[i] && activeActor.actorId && members[i].actorId() === activeActor.actorId()) {
+                    this._selectedIndex = i;
+                    break;
+                }
+            }
+        }
+    };
+
+    PartyMenu_StatusSubViewController.prototype._pollActorTabKeys = function() {
+        if (Input.isTriggered('pageup')) {
+            this._cycleActorTab(-1);
+            return;
+        }
+        if (Input.isTriggered('pagedown')) {
+            this._cycleActorTab(1);
+            return;
+        }
+        if (Input._currentState) {
+            var lHeld = !!Input._currentState[KEY_LEFT_TAB];
+            var rHeld = !!Input._currentState[KEY_RIGHT_TAB];
+            if (lHeld && !this._prevLeftHeld) this._cycleActorTab(-1);
+            if (rHeld && !this._prevRightHeld) this._cycleActorTab(1);
+            this._prevLeftHeld = lHeld;
+            this._prevRightHeld = rHeld;
+        }
+    };
+
+    PartyMenu_StatusSubViewController.prototype._activateFocus = function() {
+        var col = this._columns[this._selectedIndex];
+        if (!col || !col._actor) {
+            SoundManager.playBuzzer();
+            return;
+        }
+        var isDead = !!(col._actor.isDead && col._actor.isDead());
+        if (isDead) {
+            col.triggerWiggle();
+            SoundManager.playBuzzer();
+            return;
+        }
+        col.triggerPressVibration();
+        SoundManager.playOk();
+        this._syncSceneActor();
+    };
+
+    PartyMenu_StatusSubViewController.prototype._hitTestAt = function(px, py) {
+        var localX = px - this._panelRoot.x;
+        var localY = py - this._panelRoot.y;
+        for (var i = 0; i < this._columns.length; i++) {
+            var col = this._columns[i];
+            var cw = col._colW || MIN_COLUMN_W;
+            var ch = col._colH || col.getContentHeight() || 120;
+            if (localX >= col._anchorX - 2 && localX <= col._anchorX + cw + 2 &&
+                localY >= col._anchorY - 2 && localY <= col._anchorY + ch + 2) {
+                return { target: 'column', index: i };
+            }
+        }
+        if (px >= this._panelRoot.x && px <= this._panelRoot.x + this._windowSpr._winW &&
+            py >= this._panelRoot.y && py <= this._panelRoot.y + this._windowSpr._winH) {
+            return { target: 'panel' };
+        }
+        return { target: 'outside' };
     };
 
     PartyMenu_StatusSubViewController.prototype._updateInput = function() {
         if (!this._visible) return;
+
+        if (typeof TouchInput !== 'undefined' && TouchInput && TouchInput.wheelY) {
+            this._moveColumnSelection(TouchInput.wheelY > 0 ? 1 : -1);
+        }
 
         if (Input.isTriggered('cancel') || TouchInput.isCancelled()) {
             if (TouchInput && TouchInput._cancelled !== undefined) TouchInput._cancelled = false;
@@ -653,15 +1181,43 @@
             return;
         }
 
-        if (TouchInput.isTriggered()) {
-            var mx = TouchInput.x;
-            var my = TouchInput.y;
-            var insideX = mx >= this._panelRoot.x && mx <= this._panelRoot.x + this._windowSpr._winW;
-            var insideY = my >= this._panelRoot.y && my <= this._panelRoot.y + this._windowSpr._winH;
-            if (!insideX || !insideY) {
+        this._pollActorTabKeys();
+
+        if (Input.isRepeated('left') || Input.isRepeated('up')) {
+            this._moveColumnSelection(-1);
+        } else if (Input.isRepeated('right') || Input.isRepeated('down')) {
+            this._moveColumnSelection(1);
+        }
+
+        if (Input.isTriggered('ok')) {
+            this._activateFocus();
+        }
+
+        if (typeof TouchInput !== 'undefined' && TouchInput) {
+            var cursor = this._getCursorXY();
+            var mx = cursor.x;
+            var my = cursor.y;
+            var moved = (mx !== this._lastMouseX || my !== this._lastMouseY || (TouchInput.isMoved && TouchInput.isMoved()));
+            this._lastMouseX = mx;
+            this._lastMouseY = my;
+
+            var hit = this._hitTestAt(mx, my);
+            if (moved && hit && hit.target === 'column' && this._selectedIndex !== hit.index) {
+                this._selectedIndex = hit.index;
+                SoundManager.playCursor();
+                this._syncSceneActor();
+            }
+
+            if (TouchInput.isTriggered()) {
+                this._resetHoverTooltip();
                 if (TouchInput._triggered !== undefined) TouchInput._triggered = false;
                 if (TouchInput._released !== undefined) TouchInput._released = false;
-                this._scene._handleCancel();
+                if (hit && hit.target === 'column') {
+                    this._selectedIndex = hit.index;
+                    this._activateFocus();
+                } else if (hit && hit.target === 'outside') {
+                    this._scene._handleCancel();
+                }
             }
         }
     };
@@ -670,21 +1226,17 @@
         if (!this._visible) return;
 
         if (this._openProgress < 1) {
-            this._openProgress = Math.min(1, this._openProgress + OPEN_FADE_SPEED);
+            this._openProgress = Math.min(1, this._openProgress + PAGE_TRANS_SPEED);
         }
-        var ease = 1 - Math.pow(1 - this._openProgress, 3);
-        var popScale = 0.94 + 0.06 * ease;
-
-        this._dimSprite.opacity = Math.round(DIM_OPACITY * ease);
-        this._panelRoot.opacity = Math.round(255 * ease);
-        this._panelRoot.scale.x = popScale;
-        this._panelRoot.scale.y = popScale;
+        this._applyOpenTransform(this._openProgress);
 
         for (var i = 0; i < this._columns.length; i++) {
             this._columns[i].refresh();
         }
 
+        this._syncSnakeCursor(false);
         this._updateInput();
+        this._updateHoverTooltip();
     };
 
     // ================================================================
@@ -694,6 +1246,14 @@
     Scene_PartyMenu.prototype.create = function() {
         _PMST_Scene_PartyMenu_create.call(this);
         this._statusSubView = new PartyMenu_StatusSubViewController(this);
+    };
+
+    var _PMST_Scene_PartyMenu_terminate = Scene_PartyMenu.prototype.terminate;
+    Scene_PartyMenu.prototype.terminate = function() {
+        if (this._statusSubView && typeof this._statusSubView.detachListeners === 'function') {
+            this._statusSubView.detachListeners();
+        }
+        _PMST_Scene_PartyMenu_terminate.call(this);
     };
 
     var _PMST_Scene_PartyMenu_activateTargetKey = Scene_PartyMenu.prototype._activateTargetKey;

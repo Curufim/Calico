@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.7.1 Sprite-based 9-slice battle submenus (Magic, Special, Items) with element frame/icons, dynamic grid sizing, chasing two-snake selection border, and category use SE.
+ * @plugindesc v1.8.1 Sprite-based 9-slice battle submenus (Magic, Special, Items) with element frame/icons, dynamic grid sizing, chasing two-snake selection border, hover tooltips, micro-animations, and full mouse/keyboard support.
  * @author
  *
  * @param Image Directory
@@ -39,7 +39,7 @@
  * @default
  *
  * @help
- * BattleSubMenu.js (v1.7.1)
+ * BattleSubMenu.js (v1.8.1)
  * =========================
  * Load AFTER BattleUI.js (and before or after BattleTarget.js).
  *
@@ -96,6 +96,7 @@
     var FONT_SIZE_EMPTY       = 14;
     var FONT_SIZE_DESC        = 14;
     var FONT_SIZE_SCROLL_HINT = 13;
+    var FONT_SIZE_TOOLTIP     = 14;
     var TEXT_OUTLINE_WIDTH    = 2;
 
     var ENTRY_NAME_OFFSET_X   = 14;
@@ -124,11 +125,31 @@
     var ELEMENT_ICON_OFFSET_X = 1;
     var ELEMENT_ICON_OFFSET_Y = -1;
 
+    var PAGE_TRANS_SPEED      = 0.085;
+    var PAGE_SLIDE_X          = 24;
     var OPEN_FADE_SPEED       = 0.24;
     var WINDOW_RESIZE_SPEED   = 0.35;
     var CURSOR_GLIDE_SPD      = 0.36;
     var COLOR_LERP_SPD        = 0.26;
     var SELECTION_PAD         = 4;
+
+    var BTN_VIBRATE_FRAMES    = 7;
+    var BTN_VIBRATE_AMP_X     = 2.2;
+    var BTN_VIBRATE_AMP_Y     = 1.4;
+    var WIGGLE_DURATION       = 18;
+    var WIGGLE_AMPLITUDE_X    = 6;
+    var WIGGLE_FREQ           = 1.25;
+    var CELL_LIFT_SCALE       = 1.03;
+    var CELL_LIFT_Y           = -2;
+    var CONFIRM_BOUNCE_FRAMES = 10;
+
+    var DISABLED_CELL_OPACITY = 115;
+    var DIMMED_CELL_OPACITY   = 155;
+    var ACTIVE_CELL_OPACITY   = 255;
+
+    var TOOLTIP_HOVER_MS      = 1000;
+    var TOOLTIP_HOVER_FRAMES  = 60;
+
     var SNAKE_THICKNESS       = 2;
     var SNAKE_LENGTH          = 64;
     var SNAKE_SPEED           = 2.2;
@@ -138,17 +159,24 @@
     var SNAKE_MAX_ALPHA       = 1.00;
 
     var CATEGORY_STYLES = {
-        special:  { border: '#ffd83b', icon: 'element_special',  costColor: '#ffe066' },
-        fire:     { border: '#ff4238', icon: 'element_fire',     costColor: '#ff8a80' },
-        water:    { border: '#3898ff', icon: 'element_water',    costColor: '#82c4ff' },
-        air:      { border: '#cfd8dc', icon: 'element_air',      costColor: '#eceff1' },
-        earth:    { border: '#43d668', icon: 'element_earth',    costColor: '#8cf0a5' },
-        item:     { border: '#a66b38', icon: 'element_item',     costColor: '#d9a473' },
-        physical: { border: '#555b64', icon: 'element_physical', costColor: '#b0b7c0' }
+        special:  { border: '#ffd83b', icon: 'element_special',  costColor: '#ffe066', label: 'Special' },
+        fire:     { border: '#ff4238', icon: 'element_fire',     costColor: '#ff8a80', label: 'Fire' },
+        water:    { border: '#3898ff', icon: 'element_water',    costColor: '#82c4ff', label: 'Water' },
+        air:      { border: '#cfd8dc', icon: 'element_air',      costColor: '#eceff1', label: 'Air' },
+        earth:    { border: '#43d668', icon: 'element_earth',    costColor: '#8cf0a5', label: 'Earth' },
+        item:     { border: '#a66b38', icon: 'element_item',     costColor: '#d9a473', label: 'Item' },
+        physical: { border: '#555b64', icon: 'element_physical', costColor: '#b0b7c0', label: 'Physical' }
     };
 
     var _bmpCache = {};
     var _fallbackCache = {};
+
+    function nowMs() {
+        if (typeof performance !== 'undefined' && performance.now) {
+            return performance.now();
+        }
+        return Date.now();
+    }
 
     function loadSubmenuBitmap(name) {
         if (_bmpCache[name]) return _bmpCache[name];
@@ -287,6 +315,31 @@
         };
     }
 
+    function isCancelTriggered() {
+        if (typeof Input !== 'undefined' && Input) {
+            if (Input.isTriggered('cancel') || Input.isTriggered('escape')) {
+                return true;
+            }
+            if (Input._currentState && (Input._currentState[27] || Input._currentState[88])) {
+                return true;
+            }
+        }
+        if (typeof TouchInput !== 'undefined' && TouchInput) {
+            if (TouchInput.isCancelled() || TouchInput._cancelled) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    function clearCancelState() {
+        if (typeof TouchInput !== 'undefined' && TouchInput) {
+            if (TouchInput._cancelled !== undefined) TouchInput._cancelled = false;
+            if (TouchInput._triggered !== undefined) TouchInput._triggered = false;
+            if (TouchInput._released !== undefined) TouchInput._released = false;
+        }
+    }
+
     function Sprite_NineSliceWindow() {
         this.initialize.apply(this, arguments);
     }
@@ -376,6 +429,191 @@
         }
     };
 
+    // ================================================================
+    // Sprite_SubMenuEntryCell – Base coords + tactile micro-animations
+    // ================================================================
+    function Sprite_SubMenuEntryCell() {
+        this.initialize.apply(this, arguments);
+    }
+    Sprite_SubMenuEntryCell.prototype = Object.create(Sprite.prototype);
+    Sprite_SubMenuEntryCell.prototype.constructor = Sprite_SubMenuEntryCell;
+
+    Sprite_SubMenuEntryCell.prototype.initialize = function(w, h) {
+        Sprite.prototype.initialize.call(this);
+        this._cellW = Math.max(8, Math.round(w || 260));
+        this._cellH = Math.max(8, Math.round(h || CELL_HEIGHT));
+        this.anchor.x = 0.5;
+        this.anchor.y = 0.5;
+
+        this._anchorX = 0;
+        this._anchorY = 0;
+        this._entry = null;
+        this._isSelected = false;
+        this._isDimmed = false;
+
+        this._vibrateFrames = 0;
+        this._wiggleFrames = 0;
+        this._confirmBounceFrames = 0;
+        this._flashFrames = 0;
+        this._liftScale = 1.0;
+        this._liftOffsetY = 0;
+
+        this._bgBmp = new Bitmap(this._cellW, this._cellH);
+        this.bitmap = this._bgBmp;
+    };
+
+    Sprite_SubMenuEntryCell.prototype.setBaseCenter = function(cx, cy) {
+        this._anchorX = Math.round(cx);
+        this._anchorY = Math.round(cy);
+    };
+
+    Sprite_SubMenuEntryCell.prototype.setEntryData = function(entry, isSelected, isDimmed, w, h) {
+        var changed = (
+            this._entry !== entry ||
+            this._isSelected !== !!isSelected ||
+            this._isDimmed !== !!isDimmed ||
+            this._cellW !== Math.max(8, Math.round(w)) ||
+            this._cellH !== Math.max(8, Math.round(h))
+        );
+        this._entry = entry;
+        this._isSelected = !!isSelected;
+        this._isDimmed = !!isDimmed;
+        this._cellW = Math.max(8, Math.round(w));
+        this._cellH = Math.max(8, Math.round(h));
+        if (changed) {
+            this._redraw();
+        }
+    };
+
+    Sprite_SubMenuEntryCell.prototype.triggerPressVibration = function() {
+        this._vibrateFrames = BTN_VIBRATE_FRAMES;
+    };
+
+    Sprite_SubMenuEntryCell.prototype.triggerWiggle = function() {
+        this._wiggleFrames = WIGGLE_DURATION;
+    };
+
+    Sprite_SubMenuEntryCell.prototype.triggerConfirmBounce = function() {
+        this._confirmBounceFrames = CONFIRM_BOUNCE_FRAMES;
+        this._flashFrames = 5;
+    };
+
+    Sprite_SubMenuEntryCell.prototype._redraw = function() {
+        var bw = this._cellW;
+        var bh = this._cellH;
+        if (!this._bgBmp || this._bgBmp.width !== bw || this._bgBmp.height !== bh) {
+            this._bgBmp = new Bitmap(bw, bh);
+            this.bitmap = this._bgBmp;
+        }
+        var bmp = this._bgBmp;
+        var ctx = bmp._context;
+        bmp.clear();
+
+        ctx.save();
+        ctx.fillStyle = this._isSelected
+            ? 'rgba(255, 255, 255, 0.13)'
+            : 'rgba(10, 14, 22, 0.52)';
+        ctx.fillRect(0, 0, bw, bh);
+
+        if (!this._entry) {
+            ctx.restore();
+            bmp.fontSize = FONT_SIZE_EMPTY;
+            bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
+            bmp.textColor = 'rgba(200, 210, 225, 0.55)';
+            bmp.drawText('Empty', Math.round(EMPTY_TEXT_OFFSET_X), Math.round(EMPTY_TEXT_OFFSET_Y), Math.max(20, bw - 24), bh, 'center');
+            bmp._setDirty();
+            return;
+        }
+
+        var st = CATEGORY_STYLES[this._entry.category] || CATEGORY_STYLES.physical;
+        ctx.fillStyle = st.border;
+        ctx.globalAlpha = this._entry.enabled ? 0.92 : 0.32;
+        ctx.fillRect(0, 4, 4, Math.max(4, bh - 8));
+        ctx.restore();
+
+        bmp.fontSize = FONT_SIZE_ENTRY_NAME;
+        bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
+        bmp.textColor = this._entry.enabled ? '#f5f8ff' : '#8d96a5';
+        var costSpace = this._entry.costText ? 68 : 14;
+        var nameX = Math.round(ENTRY_NAME_OFFSET_X);
+        var nameY = Math.round(ENTRY_NAME_OFFSET_Y);
+        bmp.drawText(this._entry.name, nameX, nameY, Math.max(20, bw - costSpace - nameX), bh, 'left');
+
+        if (this._entry.costText) {
+            bmp.fontSize = FONT_SIZE_COST;
+            bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
+            bmp.textColor = this._entry.enabled ? st.costColor : '#6e7685';
+            var costX = Math.round(bw - costSpace + COST_TEXT_OFFSET_X);
+            var costY = Math.round(COST_TEXT_OFFSET_Y);
+            bmp.drawText(this._entry.costText, costX, costY, costSpace, bh, 'right');
+        }
+        bmp._setDirty();
+    };
+
+    Sprite_SubMenuEntryCell.prototype.update = function() {
+        Sprite.prototype.update.call(this);
+        if (!this.visible) return;
+
+        var enabled = !!(this._entry && this._entry.enabled);
+        var targetOp;
+        if (!this._entry || !enabled) {
+            targetOp = DISABLED_CELL_OPACITY;
+        } else if (this._isDimmed && !this._isSelected) {
+            targetOp = DIMMED_CELL_OPACITY;
+        } else {
+            targetOp = ACTIVE_CELL_OPACITY;
+        }
+        if (this.opacity !== targetOp) {
+            var diffOp = targetOp - this.opacity;
+            this.opacity += Math.sign(diffOp) * Math.min(Math.abs(diffOp), 22);
+        }
+
+        var targetLiftScale = (this._isSelected && enabled) ? CELL_LIFT_SCALE : 1.0;
+        var targetLiftY = (this._isSelected && enabled) ? CELL_LIFT_Y : 0;
+        this._liftScale += (targetLiftScale - this._liftScale) * 0.28;
+        this._liftOffsetY += (targetLiftY - this._liftOffsetY) * 0.28;
+
+        var bounceScale = 1.0;
+        var bounceY = 0;
+        if (this._confirmBounceFrames > 0) {
+            this._confirmBounceFrames--;
+            var bPhase = 1.0 - (this._confirmBounceFrames / CONFIRM_BOUNCE_FRAMES);
+            var spring = Math.sin(bPhase * Math.PI) * (1.0 - bPhase * 0.5);
+            bounceScale = 1.0 + spring * 0.08;
+            bounceY = -spring * 3.5;
+        }
+
+        var jx = 0;
+        var jy = 0;
+        if (this._wiggleFrames > 0) {
+            this._wiggleFrames--;
+            var wDecay = this._wiggleFrames / Math.max(1, WIGGLE_DURATION);
+            var wPhase = (WIGGLE_DURATION - this._wiggleFrames) * WIGGLE_FREQ;
+            jx = Math.sin(wPhase) * WIGGLE_AMPLITUDE_X * wDecay;
+            if (this._wiggleFrames === 0) jx = 0;
+        } else if (this._vibrateFrames > 0) {
+            this._vibrateFrames--;
+            var vDecay = this._vibrateFrames / Math.max(1, BTN_VIBRATE_FRAMES);
+            var step = BTN_VIBRATE_FRAMES - this._vibrateFrames;
+            var dir = (step % 2 === 0) ? 1 : -1;
+            jx = dir * BTN_VIBRATE_AMP_X * vDecay;
+            jy = Math.abs(vDecay) * BTN_VIBRATE_AMP_Y * 0.6;
+        }
+
+        if (this._flashFrames > 0) {
+            this._flashFrames--;
+            this.setColorTone([255, 255, 255, 180]);
+        } else {
+            this.setColorTone([0, 0, 0, 0]);
+        }
+
+        var finalScale = this._liftScale * bounceScale;
+        this.scale.x = finalScale;
+        this.scale.y = finalScale;
+        this.x = Math.round(this._anchorX + jx);
+        this.y = Math.round(this._anchorY + this._liftOffsetY + bounceY + jy);
+    };
+
     function Sprite_BattleSubMenu() {
         this.initialize.apply(this, arguments);
     }
@@ -407,8 +645,96 @@
 
         this._selRect = { x: 0, y: 0, w: 200, h: CELL_HEIGHT, init: false };
         this._curRgb = hexToRgb(CATEGORY_STYLES.physical.border);
+        this._targetAccentRgb = hexToRgb(CATEGORY_STYLES.physical.border);
+        this._curAccentRgb = hexToRgb(CATEGORY_STYLES.physical.border);
 
+        this._lastMouseX = -1;
+        this._lastMouseY = -1;
+        this._wheelDeltaAccum = 0;
+
+        this._hoverX = null;
+        this._hoverY = null;
+        this._hoverKey = '';
+        this._hoverEntry = null;
+        this._hoverStartMs = 0;
+        this._hoverFrames = 0;
+        this._tooltipVisible = false;
+        this._tooltipText = '';
+
+        this._hiddenParentSprites = [];
         this._createLayers();
+        this._bindDocumentListeners();
+    };
+
+    Sprite_BattleSubMenu.prototype._bindDocumentListeners = function() {
+        if (this._listenersBound) return;
+        this._onHoverMove = function(event) {
+            if (!event || !window.Graphics) return;
+            this._hoverX = Graphics.pageToCanvasX(event.pageX);
+            this._hoverY = Graphics.pageToCanvasY(event.pageY);
+            this._resetHoverTooltip();
+        }.bind(this);
+        this._onMouseDown = function(event) {
+            this._resetHoverTooltip();
+            if (!this._active || !this.visible || !event) return;
+            if (event.button === 2) {
+                this._pendingRightClickCancel = true;
+            }
+        }.bind(this);
+        this._onContextMenu = function(event) {
+            if (!this._active || !this.visible) return;
+            if (event && event.preventDefault) event.preventDefault();
+            this._pendingRightClickCancel = true;
+        }.bind(this);
+        this._onWheel = function(event) {
+            if (!this._active || !this.visible || !event) return;
+            var deltaY = event.deltaY || 0;
+            if (deltaY === 0) return;
+            this._wheelDeltaAccum += deltaY;
+            if (Math.abs(this._wheelDeltaAccum) >= 24) {
+                var dir = this._wheelDeltaAccum > 0 ? 1 : -1;
+                this._wheelDeltaAccum = 0;
+                this._scrollByRows(dir);
+            }
+        }.bind(this);
+
+        if (typeof document !== 'undefined' && document.addEventListener) {
+            document.addEventListener('mousemove', this._onHoverMove);
+            document.addEventListener('mousedown', this._onMouseDown);
+            document.addEventListener('contextmenu', this._onContextMenu);
+            document.addEventListener('wheel', this._onWheel, { passive: true });
+            this._listenersBound = true;
+        }
+    };
+
+    Sprite_BattleSubMenu.prototype.detachListeners = function() {
+        if (!this._listenersBound) return;
+        if (typeof document !== 'undefined' && document.removeEventListener) {
+            if (this._onHoverMove) document.removeEventListener('mousemove', this._onHoverMove);
+            if (this._onMouseDown) document.removeEventListener('mousedown', this._onMouseDown);
+            if (this._onContextMenu) document.removeEventListener('contextmenu', this._onContextMenu);
+            if (this._onWheel) document.removeEventListener('wheel', this._onWheel);
+        }
+        this._listenersBound = false;
+    };
+
+    Sprite_BattleSubMenu.prototype._resetHoverTooltip = function() {
+        this._hoverStartMs = nowMs();
+        this._hoverFrames = 0;
+        if (this._tooltipVisible) {
+            this._tooltipVisible = false;
+            if (this._tooltipSpr) this._tooltipSpr.visible = false;
+        }
+    };
+
+    Sprite_BattleSubMenu.prototype._getCursorXY = function() {
+        if (this._hoverX != null && this._hoverY != null) {
+            return { x: this._hoverX, y: this._hoverY };
+        }
+        if (typeof TouchInput !== 'undefined' && TouchInput) {
+            return { x: TouchInput.x || 0, y: TouchInput.y || 0 };
+        }
+        return { x: 0, y: 0 };
     };
 
     Sprite_BattleSubMenu.prototype._createLayers = function() {
@@ -437,9 +763,7 @@
 
         this._cellPool = [];
         for (var i = 0; i < CELL_COLS * MAX_VISIBLE_ROWS; i++) {
-            var cell = new Sprite();
-            cell._bgBmp = new Bitmap(260, CELL_HEIGHT);
-            cell.bitmap = cell._bgBmp;
+            var cell = new Sprite_SubMenuEntryCell(260, CELL_HEIGHT);
             this._cellPool.push(cell);
             this._root.addChild(cell);
         }
@@ -469,6 +793,37 @@
         this._elementIconSpr.x = ELEMENT_ICON_OFFSET_X;
         this._elementIconSpr.y = ELEMENT_ICON_OFFSET_Y;
         this._badgeContainer.addChild(this._elementIconSpr);
+
+        this._tooltipBmp = new Bitmap(240, 24);
+        this._tooltipSpr = new Sprite(this._tooltipBmp);
+        this._tooltipSpr.visible = false;
+        this.addChild(this._tooltipSpr);
+    };
+
+    Sprite_BattleSubMenu.prototype._hideUnderlyingSceneUi = function() {
+        this._restoreUnderlyingSceneUi();
+        var scene = this.parent || SceneManager._scene;
+        if (!scene || !scene.children) return;
+        for (var i = 0; i < scene.children.length; i++) {
+            var ch = scene.children[i];
+            if (!ch || ch === this || !ch.visible) continue;
+            var cname = ch.constructor && ch.constructor.name;
+            if (cname === 'Window_PartyCommand' || cname === 'Window_ActorCommand' ||
+                cname === 'Window_BattleSkill' || cname === 'Window_BattleItem' ||
+                cname === 'Sprite_BattleCommandMenu' || cname === 'Sprite_CommandCursor') {
+                ch.visible = false;
+                this._hiddenParentSprites.push(ch);
+            }
+        }
+    };
+
+    Sprite_BattleSubMenu.prototype._restoreUnderlyingSceneUi = function() {
+        if (!this._hiddenParentSprites) return;
+        for (var i = 0; i < this._hiddenParentSprites.length; i++) {
+            var sp = this._hiddenParentSprites[i];
+            if (sp) sp.visible = true;
+        }
+        this._hiddenParentSprites = [];
     };
 
     Sprite_BattleSubMenu.prototype.isOpen = function() {
@@ -477,23 +832,29 @@
 
     Sprite_BattleSubMenu.prototype.open = function() {
         this.visible = true;
+        this._hideUnderlyingSceneUi();
     };
 
     Sprite_BattleSubMenu.prototype.close = function() {
         this._active = false;
         this._openProgress = 0;
+        this._pendingRightClickCancel = false;
         this.visible = false;
+        this._resetHoverTooltip();
+        this._restoreUnderlyingSceneUi();
         if (this._dimSprite) {
             this._dimSprite.opacity = 0;
         }
         if (this._root) {
             this._root.opacity = 0;
+            this._root.x = 0;
         }
     };
 
     Sprite_BattleSubMenu.prototype.activate = function() {
         this._active = true;
         this.visible = true;
+        this._hideUnderlyingSceneUi();
     };
 
     Sprite_BattleSubMenu.prototype.deactivate = function() {
@@ -510,6 +871,11 @@
         this._snakeHeadDist = 0;
         this._lastBadgeIcon = null;
         this._badgeIconLoaded = false;
+        this._hoverKey = '';
+        this._hoverEntry = null;
+        this._pendingRightClickCancel = false;
+        clearCancelState();
+        this._resetHoverTooltip();
 
         this._computeTargetDimensions();
         this._curMainW = this._targetMainW;
@@ -518,20 +884,30 @@
         var selectedEntry = this._getSelectedEntry();
         var initStyle = selectedEntry ? CATEGORY_STYLES[selectedEntry.category] : CATEGORY_STYLES.physical;
         this._curRgb = hexToRgb(initStyle.border);
+        this._targetAccentRgb = hexToRgb(initStyle.border);
+        this._curAccentRgb = hexToRgb(initStyle.border);
 
         this._active = true;
         this.visible = true;
-        this._openProgress = 1.0;
-        this._dimSprite.opacity = DIM_OPACITY;
-        this._root.opacity = 255;
-        this._root.scale.x = 1.0;
-        this._root.scale.y = 1.0;
+        this._hideUnderlyingSceneUi();
+        this._openProgress = 0;
+        this._applyOpenProgress(0);
 
         this._applyLayoutPositions(1.0);
         this._refreshCells();
         this._refreshDescription();
         this._refreshElementBadge(true);
         this._syncSelectionBorder(true);
+    };
+
+    Sprite_BattleSubMenu.prototype._applyOpenProgress = function(progress) {
+        var p = Math.max(0, Math.min(1, progress != null ? progress : 1));
+        var eased = 1 - Math.pow(1 - p, 4);
+        this._dimSprite.opacity = Math.round(DIM_OPACITY * eased);
+        this._root.opacity = Math.round(255 * eased);
+        this._root.scale.x = 1.0;
+        this._root.scale.y = 1.0;
+        this._root.x = Math.round((Graphics.width - PANEL_WIDTH) * 0.5 + HORIZONTAL_OFFSET_X + (1 - eased) * PAGE_SLIDE_X);
     };
 
     Sprite_BattleSubMenu.prototype._getSelectedEntry = function() {
@@ -633,6 +1009,11 @@
         var cols = this._activeCols || CELL_COLS;
         var startIdx = this._scrollRow * cols;
         var maxSlots = this._cellPool.length;
+        var hasEnabledSelection = false;
+        var selEntry = this._getSelectedEntry();
+        if (selEntry && selEntry.enabled) {
+            hasEnabledSelection = true;
+        }
 
         if (this._entries.length === 0) {
             for (var i = 0; i < maxSlots; i++) {
@@ -640,9 +1021,10 @@
             }
             var emptyCell = this._cellPool[0];
             var g0 = this._cellGeometry(0);
-            this._drawCellBitmap(emptyCell, null, g0.w, g0.h, false);
-            emptyCell.x = g0.x;
-            emptyCell.y = g0.y;
+            emptyCell.setBaseCenter(g0.x + g0.w * 0.5, g0.y + g0.h * 0.5);
+            emptyCell.setEntryData(null, false, false, g0.w, g0.h);
+            emptyCell.x = emptyCell._anchorX;
+            emptyCell.y = emptyCell._anchorY;
             this._scrollHintSprite.bitmap.clear();
             return;
         }
@@ -658,11 +1040,11 @@
             var entry = this._entries[entryIdx];
             var geom = this._cellGeometry(slot);
             var isSelected = (entryIdx === this._index);
+            var isDimmed = hasEnabledSelection && !isSelected && entry.enabled;
 
             cell.visible = true;
-            cell.x = geom.x;
-            cell.y = geom.y;
-            this._drawCellBitmap(cell, entry, geom.w, geom.h, isSelected);
+            cell.setBaseCenter(geom.x + geom.w * 0.5, geom.y + geom.h * 0.5);
+            cell.setEntryData(entry, isSelected, isDimmed, geom.w, geom.h);
         }
 
         var sb = this._scrollHintSprite.bitmap;
@@ -676,60 +1058,6 @@
             sb.drawText(upArrow + (this._scrollRow + 1) + '/' + (this._totalRows - this._visibleRows + 1) + downArrow, 0, 0, sb.width, sb.height, 'right');
             sb._setDirty();
         }
-    };
-
-    Sprite_BattleSubMenu.prototype._drawCellBitmap = function(cell, entry, w, h, isSelected) {
-        var bw = Math.max(8, Math.round(w));
-        var bh = Math.max(8, Math.round(h));
-        if (!cell._bgBmp || cell._bgBmp.width !== bw || cell._bgBmp.height !== bh) {
-            cell._bgBmp = new Bitmap(bw, bh);
-            cell.bitmap = cell._bgBmp;
-        }
-        var bmp = cell._bgBmp;
-        var ctx = bmp._context;
-        bmp.clear();
-
-        ctx.save();
-        ctx.fillStyle = isSelected
-            ? 'rgba(255, 255, 255, 0.11)'
-            : 'rgba(10, 14, 22, 0.52)';
-        ctx.fillRect(0, 0, bw, bh);
-
-        if (!entry) {
-            ctx.restore();
-            bmp.fontSize = FONT_SIZE_EMPTY;
-            bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
-            bmp.textColor = 'rgba(200, 210, 225, 0.55)';
-            bmp.drawText('Empty', Math.round(EMPTY_TEXT_OFFSET_X), Math.round(EMPTY_TEXT_OFFSET_Y), Math.max(20, bw - 24), bh, 'center');
-            bmp._setDirty();
-            return;
-        }
-
-        var st = CATEGORY_STYLES[entry.category] || CATEGORY_STYLES.physical;
-        ctx.fillStyle = st.border;
-        ctx.globalAlpha = entry.enabled ? 0.92 : 0.32;
-        ctx.fillRect(0, 4, 4, Math.max(4, bh - 8));
-        ctx.restore();
-
-        cell.opacity = entry.enabled ? 255 : 115;
-
-        bmp.fontSize = FONT_SIZE_ENTRY_NAME;
-        bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
-        bmp.textColor = entry.enabled ? '#f5f8ff' : '#8d96a5';
-        var costSpace = entry.costText ? 68 : 14;
-        var nameX = Math.round(ENTRY_NAME_OFFSET_X);
-        var nameY = Math.round(ENTRY_NAME_OFFSET_Y);
-        bmp.drawText(entry.name, nameX, nameY, Math.max(20, bw - costSpace - nameX), bh, 'left');
-
-        if (entry.costText) {
-            bmp.fontSize = FONT_SIZE_COST;
-            bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
-            bmp.textColor = entry.enabled ? st.costColor : '#6e7685';
-            var costX = Math.round(bw - costSpace + COST_TEXT_OFFSET_X);
-            var costY = Math.round(COST_TEXT_OFFSET_Y);
-            bmp.drawText(entry.costText, costX, costY, costSpace, bh, 'right');
-        }
-        bmp._setDirty();
     };
 
     Sprite_BattleSubMenu.prototype._refreshDescription = function() {
@@ -760,6 +1088,8 @@
         var entry = this._getSelectedEntry();
         var cat = entry ? entry.category : (this._mode === 'item' ? 'item' : 'physical');
         var st = CATEGORY_STYLES[cat] || CATEGORY_STYLES.physical;
+
+        this._targetAccentRgb = hexToRgb(st.border);
 
         var frameReady = this._elementFrameBmp && this._elementFrameBmp.isReady() && this._elementFrameBmp.width > 0;
         if (frameReady) {
@@ -872,9 +1202,7 @@
         var topStackH = hasDesc ? (DESC_HEIGHT + this._badgeZoneH) : 0;
         var totalH = topStackH + this._curMainH;
 
-        var rootX = Math.round((Graphics.width - PANEL_WIDTH * scale) * 0.5 + HORIZONTAL_OFFSET_X);
         var rootY = Math.round((Graphics.height - totalH * scale) * 0.5 + VERTICAL_OFFSET_Y);
-        this._root.x = rootX;
         this._root.y = rootY;
 
         var descX = Math.round((PANEL_WIDTH - this._descW) * 0.5);
@@ -913,12 +1241,30 @@
         this._badgeContainer.scale.y = this._badgePopScale;
     };
 
+    Sprite_BattleSubMenu.prototype._getFocusBounds = function() {
+        var cols = this._activeCols || CELL_COLS;
+        var visSlot = this._index - this._scrollRow * cols;
+        var cell = (visSlot >= 0 && visSlot < this._cellPool.length) ? this._cellPool[visSlot] : null;
+        if (cell && cell.visible) {
+            var cw = cell._cellW * (cell.scale ? cell.scale.x : 1);
+            var ch = cell._cellH * (cell.scale ? cell.scale.y : 1);
+            var ax = cell.anchor ? cell.anchor.x : 0.5;
+            var ay = cell.anchor ? cell.anchor.y : 0.5;
+            return {
+                x: cell.x - cw * ax,
+                y: cell.y - ch * ay,
+                w: cw,
+                h: ch
+            };
+        }
+        var fallbackGeom = this._cellGeometry(Math.max(0, visSlot));
+        return { x: fallbackGeom.x, y: fallbackGeom.y, w: fallbackGeom.w, h: fallbackGeom.h };
+    };
+
     Sprite_BattleSubMenu.prototype._syncSelectionBorder = function(instant) {
         if (this._entries.length > 0 && this._index >= 0) {
             this._selectionBorder.visible = true;
-            var cols = this._activeCols || CELL_COLS;
-            var visSlot = Math.max(0, this._index - this._scrollRow * cols);
-            var targetGeom = this._cellGeometry(visSlot);
+            var targetGeom = this._getFocusBounds();
 
             if (instant || !this._selRect.init) {
                 this._selRect.x = targetGeom.x;
@@ -932,6 +1278,10 @@
                 this._selRect.w += (targetGeom.w - this._selRect.w) * CURSOR_GLIDE_SPD;
                 this._selRect.h += (targetGeom.h - this._selRect.h) * CURSOR_GLIDE_SPD;
             }
+
+            this._curAccentRgb.r += (this._targetAccentRgb.r - this._curAccentRgb.r) * COLOR_LERP_SPD;
+            this._curAccentRgb.g += (this._targetAccentRgb.g - this._curAccentRgb.g) * COLOR_LERP_SPD;
+            this._curAccentRgb.b += (this._targetAccentRgb.b - this._curAccentRgb.b) * COLOR_LERP_SPD;
 
             var entry = this._getSelectedEntry();
             var st = entry ? CATEGORY_STYLES[entry.category] : CATEGORY_STYLES.physical;
@@ -977,16 +1327,148 @@
             this._scrollRow = newRow - this._visibleRows + 1;
         }
 
+        this._resetHoverTooltip();
         SoundManager.playCursor();
         this._refreshCells();
         this._refreshDescription();
         this._refreshElementBadge(false);
     };
 
-    Sprite_BattleSubMenu.prototype._updateInput = function() {
-        if (!this._active) return;
+    Sprite_BattleSubMenu.prototype._scrollByRows = function(dRow) {
+        var maxScroll = Math.max(0, (this._totalRows || 1) - (this._visibleRows || 1));
+        if (maxScroll <= 0 || this._entries.length <= 0) return;
+        var nextScroll = Math.max(0, Math.min(maxScroll, this._scrollRow + dRow));
+        if (nextScroll === this._scrollRow) return;
+        this._scrollRow = nextScroll;
 
-        if (Input.isTriggered('cancel') || TouchInput.isCancelled()) {
+        var cols = this._activeCols || CELL_COLS;
+        var minIdx = this._scrollRow * cols;
+        var maxIdx = Math.min(this._entries.length - 1, (this._scrollRow + this._visibleRows) * cols - 1);
+        if (this._index < minIdx || this._index > maxIdx) {
+            this._index = Math.max(minIdx, Math.min(maxIdx, minIdx + (this._index % cols)));
+        }
+
+        this._resetHoverTooltip();
+        SoundManager.playCursor();
+        this._refreshCells();
+        this._refreshDescription();
+        this._refreshElementBadge(false);
+    };
+
+    Sprite_BattleSubMenu.prototype._hitTestAt = function(px, py) {
+        if (!this._entries || this._entries.length === 0) return null;
+        var cols = this._activeCols || CELL_COLS;
+        var startIdx = this._scrollRow * cols;
+        var visCapacity = cols * this._visibleRows;
+        var localX = px - this._root.x;
+        var localY = py - this._root.y;
+
+        for (var slot = 0; slot < visCapacity; slot++) {
+            var entryIdx = startIdx + slot;
+            if (entryIdx >= this._entries.length) break;
+            var cell = this._cellPool[slot];
+            var cw = cell ? cell._cellW : 260;
+            var ch = cell ? cell._cellH : CELL_HEIGHT;
+            var cx = cell ? cell._anchorX : 0;
+            var cy = cell ? cell._anchorY : 0;
+            var left = cx - cw * 0.5;
+            var top = cy - ch * 0.5;
+            if (localX >= left && localX <= left + cw && localY >= top && localY <= top + ch) {
+                return { slot: slot, index: entryIdx, entry: this._entries[entryIdx], cell: cell };
+            }
+        }
+        return null;
+    };
+
+    Sprite_BattleSubMenu.prototype._formatTooltipText = function(entry) {
+        if (!entry) return '';
+        var st = CATEGORY_STYLES[entry.category] || CATEGORY_STYLES.physical;
+        var parts = [entry.name];
+        if (st.label) parts.push(st.label);
+        if (entry.costText) parts.push(entry.costText);
+        if (!entry.enabled) parts.push('Unavailable');
+        return parts.join(' · ');
+    };
+
+    Sprite_BattleSubMenu.prototype._renderTooltip = function(text, px, py) {
+        if (!text) {
+            this._tooltipSpr.visible = false;
+            return;
+        }
+        var bmp = this._tooltipBmp;
+        bmp.fontSize = FONT_SIZE_TOOLTIP;
+        bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
+        var textW = Math.ceil(bmp.measureTextWidth(text));
+        var boxW = Math.max(40, textW + 16);
+        var boxH = Math.max(24, FONT_SIZE_TOOLTIP + 10);
+
+        if (bmp.width !== boxW || bmp.height !== boxH) {
+            bmp.resize(boxW, boxH);
+        }
+        bmp.clear();
+        bmp.fillRect(0, 0, boxW, boxH, 'rgba(10, 15, 24, 0.96)');
+        bmp.fillRect(0, 0, boxW, 1, '#ffd83b');
+        bmp.fillRect(0, boxH - 1, boxW, 1, '#ffd83b');
+        bmp.fillRect(0, 0, 1, boxH, '#ffd83b');
+        bmp.fillRect(boxW - 1, 0, 1, boxH, '#ffd83b');
+
+        bmp.fontSize = FONT_SIZE_TOOLTIP;
+        bmp.textColor = '#ffffff';
+        bmp.outlineColor = 'rgba(0, 0, 0, 0.92)';
+        bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
+        bmp.drawText(text, 8, 2, boxW - 16, boxH - 4, 'center');
+        bmp._setDirty();
+
+        var tx = Math.max(8, Math.min(Graphics.width - boxW - 8, Math.round(px + 12)));
+        var ty = Math.max(8, Math.min(Graphics.height - boxH - 8, Math.round(py - boxH - 8)));
+        this._tooltipSpr.x = tx;
+        this._tooltipSpr.y = ty;
+        this._tooltipSpr.visible = true;
+    };
+
+    Sprite_BattleSubMenu.prototype._updateHoverTooltip = function() {
+        if (!this._active || !this.visible) {
+            this._resetHoverTooltip();
+            return;
+        }
+        var pos = this._getCursorXY();
+        var hit = this._hitTestAt(pos.x, pos.y);
+        if (!hit || !hit.entry) {
+            this._hoverKey = '';
+            this._hoverEntry = null;
+            this._resetHoverTooltip();
+            return;
+        }
+        var key = hit.entry.type + '_' + hit.entry.id + '_' + hit.index;
+        if (key !== this._hoverKey) {
+            this._hoverKey = key;
+            this._hoverEntry = hit.entry;
+            this._resetHoverTooltip();
+            return;
+        }
+
+        this._hoverFrames += 1;
+        var elapsedMs = nowMs() - this._hoverStartMs;
+        if (!this._tooltipVisible && (elapsedMs >= TOOLTIP_HOVER_MS || this._hoverFrames >= TOOLTIP_HOVER_FRAMES)) {
+            this._tooltipText = this._formatTooltipText(this._hoverEntry);
+            this._tooltipVisible = true;
+        }
+        if (this._tooltipVisible) {
+            this._renderTooltip(this._tooltipText, pos.x, pos.y);
+        }
+    };
+
+    Sprite_BattleSubMenu.prototype._updateInput = function() {
+        if (!this._active || !this.visible) return;
+
+        if (typeof TouchInput !== 'undefined' && TouchInput && TouchInput.wheelY) {
+            this._scrollByRows(TouchInput.wheelY > 0 ? 1 : -1);
+        }
+
+        if (this._pendingRightClickCancel || isCancelTriggered()) {
+            this._pendingRightClickCancel = false;
+            clearCancelState();
+            this._resetHoverTooltip();
             SoundManager.playCancel();
             this._onCancel();
             return;
@@ -997,22 +1479,32 @@
         if (Input.isRepeated('up'))    { this._moveSelection(0, -1); return; }
         if (Input.isRepeated('down'))  { this._moveSelection(0, 1);  return; }
 
-        if (TouchInput.isTriggered() && this._entries.length > 0) {
-            var cols = this._activeCols || CELL_COLS;
-            var startIdx = this._scrollRow * cols;
-            var visCapacity = cols * this._visibleRows;
-            var localX = TouchInput.x - this._root.x;
-            var localY = TouchInput.y - this._root.y;
+        if (typeof TouchInput !== 'undefined' && TouchInput) {
+            var pos = this._getCursorXY();
+            var mx = pos.x;
+            var my = pos.y;
+            var moved = (mx !== this._lastMouseX || my !== this._lastMouseY || (TouchInput.isMoved && TouchInput.isMoved()));
+            this._lastMouseX = mx;
+            this._lastMouseY = my;
 
-            for (var slot = 0; slot < visCapacity; slot++) {
-                var entryIdx = startIdx + slot;
-                if (entryIdx >= this._entries.length) break;
-                var g = this._cellGeometry(slot);
-                if (localX >= g.x && localX <= g.x + g.w && localY >= g.y && localY <= g.y + g.h) {
-                    if (this._index === entryIdx) {
-                        this._onConfirm();
+            var hit = this._hitTestAt(mx, my);
+            if (moved && hit && hit.index !== this._index) {
+                this._index = hit.index;
+                SoundManager.playCursor();
+                this._refreshCells();
+                this._refreshDescription();
+                this._refreshElementBadge(false);
+            }
+
+            if (TouchInput.isTriggered() && this._entries.length > 0) {
+                this._resetHoverTooltip();
+                if (TouchInput._triggered !== undefined) TouchInput._triggered = false;
+                if (TouchInput._released !== undefined) TouchInput._released = false;
+                if (hit) {
+                    if (this._index === hit.index) {
+                        this._activateFocus();
                     } else {
-                        this._index = entryIdx;
+                        this._index = hit.index;
                         SoundManager.playCursor();
                         this._refreshCells();
                         this._refreshDescription();
@@ -1024,20 +1516,32 @@
         }
 
         if (Input.isTriggered('ok')) {
-            this._onConfirm();
+            this._activateFocus();
         }
     };
 
-    Sprite_BattleSubMenu.prototype._onConfirm = function() {
+    Sprite_BattleSubMenu.prototype._activateFocus = function() {
+        this._resetHoverTooltip();
         var entry = this._getSelectedEntry();
         var scene = SceneManager._scene;
         var activeActor = resolveSubmenuBattler(scene, this._actor);
 
+        var cols = this._activeCols || CELL_COLS;
+        var visSlot = this._index - this._scrollRow * cols;
+        var activeCell = (visSlot >= 0 && visSlot < this._cellPool.length) ? this._cellPool[visSlot] : null;
+
         if (!entry || !entry.enabled || (entry.type === 'item' && hasActorUsedItemThisTurn(activeActor))) {
+            if (activeCell) {
+                activeCell.triggerWiggle();
+            }
             SoundManager.playBuzzer();
             return;
         }
 
+        if (activeCell) {
+            activeCell.triggerPressVibration();
+            activeCell.triggerConfirmBounce();
+        }
         playCategoryUseSe(entry.category);
 
         this.close();
@@ -1049,6 +1553,10 @@
         } else {
             if (scene && scene.onMagicSkillSelected) scene.onMagicSkillSelected(entry.id);
         }
+    };
+
+    Sprite_BattleSubMenu.prototype._onConfirm = function() {
+        this._activateFocus();
     };
 
     Sprite_BattleSubMenu.prototype._onCancel = function() {
@@ -1074,24 +1582,18 @@
         this._pulseTick++;
 
         if (this._openProgress < 1) {
-            this._openProgress = Math.min(1, this._openProgress + OPEN_FADE_SPEED);
+            this._openProgress = Math.min(1, this._openProgress + PAGE_TRANS_SPEED);
         }
-        var ease = 1 - Math.pow(1 - this._openProgress, 3);
-        this._dimSprite.opacity = Math.round(DIM_OPACITY * ease);
-        this._root.opacity = Math.round(255 * ease);
-        var popScale = 0.94 + 0.06 * ease;
-        this._root.scale.x = popScale;
-        this._root.scale.y = popScale;
+        this._applyOpenProgress(this._openProgress);
 
         this._curMainW += (this._targetMainW - this._curMainW) * WINDOW_RESIZE_SPEED;
         this._curMainH += (this._targetMainH - this._curMainH) * WINDOW_RESIZE_SPEED;
 
         this._refreshElementBadge(false);
-        this._applyLayoutPositions(popScale);
+        this._applyLayoutPositions(1.0);
         this._syncSelectionBorder(false);
-        if (this._openProgress >= 1) {
-            this._updateInput();
-        }
+        this._updateInput();
+        this._updateHoverTooltip();
     };
 
     function attachSubMenuToScene(scene) {
@@ -1116,6 +1618,31 @@
             _BSM_Scene_Battle_createAllWindows.call(this);
         }
         attachSubMenuToScene(this);
+    };
+
+    var _BSM_Scene_Battle_terminate = Scene_Battle.prototype.terminate;
+    Scene_Battle.prototype.terminate = function() {
+        if (this._subMenuWindow && typeof this._subMenuWindow.detachListeners === 'function') {
+            this._subMenuWindow.detachListeners();
+        }
+        if (typeof _BSM_Scene_Battle_terminate === 'function') {
+            _BSM_Scene_Battle_terminate.call(this);
+        }
+    };
+
+    var _BSM_Scene_Battle_update = Scene_Battle.prototype.update;
+    Scene_Battle.prototype.update = function() {
+        if (this._subMenuWindow && this._subMenuWindow.isOpen && this._subMenuWindow.isOpen()) {
+            if (this._subMenuWindow._pendingRightClickCancel || isCancelTriggered()) {
+                this._subMenuWindow._pendingRightClickCancel = false;
+                clearCancelState();
+                this._subMenuWindow._resetHoverTooltip();
+                SoundManager.playCancel();
+                this._subMenuWindow._onCancel();
+                return;
+            }
+        }
+        _BSM_Scene_Battle_update.call(this);
     };
 
     Scene_Battle.prototype._openActionSubmenu = function(mode, actorOverride) {

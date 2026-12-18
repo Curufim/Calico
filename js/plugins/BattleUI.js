@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.3 Battle UI: TP gauge, party status HUD, announcement banner, combo counter, diamond action menu, and ally highlight/dimming.
+ * @plugindesc v1.4 Battle UI: TP gauge, party status HUD, announcement banner, combo counter, diamond action menu, snake focus cursor, hover tooltips, and ally highlight/dimming.
  * @author
  *
  * @param Party Panel Background
@@ -38,12 +38,20 @@
  * @desc Vertical distance from diamond center to Top/Bottom action corners (px).
  * @default 48
  *
+ * @param Extra Ok Key Codes
+ * @desc Comma-separated extra keyboard keyCodes that act as Ok (e.g. 13, 32).
+ * @default
+ *
+ * @param Extra Cancel Key Codes
+ * @desc Comma-separated extra keyboard keyCodes that act as Cancel (e.g. 27, 88).
+ * @default
+ *
  * @help
- * BattleUI.js (v1.3)
+ * BattleUI.js (v1.4)
  * ===================================
- * Home to HUD elements, diamond command UI, active-ally edge-glow snake,
- * and 0.9 dim/desaturation on unselected allies (both battle sprites and
- * party HUD rows). Pairs with BattleSubMenu.js and requires BattleEngine.js.
+ * Home to HUD elements, diamond command UI, chasing snake focus cursor,
+ * active-ally edge-glow snake, and dim/desaturation on unselected allies.
+ * Pairs with BattleSubMenu.js and requires BattleEngine.js.
  */
 (function() {
     'use strict';
@@ -54,6 +62,20 @@
     var SEG1_SE       = String(params['Segment 1 SE']           || '');
     var SEG2_SE       = String(params['Segment 2 SE']           || '');
     var SEG3_SE       = String(params['Segment 3 SE']           || '');
+
+    function parseKeyCodes(raw) {
+        var out = [];
+        if (!raw) return out;
+        var parts = String(raw).split(',');
+        for (var i = 0; i < parts.length; i++) {
+            var n = Number(parts[i].trim());
+            if (!isNaN(n) && n > 0 && out.indexOf(n) < 0) out.push(n);
+        }
+        return out;
+    }
+
+    var EXTRA_OK_CODES     = parseKeyCodes(params['Extra Ok Key Codes']);
+    var EXTRA_CANCEL_CODES = parseKeyCodes(params['Extra Cancel Key Codes']);
 
     // ================================================================
     // Customization — Layout, Dimensions, Offsets, Colors & Effects
@@ -119,6 +141,10 @@
     var ACTION_TEXT_PAD_X    = 3;
     var ACTION_NODE_FONT_SZ  = 15;
     var ACTION_TEXT_OFFSET_Y = 0;
+    var FONT_SIZE_TOOLTIP    = 14;
+    var TEXT_OUTLINE_WIDTH   = 2;
+    var TOOLTIP_HOVER_MS     = 1000;
+    var TOOLTIP_HOVER_FRAMES = 60;
 
     var COMPASS_FILE                 = 'compass';
     var COMPASS_SIZE                 = 128;
@@ -176,6 +202,11 @@
     var HUD_REVEAL_FADE_SPEED = 12;
     var _hudRevealAlpha = 0;
 
+    // Open/close transition & mode tint tuning
+    var PAGE_TRANS_SPEED = 0.085;
+    var PAGE_SLIDE_X     = 24;
+    var MODE_TINT_LERP   = 0.24;
+
     // Compass dial drift & pointer motion tuning
     var COMPASS_DRIFT_SPEED       = 0.0025;
     var COMPASS_BREATHE_SPEED     = 0.04;
@@ -188,11 +219,23 @@
     var POINTER_NUDGE_FRAMES   = 7;
     var POINTER_CONFIRM_RECOIL = 4;
 
-    // Node idle float, focus shift, dim/desaturate & confirm kick/flash tuning
+    // Snake focus cursor tuning
+    var CURSOR_GLIDE_SPD    = 0.36;
+    var SELECTION_PAD       = 4;
+    var SNAKE_THICKNESS     = 2;
+    var SNAKE_LENGTH        = 56;
+    var SNAKE_SPEED         = 2.2;
+    var SNAKE_TAIL_DESAT    = 0.55;
+    var SNAKE_TAIL_DARKEN   = 0.78;
+    var SNAKE_MIN_ALPHA     = 0.14;
+    var SNAKE_MAX_ALPHA     = 1.00;
+
+    // Node idle float, focus shift, vibration, bounce, wiggle, dim/desaturate & confirm
     var NODE_IDLE_FLOAT_AMP      = 1.25;
     var NODE_IDLE_FLOAT_SPEED    = 0.000;
     var NODE_UNSELECTED_INWARD   = 3;
     var NODE_SELECTED_OUTWARD    = 4;
+    var NODE_SELECTED_SCALE      = 1.03;
     var NODE_SELECTED_OPACITY    = 255;
     var NODE_UNSELECTED_OPACITY  = 185;
     var NODE_DISABLED_OPACITY    = 112;
@@ -202,11 +245,26 @@
     var NODE_DESATURATE_UNSEL    = 0.35;
     var NODE_DESATURATE_DISABLED = 0.90;
 
+    var BTN_VIBRATE_FRAMES    = 7;
+    var BTN_VIBRATE_AMP_X     = 2.2;
+    var BTN_VIBRATE_AMP_Y     = 1.4;
+    var WIGGLE_DURATION       = 18;
+    var WIGGLE_AMPLITUDE_X    = 6;
+    var WIGGLE_FREQ           = 1.25;
+    var CONFIRM_BOUNCE_FRAMES = 10;
+
     var CONFIRM_ANIM_FRAMES = 8;
     var CONFIRM_KICK_DIST   = 6;
     var CONFIRM_FLASH_COLOR = 'rgba(255, 246, 195, 0.85)';
     var HOVER_HIT_HALF_W    = 64;
     var HOVER_HIT_HALF_H    = 22;
+
+    var NODE_ACCENTS = {
+        attack:  { rgb: [255, 118, 92],  hint: 'Standard strike' },
+        magic:   { rgb: [96, 178, 255],  hint: 'Cast elemental magic' },
+        special: { rgb: [255, 216, 59],  hint: 'Unleash Limit' },
+        items:   { rgb: [112, 224, 144], hint: 'Use an item from bag' }
+    };
 
     // Active ally edge-glow snake (3px perimeter trail, two opposite snakes)
     var EDGE_SNAKE_LENGTH    = 24;
@@ -224,6 +282,43 @@
     var ALLY_DIM_DESAT      = 0.35;
     var ALLY_DIM_TINT       = 0xDCE2EC;
     var ALLY_DIM_LERP_SPEED = 0.25;
+
+    function nowMs() {
+        if (typeof performance !== 'undefined' && performance.now) {
+            return performance.now();
+        }
+        return Date.now();
+    }
+
+    function desaturateRgb(rgbArr, amount, darkenFactor) {
+        var sat = Math.max(0, Math.min(1, amount || 0));
+        var shade = darkenFactor != null ? darkenFactor : 1;
+        var r0 = rgbArr[0], g0 = rgbArr[1], b0 = rgbArr[2];
+        var lum = 0.299 * r0 + 0.587 * g0 + 0.114 * b0;
+        return [
+            Math.max(0, Math.min(255, Math.round((r0 * (1 - sat) + lum * sat) * shade))),
+            Math.max(0, Math.min(255, Math.round((g0 * (1 - sat) + lum * sat) * shade))),
+            Math.max(0, Math.min(255, Math.round((b0 * (1 - sat) + lum * sat) * shade)))
+        ];
+    }
+
+    function rgbToHex(rgbArr) {
+        var r = Math.max(0, Math.min(255, Math.round(rgbArr[0]))).toString(16);
+        var g = Math.max(0, Math.min(255, Math.round(rgbArr[1]))).toString(16);
+        var b = Math.max(0, Math.min(255, Math.round(rgbArr[2]))).toString(16);
+        if (r.length < 2) r = '0' + r;
+        if (g.length < 2) g = '0' + g;
+        if (b.length < 2) b = '0' + b;
+        return '#' + r + g + b;
+    }
+
+    function isExtraKeyPressed(codeList) {
+        if (!codeList || codeList.length === 0 || !Input || !Input._currentState) return false;
+        for (var i = 0; i < codeList.length; i++) {
+            if (Input._currentState[codeList[i]]) return true;
+        }
+        return false;
+    }
 
     function getActiveComboTotal() {
         if (window.BattleDamage && typeof window.BattleDamage.comboState === 'function') {
@@ -268,11 +363,31 @@
     }
 
     var _battleSpriteCache = {};
+    var _fallbackCache = {};
     function loadBattleSprite(filename) {
         if (!filename) return null;
         if (_battleSpriteCache[filename]) return _battleSpriteCache[filename];
         var bmp = ImageManager.loadBitmap(BATTLE_SPRITE_DIR, filename, 0, true);
         _battleSpriteCache[filename] = bmp;
+        return bmp;
+    }
+
+    function getFallbackRectBitmap(w, h, fillStyle, strokeStyle) {
+        var key = w + 'x' + h + '|' + fillStyle + '|' + (strokeStyle || '');
+        if (_fallbackCache[key]) return _fallbackCache[key];
+        var bmp = new Bitmap(Math.max(4, Math.round(w)), Math.max(4, Math.round(h)));
+        var ctx = bmp._context;
+        ctx.save();
+        ctx.fillStyle = fillStyle;
+        ctx.fillRect(0, 0, bmp.width, bmp.height);
+        if (strokeStyle) {
+            ctx.strokeStyle = strokeStyle;
+            ctx.lineWidth = 2;
+            ctx.strokeRect(1, 1, bmp.width - 2, bmp.height - 2);
+        }
+        ctx.restore();
+        bmp._setDirty();
+        _fallbackCache[key] = bmp;
         return bmp;
     }
 
@@ -323,6 +438,100 @@
         2: loadBattleSprite('actionmenu_icon2'),
         3: loadBattleSprite('actionmenu_icon3'),
         4: loadBattleSprite('actionmenu_icon4')
+    };
+
+    // ================================================================
+    // Sprite_DiamondSnakeCursor – smooth snake border around _getFocusBounds()
+    // ================================================================
+    function Sprite_DiamondSnakeCursor() { this.initialize.apply(this, arguments); }
+    Sprite_DiamondSnakeCursor.prototype = Object.create(Sprite.prototype);
+    Sprite_DiamondSnakeCursor.prototype.constructor = Sprite_DiamondSnakeCursor;
+
+    Sprite_DiamondSnakeCursor.prototype.initialize = function() {
+        Sprite.prototype.initialize.call(this);
+        this._rect = { x: 0, y: 0, w: 64, h: 32, init: false };
+        this._snakeHeadDist = 0;
+        this._bmp = new Bitmap(72, 40);
+        this.bitmap = this._bmp;
+        this.visible = false;
+    };
+
+    Sprite_DiamondSnakeCursor.prototype.reset = function() {
+        this._rect.init = false;
+        this._snakeHeadDist = 0;
+        this.visible = false;
+    };
+
+    Sprite_DiamondSnakeCursor.prototype._pointAtDistance = function(dist, w, h, thick) {
+        var perim = Math.max(4, 2 * (w + h));
+        var d = ((dist % perim) + perim) % perim;
+        var spanX = Math.max(1, w - thick);
+        var spanY = Math.max(1, h - thick);
+        if (d < w) return { x: Math.min(spanX, Math.floor(d)), y: 0 };
+        d -= w;
+        if (d < h) return { x: spanX, y: Math.min(spanY, Math.floor(d)) };
+        d -= h;
+        if (d < w) return { x: Math.max(0, Math.min(spanX, w - 1 - Math.floor(d))), y: spanY };
+        d -= w;
+        return { x: 0, y: Math.max(0, Math.min(spanY, h - 1 - Math.floor(d))) };
+    };
+
+    Sprite_DiamondSnakeCursor.prototype._drawSingleSnake = function(ctx, startDist, w, h, thick, headRgb, tailRgb) {
+        var perim = Math.max(4, 2 * (w + h));
+        var len = Math.max(1, Math.min(SNAKE_LENGTH, Math.floor(perim * 0.45)));
+        for (var s = 0; s < len; s++) {
+            var frac = len > 1 ? (s / (len - 1)) : 0;
+            var alpha = SNAKE_MAX_ALPHA + (SNAKE_MIN_ALPHA - SNAKE_MAX_ALPHA) * frac;
+            var r = Math.round(headRgb[0] + (tailRgb[0] - headRgb[0]) * frac);
+            var g = Math.round(headRgb[1] + (tailRgb[1] - headRgb[1]) * frac);
+            var b = Math.round(headRgb[2] + (tailRgb[2] - headRgb[2]) * frac);
+            var pt = this._pointAtDistance(startDist - s, w, h, thick);
+            ctx.fillStyle = 'rgba(' + r + ',' + g + ',' + b + ',' + alpha.toFixed(3) + ')';
+            ctx.fillRect(pt.x, pt.y, thick, thick);
+        }
+    };
+
+    Sprite_DiamondSnakeCursor.prototype.updateCursor = function(bounds, headRgb, instant) {
+        if (!bounds || bounds.w <= 0 || bounds.h <= 0) {
+            this.visible = false;
+            return;
+        }
+        this.visible = true;
+        if (instant || !this._rect.init) {
+            this._rect.x = bounds.x;
+            this._rect.y = bounds.y;
+            this._rect.w = bounds.w;
+            this._rect.h = bounds.h;
+            this._rect.init = true;
+        } else {
+            this._rect.x += (bounds.x - this._rect.x) * CURSOR_GLIDE_SPD;
+            this._rect.y += (bounds.y - this._rect.y) * CURSOR_GLIDE_SPD;
+            this._rect.w += (bounds.w - this._rect.w) * CURSOR_GLIDE_SPD;
+            this._rect.h += (bounds.h - this._rect.h) * CURSOR_GLIDE_SPD;
+        }
+
+        var thick = Math.max(1, Math.round(SNAKE_THICKNESS));
+        var bw = Math.max(16, Math.round(this._rect.w + SELECTION_PAD * 2));
+        var bh = Math.max(16, Math.round(this._rect.h + SELECTION_PAD * 2));
+        if (this._bmp.width !== bw || this._bmp.height !== bh) {
+            this._bmp = new Bitmap(bw, bh);
+            this.bitmap = this._bmp;
+        }
+        var ctx = this._bmp._context;
+        this._bmp.clear();
+        var perim = Math.max(4, 2 * (bw + bh));
+        this._snakeHeadDist = (this._snakeHeadDist + SNAKE_SPEED) % perim;
+        var safeHead = headRgb || [255, 216, 59];
+        var tailRgb = desaturateRgb(safeHead, SNAKE_TAIL_DESAT, SNAKE_TAIL_DARKEN);
+
+        ctx.save();
+        this._drawSingleSnake(ctx, this._snakeHeadDist, bw, bh, thick, safeHead, tailRgb);
+        this._drawSingleSnake(ctx, this._snakeHeadDist + perim * 0.5, bw, bh, thick, safeHead, tailRgb);
+        ctx.restore();
+        this._bmp._setDirty();
+
+        this.x = Math.round(this._rect.x - SELECTION_PAD);
+        this.y = Math.round(this._rect.y - SELECTION_PAD);
     };
 
     // ================================================================
@@ -1451,6 +1660,10 @@
 
         this._confirmKickOffset = 0;
         this._flashProgress = 0;
+        this._vibrateFrames = 0;
+        this._wiggleFrames = 0;
+        this._bounceFrames = 0;
+        this._popScale = 1.0;
         this._lastFilterSat = null;
         this._colorMatrixFilter = null;
         if (window.PIXI && PIXI.filters && PIXI.filters.ColorMatrixFilter && Graphics.isWebGL && Graphics.isWebGL()) {
@@ -1461,7 +1674,7 @@
         this._partsContainer = new Sprite();
         this.addChild(this._partsContainer);
 
-        this._iconSprite = new Sprite(ACTION_ICON_BMPS[this._iconId]);
+        this._iconSprite = new Sprite(ACTION_ICON_BMPS[this._iconId] || getFallbackRectBitmap(24, 24, 'rgba(255,255,255,0.2)', '#ffffff'));
         this._iconSprite.anchor.x = 0.5;
         this._iconSprite.anchor.y = 0.5;
         this._iconSprite.scale.x = this._flipSide ? -1 : 1;
@@ -1479,10 +1692,24 @@
         this._rebuildBar();
     };
 
+    Sprite_DiamondActionNode.prototype.triggerPressVibration = function() {
+        this._vibrateFrames = BTN_VIBRATE_FRAMES;
+    };
+
+    Sprite_DiamondActionNode.prototype.triggerWiggle = function() {
+        this._wiggleFrames = WIGGLE_DURATION;
+    };
+
+    Sprite_DiamondActionNode.prototype.triggerPop = function(scaleVal) {
+        this._popScale = scaleVal || 1.18;
+    };
+
     Sprite_DiamondActionNode.prototype.triggerConfirmEffect = function(durationFrames) {
         var dur = Math.max(1, durationFrames || CONFIRM_ANIM_FRAMES);
         this._confirmDuration = dur;
         this._confirmFrame = 0;
+        this._bounceFrames = CONFIRM_BOUNCE_FRAMES;
+        this._vibrateFrames = BTN_VIBRATE_FRAMES;
         this._flashProgress = 1.0;
         this._refreshFlashBitmap();
     };
@@ -1526,10 +1753,16 @@
         this._confirmDuration = CONFIRM_ANIM_FRAMES;
         this._confirmKickOffset = 0;
         this._flashProgress = 0;
+        this._vibrateFrames = 0;
+        this._wiggleFrames = 0;
+        this._bounceFrames = 0;
+        this._popScale = 1.0;
         if (this._flashSprite) {
             this._flashSprite.opacity = 0;
             this._flashSprite.visible = false;
         }
+        this.scale.x = 1;
+        this.scale.y = 1;
         this.x = this._baseX;
         this.y = this._baseY;
     };
@@ -1594,20 +1827,23 @@
 
         var totalBodyW = repeatCount * ACTION_BODY_W;
         var halfIcon = ACTION_SPRITE_H * 0.5;
+        var sheetBmp = (ACTION_MENU_SHEET_BMP && ACTION_MENU_SHEET_BMP.isReady())
+            ? ACTION_MENU_SHEET_BMP
+            : getFallbackRectBitmap(ACTION_BODY_W + ACTION_BORDER_W, ACTION_SPRITE_H, 'rgba(22, 28, 42, 0.9)', '#b0c4de');
 
         if (this._flipSide) {
             var rightEdge = -halfIcon;
             var bodyLeftEdge = rightEdge - totalBodyW;
 
             for (var i = 0; i < repeatCount; i++) {
-                var bSprL = new Sprite(ACTION_MENU_SHEET_BMP);
+                var bSprL = new Sprite(sheetBmp);
                 bSprL.setFrame(0, 0, ACTION_BODY_W, ACTION_SPRITE_H);
                 bSprL.x = bodyLeftEdge + i * ACTION_BODY_W;
                 bSprL.y = -halfIcon;
                 this._partsContainer.addChild(bSprL);
             }
 
-            var borderSprL = new Sprite(ACTION_MENU_SHEET_BMP);
+            var borderSprL = new Sprite(sheetBmp);
             borderSprL.setFrame(ACTION_BODY_W, 0, ACTION_BORDER_W, ACTION_SPRITE_H);
             borderSprL.scale.x = -1;
             borderSprL.x = bodyLeftEdge;
@@ -1622,14 +1858,14 @@
             var leftEdge = halfIcon;
 
             for (var j = 0; j < repeatCount; j++) {
-                var bSprR = new Sprite(ACTION_MENU_SHEET_BMP);
+                var bSprR = new Sprite(sheetBmp);
                 bSprR.setFrame(0, 0, ACTION_BODY_W, ACTION_SPRITE_H);
                 bSprR.x = leftEdge + j * ACTION_BODY_W;
                 bSprR.y = -halfIcon;
                 this._partsContainer.addChild(bSprR);
             }
 
-            var borderSprR = new Sprite(ACTION_MENU_SHEET_BMP);
+            var borderSprR = new Sprite(sheetBmp);
             borderSprR.setFrame(ACTION_BODY_W, 0, ACTION_BORDER_W, ACTION_SPRITE_H);
             borderSprR.scale.x = 1;
             borderSprR.x = leftEdge + totalBodyW;
@@ -1643,11 +1879,27 @@
         }
     };
 
+    Sprite_DiamondActionNode.prototype.getFocusBounds = function() {
+        var repeatCount = this._repeatCount || this._computeRepeatCount();
+        var bodyW = repeatCount * ACTION_BODY_W + ACTION_BORDER_W;
+        var halfIcon = ACTION_SPRITE_H * 0.5;
+        var sx = this.scale ? this.scale.x : 1.0;
+        var sy = this.scale ? this.scale.y : 1.0;
+
+        var leftLocal = this._flipSide ? (halfIcon - ACTION_SPRITE_H - bodyW) : -halfIcon;
+        var totalW = ACTION_SPRITE_H + bodyW;
+        var totalH = ACTION_SPRITE_H;
+
+        return {
+            x: this.x + leftLocal * sx,
+            y: this.y - halfIcon * sy,
+            w: totalW * sx,
+            h: totalH * sy
+        };
+    };
+
     Sprite_DiamondActionNode.prototype.updateVisual = function(pulsePhase) {
         if (!this.visible) return;
-
-        this.scale.x = 1;
-        this.scale.y = 1;
 
         var phase = (typeof pulsePhase === 'number' ? pulsePhase : 0) + this._idlePhase;
         var floatY = this._selected ? 0 : Math.sin(phase * (NODE_IDLE_FLOAT_SPEED / 0.14)) * NODE_IDLE_FLOAT_AMP;
@@ -1662,6 +1914,8 @@
         }
 
         var kick = 0;
+        var bounceScale = 1.0;
+        var bounceY = 0;
         if (this._confirmFrame !== undefined && this._confirmFrame >= 0) {
             this._confirmFrame++;
             var dur = this._confirmDuration || CONFIRM_ANIM_FRAMES;
@@ -1673,10 +1927,42 @@
                 this._flashProgress = 0;
             }
         }
+        if (this._bounceFrames > 0) {
+            this._bounceFrames--;
+            var bPhase = 1.0 - (this._bounceFrames / CONFIRM_BOUNCE_FRAMES);
+            var spring = Math.sin(bPhase * Math.PI) * (1.0 - bPhase * 0.5);
+            bounceScale = 1.0 + spring * 0.08;
+            bounceY = -spring * 3.0;
+        }
+
+        if (this._popScale > 1.0) {
+            this._popScale = Math.max(1.0, this._popScale - 0.04);
+        }
+
+        var jx = 0;
+        var jy = 0;
+        if (this._wiggleFrames > 0) {
+            this._wiggleFrames--;
+            var wDecay = this._wiggleFrames / Math.max(1, WIGGLE_DURATION);
+            var wPhase = (WIGGLE_DURATION - this._wiggleFrames) * WIGGLE_FREQ;
+            jx = Math.sin(wPhase) * WIGGLE_AMPLITUDE_X * wDecay;
+        } else if (this._vibrateFrames > 0) {
+            this._vibrateFrames--;
+            var vDecay = this._vibrateFrames / Math.max(1, BTN_VIBRATE_FRAMES);
+            var step = BTN_VIBRATE_FRAMES - this._vibrateFrames;
+            var dir = (step % 2 === 0) ? 1 : -1;
+            jx = dir * BTN_VIBRATE_AMP_X * vDecay;
+            jy = Math.abs(vDecay) * BTN_VIBRATE_AMP_Y * 0.6;
+        }
+
+        var selScale = (this._selected && this._enabled) ? NODE_SELECTED_SCALE : 1.0;
+        var finalScale = selScale * bounceScale * this._popScale;
+        this.scale.x = finalScale;
+        this.scale.y = finalScale;
 
         var totalRadial = radialOffset + kick;
-        this.x = Math.round(this._baseX + this._dirX * totalRadial);
-        this.y = Math.round(this._baseY + this._dirY * totalRadial + floatY);
+        this.x = Math.round(this._baseX + this._dirX * totalRadial + jx);
+        this.y = Math.round(this._baseY + this._dirY * totalRadial + floatY + bounceY + jy);
 
         var targetOpacity;
         var targetTint;
@@ -1732,8 +2018,12 @@
         this._handlers = {};
         this._selectedIndex = 0;
         this._active = false;
+        this._openProgress = 0;
         this._pulseFrame = 0;
         this._compassBreathePhase = 0;
+
+        this._currentModeTint = [255, 216, 59];
+        this._targetModeTint = [255, 216, 59];
 
         this._pointerInitialized = false;
         this._pointerCurrentX = 0;
@@ -1742,6 +2032,17 @@
         this._lastPointerIndex = -1;
         this._pointerNudgeTimer = 0;
         this._pointerRecoilTimer = 0;
+
+        this._hoverX = null;
+        this._hoverY = null;
+        this._hoverKey = '';
+        this._hoverNode = null;
+        this._hoverStartMs = 0;
+        this._hoverFrames = 0;
+        this._tooltipVisible = false;
+        this._tooltipText = '';
+        this._wheelDeltaAccum = 0;
+        this._hiddenSceneSprites = [];
 
         this._lastHoverX = (typeof TouchInput !== 'undefined' && TouchInput) ? TouchInput.x : 0;
         this._lastHoverY = (typeof TouchInput !== 'undefined' && TouchInput) ? TouchInput.y : 0;
@@ -1792,14 +2093,122 @@
             self._nodes.push(n);
         }
 
+        this._snakeCursor = new Sprite_DiamondSnakeCursor();
+        this._nodesContainer.addChild(this._snakeCursor);
+
         this._pointerSprite = new Sprite(COMPASS_POINTER_BMP);
         this._pointerSprite.anchor.x = 0.5;
         this._pointerSprite.anchor.y = 1.0;
         this._nodesContainer.addChild(this._pointerSprite);
 
+        this._tooltipBmp = new Bitmap(200, 24);
+        this._tooltipSpr = new Sprite(this._tooltipBmp);
+        this._tooltipSpr.visible = false;
+        this.addChild(this._tooltipSpr);
+
         this._syncEqualNodeLengths();
+        this._bindDocumentListeners();
         this.deactivate();
         this.close();
+    };
+
+    Window_BattleCommand.prototype._bindDocumentListeners = function() {
+        if (this._listenersBound) return;
+        this._onDocMouseMove = function(event) {
+            if (!event || !window.Graphics) return;
+            this._hoverX = Graphics.pageToCanvasX(event.pageX);
+            this._hoverY = Graphics.pageToCanvasY(event.pageY);
+            this._resetHoverTooltip();
+        }.bind(this);
+        this._onDocMouseDown = function(event) {
+            this._resetHoverTooltip();
+            if (!this._nodesContainer.visible || !this._active || !event) return;
+            if (event.button === 2) {
+                this._pendingRightClickCancel = true;
+            }
+        }.bind(this);
+        this._onDocWheel = function(event) {
+            if (!this._nodesContainer.visible || !this._active || !event) return;
+            var deltaY = event.deltaY || 0;
+            if (deltaY === 0) return;
+            this._wheelDeltaAccum += deltaY;
+            if (Math.abs(this._wheelDeltaAccum) >= 24) {
+                var dir = this._wheelDeltaAccum > 0 ? 1 : -1;
+                this._wheelDeltaAccum = 0;
+                this._cycleSelection(dir);
+            }
+        }.bind(this);
+
+        if (typeof document !== 'undefined' && document.addEventListener) {
+            document.addEventListener('mousemove', this._onDocMouseMove);
+            document.addEventListener('mousedown', this._onDocMouseDown);
+            document.addEventListener('wheel', this._onDocWheel, { passive: true });
+            this._listenersBound = true;
+        }
+    };
+
+    Window_BattleCommand.prototype.detachListeners = function() {
+        if (!this._listenersBound) return;
+        if (typeof document !== 'undefined' && document.removeEventListener) {
+            if (this._onDocMouseMove) document.removeEventListener('mousemove', this._onDocMouseMove);
+            if (this._onDocMouseDown) document.removeEventListener('mousedown', this._onDocMouseDown);
+            if (this._onDocWheel) document.removeEventListener('wheel', this._onDocWheel);
+        }
+        this._listenersBound = false;
+    };
+
+    Window_BattleCommand.prototype._resetHoverTooltip = function() {
+        this._hoverStartMs = nowMs();
+        this._hoverFrames = 0;
+        if (this._tooltipVisible) {
+            this._tooltipVisible = false;
+            if (this._tooltipSpr) this._tooltipSpr.visible = false;
+        }
+    };
+
+    Window_BattleCommand.prototype._getCursorXY = function() {
+        if (this._hoverX != null && this._hoverY != null) {
+            return { x: this._hoverX, y: this._hoverY };
+        }
+        if (typeof TouchInput !== 'undefined' && TouchInput) {
+            return { x: TouchInput.x || 0, y: TouchInput.y || 0 };
+        }
+        return { x: 0, y: 0 };
+    };
+
+    Window_BattleCommand.prototype._hideUnderlyingCursors = function() {
+        this._restoreUnderlyingCursors();
+        var scene = this.parent || SceneManager._scene;
+        if (!scene || !scene.children) return;
+        for (var i = 0; i < scene.children.length; i++) {
+            var ch = scene.children[i];
+            if (!ch || ch === this || !ch.visible) continue;
+            var cname = ch.constructor && ch.constructor.name;
+            if (cname === 'Sprite_CommandCursor' || cname === 'Window_SkillList' || cname === 'Window_ItemList') {
+                ch.visible = false;
+                this._hiddenSceneSprites.push(ch);
+            }
+        }
+    };
+
+    Window_BattleCommand.prototype._restoreUnderlyingCursors = function() {
+        if (!this._hiddenSceneSprites) return;
+        for (var i = 0; i < this._hiddenSceneSprites.length; i++) {
+            var sp = this._hiddenSceneSprites[i];
+            if (sp) sp.visible = true;
+        }
+        this._hiddenSceneSprites = [];
+    };
+
+    Window_BattleCommand.prototype._cycleSelection = function(delta) {
+        if (!this._nodes || this._nodes.length === 0) return;
+        var len = this._nodes.length;
+        var next = (this._selectedIndex + delta + len) % len;
+        if (next !== this._selectedIndex) {
+            this._selectedIndex = next;
+            this._resetHoverTooltip();
+            SoundManager.playCursor();
+        }
     };
 
     Window_BattleCommand.prototype._syncEqualNodeLengths = function() {
@@ -1821,6 +2230,26 @@
         return diff;
     };
 
+    Window_BattleCommand.prototype._updateModeTint = function() {
+        var node = this._nodes[this._selectedIndex] || this._nodes[0];
+        var sym = node ? node._symbol : 'attack';
+        var acc = NODE_ACCENTS[sym] || NODE_ACCENTS.attack;
+        this._targetModeTint = acc.rgb;
+        this._currentModeTint[0] += (this._targetModeTint[0] - this._currentModeTint[0]) * MODE_TINT_LERP;
+        this._currentModeTint[1] += (this._targetModeTint[1] - this._currentModeTint[1]) * MODE_TINT_LERP;
+        this._currentModeTint[2] += (this._targetModeTint[2] - this._currentModeTint[2]) * MODE_TINT_LERP;
+    };
+
+    Window_BattleCommand.prototype._applyOpenTransition = function() {
+        if (this._openProgress < 1) {
+            this._openProgress = Math.min(1, this._openProgress + PAGE_TRANS_SPEED);
+        }
+        var p = this._openProgress;
+        var eased = 1 - Math.pow(1 - p, 4);
+        this._nodesContainer.opacity = Math.round(255 * eased);
+        this._nodesContainer.x = Math.round((1 - eased) * PAGE_SLIDE_X);
+    };
+
     Window_BattleCommand.prototype._updateCompassDial = function() {
         if (!this._compassSprite) return;
         if (COMPASS_BMP && COMPASS_BMP.isReady() && COMPASS_BMP.width > 0 && COMPASS_BMP.height > 0) {
@@ -1833,6 +2262,20 @@
         this._compassSprite.opacity = Math.round(
             COMPASS_BREATHE_MIN_ALPHA + wave * (COMPASS_BREATHE_MAX_ALPHA - COMPASS_BREATHE_MIN_ALPHA)
         );
+    };
+
+    Window_BattleCommand.prototype._getFocusBounds = function() {
+        var node = this._nodes[this._selectedIndex] || this._nodes[0];
+        if (node && node.visible && typeof node.getFocusBounds === 'function') {
+            var b = node.getFocusBounds();
+            return {
+                x: b.x + (this._nodesContainer.x || 0),
+                y: b.y + (this._nodesContainer.y || 0),
+                w: b.w,
+                h: b.h
+            };
+        }
+        return { x: this._diamondCenterX - 32, y: this._diamondCenterY - 16, w: 64, h: 32 };
     };
 
     Window_BattleCommand.prototype._updateCompassPointer = function() {
@@ -1888,38 +2331,126 @@
         this._pointerSprite.rotation = this._pointerCurrentRot;
     };
 
-    Window_BattleCommand.prototype._hitTestNodeAt = function(px, py) {
+    Window_BattleCommand.prototype._hitTestAt = function(px, py) {
+        var ox = this._nodesContainer ? (this._nodesContainer.x || 0) : 0;
+        var oy = this._nodesContainer ? (this._nodesContainer.y || 0) : 0;
         for (var n = 0; n < this._nodes.length; n++) {
             var nd = this._nodes[n];
-            if (nd && nd.visible && Math.abs(px - nd.x) <= HOVER_HIT_HALF_W && Math.abs(py - nd.y) <= HOVER_HIT_HALF_H) {
-                return n;
+            if (!nd || !nd.visible) continue;
+            var nx = nd._baseX + ox;
+            var ny = nd._baseY + oy;
+            if (Math.abs(px - nx) <= HOVER_HIT_HALF_W && Math.abs(py - ny) <= HOVER_HIT_HALF_H) {
+                return { index: n, node: nd };
             }
         }
-        return -1;
+        return null;
+    };
+
+    Window_BattleCommand.prototype._hitTestNodeAt = function(px, py) {
+        var hit = this._hitTestAt(px, py);
+        return hit ? hit.index : -1;
+    };
+
+    Window_BattleCommand.prototype._formatTooltipText = function(node) {
+        if (!node) return '';
+        var acc = NODE_ACCENTS[node._symbol] || NODE_ACCENTS.attack;
+        var parts = [node._label];
+        if (acc.hint) parts.push(acc.hint);
+        if (!node._enabled) parts.push('Unavailable');
+        return parts.join(' — ');
+    };
+
+    Window_BattleCommand.prototype._renderTooltip = function(text, px, py) {
+        if (!text || !this._tooltipSpr || !this._tooltipBmp) {
+            if (this._tooltipSpr) this._tooltipSpr.visible = false;
+            return;
+        }
+        var bmp = this._tooltipBmp;
+        bmp.fontSize = FONT_SIZE_TOOLTIP;
+        bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
+        var textW = Math.ceil(bmp.measureTextWidth(text));
+        var boxW = Math.max(40, textW + 16);
+        var boxH = Math.max(24, FONT_SIZE_TOOLTIP + 10);
+
+        if (bmp.width !== boxW || bmp.height !== boxH) {
+            bmp.resize(boxW, boxH);
+        }
+        bmp.clear();
+        var borderHex = rgbToHex(this._currentModeTint);
+        bmp.fillRect(0, 0, boxW, boxH, 'rgba(10, 15, 24, 0.96)');
+        bmp.fillRect(0, 0, boxW, 1, borderHex);
+        bmp.fillRect(0, boxH - 1, boxW, 1, borderHex);
+        bmp.fillRect(0, 0, 1, boxH, borderHex);
+        bmp.fillRect(boxW - 1, 0, 1, boxH, borderHex);
+
+        bmp.fontSize = FONT_SIZE_TOOLTIP;
+        bmp.textColor = '#ffffff';
+        bmp.outlineColor = 'rgba(0, 0, 0, 0.92)';
+        bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
+        bmp.drawText(text, 8, 2, boxW - 16, boxH - 4, 'center');
+        bmp._setDirty();
+
+        var tx = Math.max(8, Math.min(SCREEN_W - boxW - 8, Math.round(px + 12)));
+        var ty = Math.max(8, Math.min(SCREEN_H - boxH - 8, Math.round(py - boxH - 8)));
+        this._tooltipSpr.x = tx;
+        this._tooltipSpr.y = ty;
+        this._tooltipSpr.visible = true;
+    };
+
+    Window_BattleCommand.prototype._updateHoverTooltip = function() {
+        if (!this._active || !this._nodesContainer.visible || this._confirming) {
+            this._resetHoverTooltip();
+            return;
+        }
+        var pos = this._getCursorXY();
+        var hit = this._hitTestAt(pos.x, pos.y);
+        if (!hit || !hit.node) {
+            this._hoverKey = '';
+            this._hoverNode = null;
+            this._resetHoverTooltip();
+            return;
+        }
+        var key = hit.node._symbol + '_' + hit.index;
+        if (key !== this._hoverKey) {
+            this._hoverKey = key;
+            this._hoverNode = hit.node;
+            this._resetHoverTooltip();
+            return;
+        }
+
+        this._hoverFrames += 1;
+        var elapsedMs = nowMs() - this._hoverStartMs;
+        if (!this._tooltipVisible && (elapsedMs >= TOOLTIP_HOVER_MS || this._hoverFrames >= TOOLTIP_HOVER_FRAMES)) {
+            this._tooltipText = this._formatTooltipText(this._hoverNode);
+            this._tooltipVisible = true;
+        }
+        if (this._tooltipVisible) {
+            this._renderTooltip(this._tooltipText, pos.x, pos.y);
+        }
     };
 
     Window_BattleCommand.prototype._updateHoverAndTouch = function() {
         if (!TouchInput) return;
-        var tx = TouchInput.x;
-        var ty = TouchInput.y;
+        var pos = this._getCursorXY();
+        var tx = pos.x;
+        var ty = pos.y;
         var moved = (tx !== this._lastHoverX || ty !== this._lastHoverY || (TouchInput.isMoved && TouchInput.isMoved()));
         this._lastHoverX = tx;
         this._lastHoverY = ty;
 
-        if (moved) {
-            var hoveredIndex = this._hitTestNodeAt(tx, ty);
-            if (hoveredIndex >= 0 && hoveredIndex !== this._selectedIndex) {
-                this._selectedIndex = hoveredIndex;
-                SoundManager.playCursor();
-            }
+        var hit = this._hitTestAt(tx, ty);
+        if (moved && hit && hit.index !== this._selectedIndex) {
+            this._selectedIndex = hit.index;
+            this._resetHoverTooltip();
+            SoundManager.playCursor();
         }
 
         if (TouchInput.isTriggered()) {
-            var tappedIndex = this._hitTestNodeAt(tx, ty);
-            if (tappedIndex >= 0) {
-                this._selectedIndex = tappedIndex;
+            this._resetHoverTooltip();
+            if (hit) {
+                this._selectedIndex = hit.index;
                 this._consumeTouchInput();
-                this._confirmNode(true);
+                this._activateFocus(true);
             }
         }
     };
@@ -1963,24 +2494,38 @@
         this._confirming = false;
         this._confirmTimer = 0;
         this._confirmFromTouch = false;
+        this._pendingRightClickCancel = false;
+        this._openProgress = 0;
         this._openness = 255;
         this._closing = false;
         this._opening = false;
         this._nodesContainer.visible = true;
+        this._nodesContainer.opacity = 0;
+        this._nodesContainer.x = PAGE_SLIDE_X;
+        this._hideUnderlyingCursors();
+        if (this._snakeCursor) this._snakeCursor.reset();
         for (var i = 0; i < this._nodes.length; i++) {
             this._nodes[i].visible = true;
             this._nodes[i].resetTransientEffects();
         }
+        this._applyOpenTransition();
     };
 
     Window_BattleCommand.prototype.close = function() {
         this._confirming = false;
         this._confirmTimer = 0;
+        this._pendingRightClickCancel = false;
+        this._openProgress = 0;
         this._openness = 0;
         this._closing = false;
         this._opening = false;
         this._active = false;
         this._nodesContainer.visible = false;
+        this._nodesContainer.opacity = 0;
+        this._nodesContainer.x = 0;
+        this._resetHoverTooltip();
+        this._restoreUnderlyingCursors();
+        if (this._snakeCursor) this._snakeCursor.reset();
         for (var i = 0; i < this._nodes.length; i++) {
             this._nodes[i].visible = false;
             this._nodes[i].resetTransientEffects();
@@ -1992,6 +2537,7 @@
         this._refreshNodeStates();
         this._active = true;
         this._nodesContainer.visible = true;
+        this._hideUnderlyingCursors();
     };
 
     Window_BattleCommand.prototype.deactivate = function() {
@@ -2026,7 +2572,12 @@
         if (TouchInput) {
             TouchInput._triggered = false;
             TouchInput._released = false;
+            TouchInput._cancelled = false;
         }
+    };
+
+    Window_BattleCommand.prototype._activateFocus = function(fromTouch) {
+        this._confirmNode(fromTouch);
     };
 
     Window_BattleCommand.prototype.update = function() {
@@ -2038,9 +2589,12 @@
             return;
         }
 
+        this._applyOpenTransition();
         this._updateCompassDial();
+        this._updateModeTint();
 
         if (!this._active) {
+            if (this._snakeCursor) this._snakeCursor.visible = false;
             return;
         }
 
@@ -2048,11 +2602,23 @@
         this._syncEqualNodeLengths();
         this._pulseFrame += 0.14;
 
+        if (this._pendingRightClickCancel || (TouchInput && TouchInput.isCancelled()) || Input.isTriggered('cancel') || Input.isTriggered('escape') || isExtraKeyPressed(EXTRA_CANCEL_CODES)) {
+            this._pendingRightClickCancel = false;
+            this._consumeTouchInput();
+            this._resetHoverTooltip();
+            SoundManager.playCancel();
+            this.callHandler('cancel');
+            return;
+        }
+
         if (this._confirming) {
             this._confirmTimer++;
             for (var c = 0; c < this._nodes.length; c++) {
                 this._nodes[c].setSelected(c === this._selectedIndex);
                 this._nodes[c].updateVisual(this._pulseFrame);
+            }
+            if (this._snakeCursor) {
+                this._snakeCursor.updateCursor(this._getFocusBounds(), this._currentModeTint, false);
             }
             this._updateCompassPointer();
 
@@ -2075,24 +2641,34 @@
             return;
         }
 
+        if (typeof TouchInput !== 'undefined' && TouchInput && TouchInput.wheelY) {
+            this._cycleSelection(TouchInput.wheelY > 0 ? 1 : -1);
+        } else if (Input.isTriggered('pageup') || Input.isTriggered('pagedown')) {
+            this._cycleSelection(Input.isTriggered('pageup') ? -1 : 1);
+        }
+
         if (Input.isRepeated('up')) {
             if (this._selectedIndex !== 0) {
                 this._selectedIndex = 0;
+                this._resetHoverTooltip();
                 SoundManager.playCursor();
             }
         } else if (Input.isRepeated('left')) {
             if (this._selectedIndex !== 1) {
                 this._selectedIndex = 1;
+                this._resetHoverTooltip();
                 SoundManager.playCursor();
             }
         } else if (Input.isRepeated('right')) {
             if (this._selectedIndex !== 2) {
                 this._selectedIndex = 2;
+                this._resetHoverTooltip();
                 SoundManager.playCursor();
             }
         } else if (Input.isRepeated('down')) {
             if (this._selectedIndex !== 3) {
                 this._selectedIndex = 3;
+                this._resetHoverTooltip();
                 SoundManager.playCursor();
             }
         }
@@ -2102,15 +2678,19 @@
             return;
         }
 
-        if (Input.isTriggered('ok')) {
-            this._confirmNode(false);
+        if (Input.isTriggered('ok') || isExtraKeyPressed(EXTRA_OK_CODES)) {
+            this._activateFocus(false);
         }
 
         for (var i = 0; i < this._nodes.length; i++) {
             this._nodes[i].setSelected(i === this._selectedIndex);
             this._nodes[i].updateVisual(this._pulseFrame);
         }
+        if (this._snakeCursor) {
+            this._snakeCursor.updateCursor(this._getFocusBounds(), this._currentModeTint, this._openProgress <= PAGE_TRANS_SPEED);
+        }
         this._updateCompassPointer();
+        this._updateHoverTooltip();
     };
 
     Window_BattleCommand.prototype._confirmNode = function(fromTouch) {
@@ -2118,6 +2698,9 @@
         this._refreshNodeStates();
         var node = this._nodes[this._selectedIndex];
         if (!node || !node._enabled) {
+            if (node && typeof node.triggerWiggle === 'function') {
+                node.triggerWiggle();
+            }
             SoundManager.playBuzzer();
             return;
         }
@@ -2155,6 +2738,16 @@
             this._commandWindow.setHandler('magic',   this.onCommandSubmenu.bind(this, 'magic'));
             this._commandWindow.setHandler('special', this.onCommandSubmenu.bind(this, 'special'));
             this._commandWindow.setHandler('items',   this.onCommandSubmenu.bind(this, 'items'));
+        }
+    };
+
+    var _BUI_Scene_Battle_terminate = Scene_Battle.prototype.terminate;
+    Scene_Battle.prototype.terminate = function() {
+        if (this._commandWindow && typeof this._commandWindow.detachListeners === 'function') {
+            this._commandWindow.detachListeners();
+        }
+        if (typeof _BUI_Scene_Battle_terminate === 'function') {
+            _BUI_Scene_Battle_terminate.call(this);
         }
     };
 
@@ -2299,4 +2892,5 @@
     window.Sprite_DiamondActionNode = Sprite_DiamondActionNode;
     window.Window_BattleCommand     = Window_BattleCommand;
     window.Sprite_BattlerEdgeSnake  = Sprite_BattlerEdgeSnake;
+    window.Sprite_DiamondSnakeCursor = Sprite_DiamondSnakeCursor;
 })();

@@ -10,6 +10,14 @@
  * @desc Background dim overlay opacity (0-255) while submenu is open.
  * @default 135
  *
+ * @param Left Arrow Key
+ * @desc Keyboard key code for cycling to previous actor tab (default 81 = Q).
+ * @default 81
+ *
+ * @param Right Arrow Key
+ * @desc Keyboard key code for cycling to next actor tab (default 69 = E).
+ * @default 69
+ *
  * @help
  * PartyMenu_ItemSubView.js (Phase 3 - Part 1)
  * ============================================
@@ -31,10 +39,12 @@
 (function() {
     'use strict';
 
-    var PLUGIN_NAME = 'PartyMenu_ItemSubView';
-    var params      = PluginManager.parameters(PLUGIN_NAME);
-    var IMG_DIR     = String(params['Image Directory'] || 'img/battle/');
-    var DIM_OPACITY = Math.max(0, Math.min(255, Number(params['Dim Opacity'] != null ? params['Dim Opacity'] : 135)));
+    var PLUGIN_NAME   = 'PartyMenu_ItemSubView';
+    var params        = PluginManager.parameters(PLUGIN_NAME);
+    var IMG_DIR       = String(params['Image Directory'] || 'img/battle/');
+    var DIM_OPACITY   = Math.max(0, Math.min(255, Number(params['Dim Opacity'] != null ? params['Dim Opacity'] : 135)));
+    var KEY_LEFT_TAB  = Number(params['Left Arrow Key'] != null ? params['Left Arrow Key'] : 81);  // Q
+    var KEY_RIGHT_TAB = Number(params['Right Arrow Key'] != null ? params['Right Arrow Key'] : 69); // E
 
     // Nine-slice & layout constants
     var SLICE_SHEET_SIZE        = 96;
@@ -67,12 +77,14 @@
     var BADGE_GAP_Y             = 4;
 
     // Typography — Font Sizes & Text X/Y Offsets
-    var ITEM_FRAME_FONT_SIZE    = 15;       // Selected item name badge (13-15 range)
-    var DESC_FONT_SIZE          = 14;       // Item description lines (13-15 range)
-    var SCROLL_HINT_FONT_SIZE   = 13;       // Scroll indicator text (13-15 range)
-    var ITEM_COUNT_FONT_SIZE    = 11;       // Compact quantity counter on 32x32 icon
-    var TEXT_OUTLINE_WIDTH      = 2;        // Proportional outline thickness for main text
-    var COUNT_OUTLINE_WIDTH     = 2;        // Proportional outline thickness for icon count
+    var ITEM_FRAME_FONT_SIZE     = 15;
+    var DESC_FONT_SIZE           = 14;
+    var SCROLL_HINT_FONT_SIZE    = 13;
+    var ITEM_COUNT_FONT_SIZE     = 11;
+    var TOOLTIP_FONT_SIZE        = 14;
+    var TEXT_OUTLINE_WIDTH       = 2;
+    var COUNT_OUTLINE_WIDTH      = 2;
+    var SMALL_OUTLINE_WIDTH      = 2;
 
     var ITEM_FRAME_TEXT_OFFSET_X = 0;
     var ITEM_FRAME_TEXT_OFFSET_Y = 0;
@@ -94,10 +106,26 @@
     var POPUP_PAD_X             = 20;
     var POPUP_PAD_Y             = 18;
 
-    // Animation & two-snake cursor constants
-    var OPEN_FADE_SPEED         = 0.24;
+    // Animation, tactile feedback, dimming & two-snake cursor constants
+    var PAGE_TRANS_SPEED        = 0.065;
+    var PAGE_SLIDE_X            = 28;
     var WINDOW_RESIZE_SPEED     = 0.35;
     var CURSOR_GLIDE_SPD        = 0.36;
+    var COLOR_LERP_SPD          = 0.26;
+
+    var POPUP_BACK_DIM_OPACITY  = 140;
+    var DISABLED_CELL_OPACITY   = 130;
+
+    var BTN_VIBRATE_FRAMES      = 7;
+    var BTN_VIBRATE_AMP_X       = 2.2;
+    var BTN_VIBRATE_AMP_Y       = 1.4;
+    var WIGGLE_DURATION         = 18;
+    var WIGGLE_AMPLITUDE_X      = 6;
+    var WIGGLE_FREQ             = 1.25;
+
+    var TOOLTIP_HOVER_MS        = 1000;
+    var TOOLTIP_HOVER_FRAMES    = 60;
+
     var SELECTION_PAD           = 1;
     var SNAKE_THICKNESS         = 2;
     var SNAKE_LENGTH            = 32;
@@ -107,9 +135,17 @@
     var SNAKE_MIN_ALPHA         = 0.14;
     var SNAKE_MAX_ALPHA         = 1.00;
     var SNAKE_HEAD_RGB          = { r: 255, g: 216, b: 59 };
+    var SNAKE_DIM_RGB           = { r: 155, g: 165, b: 185 };
 
     var _cache = {};
     var _fallbackCache = {};
+
+    function nowMs() {
+        if (typeof performance !== 'undefined' && performance.now) {
+            return performance.now();
+        }
+        return Date.now();
+    }
 
     function loadUiSprite(name) {
         var key = 'ui_' + name;
@@ -157,7 +193,6 @@
         var hpGain = 0;
         var mpGain = 0;
 
-        // 1. Item Effects (Code 11 = Recover HP, Code 12 = Recover MP)
         var effects = item.effects || [];
         for (var i = 0; i < effects.length; i++) {
             var ef = effects[i];
@@ -169,7 +204,6 @@
             }
         }
 
-        // 2. Damage Formula Recovery (Type 3 = HP Recover, Type 4 = MP Recover)
         if (item.damage && (item.damage.type === 3 || item.damage.type === 4)) {
             try {
                 var action = new Game_Action(actor);
@@ -492,7 +526,87 @@
     };
 
     // ================================================================
+    // Sprite_ItemCell – Item icon cell with separate base coords,
+    // press vibration & invalid wiggle
+    // ================================================================
+    function Sprite_ItemCell() { this.initialize.apply(this, arguments); }
+    Sprite_ItemCell.prototype = Object.create(Sprite.prototype);
+    Sprite_ItemCell.prototype.constructor = Sprite_ItemCell;
+
+    Sprite_ItemCell.prototype.initialize = function(entryIndex, usable) {
+        Sprite.prototype.initialize.call(this);
+        this._entryIndex = entryIndex;
+        this._usable = !!usable;
+        this._anchorX = 0;
+        this._anchorY = 0;
+        this._vibrateFrames = 0;
+        this._wiggleFrames = 0;
+        this._targetOpacity = this._usable ? 255 : DISABLED_CELL_OPACITY;
+        this.opacity = this._targetOpacity;
+    };
+
+    Sprite_ItemCell.prototype.setBasePos = function(x, y) {
+        this._anchorX = Math.round(x);
+        this._anchorY = Math.round(y);
+        if (this._vibrateFrames <= 0 && this._wiggleFrames <= 0) {
+            this.x = this._anchorX;
+            this.y = this._anchorY;
+        }
+    };
+
+    Sprite_ItemCell.prototype.triggerPressVibration = function() {
+        this._vibrateFrames = BTN_VIBRATE_FRAMES;
+    };
+
+    Sprite_ItemCell.prototype.triggerWiggle = function() {
+        this._wiggleFrames = WIGGLE_DURATION;
+    };
+
+    Sprite_ItemCell.prototype.setTargetOpacity = function(op) {
+        this._targetOpacity = Math.max(0, Math.min(255, Math.round(op)));
+    };
+
+    Sprite_ItemCell.prototype.update = function() {
+        Sprite.prototype.update.call(this);
+
+        if (this.opacity !== this._targetOpacity) {
+            this.opacity += Math.sign(this._targetOpacity - this.opacity) *
+                            Math.min(Math.abs(this._targetOpacity - this.opacity), 24);
+        }
+
+        if (this._wiggleFrames > 0) {
+            this._wiggleFrames--;
+            var wDecay = this._wiggleFrames / Math.max(1, WIGGLE_DURATION);
+            var wPhase = (WIGGLE_DURATION - this._wiggleFrames) * WIGGLE_FREQ;
+            var dx = Math.sin(wPhase) * WIGGLE_AMPLITUDE_X * wDecay;
+            this.x = Math.round(this._anchorX + dx);
+            this.y = this._anchorY;
+            if (this._wiggleFrames === 0) {
+                this.x = this._anchorX;
+                this.y = this._anchorY;
+            }
+        } else if (this._vibrateFrames > 0) {
+            this._vibrateFrames--;
+            var vDecay = this._vibrateFrames / Math.max(1, BTN_VIBRATE_FRAMES);
+            var step = BTN_VIBRATE_FRAMES - this._vibrateFrames;
+            var dir = (step % 2 === 0) ? 1 : -1;
+            var jx = dir * BTN_VIBRATE_AMP_X * vDecay;
+            var jy = Math.abs(vDecay) * BTN_VIBRATE_AMP_Y * 0.6;
+            this.x = Math.round(this._anchorX + jx);
+            this.y = Math.round(this._anchorY + jy);
+            if (this._vibrateFrames === 0) {
+                this.x = this._anchorX;
+                this.y = this._anchorY;
+            }
+        } else {
+            this.x = this._anchorX;
+            this.y = this._anchorY;
+        }
+    };
+
+    // ================================================================
     // Sprite_ActorPopupCard – 48x48 frame + $portrait, 48x8 HP/MP + delta preview
+    // with separate base coords, press vibration & invalid wiggle
     // ================================================================
     function Sprite_ActorPopupCard() { this.initialize.apply(this, arguments); }
     Sprite_ActorPopupCard.prototype = Object.create(Sprite.prototype);
@@ -504,6 +618,10 @@
         this._previewHpGain = 0;
         this._previewMpGain = 0;
         this._pulsePhase = 0;
+        this._anchorX = 0;
+        this._anchorY = 0;
+        this._vibrateFrames = 0;
+        this._wiggleFrames = 0;
 
         this._frameBmp = loadUiSprite('empty_icon_frame');
         this._hpEmptyBmp = loadUiSprite('gauge_mini_empty');
@@ -511,7 +629,6 @@
         this._mpEmptyBmp = loadUiSprite('gauge_mini_empty');
         this._mpFullBmp = loadUiSprite('mp_mini_full');
 
-        // 1. 48x48 frame background + $portrait sprite
         this._frameSpr = new Sprite();
         this._frameSpr.x = 0;
         this._frameSpr.y = 0;
@@ -522,7 +639,6 @@
         this._portraitSpr.y = 0;
         this.addChild(this._portraitSpr);
 
-        // 2. 48x8 HP gauge + projected delta overlay directly below portrait (0px gap)
         this._hpBgSpr = new Sprite();
         this._hpBgSpr.x = 0;
         this._hpBgSpr.y = POPUP_PORTRAIT_SIZE;
@@ -539,7 +655,6 @@
         this._hpFillSpr.y = POPUP_PORTRAIT_SIZE;
         this.addChild(this._hpFillSpr);
 
-        // 3. 48x8 MP gauge + projected delta overlay directly below HP gauge (0px gap)
         this._mpBgSpr = new Sprite();
         this._mpBgSpr.x = 0;
         this._mpBgSpr.y = POPUP_PORTRAIT_SIZE + POPUP_GAUGE_H;
@@ -557,6 +672,23 @@
         this.addChild(this._mpFillSpr);
 
         this.refresh();
+    };
+
+    Sprite_ActorPopupCard.prototype.setBasePos = function(x, y) {
+        this._anchorX = Math.round(x);
+        this._anchorY = Math.round(y);
+        if (this._vibrateFrames <= 0 && this._wiggleFrames <= 0) {
+            this.x = this._anchorX;
+            this.y = this._anchorY;
+        }
+    };
+
+    Sprite_ActorPopupCard.prototype.triggerPressVibration = function() {
+        this._vibrateFrames = BTN_VIBRATE_FRAMES;
+    };
+
+    Sprite_ActorPopupCard.prototype.triggerWiggle = function() {
+        this._wiggleFrames = WIGGLE_DURATION;
     };
 
     Sprite_ActorPopupCard.prototype.setPreviewRecovery = function(hpGain, mpGain) {
@@ -595,7 +727,6 @@
         this._pulsePhase = (this._pulsePhase + 0.14) % (Math.PI * 2);
         var pulseAlpha = Math.round(135 + 85 * Math.sin(this._pulsePhase));
 
-        // HP Gauge & Projected Fill Overlay
         var hpEmpty = (this._hpEmptyBmp && this._hpEmptyBmp.isReady() && this._hpEmptyBmp.width > 0)
             ? this._hpEmptyBmp
             : getFallbackGauge(true, true);
@@ -634,7 +765,6 @@
             this._hpPreviewSpr.visible = false;
         }
 
-        // MP Gauge & Projected Fill Overlay
         var mpEmpty = (this._mpEmptyBmp && this._mpEmptyBmp.isReady() && this._mpEmptyBmp.width > 0)
             ? this._mpEmptyBmp
             : getFallbackGauge(true, false);
@@ -677,6 +807,35 @@
     Sprite_ActorPopupCard.prototype.update = function() {
         Sprite.prototype.update.call(this);
         this.refresh();
+
+        if (this._wiggleFrames > 0) {
+            this._wiggleFrames--;
+            var wDecay = this._wiggleFrames / Math.max(1, WIGGLE_DURATION);
+            var wPhase = (WIGGLE_DURATION - this._wiggleFrames) * WIGGLE_FREQ;
+            var dx = Math.sin(wPhase) * WIGGLE_AMPLITUDE_X * wDecay;
+            this.x = Math.round(this._anchorX + dx);
+            this.y = this._anchorY;
+            if (this._wiggleFrames === 0) {
+                this.x = this._anchorX;
+                this.y = this._anchorY;
+            }
+        } else if (this._vibrateFrames > 0) {
+            this._vibrateFrames--;
+            var vDecay = this._vibrateFrames / Math.max(1, BTN_VIBRATE_FRAMES);
+            var step = BTN_VIBRATE_FRAMES - this._vibrateFrames;
+            var dir = (step % 2 === 0) ? 1 : -1;
+            var jx = dir * BTN_VIBRATE_AMP_X * vDecay;
+            var jy = Math.abs(vDecay) * BTN_VIBRATE_AMP_Y * 0.6;
+            this.x = Math.round(this._anchorX + jx);
+            this.y = Math.round(this._anchorY + jy);
+            if (this._vibrateFrames === 0) {
+                this.x = this._anchorX;
+                this.y = this._anchorY;
+            }
+        } else {
+            this.x = this._anchorX;
+            this.y = this._anchorY;
+        }
     };
 
     // ================================================================
@@ -694,6 +853,22 @@
         this._dropdownIndex = 0;
         this._lastMouseX = -1;
         this._lastMouseY = -1;
+        this._prevLeftHeld = false;
+        this._prevRightHeld = false;
+        this._wheelDeltaAccum = 0;
+        this._panelBaseX = 0;
+        this._panelBaseY = 0;
+        this._panelOpacityEase = 255;
+
+        // Hover tooltip state
+        this._hoverX = null;
+        this._hoverY = null;
+        this._hoverKey = '';
+        this._hoverPayload = null;
+        this._hoverStartMs = 0;
+        this._hoverFrames = 0;
+        this._tooltipVisible = false;
+        this._tooltipText = '';
 
         this._descW = Math.round(PANEL_WIDTH * DESC_WIDTH_RATIO);
         this._descTextLeftInset = CORNER_SIZE + DESC_TEXT_PAD_X;
@@ -706,9 +881,64 @@
         this._targetMainH = 120;
         this._selRect = { x: 0, y: 0, w: ICON_SIZE, h: ICON_SIZE, init: false };
         this._popupSelRect = { x: 0, y: 0, w: POPUP_CARD_W, h: POPUP_CARD_H, init: false };
+        this._curSnakeRgb = { r: SNAKE_HEAD_RGB.r, g: SNAKE_HEAD_RGB.g, b: SNAKE_HEAD_RGB.b };
+
+        this._onHoverMove = function(event) {
+            if (!event || !window.Graphics) return;
+            this._hoverX = Graphics.pageToCanvasX(event.pageX);
+            this._hoverY = Graphics.pageToCanvasY(event.pageY);
+            this._resetHoverTooltip();
+        }.bind(this);
+        this._onMouseDown = function() {
+            this._resetHoverTooltip();
+        }.bind(this);
+        this._onWheel = function(event) {
+            if (!this._visible || !event) return;
+            var deltaY = event.deltaY || 0;
+            if (deltaY === 0) return;
+            this._wheelDeltaAccum += deltaY;
+            if (Math.abs(this._wheelDeltaAccum) >= 24) {
+                var dir = this._wheelDeltaAccum > 0 ? 1 : -1;
+                this._wheelDeltaAccum = 0;
+                this._scrollByWheel(dir);
+            }
+        }.bind(this);
+
+        if (typeof document !== 'undefined' && document.addEventListener) {
+            document.addEventListener('mousemove', this._onHoverMove);
+            document.addEventListener('mousedown', this._onMouseDown);
+            document.addEventListener('wheel', this._onWheel, { passive: true });
+        }
 
         this._createLayers();
     }
+
+    PartyMenu_ItemSubViewController.prototype._resetHoverTooltip = function() {
+        this._hoverStartMs = nowMs();
+        this._hoverFrames = 0;
+        if (this._tooltipVisible) {
+            this._tooltipVisible = false;
+            if (this._tooltipSpr) this._tooltipSpr.visible = false;
+        }
+    };
+
+    PartyMenu_ItemSubViewController.prototype._getCursorXY = function() {
+        if (this._hoverX != null && this._hoverY != null) {
+            return { x: this._hoverX, y: this._hoverY };
+        }
+        if (typeof TouchInput !== 'undefined' && TouchInput) {
+            return { x: TouchInput.x || 0, y: TouchInput.y || 0 };
+        }
+        return { x: 0, y: 0 };
+    };
+
+    PartyMenu_ItemSubViewController.prototype.detachListeners = function() {
+        if (typeof document !== 'undefined' && document.removeEventListener) {
+            if (this._onHoverMove) document.removeEventListener('mousemove', this._onHoverMove);
+            if (this._onMouseDown) document.removeEventListener('mousedown', this._onMouseDown);
+            if (this._onWheel) document.removeEventListener('wheel', this._onWheel);
+        }
+    };
 
     PartyMenu_ItemSubViewController.prototype._createLayers = function() {
         this._root = new Sprite();
@@ -751,7 +981,6 @@
         this._scrollHintSprite = new Sprite(new Bitmap(120, 20));
         this._panelRoot.addChild(this._scrollHintSprite);
 
-        // Side-by-side sprite actor selection popup using status_window.png
         this._dropdownContainer = new Sprite();
         this._dropdownContainer.visible = false;
         this._dropdownBg = new Sprite_SubViewNineSlice('status_window', false);
@@ -765,6 +994,11 @@
         this._dropdownContainer.addChild(this._dropdownCardsContainer);
         this._dropdownContainer.addChild(this._popupSnakeBorder);
         this._root.addChild(this._dropdownContainer);
+
+        this._tooltipBmp = new Bitmap(220, 22);
+        this._tooltipSpr = new Sprite(this._tooltipBmp);
+        this._tooltipSpr.visible = false;
+        this._root.addChild(this._tooltipSpr);
     };
 
     PartyMenu_ItemSubViewController.prototype.isVisible = function() {
@@ -779,10 +1013,19 @@
         this._dropdownContainer.visible = false;
         this._selectedIndex = 0;
         this._scrollRow = 0;
+        this._wheelDeltaAccum = 0;
+        this._panelOpacityEase = 255;
+        this._curSnakeRgb = { r: SNAKE_HEAD_RGB.r, g: SNAKE_HEAD_RGB.g, b: SNAKE_HEAD_RGB.b };
         this._selRect.init = false;
         this._popupSelRect.init = false;
         this._snakeHeadDist = 0;
         this._popupSnakeDist = 0;
+        this._hoverKey = '';
+        this._hoverPayload = null;
+        this._resetHoverTooltip();
+
+        if (this._scene._subPanelBanner) this._scene._subPanelBanner.visible = false;
+        if (this._scene._snakeSprite) this._scene._snakeSprite.visible = false;
 
         var items = this._items();
         this._index = items.length > 0 ? 0 : -1;
@@ -803,6 +1046,9 @@
         this._openProgress = 0;
         this._dropdownOpen = false;
         this._dropdownContainer.visible = false;
+        this._resetHoverTooltip();
+
+        if (this._scene._snakeSprite) this._scene._snakeSprite.visible = true;
     };
 
     PartyMenu_ItemSubViewController.prototype._items = function() {
@@ -893,11 +1139,8 @@
             var usable = this._isUsableInMenu(item);
             var geom = this._cellGeometry(slot);
 
-            var cellSpr = new Sprite();
-            cellSpr.x = geom.x;
-            cellSpr.y = geom.y;
-            cellSpr.opacity = usable ? 255 : 130;
-            cellSpr._entryIndex = idx;
+            var cellSpr = new Sprite_ItemCell(idx, usable);
+            cellSpr.setBasePos(geom.x, geom.y);
 
             var iconSpr = new Sprite(iconSet);
             if (iconSet && iconSet.isReady() && item.iconIndex > 0) {
@@ -909,7 +1152,6 @@
             iconSpr.scale.y = ICON_SIZE / 32;
             cellSpr.addChild(iconSpr);
 
-            // Top-left counter over the icon
             var cntBmp = new Bitmap(ICON_SIZE, 13);
             cntBmp.fontSize = ITEM_COUNT_FONT_SIZE;
             cntBmp.textColor = usable ? '#ffd83b' : '#b0b8c8';
@@ -1030,8 +1272,7 @@
 
         for (var i = 0; i < members.length; i++) {
             var card = new Sprite_ActorPopupCard(members[i]);
-            card.x = startX + i * (POPUP_CARD_W + POPUP_CARD_GAP_X);
-            card.y = startY;
+            card.setBasePos(startX + i * (POPUP_CARD_W + POPUP_CARD_GAP_X), startY);
             this._dropdownCardsContainer.addChild(card);
             this._dropdownCards.push(card);
         }
@@ -1040,14 +1281,28 @@
         this._syncPopupSnakeCursor(true);
     };
 
-    PartyMenu_ItemSubViewController.prototype._applyLayout = function(popScale) {
-        var scale = popScale || 1.0;
+    PartyMenu_ItemSubViewController.prototype._applyLayout = function(openProgress) {
+        var p = Math.max(0, Math.min(1, openProgress != null ? openProgress : 1));
+        var eased = 1 - Math.pow(1 - p, 4);
+
         var hasDesc = this._items().length > 0 && this._selectedIndex >= 0;
         var topH = hasDesc ? (DESC_HEIGHT + this._dividerZoneH) : 0;
         var totalH = topH + this._curMainH;
 
-        this._panelRoot.x = Math.round((Graphics.width - PANEL_WIDTH * scale) * 0.5 + HORIZONTAL_OFFSET_X);
-        this._panelRoot.y = Math.round((Graphics.height - totalH * scale) * 0.5 + VERTICAL_OFFSET_Y);
+        this._panelBaseX = Math.round((Graphics.width - PANEL_WIDTH) * 0.5 + HORIZONTAL_OFFSET_X);
+        this._panelBaseY = Math.round((Graphics.height - totalH) * 0.5 + VERTICAL_OFFSET_Y);
+
+        var slideOffset = Math.round((1 - eased) * PAGE_SLIDE_X);
+        this._panelRoot.x = this._panelBaseX + slideOffset;
+        this._panelRoot.y = this._panelBaseY;
+
+        var targetPanelOp = this._dropdownOpen ? POPUP_BACK_DIM_OPACITY : 255;
+        if (this._panelOpacityEase !== targetPanelOp) {
+            this._panelOpacityEase += Math.sign(targetPanelOp - this._panelOpacityEase) *
+                                      Math.min(Math.abs(targetPanelOp - this._panelOpacityEase), 18);
+        }
+        this._panelRoot.opacity = Math.round(this._panelOpacityEase * eased);
+        this._dimSprite.opacity = Math.round(DIM_OPACITY * eased);
 
         var descX = Math.round((PANEL_WIDTH - this._descW) * 0.5);
         this._descWindow.visible = hasDesc;
@@ -1080,9 +1335,35 @@
         for (var i = 0; i < this._cellSprites.length; i++) {
             var sp = this._cellSprites[i];
             var g = this._cellGeometry(i);
-            sp.x = g.x;
-            sp.y = g.y;
+            sp.setBasePos(g.x, g.y);
         }
+    };
+
+    // ================================================================
+    // Live Focus Bounds & Two-Snake Perimeter Focus Cursor
+    // ================================================================
+    PartyMenu_ItemSubViewController.prototype._getFocusBounds = function() {
+        var cols = this._activeCols || 1;
+        var visSlot = Math.max(0, this._selectedIndex - this._scrollRow * cols);
+        var geom = this._cellGeometry(visSlot);
+        for (var i = 0; i < this._cellSprites.length; i++) {
+            var sp = this._cellSprites[i];
+            if (sp && sp._entryIndex === this._selectedIndex) {
+                var sx = sp.scale ? sp.scale.x : 1;
+                var sy = sp.scale ? sp.scale.y : 1;
+                var w = geom.w * sx;
+                var h = geom.h * sy;
+                var ax = sp.anchor ? sp.anchor.x : 0;
+                var ay = sp.anchor ? sp.anchor.y : 0;
+                return {
+                    x: sp.x - ax * w,
+                    y: sp.y - ay * h,
+                    w: w,
+                    h: h
+                };
+            }
+        }
+        return geom;
     };
 
     PartyMenu_ItemSubViewController.prototype._snakePointAtDistance = function(dist, w, h, thick) {
@@ -1122,9 +1403,7 @@
             return;
         }
 
-        var cols = this._activeCols || 1;
-        var visSlot = Math.max(0, this._selectedIndex - this._scrollRow * cols);
-        var g = this._cellGeometry(visSlot);
+        var g = this._getFocusBounds();
 
         if (instant || !this._selRect.init) {
             this._selRect.x = g.x;
@@ -1138,6 +1417,11 @@
             this._selRect.w += (g.w - this._selRect.w) * CURSOR_GLIDE_SPD;
             this._selRect.h += (g.h - this._selRect.h) * CURSOR_GLIDE_SPD;
         }
+
+        var targetRgb = this._dropdownOpen ? SNAKE_DIM_RGB : SNAKE_HEAD_RGB;
+        this._curSnakeRgb.r += (targetRgb.r - this._curSnakeRgb.r) * COLOR_LERP_SPD;
+        this._curSnakeRgb.g += (targetRgb.g - this._curSnakeRgb.g) * COLOR_LERP_SPD;
+        this._curSnakeRgb.b += (targetRgb.b - this._curSnakeRgb.b) * COLOR_LERP_SPD;
 
         var thick = Math.max(1, Math.round(SNAKE_THICKNESS));
         var bw = Math.max(16, Math.round(this._selRect.w + SELECTION_PAD * 2));
@@ -1154,11 +1438,11 @@
 
         var perim = Math.max(4, 2 * (bw + bh));
         this._snakeHeadDist = (this._snakeHeadDist + SNAKE_SPEED) % perim;
-        var tailRgb = desaturateRgb(SNAKE_HEAD_RGB, SNAKE_TAIL_DESAT, SNAKE_TAIL_DARKEN);
+        var tailRgb = desaturateRgb(this._curSnakeRgb, SNAKE_TAIL_DESAT, SNAKE_TAIL_DARKEN);
 
         ctx.save();
-        this._drawSingleSnake(ctx, this._snakeHeadDist, bw, bh, thick, SNAKE_HEAD_RGB, tailRgb);
-        this._drawSingleSnake(ctx, this._snakeHeadDist + perim * 0.5, bw, bh, thick, SNAKE_HEAD_RGB, tailRgb);
+        this._drawSingleSnake(ctx, this._snakeHeadDist, bw, bh, thick, this._curSnakeRgb, tailRgb);
+        this._drawSingleSnake(ctx, this._snakeHeadDist + perim * 0.5, bw, bh, thick, this._curSnakeRgb, tailRgb);
         ctx.restore();
         bmp._setDirty();
 
@@ -1173,8 +1457,8 @@
             return;
         }
         var card = this._dropdownCards[this._dropdownIndex] || this._dropdownCards[0];
-        var tx = card.x;
-        var ty = card.y;
+        var tx = card._anchorX;
+        var ty = card._anchorY;
         var tw = POPUP_CARD_W;
         var th = POPUP_CARD_H;
 
@@ -1219,6 +1503,205 @@
         this._popupSnakeBorder.y = Math.round(this._popupSelRect.y - SELECTION_PAD);
     };
 
+    // ================================================================
+    // Delayed Dynamic-Width Hover Tooltip (Fixed Font Size)
+    // ================================================================
+    PartyMenu_ItemSubViewController.prototype._getHoveredTargetAt = function(px, py) {
+        if (this._dropdownOpen && this._dropdownContainer.visible) {
+            var dMembers = $gameParty ? $gameParty.battleMembers() : [];
+            var dropLocalX = px - this._dropdownContainer.x;
+            var dropLocalY = py - this._dropdownContainer.y;
+            for (var i = 0; i < this._dropdownCards.length; i++) {
+                var card = this._dropdownCards[i];
+                if (dropLocalX >= card._anchorX - 2 && dropLocalX <= card._anchorX + POPUP_CARD_W + 2 &&
+                    dropLocalY >= card._anchorY - 2 && dropLocalY <= card._anchorY + POPUP_CARD_H + 2) {
+                    var actor = dMembers[i];
+                    if (actor) {
+                        return { key: 'popup_' + i + '_' + actor.actorId(), kind: 'actor', actor: actor };
+                    }
+                }
+            }
+            return null;
+        }
+
+        var items = this._items();
+        var localX = px - this._panelRoot.x;
+        var localY = py - this._panelRoot.y;
+        for (var c = 0; c < this._cellSprites.length; c++) {
+            var sp = this._cellSprites[c];
+            if (localX >= sp._anchorX - 2 && localX <= sp._anchorX + ICON_SIZE + 2 &&
+                localY >= sp._anchorY - 2 && localY <= sp._anchorY + ICON_SIZE + 2) {
+                var item = items[sp._entryIndex];
+                if (item) {
+                    return {
+                        key: 'item_' + sp._entryIndex + '_' + item.id,
+                        kind: 'item',
+                        item: item,
+                        usable: this._isUsableInMenu(item)
+                    };
+                }
+            }
+        }
+        return null;
+    };
+
+    PartyMenu_ItemSubViewController.prototype._formatTooltipText = function(payload) {
+        if (!payload) return '';
+        if (payload.kind === 'actor' && payload.actor) {
+            var a = payload.actor;
+            if (a.isDead && a.isDead()) {
+                return a.name() + ' · KO';
+            }
+            return a.name() + ' · HP ' + a.hp + '/' + a.mhp + ' · MP ' + a.mp + '/' + a.mmp;
+        }
+        if (payload.kind === 'item' && payload.item) {
+            var count = ($gameParty && $gameParty.numItems) ? $gameParty.numItems(payload.item) : 0;
+            var parts = [payload.item.name, 'x' + count];
+            if (!payload.usable) parts.push('Unavailable');
+            return parts.join(' · ');
+        }
+        return '';
+    };
+
+    PartyMenu_ItemSubViewController.prototype._renderTooltip = function(text, px, py) {
+        if (!text) {
+            this._tooltipSpr.visible = false;
+            return;
+        }
+        var bmp = this._tooltipBmp;
+        bmp.fontSize = TOOLTIP_FONT_SIZE;
+        bmp.outlineWidth = SMALL_OUTLINE_WIDTH;
+        var textW = Math.ceil(bmp.measureTextWidth(text));
+        var boxW = Math.max(40, textW + 16);
+        var boxH = Math.max(22, TOOLTIP_FONT_SIZE + 8);
+
+        if (bmp.width !== boxW || bmp.height !== boxH) {
+            bmp.resize(boxW, boxH);
+        }
+        bmp.clear();
+        bmp.fillRect(0, 0, boxW, boxH, 'rgba(10, 15, 24, 0.95)');
+        bmp.fillRect(0, 0, boxW, 1, '#ffd83b');
+        bmp.fillRect(0, boxH - 1, boxW, 1, '#ffd83b');
+        bmp.fillRect(0, 0, 1, boxH, '#ffd83b');
+        bmp.fillRect(boxW - 1, 0, 1, boxH, '#ffd83b');
+
+        bmp.fontSize = TOOLTIP_FONT_SIZE;
+        bmp.textColor = '#ffffff';
+        bmp.outlineColor = 'rgba(0, 0, 0, 0.9)';
+        bmp.outlineWidth = SMALL_OUTLINE_WIDTH;
+        bmp.drawText(text, 8, 2, boxW - 16, boxH - 4, 'center');
+        bmp._setDirty();
+
+        var tx = Math.max(8, Math.min(Graphics.width - boxW - 8, Math.round(px + 10)));
+        var ty = Math.max(8, Math.min(Graphics.height - boxH - 8, Math.round(py - boxH - 6)));
+        this._tooltipSpr.x = tx;
+        this._tooltipSpr.y = ty;
+        this._tooltipSpr.visible = true;
+    };
+
+    PartyMenu_ItemSubViewController.prototype._updateHoverTooltip = function() {
+        var pos = this._getCursorXY();
+        var hovered = this._getHoveredTargetAt(pos.x, pos.y);
+        if (!hovered) {
+            this._hoverKey = '';
+            this._hoverPayload = null;
+            this._resetHoverTooltip();
+            return;
+        }
+        if (hovered.key !== this._hoverKey) {
+            this._hoverKey = hovered.key;
+            this._hoverPayload = hovered;
+            this._resetHoverTooltip();
+            return;
+        }
+
+        this._hoverFrames += 1;
+        var elapsedMs = nowMs() - this._hoverStartMs;
+        if (!this._tooltipVisible && (elapsedMs >= TOOLTIP_HOVER_MS || this._hoverFrames >= TOOLTIP_HOVER_FRAMES)) {
+            this._tooltipText = this._formatTooltipText(this._hoverPayload);
+            this._tooltipVisible = true;
+        }
+        if (this._tooltipVisible) {
+            this._renderTooltip(this._tooltipText, pos.x, pos.y);
+        }
+    };
+
+    // ================================================================
+    // Navigation, Wheel Scrolling, Actor Tab Keys & Unified Hit-Testing
+    // ================================================================
+    PartyMenu_ItemSubViewController.prototype._scrollByWheel = function(dir) {
+        if (this._dropdownOpen) {
+            var members = $gameParty ? $gameParty.battleMembers() : [];
+            if (members.length > 1) {
+                this._dropdownIndex = (this._dropdownIndex + dir + members.length) % members.length;
+                SoundManager.playCursor();
+                this._syncPopupPreview();
+            }
+            return;
+        }
+        if (this._totalRows > this._visibleRows) {
+            var maxScroll = this._totalRows - this._visibleRows;
+            var nextRow = Math.max(0, Math.min(maxScroll, this._scrollRow + dir));
+            if (nextRow !== this._scrollRow) {
+                this._scrollRow = nextRow;
+                var cols = this._activeCols || 1;
+                this._selectedIndex = Math.max(0, Math.min(this._items().length - 1, this._scrollRow * cols));
+                SoundManager.playCursor();
+                this._refreshCells();
+                this._refreshDescription();
+            }
+        } else if (this._items().length > 1) {
+            this._moveSelection(0, dir);
+        }
+    };
+
+    PartyMenu_ItemSubViewController.prototype._cycleActorTab = function(delta) {
+        if (!this._scene || typeof this._scene.cyclePartyTab !== 'function') return;
+        this._resetHoverTooltip();
+        this._scene.cyclePartyTab(delta);
+        if (this._dropdownOpen) {
+            var members = $gameParty ? $gameParty.battleMembers() : [];
+            var activeActor = this._scene.currentActor ? this._scene.currentActor() : null;
+            if (activeActor && members.length > 0) {
+                for (var i = 0; i < members.length; i++) {
+                    if (members[i].actorId() === activeActor.actorId()) {
+                        this._dropdownIndex = i;
+                        break;
+                    }
+                }
+            }
+            this._syncPopupPreview();
+        }
+    };
+
+    PartyMenu_ItemSubViewController.prototype._pollActorTabKeys = function() {
+        if (Input.isTriggered('pageup')) {
+            this._cycleActorTab(-1);
+            return;
+        }
+        if (Input.isTriggered('pagedown')) {
+            this._cycleActorTab(1);
+            return;
+        }
+        if (Input._currentState) {
+            var lHeld = !!Input._currentState[KEY_LEFT_TAB];
+            var rHeld = !!Input._currentState[KEY_RIGHT_TAB];
+            if (lHeld && !this._prevLeftHeld) this._cycleActorTab(-1);
+            if (rHeld && !this._prevRightHeld) this._cycleActorTab(1);
+            this._prevLeftHeld = lHeld;
+            this._prevRightHeld = rHeld;
+        }
+    };
+
+    PartyMenu_ItemSubViewController.prototype._findCellSprite = function(entryIndex) {
+        for (var i = 0; i < this._cellSprites.length; i++) {
+            if (this._cellSprites[i]._entryIndex === entryIndex) {
+                return this._cellSprites[i];
+            }
+        }
+        return null;
+    };
+
     PartyMenu_ItemSubViewController.prototype._moveSelection = function(dCol, dRow) {
         var items = this._items();
         var count = items.length;
@@ -1247,8 +1730,10 @@
         this._refreshDescription();
     };
 
-    PartyMenu_ItemSubViewController.prototype._applyItemToActor = function(item, actor) {
+    PartyMenu_ItemSubViewController.prototype._applyItemToActor = function(item, actor, cardIndex) {
+        var card = (typeof cardIndex === 'number') ? this._dropdownCards[cardIndex] : null;
         if (!item || !actor || !this._isUsableInMenu(item)) {
+            if (card) card.triggerWiggle();
             SoundManager.playBuzzer();
             return;
         }
@@ -1264,28 +1749,39 @@
             }
         }
         if (used) {
+            if (card) card.triggerPressVibration();
             $gameParty.consumeItem(item);
             if (window.RelicGridCore) window.RelicGridCore.refreshActorGrants(actor);
             SoundManager.playUseItem();
             this._dropdownOpen = false;
             this._dropdownContainer.visible = false;
+            this._resetHoverTooltip();
             this._computeTargetDimensions();
             this._refreshCells();
             this._refreshDescription();
+            if (this._scene && typeof this._scene._refreshAll === 'function') {
+                this._scene._refreshAll();
+            }
         } else {
+            if (card) card.triggerWiggle();
             SoundManager.playBuzzer();
         }
     };
 
-    PartyMenu_ItemSubViewController.prototype._confirmItem = function() {
+    PartyMenu_ItemSubViewController.prototype._activateFocus = function() {
         var items = this._items();
         var item = items[this._selectedIndex];
+        var cellSpr = this._findCellSprite(this._selectedIndex);
         if (!item || !this._isUsableInMenu(item)) {
+            if (cellSpr) cellSpr.triggerWiggle();
             SoundManager.playBuzzer();
             return;
         }
+        if (cellSpr) cellSpr.triggerPressVibration();
+
         var members = $gameParty ? $gameParty.battleMembers() : [];
         if (members.length <= 0) {
+            if (cellSpr) cellSpr.triggerWiggle();
             SoundManager.playBuzzer();
             return;
         }
@@ -1301,22 +1797,56 @@
         }
         this._dropdownIndex = idx;
         this._dropdownOpen = true;
+        this._resetHoverTooltip();
         SoundManager.playOk();
         this._refreshDropdown();
     };
 
+    PartyMenu_ItemSubViewController.prototype._hitTestAt = function(px, py) {
+        if (this._dropdownOpen && this._dropdownContainer.visible) {
+            var dropLocalX = px - this._dropdownContainer.x;
+            var dropLocalY = py - this._dropdownContainer.y;
+            for (var i = 0; i < this._dropdownCards.length; i++) {
+                var card = this._dropdownCards[i];
+                if (dropLocalX >= card._anchorX - 2 && dropLocalX <= card._anchorX + POPUP_CARD_W + 2 &&
+                    dropLocalY >= card._anchorY - 2 && dropLocalY <= card._anchorY + POPUP_CARD_H + 2) {
+                    return { target: 'popup_card', index: i };
+                }
+            }
+            return { target: 'popup_outside' };
+        }
+
+        var localX = px - this._panelRoot.x;
+        var localY = py - this._panelRoot.y;
+        for (var c = 0; c < this._cellSprites.length; c++) {
+            var sp = this._cellSprites[c];
+            if (localX >= sp._anchorX - 2 && localX <= sp._anchorX + ICON_SIZE + 2 &&
+                localY >= sp._anchorY - 2 && localY <= sp._anchorY + ICON_SIZE + 2) {
+                return { target: 'item_cell', index: sp._entryIndex };
+            }
+        }
+        return null;
+    };
+
     PartyMenu_ItemSubViewController.prototype._updateInput = function() {
+        if (typeof TouchInput !== 'undefined' && TouchInput && TouchInput.wheelY) {
+            this._scrollByWheel(TouchInput.wheelY > 0 ? 1 : -1);
+        }
+
         if (Input.isTriggered('cancel') || TouchInput.isCancelled()) {
             if (TouchInput && TouchInput._cancelled !== undefined) TouchInput._cancelled = false;
             if (this._dropdownOpen) {
                 this._dropdownOpen = false;
                 this._dropdownContainer.visible = false;
+                this._resetHoverTooltip();
                 SoundManager.playCancel();
                 return;
             }
             this._scene._handleCancel();
             return;
         }
+
+        this._pollActorTabKeys();
 
         if (this._dropdownOpen) {
             var members = $gameParty ? $gameParty.battleMembers() : [];
@@ -1329,77 +1859,58 @@
                 SoundManager.playCursor();
                 this._syncPopupPreview();
             } else if (Input.isTriggered('ok')) {
-                this._applyItemToActor(this._items()[this._selectedIndex], members[this._dropdownIndex]);
+                this._applyItemToActor(this._items()[this._selectedIndex], members[this._dropdownIndex], this._dropdownIndex);
             }
         } else {
-            if (Input.isRepeated('left'))  { this._moveSelection(-1, 0); }
+            if (Input.isRepeated('left'))       { this._moveSelection(-1, 0); }
             else if (Input.isRepeated('right')) { this._moveSelection(1, 0); }
             else if (Input.isRepeated('up'))    { this._moveSelection(0, -1); }
             else if (Input.isRepeated('down'))  { this._moveSelection(0, 1); }
 
             if (Input.isTriggered('ok')) {
-                this._confirmItem();
+                this._activateFocus();
             }
         }
 
         if (typeof TouchInput !== 'undefined' && TouchInput) {
-            var mx = TouchInput.x;
-            var my = TouchInput.y;
+            var cursor = this._getCursorXY();
+            var mx = cursor.x;
+            var my = cursor.y;
             var moved = (mx !== this._lastMouseX || my !== this._lastMouseY || (TouchInput.isMoved && TouchInput.isMoved()));
             this._lastMouseX = mx;
             this._lastMouseY = my;
 
-            if (this._dropdownOpen && this._dropdownContainer.visible) {
-                var dMembers = $gameParty ? $gameParty.battleMembers() : [];
-                var dropLocalX = mx - this._dropdownContainer.x;
-                var dropLocalY = my - this._dropdownContainer.y;
-                for (var i = 0; i < this._dropdownCards.length; i++) {
-                    var card = this._dropdownCards[i];
-                    if (dropLocalX >= card.x - 2 && dropLocalX <= card.x + POPUP_CARD_W + 2 &&
-                        dropLocalY >= card.y - 2 && dropLocalY <= card.y + POPUP_CARD_H + 2) {
-                        if (moved && this._dropdownIndex !== i) {
-                            this._dropdownIndex = i;
-                            SoundManager.playCursor();
-                            this._syncPopupPreview();
-                        }
-                        if (TouchInput.isTriggered()) {
-                            if (TouchInput._triggered !== undefined) TouchInput._triggered = false;
-                            if (TouchInput._released !== undefined) TouchInput._released = false;
-                            this._applyItemToActor(this._items()[this._selectedIndex], dMembers[i]);
-                        }
-                        return;
-                    }
+            var hit = this._hitTestAt(mx, my);
+            if (moved && hit) {
+                if (hit.target === 'popup_card' && this._dropdownIndex !== hit.index) {
+                    this._dropdownIndex = hit.index;
+                    SoundManager.playCursor();
+                    this._syncPopupPreview();
+                } else if (hit.target === 'item_cell' && this._selectedIndex !== hit.index) {
+                    this._selectedIndex = hit.index;
+                    SoundManager.playCursor();
+                    this._refreshDescription();
                 }
-                if (TouchInput.isTriggered()) {
-                    if (TouchInput._triggered !== undefined) TouchInput._triggered = false;
-                    if (TouchInput._released !== undefined) TouchInput._released = false;
-                    this._dropdownOpen = false;
-                    this._dropdownContainer.visible = false;
-                    SoundManager.playCancel();
-                }
-                return;
             }
 
-            var localX = mx - this._panelRoot.x;
-            var localY = my - this._panelRoot.y;
-            for (var c = 0; c < this._cellSprites.length; c++) {
-                var sp = this._cellSprites[c];
-                if (localX >= sp.x - 2 && localX <= sp.x + ICON_SIZE + 2 &&
-                    localY >= sp.y - 2 && localY <= sp.y + ICON_SIZE + 2) {
-                    var targetIdx = sp._entryIndex;
-                    if (moved && this._selectedIndex !== targetIdx) {
-                        this._selectedIndex = targetIdx;
-                        SoundManager.playCursor();
+            if (TouchInput.isTriggered()) {
+                this._resetHoverTooltip();
+                if (TouchInput._triggered !== undefined) TouchInput._triggered = false;
+                if (TouchInput._released !== undefined) TouchInput._released = false;
+                if (hit) {
+                    if (hit.target === 'popup_card') {
+                        var dMembers = $gameParty ? $gameParty.battleMembers() : [];
+                        this._dropdownIndex = hit.index;
+                        this._applyItemToActor(this._items()[this._selectedIndex], dMembers[hit.index], hit.index);
+                    } else if (hit.target === 'popup_outside') {
+                        this._dropdownOpen = false;
+                        this._dropdownContainer.visible = false;
+                        SoundManager.playCancel();
+                    } else if (hit.target === 'item_cell') {
+                        this._selectedIndex = hit.index;
                         this._refreshDescription();
+                        this._activateFocus();
                     }
-                    if (TouchInput.isTriggered()) {
-                        if (TouchInput._triggered !== undefined) TouchInput._triggered = false;
-                        if (TouchInput._released !== undefined) TouchInput._released = false;
-                        this._selectedIndex = targetIdx;
-                        this._refreshDescription();
-                        this._confirmItem();
-                    }
-                    break;
                 }
             }
         }
@@ -1409,22 +1920,17 @@
         if (!this._visible) return;
 
         if (this._openProgress < 1) {
-            this._openProgress = Math.min(1, this._openProgress + OPEN_FADE_SPEED);
+            this._openProgress = Math.min(1, this._openProgress + PAGE_TRANS_SPEED);
         }
-        var ease = 1 - Math.pow(1 - this._openProgress, 3);
-        var popScale = 0.94 + 0.06 * ease;
-        this._dimSprite.opacity = Math.round(DIM_OPACITY * ease);
-        this._panelRoot.opacity = Math.round(255 * ease);
-        this._panelRoot.scale.x = popScale;
-        this._panelRoot.scale.y = popScale;
 
         this._curMainW += (this._targetMainW - this._curMainW) * WINDOW_RESIZE_SPEED;
         this._curMainH += (this._targetMainH - this._curMainH) * WINDOW_RESIZE_SPEED;
 
-        this._applyLayout(popScale);
+        this._applyLayout(this._openProgress);
         this._syncSnakeCursor(false);
         this._syncPopupSnakeCursor(false);
         this._updateInput();
+        this._updateHoverTooltip();
     };
 
     // ================================================================
@@ -1434,6 +1940,14 @@
     Scene_PartyMenu.prototype.create = function() {
         _PMIS_Scene_PartyMenu_create.call(this);
         this._itemSubView = new PartyMenu_ItemSubViewController(this);
+    };
+
+    var _PMIS_Scene_PartyMenu_terminate = Scene_PartyMenu.prototype.terminate;
+    Scene_PartyMenu.prototype.terminate = function() {
+        if (this._itemSubView && typeof this._itemSubView.detachListeners === 'function') {
+            this._itemSubView.detachListeners();
+        }
+        _PMIS_Scene_PartyMenu_terminate.call(this);
     };
 
     var _PMIS_Scene_PartyMenu_activateTargetKey = Scene_PartyMenu.prototype._activateTargetKey;

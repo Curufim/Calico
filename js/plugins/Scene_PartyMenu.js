@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.2 Phase 2 Scene_PartyMenu: Dedicated sprite-driven party scene with 9-slice windows, tiled 3-slice buttons, breathing arrow.png tabs, 2px chasing snake focus, top-right coin HUD, and full mouse support.
+ * @plugindesc v1.3 Phase 2 Scene_PartyMenu: Dedicated sprite-driven party scene with 9-slice windows, tiled 3-slice buttons, breathing arrow.png tabs, 2px chasing snake focus, top-right coin HUD, and full mouse support.
  * @author
  *
  * @param Image Directory
@@ -102,32 +102,25 @@
     var BOTTOM_Y        = SCREEN_H - BOTTOM_MARGIN_Y - BTN_RENDER_H;
     var TOP_Y           = Math.max(8, Math.floor((BOTTOM_Y - (STATUS_H + SECTION_GAP_Y + ITEM_H)) * 0.5));
 
-    // Open animation tuning
-    var OPEN_SLIDE_Y    = 14;
+    // Open, slide, tint, vibration, wiggle & tooltip constants
+    var PAGE_TRANS_SPEED  = 0.065;
+    var PAGE_SLIDE_X      = 28;
+    var OPEN_SLIDE_Y      = 14;
+    var POPOUT_SPEED      = 0.24;
+    var POPOUT_OFFSET_Y   = 36;
+    var COLOR_LERP_SPD    = 0.26;
+    var DIMMED_PANEL_OPAC = 148;
 
-    // Doctrine S19/S20: one timing scale (100/200/400ms at 60fps) and one
-    // easing family for all menu motion. S1: no linear UI motion.
-    var TIME_FAST_FRAMES     = 6;   // 100ms
-    var TIME_STANDARD_FRAMES = 12;  // 200ms
-    var TIME_EMPHASIS_FRAMES = 24;  // 400ms
-    var STAGGER_FRAMES       = 3;   // Doctrine S2: ~50ms grouped-entrance offset
-    var HOVER_LIFT_PX        = 2;   // Doctrine S7
-    var HOVER_BRIGHTNESS     = 13;  // Doctrine S7: +5% of 255, via color tone
-    var PRESS_DEPTH_PX       = 3;   // Doctrine S6: 2-4px press depth
+    var BTN_VIBRATE_FRAMES = 7;
+    var BTN_VIBRATE_AMP_X  = 2.2;
+    var BTN_VIBRATE_AMP_Y  = 1.4;
+    var WIGGLE_DURATION    = 18;
+    var WIGGLE_AMPLITUDE_X = 6;
+    var WIGGLE_FREQ        = 1.25;
 
-    function clamp01(v) { return Math.max(0, Math.min(1, v)); }
-    function easeOutCubic(v) { var p = clamp01(v); return 1 - Math.pow(1 - p, 3); }
-    function easeInCubic(v) { var p = clamp01(v); return p * p * p; }
-    function easeInOutCubic(v) {
-        var p = clamp01(v);
-        return p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
-    }
-    // Doctrine S3: small overshoot reserved for confirm settle.
-    function easeOutBack(v) {
-        var p = clamp01(v);
-        var c = 1.70158;
-        return 1 + (c + 1) * Math.pow(p - 1, 3) + c * Math.pow(p - 1, 2);
-    }
+    var TOOLTIP_HOVER_MS     = 1000;
+    var TOOLTIP_HOVER_FRAMES = 60;
+    var TOOLTIP_FONT_SIZE    = 14;
 
     // Two chasing snakes selection highlight (2px thick, clean transparent track)
     var SNAKE_THICKNESS   = 2;
@@ -135,6 +128,7 @@
     var SNAKE_SPEED       = 2.4;
     var SNAKE_PAD         = 0;
     var SNAKE_HEAD_RGB    = { r: 255, g: 216, b: 59 };
+    var SNAKE_ACCENT_RGB  = { r: 120, g: 195, b: 255 };
     var SNAKE_TAIL_DESAT  = 0.55;
     var SNAKE_TAIL_DARKEN = 0.78;
     var SNAKE_MIN_ALPHA   = 0.14;
@@ -157,6 +151,13 @@
     // ================================================================
     var _bmpCache = {};
     var _fallbackCache = {};
+
+    function nowMs() {
+        if (typeof performance !== 'undefined' && performance.now) {
+            return performance.now();
+        }
+        return Date.now();
+    }
 
     function loadUiBitmap(name) {
         if (_bmpCache[name]) return _bmpCache[name];
@@ -346,6 +347,7 @@
 
     // ================================================================
     // Sprite_ThreeSliceButton – 42x22 (12 left / 17 repeated mid / 12 right)
+    // with base coordinates, press vibration & invalid wiggle
     // ================================================================
     function Sprite_ThreeSliceButton() { this.initialize.apply(this, arguments); }
     Sprite_ThreeSliceButton.prototype = Object.create(Sprite.prototype);
@@ -361,17 +363,10 @@
         this._repeats = Math.max(1, Math.round(BTN_MIN_INNER / BTN_MID_W));
         this._focused = false;
         this._enabled = true;
-        // Doctrine S6/S7/S10 interaction state
-        this._hoverAmt = 0;
-        this._pressAmt = 0;
-        this._pressed = false;
-        this._pressT = 0;
-        this._restY = null;
-        this._entranceAlpha = 1;
-        this._entranceOffsetY = 0;
-        this._shadowBmp = new Bitmap(64, 8);
-        this._shadowSpr = new Sprite(this._shadowBmp);
-        this.addChild(this._shadowSpr);
+        this._anchorX = 0;
+        this._anchorY = 0;
+        this._vibrateFrames = 0;
+        this._wiggleFrames = 0;
 
         this._leftSpr = new Sprite();
         this._midContainer = new Sprite();
@@ -387,6 +382,23 @@
 
         this._dirty = true;
         this._redrawLabel();
+    };
+
+    Sprite_ThreeSliceButton.prototype.setBasePos = function(x, y) {
+        this._anchorX = Math.round(x);
+        this._anchorY = Math.round(y);
+        if (this._vibrateFrames <= 0 && this._wiggleFrames <= 0) {
+            this.x = this._anchorX;
+            this.y = this._anchorY;
+        }
+    };
+
+    Sprite_ThreeSliceButton.prototype.triggerPressVibration = function() {
+        this._vibrateFrames = BTN_VIBRATE_FRAMES;
+    };
+
+    Sprite_ThreeSliceButton.prototype.triggerWiggle = function() {
+        this._wiggleFrames = WIGGLE_DURATION;
     };
 
     Sprite_ThreeSliceButton.prototype.computeRequiredRepeats = function() {
@@ -423,15 +435,6 @@
         this._focused = !!flag;
     };
 
-    // Doctrine S6: press state, driven by mouse hold or confirm pulse.
-    Sprite_ThreeSliceButton.prototype.setPressed = function(flag) {
-        this._pressed = !!flag;
-    };
-
-    Sprite_ThreeSliceButton.prototype.triggerPress = function() {
-        this._pressT = 1;
-    };
-
     Sprite_ThreeSliceButton.prototype.setEnabled = function(flag) {
         var next = !!flag;
         if (this._enabled !== next) {
@@ -459,12 +462,6 @@
         bmp.outlineColor = 'rgba(0, 0, 0, 0.85)';
         bmp.outlineWidth = 2;
         bmp.drawText(this._label, 0, Math.round(BTN_TEXT_OFFSET_Y), this._btnW, this._btnH, 'center');
-        if (!this._enabled) {
-            // Doctrine S10: disabled is marked by a strike line, not color alone.
-            var tw = Math.round(bmp.measureTextWidth(this._label));
-            bmp.fillRect(Math.round((this._btnW - tw) * 0.5), Math.round(this._btnH * 0.52),
-                         tw, 1, 'rgba(154, 162, 178, 0.8)');
-        }
         bmp._setDirty();
     };
 
@@ -526,36 +523,36 @@
         if (this._dirty) {
             this._syncSlices();
         }
-        if (this._restY === null) this._restY = this.y;
-        // Doctrine S7/S16: hover response starts this frame, eases to lift.
-        var hoverTarget = (this._enabled && this._focused) ? 1 : 0;
-        this._hoverAmt += (hoverTarget - this._hoverAmt) * 0.45;
-        if (Math.abs(hoverTarget - this._hoverAmt) < 0.01) this._hoverAmt = hoverTarget;
-        // Doctrine S6: press depth with spring release (S3 settle).
-        if (this._pressT > 0) this._pressT = Math.max(0, this._pressT - 1 / TIME_FAST_FRAMES);
-        var pressTarget = this._pressed ? 1 : 0;
-        this._pressAmt += (pressTarget - this._pressAmt) * 0.55;
-        if (Math.abs(pressTarget - this._pressAmt) < 0.01) this._pressAmt = pressTarget;
-        var pressCurve = Math.max(this._pressAmt, Math.sin(this._pressT * Math.PI));
-        var lift = easeOutCubic(this._hoverAmt) * HOVER_LIFT_PX;
-        var depth = pressCurve * PRESS_DEPTH_PX;
-        // P2: resting position rounded; no fractional shimmer at rest.
-        this.y = Math.round(this._restY - lift + depth + this._entranceOffsetY);
-        if (this.setColorTone) {
-            var tone = Math.round(HOVER_BRIGHTNESS * easeOutCubic(this._hoverAmt) * (1 - pressCurve * 0.5));
-            this.setColorTone([tone, tone, tone, 0]);
+        this.opacity = this._enabled ? (this._focused ? 255 : 228) : 130;
+
+        if (this._wiggleFrames > 0) {
+            this._wiggleFrames--;
+            var wDecay = this._wiggleFrames / Math.max(1, WIGGLE_DURATION);
+            var wPhase = (WIGGLE_DURATION - this._wiggleFrames) * WIGGLE_FREQ;
+            var dx = Math.sin(wPhase) * WIGGLE_AMPLITUDE_X * wDecay;
+            this.x = Math.round(this._anchorX + dx);
+            this.y = this._anchorY;
+            if (this._wiggleFrames === 0) {
+                this.x = this._anchorX;
+                this.y = this._anchorY;
+            }
+        } else if (this._vibrateFrames > 0) {
+            this._vibrateFrames--;
+            var vDecay = this._vibrateFrames / Math.max(1, BTN_VIBRATE_FRAMES);
+            var step = BTN_VIBRATE_FRAMES - this._vibrateFrames;
+            var dir = (step % 2 === 0) ? 1 : -1;
+            var jx = dir * BTN_VIBRATE_AMP_X * vDecay;
+            var jy = Math.abs(vDecay) * BTN_VIBRATE_AMP_Y * 0.6;
+            this.x = Math.round(this._anchorX + jx);
+            this.y = Math.round(this._anchorY + jy);
+            if (this._vibrateFrames === 0) {
+                this.x = this._anchorX;
+                this.y = this._anchorY;
+            }
+        } else {
+            this.x = this._anchorX;
+            this.y = this._anchorY;
         }
-        // Doctrine S6: shadow shrinks as the button depresses.
-        if (this._shadowBmp.width !== this._btnW) {
-            this._shadowBmp.resize(this._btnW, 8);
-            this._shadowBmp.clear();
-            this._shadowBmp.fillRect(4, 2, Math.max(0, this._btnW - 8), 4, 'rgba(0, 0, 0, 0.55)');
-            this._shadowBmp._setDirty();
-        }
-        this._shadowSpr.x = 0;
-        this._shadowSpr.y = this._btnH - 2 + Math.round(lift - depth);
-        this._shadowSpr.opacity = Math.round(150 * (1 - pressCurve * 0.6) * this._entranceAlpha);
-        this.opacity = Math.round((this._enabled ? (this._focused ? 255 : 228) : 130) * this._entranceAlpha);
     };
 
     // ================================================================
@@ -574,7 +571,7 @@
         Scene_Base.prototype.initialize.call(this);
         this._tabIndex = 0;
         this._focusIndex = 0;
-        this._activeSubPanel = null; // null | 'status' | 'grid' | 'item' | 'skills' | 'formation' | 'save'
+        this._activeSubPanel = null;
         this._lastFocusBySubPanel = {
             status: 'status',
             grid: 'grid',
@@ -586,17 +583,87 @@
         this._pendingLeftFromFormation = false;
         this._pulseTick = 0;
         this._openProgress = 0;
-        this._entranceT = 0;        // Doctrine S2 staggered entrance clock
-        this._entranceDone = false;
-        this._tabSlideT = 1;        // Doctrine S18 tab content travel
-        this._tabSlideDir = 1;
-        this._bannerT = 1;          // Doctrine S18 banner slide
-        this._pressPanelKey = null; // Doctrine S3/S6 panel confirm pulse
-        this._pressPanelT = 0;
         this._snakeHeadDist = 0;
         this._lastGold = null;
         this._lastMouseX = (typeof TouchInput !== 'undefined' && TouchInput) ? TouchInput.x : -1;
         this._lastMouseY = (typeof TouchInput !== 'undefined' && TouchInput) ? TouchInput.y : -1;
+        this._prevLeftTabHeld = false;
+        this._prevRightTabHeld = false;
+        this._wheelDeltaAccum = 0;
+
+        this._curSnakeRgb = { r: SNAKE_HEAD_RGB.r, g: SNAKE_HEAD_RGB.g, b: SNAKE_HEAD_RGB.b };
+        this._popoutProgress = {
+            status: 0,
+            grid: 0,
+            item: 0,
+            btn_skills: 0,
+            btn_formation: 0,
+            btn_save: 0
+        };
+
+        // Hover tooltip state
+        this._hoverX = null;
+        this._hoverY = null;
+        this._hoverKey = '';
+        this._hoverStartMs = 0;
+        this._hoverFrames = 0;
+        this._tooltipVisible = false;
+        this._tooltipText = '';
+
+        this._onHoverMove = function(event) {
+            if (!event || !window.Graphics) return;
+            this._hoverX = Graphics.pageToCanvasX(event.pageX);
+            this._hoverY = Graphics.pageToCanvasY(event.pageY);
+            this._resetHoverTooltip();
+        }.bind(this);
+        this._onMouseDown = function() {
+            this._resetHoverTooltip();
+        }.bind(this);
+        this._onWheel = function(event) {
+            if (!event) return;
+            var deltaY = event.deltaY || 0;
+            if (deltaY === 0) return;
+            this._wheelDeltaAccum += deltaY;
+            if (Math.abs(this._wheelDeltaAccum) >= 24) {
+                var dir = this._wheelDeltaAccum > 0 ? 1 : -1;
+                this._wheelDeltaAccum = 0;
+                this._handleWheelScroll(dir);
+            }
+        }.bind(this);
+
+        if (typeof document !== 'undefined' && document.addEventListener) {
+            document.addEventListener('mousemove', this._onHoverMove);
+            document.addEventListener('mousedown', this._onMouseDown);
+            document.addEventListener('wheel', this._onWheel, { passive: true });
+        }
+    };
+
+    Scene_PartyMenu.prototype._resetHoverTooltip = function() {
+        this._hoverStartMs = nowMs();
+        this._hoverFrames = 0;
+        if (this._tooltipVisible) {
+            this._tooltipVisible = false;
+            if (this._tooltipSpr) this._tooltipSpr.visible = false;
+        }
+    };
+
+    Scene_PartyMenu.prototype._getCursorXY = function() {
+        if (this._hoverX != null && this._hoverY != null) {
+            return { x: this._hoverX, y: this._hoverY };
+        }
+        if (typeof TouchInput !== 'undefined' && TouchInput) {
+            return { x: TouchInput.x || 0, y: TouchInput.y || 0 };
+        }
+        return { x: 0, y: 0 };
+    };
+
+    Scene_PartyMenu.prototype.terminate = function() {
+        if (typeof document !== 'undefined' && document.removeEventListener) {
+            if (this._onHoverMove) document.removeEventListener('mousemove', this._onHoverMove);
+            if (this._onMouseDown) document.removeEventListener('mousedown', this._onMouseDown);
+            if (this._onWheel) document.removeEventListener('wheel', this._onWheel);
+        }
+        Scene_Base.prototype.terminate.call(this);
     };
 
     Scene_PartyMenu.prototype.create = function() {
@@ -610,9 +677,8 @@
         this._createGoldHud();
         this._createSnakeCursor();
         this._createSubPanelBanner();
-        this._registerEntranceItems();
+        this._createTooltip();
         this._applyOpenAnimation(0);
-        this._applyEntrance();
         this._refreshAll();
     };
 
@@ -652,6 +718,8 @@
 
         // Status Window (top-left)
         this._statusPanel = new Sprite_PartyNineSlice('status_window', 'status');
+        this._statusPanel._anchorX = rowLeft;
+        this._statusPanel._anchorY = TOP_Y;
         this._statusPanel.x = rowLeft;
         this._statusPanel.y = TOP_Y;
         this._statusPanel.setSize(STATUS_W, STATUS_H);
@@ -659,6 +727,8 @@
 
         this._statusContentBmp = new Bitmap(STATUS_W - 24, STATUS_H - 24);
         this._statusContentSpr = new Sprite(this._statusContentBmp);
+        this._statusContentSpr._anchorX = rowLeft + 12;
+        this._statusContentSpr._anchorY = TOP_Y + 12;
         this._statusContentSpr.x = rowLeft + 12;
         this._statusContentSpr.y = TOP_Y + 12;
         this._contentRoot.addChild(this._statusContentSpr);
@@ -666,6 +736,8 @@
         // Grid Window (top-right, uses grid_window.png)
         var gridLeft = rowLeft + STATUS_W + PANEL_GAP_X;
         this._gridPanel = new Sprite_PartyNineSlice('grid_window', 'grid');
+        this._gridPanel._anchorX = gridLeft;
+        this._gridPanel._anchorY = TOP_Y;
         this._gridPanel.x = gridLeft;
         this._gridPanel.y = TOP_Y;
         this._gridPanel.setSize(GRID_W, GRID_H);
@@ -673,6 +745,8 @@
 
         this._gridPreviewBmp = new Bitmap(GRID_W - 24, GRID_H - 24);
         this._gridPreviewSpr = new Sprite(this._gridPreviewBmp);
+        this._gridPreviewSpr._anchorX = gridLeft + 12;
+        this._gridPreviewSpr._anchorY = TOP_Y + 12;
         this._gridPreviewSpr.x = gridLeft + 12;
         this._gridPreviewSpr.y = TOP_Y + 12;
         this._contentRoot.addChild(this._gridPreviewSpr);
@@ -680,6 +754,8 @@
         // Item Window (middle full-width, uses item_window.png)
         var itemY = TOP_Y + STATUS_H + SECTION_GAP_Y;
         this._itemPanel = new Sprite_PartyNineSlice('item_window', 'item');
+        this._itemPanel._anchorX = rowLeft;
+        this._itemPanel._anchorY = itemY;
         this._itemPanel.x = rowLeft;
         this._itemPanel.y = itemY;
         this._itemPanel.setSize(ITEM_W, ITEM_H);
@@ -687,6 +763,8 @@
 
         this._itemPreviewBmp = new Bitmap(ITEM_W - 24, ITEM_H - 24);
         this._itemPreviewSpr = new Sprite(this._itemPreviewBmp);
+        this._itemPreviewSpr._anchorX = rowLeft + 12;
+        this._itemPreviewSpr._anchorY = itemY + 12;
         this._itemPreviewSpr.x = rowLeft + 12;
         this._itemPreviewSpr.y = itemY + 12;
         this._contentRoot.addChild(this._itemPreviewSpr);
@@ -709,25 +787,31 @@
         this._leftArrow = new Sprite();
         this._leftArrow.anchor.x = 0.5;
         this._leftArrow.anchor.y = 0.5;
-        this._leftArrow.x = Math.max(Math.ceil(drawW * 0.5) + 4, Math.floor(this._panelBounds.status.x * 0.5));
-        this._leftArrow.y = midY;
+        this._leftArrow._anchorX = Math.max(Math.ceil(drawW * 0.5) + 4, Math.floor(this._panelBounds.status.x * 0.5));
+        this._leftArrow._anchorY = midY;
+        this._leftArrow.x = this._leftArrow._anchorX;
+        this._leftArrow.y = this._leftArrow._anchorY;
         this._leftArrow._baseScale = ARROW_SCALE;
-        this._leftArrow._dirSign = 1; // arrow.png points left natively
+        this._leftArrow._dirSign = 1;
         this._leftArrow._drawW = drawW;
         this._leftArrow._drawH = drawH;
+        this._leftArrow._vibrateFrames = 0;
         this._contentRoot.addChild(this._leftArrow);
 
         var rightSpaceStart = this._panelBounds.grid.x + this._panelBounds.grid.w;
         this._rightArrow = new Sprite();
         this._rightArrow.anchor.x = 0.5;
         this._rightArrow.anchor.y = 0.5;
-        this._rightArrow.x = Math.min(SCREEN_W - Math.ceil(drawW * 0.5) - 4,
-                                      rightSpaceStart + Math.floor((SCREEN_W - rightSpaceStart) * 0.5));
-        this._rightArrow.y = midY;
+        this._rightArrow._anchorX = Math.min(SCREEN_W - Math.ceil(drawW * 0.5) - 4,
+                                            rightSpaceStart + Math.floor((SCREEN_W - rightSpaceStart) * 0.5));
+        this._rightArrow._anchorY = midY;
+        this._rightArrow.x = this._rightArrow._anchorX;
+        this._rightArrow.y = this._rightArrow._anchorY;
         this._rightArrow._baseScale = ARROW_SCALE;
-        this._rightArrow._dirSign = -1; // Flipped horizontally to point right
+        this._rightArrow._dirSign = -1;
         this._rightArrow._drawW = drawW;
         this._rightArrow._drawH = drawH;
+        this._rightArrow._vibrateFrames = 0;
         this._contentRoot.addChild(this._rightArrow);
     };
 
@@ -756,8 +840,7 @@
         for (var j = 0; j < this._buttons.length; j++) {
             var b = this._buttons[j];
             b.applyRepeats(maxRepeats);
-            b.x = startX + j * (equalW + BTN_GAP_X);
-            b.y = BOTTOM_Y;
+            b.setBasePos(startX + j * (equalW + BTN_GAP_X), BOTTOM_Y);
         }
     };
 
@@ -831,87 +914,125 @@
         this.addChild(this._subPanelBanner);
     };
 
-    // Doctrine S2/S18: grouped elements enter staggered; tab switches and
-    // panel confirms reuse the same offset registry so elements travel.
-    Scene_PartyMenu.prototype._registerEntranceItems = function() {
-        var groups = [
-            { sprs: [this._statusPanel, this._statusContentSpr], content: this._statusContentSpr, key: 'status' },
-            { sprs: [this._gridPanel, this._gridPreviewSpr], content: this._gridPreviewSpr, key: 'grid' },
-            { sprs: [this._itemPanel, this._itemPreviewSpr], content: this._itemPreviewSpr, key: 'item' },
-            { sprs: [this._leftArrow], key: 'arrow_left' },
-            { sprs: [this._rightArrow], key: 'arrow_right' },
-            { sprs: [this._goldHudContainer], key: 'gold' }
-        ];
-        for (var i = 0; i < this._buttons.length; i++) {
-            groups.push({ sprs: [this._buttons[i]], key: this._buttons[i]._keyName, button: this._buttons[i] });
-        }
-        this._entranceItems = [];
-        for (var g = 0; g < groups.length; g++) {
-            var item = groups[g];
-            item.delay = g * STAGGER_FRAMES;
-            item.rest = [];
-            for (var s = 0; s < item.sprs.length; s++) {
-                item.rest.push({ x: item.sprs[s].x, y: item.sprs[s].y });
-            }
-            this._entranceItems.push(item);
-        }
-    };
-
-    Scene_PartyMenu.prototype._applyEntrance = function() {
-        if (!this._entranceItems) return;
-        var tabEased = easeOutCubic(this._tabSlideT);
-        var tabOffsetX = Math.round(this._tabSlideDir * 14 * (1 - tabEased));
-        for (var g = 0; g < this._entranceItems.length; g++) {
-            var item = this._entranceItems[g];
-            var local = clamp01((this._entranceT - item.delay) / TIME_STANDARD_FRAMES);
-            var eased = easeOutCubic(local);
-            var offsetY = Math.round((1 - eased) * 10);
-            // Doctrine S3/S6: confirm pulse depresses the activated panel.
-            if (this._pressPanelKey === item.key && this._pressPanelT > 0) {
-                offsetY += Math.round(Math.sin(this._pressPanelT * Math.PI) * PRESS_DEPTH_PX);
-            }
-            for (var s = 0; s < item.sprs.length; s++) {
-                var spr = item.sprs[s];
-                var rest = item.rest[s];
-                var extraX = (spr === item.content) ? tabOffsetX : 0;
-                if (item.button) {
-                    spr._entranceOffsetY = offsetY;
-                    spr._entranceAlpha = eased;
-                } else {
-                    // Doctrine S7: focused arrow lifts 2px above its rest line.
-                    var arrowLift = spr._focusAmt ? Math.round(HOVER_LIFT_PX * easeOutCubic(spr._focusAmt)) : 0;
-                    spr.x = Math.round(rest.x + extraX);
-                    spr.y = Math.round(rest.y + offsetY - arrowLift);
-                    if (item.key !== 'arrow_left' && item.key !== 'arrow_right') {
-                        spr.opacity = Math.round(255 * eased);
-                    } else {
-                        spr._entranceAlpha = eased;
-                    }
-                }
-            }
-        }
-        var total = (this._entranceItems.length - 1) * STAGGER_FRAMES + TIME_STANDARD_FRAMES;
-        this._entranceDone = this._entranceT >= total;
-    };
-
-    // Doctrine S5/S16: any input finishes the entrance immediately.
-    Scene_PartyMenu.prototype._skipEntrance = function() {
-        if (this._entranceDone) return;
-        this._entranceT = 999;
-        this._openProgress = 1;
-        this._applyOpenAnimation(1);
-        this._applyEntrance();
+    Scene_PartyMenu.prototype._createTooltip = function() {
+        this._tooltipBmp = new Bitmap(220, 22);
+        this._tooltipSpr = new Sprite(this._tooltipBmp);
+        this._tooltipSpr.visible = false;
+        this.addChild(this._tooltipSpr);
     };
 
     Scene_PartyMenu.prototype._applyOpenAnimation = function(progress) {
         var p = Math.max(0, Math.min(1, progress));
-        var eased = easeOutCubic(p); // Doctrine S20 shared easing family
-        var scale = 0.96 + 0.04 * eased;
+        var eased = 1 - Math.pow(1 - p, 4);
+        var slideX = Math.round((1 - eased) * PAGE_SLIDE_X);
+        var slideY = Math.round((1 - eased) * OPEN_SLIDE_Y);
         this._contentRoot.opacity = Math.round(255 * eased);
-        this._contentRoot.scale.x = scale;
-        this._contentRoot.scale.y = scale;
-        this._contentRoot.x = Math.round((SCREEN_W * (1 - scale)) * 0.5);
-        this._contentRoot.y = Math.round((SCREEN_H * (1 - scale)) * 0.5 + (1 - eased) * OPEN_SLIDE_Y);
+        this._contentRoot.x = slideX;
+        this._contentRoot.y = slideY;
+    };
+
+    // ================================================================
+    // Window Pop-Out / Pop-In & Contextual Dimming
+    // ================================================================
+    Scene_PartyMenu.prototype._isTargetPoppedOut = function(key) {
+        if (!this._activeSubPanel) return false;
+        if (key === 'status' && this._activeSubPanel === 'status') return true;
+        if (key === 'grid' && this._activeSubPanel === 'grid') return true;
+        if (key === 'item' && this._activeSubPanel === 'item') return true;
+        if (key === 'btn_skills' && this._activeSubPanel === 'skills') return true;
+        if (key === 'btn_formation' && this._activeSubPanel === 'formation') return true;
+        if (key === 'btn_save' && this._activeSubPanel === 'save') return true;
+        return false;
+    };
+
+    Scene_PartyMenu.prototype._updateWindowPopoutsAndDimming = function() {
+        var keys = ['status', 'grid', 'item', 'btn_skills', 'btn_formation', 'btn_save'];
+        var anyPopped = false;
+
+        for (var i = 0; i < keys.length; i++) {
+            var k = keys[i];
+            var target = this._isTargetPoppedOut(k) ? 1 : 0;
+            var cur = this._popoutProgress[k] || 0;
+            if (cur !== target) {
+                if (target > cur) {
+                    cur = Math.min(1, cur + POPOUT_SPEED);
+                } else {
+                    cur = Math.max(0, cur - POPOUT_SPEED);
+                }
+                this._popoutProgress[k] = cur;
+            }
+            if (cur > 0.001) anyPopped = true;
+            var easedPop = 1 - Math.pow(1 - cur, 3);
+            var outOffsetY = Math.round(easedPop * (SCREEN_H + POPOUT_OFFSET_Y));
+            var baseOp = Math.round(255 * (1 - easedPop));
+            var focusDim = (!this._activeSubPanel && anyPopped) ? DIMMED_PANEL_OPAC : 255;
+            var finalOp = Math.min(baseOp, focusDim);
+            var isHidden = cur >= 0.999;
+
+            if (k === 'status') {
+                this._statusPanel.x = this._statusPanel._anchorX;
+                this._statusPanel.y = this._statusPanel._anchorY + outOffsetY;
+                this._statusPanel.opacity = finalOp;
+                this._statusPanel.visible = !isHidden;
+
+                this._statusContentSpr.x = this._statusContentSpr._anchorX;
+                this._statusContentSpr.y = this._statusContentSpr._anchorY + outOffsetY;
+                this._statusContentSpr.opacity = finalOp;
+                this._statusContentSpr.visible = !isHidden;
+            } else if (k === 'grid') {
+                this._gridPanel.x = this._gridPanel._anchorX;
+                this._gridPanel.y = this._gridPanel._anchorY + outOffsetY;
+                this._gridPanel.opacity = finalOp;
+                this._gridPanel.visible = !isHidden;
+
+                this._gridPreviewSpr.x = this._gridPreviewSpr._anchorX;
+                this._gridPreviewSpr.y = this._gridPreviewSpr._anchorY + outOffsetY;
+                this._gridPreviewSpr.opacity = finalOp;
+                this._gridPreviewSpr.visible = !isHidden;
+            } else if (k === 'item') {
+                this._itemPanel.x = this._itemPanel._anchorX;
+                this._itemPanel.y = this._itemPanel._anchorY + outOffsetY;
+                this._itemPanel.opacity = finalOp;
+                this._itemPanel.visible = !isHidden;
+
+                this._itemPreviewSpr.x = this._itemPreviewSpr._anchorX;
+                this._itemPreviewSpr.y = this._itemPreviewSpr._anchorY + outOffsetY;
+                this._itemPreviewSpr.opacity = finalOp;
+                this._itemPreviewSpr.visible = !isHidden;
+            } else {
+                var btn = this._findButtonByKey(k);
+                if (btn) {
+                    btn.y = btn._anchorY + outOffsetY;
+                    btn.visible = !isHidden;
+                    if (isHidden) {
+                        btn.opacity = 0;
+                    } else if (finalOp < btn.opacity) {
+                        btn.opacity = finalOp;
+                    }
+                }
+            }
+        }
+    };
+
+    Scene_PartyMenu.prototype._findButtonByKey = function(key) {
+        for (var i = 0; i < this._buttons.length; i++) {
+            if (this._buttons[i]._keyName === key) return this._buttons[i];
+        }
+        return null;
+    };
+
+    Scene_PartyMenu.prototype._triggerKeyFeedback = function(key, isInvalid) {
+        if (key === 'arrow_left' && this._leftArrow) {
+            this._leftArrow._vibrateFrames = BTN_VIBRATE_FRAMES;
+        } else if (key === 'arrow_right' && this._rightArrow) {
+            this._rightArrow._vibrateFrames = BTN_VIBRATE_FRAMES;
+        } else if (key && key.indexOf('btn_') === 0) {
+            var btn = this._findButtonByKey(key);
+            if (btn) {
+                if (isInvalid) btn.triggerWiggle();
+                else btn.triggerPressVibration();
+            }
+        }
     };
 
     Scene_PartyMenu.prototype._currentFocusKey = function() {
@@ -935,10 +1056,18 @@
         var list = this._partyMembers();
         if (list.length <= 1) return;
         this._tabIndex = (this._tabIndex + delta + list.length) % list.length;
-        this._tabSlideDir = delta >= 0 ? 1 : -1;
-        this._tabSlideT = 0;
-        SoundManager.playCursor(); // Doctrine S9: paired with content travel
+        SoundManager.playCursor();
         this._refreshAll();
+    };
+
+    Scene_PartyMenu.prototype._handleWheelScroll = function(dir) {
+        if (this._activeSubPanel) return;
+        var list = this._partyMembers();
+        if (list.length > 1) {
+            this._tabIndex = (this._tabIndex + dir + list.length) % list.length;
+            SoundManager.playCursor();
+            this._refreshAll();
+        }
     };
 
     Scene_PartyMenu.prototype._refreshAll = function() {
@@ -972,10 +1101,6 @@
 
             bmp.fillRect(2, ry + 2, bmp.width - 4, Math.max(20, rowH - 4),
                          isSelected ? 'rgba(255, 216, 59, 0.14)' : 'rgba(10, 14, 22, 0.45)');
-            if (isSelected) {
-                // Doctrine S10: selection marked by an accent bar, not color alone.
-                bmp.fillRect(2, ry + 2, 3, Math.max(20, rowH - 4), '#ffd83b');
-            }
 
             bmp.fontSize = 14;
             bmp.textColor = isSelected ? '#ffffff' : '#8e98ab';
@@ -1055,7 +1180,7 @@
         var gap = ITEM_PREVIEW_GAP;
         var pitch = iconSize + gap;
         var startX = ITEM_PREVIEW_PAD_X;
-        var startY = ITEM_PREVIEW_PAD_Y; // Shifted up now that header text is removed
+        var startY = ITEM_PREVIEW_PAD_Y;
         var maxCols = Math.max(1, Math.floor((bmp.width - startX * 2 + gap) / pitch));
         var maxRows = Math.max(1, Math.floor((bmp.height - startY - ITEM_PREVIEW_PAD_Y + gap) / pitch));
         var iconSet = ImageManager.loadSystem('IconSet');
@@ -1075,7 +1200,6 @@
                 bmp.blt(iconSet, sx, sy, 32, 32, ix, iy, iconSize, iconSize);
             }
 
-            // Top-left quantity inside icon
             bmp.fontSize = 11;
             bmp.textColor = '#ffd83b';
             bmp.outlineColor = 'rgba(0, 0, 0, 0.92)';
@@ -1091,10 +1215,8 @@
         bmp.clear();
         if (!this._activeSubPanel) {
             this._subPanelBanner.visible = false;
-            this._bannerT = 0;
             return;
         }
-        if (!this._subPanelBanner.visible) this._bannerT = 0;
         this._subPanelBanner.visible = true;
         bmp.fillRect(0, 0, bmp.width, bmp.height, 'rgba(12, 16, 26, 0.92)');
         bmp.fontSize = 15;
@@ -1206,31 +1328,28 @@
     };
 
     Scene_PartyMenu.prototype._activateTargetKey = function(key) {
+        this._resetHoverTooltip();
         if (key === 'arrow_left') {
+            this._triggerKeyFeedback('arrow_left', false);
             this._setFocusKey('arrow_left', true);
             this.cyclePartyTab(-1);
             return;
         }
         if (key === 'arrow_right') {
+            this._triggerKeyFeedback('arrow_right', false);
             this._setFocusKey('arrow_right', true);
             this.cyclePartyTab(1);
             return;
         }
         if (key === 'btn_exit') {
+            this._triggerKeyFeedback('btn_exit', false);
             SoundManager.playCancel();
             this.popScene();
             return;
         }
 
-        SoundManager.playOk(); // Doctrine S9
-        // Doctrine S3/S6: confirm depresses the activated element, then settles.
-        for (var bi = 0; bi < this._buttons.length; bi++) {
-            if (this._buttons[bi]._keyName === key) this._buttons[bi].triggerPress();
-        }
-        if (key === 'status' || key === 'grid' || key === 'item') {
-            this._pressPanelKey = key;
-            this._pressPanelT = 1;
-        }
+        this._triggerKeyFeedback(key, false);
+        SoundManager.playOk();
         if (key === 'status') {
             this._activeSubPanel = 'status';
         } else if (key === 'grid') {
@@ -1247,11 +1366,16 @@
         this._refreshSubPanelBanner();
     };
 
-    Scene_PartyMenu.prototype._activateCurrentFocus = function() {
+    Scene_PartyMenu.prototype._activateFocus = function() {
         this._activateTargetKey(this._currentFocusKey());
     };
 
+    Scene_PartyMenu.prototype._activateCurrentFocus = function() {
+        this._activateFocus();
+    };
+
     Scene_PartyMenu.prototype._handleCancel = function() {
+        this._resetHoverTooltip();
         if (this._activeSubPanel) {
             var returnTarget = this._lastFocusBySubPanel[this._activeSubPanel] || 'status';
             this._activeSubPanel = null;
@@ -1265,99 +1389,182 @@
     };
 
     // ================================================================
-    // Mouse Hit-Testing, Arrows & Two-Snake Focus Border (2px thick)
+    // Focus Bounds, Hit-Testing, Tooltip & Two-Snake Focus Border
     // ================================================================
-    Scene_PartyMenu.prototype._getFocusTargetBounds = function(key) {
+    Scene_PartyMenu.prototype._getFocusBounds = function() {
+        var key = this._currentFocusKey();
         if (key === 'status') return this._panelBounds.status;
         if (key === 'grid')   return this._panelBounds.grid;
         if (key === 'item')   return this._panelBounds.item;
 
         if (key === 'arrow_left') {
-            var lw = this._leftArrow._drawW;
-            var lh = this._leftArrow._drawH;
+            var lw = this._leftArrow._drawW * Math.abs(this._leftArrow.scale.x || 1) / ARROW_SCALE;
+            var lh = this._leftArrow._drawH * Math.abs(this._leftArrow.scale.y || 1) / ARROW_SCALE;
             return {
-                x: Math.round(this._leftArrow.x - lw * 0.5),
-                y: Math.round(this._leftArrow.y - lh * 0.5),
+                x: this._leftArrow.x - lw * this._leftArrow.anchor.x,
+                y: this._leftArrow.y - lh * this._leftArrow.anchor.y,
                 w: lw,
                 h: lh
             };
         }
         if (key === 'arrow_right') {
-            var rw = this._rightArrow._drawW;
-            var rh = this._rightArrow._drawH;
+            var rw = this._rightArrow._drawW * Math.abs(this._rightArrow.scale.x || 1) / ARROW_SCALE;
+            var rh = this._rightArrow._drawH * Math.abs(this._rightArrow.scale.y || 1) / ARROW_SCALE;
             return {
-                x: Math.round(this._rightArrow.x - rw * 0.5),
-                y: Math.round(this._rightArrow.y - rh * 0.5),
+                x: this._rightArrow.x - rw * this._rightArrow.anchor.x,
+                y: this._rightArrow.y - rh * this._rightArrow.anchor.y,
                 w: rw,
                 h: rh
             };
         }
 
-        var btnIdx = 0;
-        if (key === 'btn_formation') btnIdx = 1;
-        else if (key === 'btn_save') btnIdx = 2;
-        else if (key === 'btn_exit') btnIdx = 3;
-        var btn = this._buttons[btnIdx];
-        return btn ? { x: btn.x, y: btn.y, w: btn._btnW, h: btn._btnH } : { x: 0, y: 0, w: 64, h: 30 };
+        var btn = this._findButtonByKey(key) || this._buttons[0];
+        var bw = (btn ? btn._btnW : 64) * (btn && btn.scale ? btn.scale.x : 1);
+        var bh = (btn ? btn._btnH : 30) * (btn && btn.scale ? btn.scale.y : 1);
+        var bx = btn ? btn.x : 0;
+        var by = btn ? btn.y : 0;
+        return { x: bx, y: by, w: bw, h: bh };
     };
 
-    Scene_PartyMenu.prototype._hitTestTargetAt = function(px, py) {
-        // Arrows first (with generous hit padding)
+    Scene_PartyMenu.prototype._hitTestAt = function(px, py) {
         var arrowKeys = ['arrow_left', 'arrow_right'];
         for (var a = 0; a < arrowKeys.length; a++) {
-            var ab = this._getFocusTargetBounds(arrowKeys[a]);
-            if (px >= ab.x - ARROW_HIT_PAD && px <= ab.x + ab.w + ARROW_HIT_PAD &&
-                py >= ab.y - ARROW_HIT_PAD && py <= ab.y + ab.h + ARROW_HIT_PAD) {
-                return arrowKeys[a];
+            var ak = arrowKeys[a];
+            var asp = (ak === 'arrow_left') ? this._leftArrow : this._rightArrow;
+            if (!asp || !asp.visible) continue;
+            var aw = asp._drawW;
+            var ah = asp._drawH;
+            var ax = asp._anchorX - aw * 0.5;
+            var ay = asp._anchorY - ah * 0.5;
+            if (px >= ax - ARROW_HIT_PAD && px <= ax + aw + ARROW_HIT_PAD &&
+                py >= ay - ARROW_HIT_PAD && py <= ay + ah + ARROW_HIT_PAD) {
+                return ak;
             }
         }
 
-        // Bottom buttons
         for (var i = 0; i < this._buttons.length; i++) {
             var btn = this._buttons[i];
-            if (px >= btn.x && px <= btn.x + btn._btnW &&
-                py >= btn.y && py <= btn.y + btn._btnH) {
+            if (!btn || !btn.visible) continue;
+            if (px >= btn._anchorX && px <= btn._anchorX + btn._btnW &&
+                py >= btn._anchorY && py <= btn._anchorY + btn._btnH) {
                 return btn._keyName;
             }
         }
 
-        // Main panels
         var panelKeys = ['status', 'grid', 'item'];
         for (var p = 0; p < panelKeys.length; p++) {
-            var pb = this._panelBounds[panelKeys[p]];
+            var pk = panelKeys[p];
+            if (this._isTargetPoppedOut(pk)) continue;
+            var pb = this._panelBounds[pk];
             if (px >= pb.x && px <= pb.x + pb.w &&
                 py >= pb.y && py <= pb.y + pb.h) {
-                return panelKeys[p];
+                return pk;
             }
         }
 
         return null;
     };
 
+    Scene_PartyMenu.prototype._formatTooltipText = function(key) {
+        var actor = this.currentActor();
+        var name = actor ? actor.name() : 'Party';
+        if (key === 'status') return name + ' · Party Status';
+        if (key === 'grid') return name + ' · Relic Grid';
+        if (key === 'item') return 'Inventory · Items';
+        if (key === 'arrow_left') return 'Previous Member';
+        if (key === 'arrow_right') return 'Next Member';
+        if (key === 'btn_skills') return name + ' · Skills';
+        if (key === 'btn_formation') return 'Party Formation';
+        if (key === 'btn_save') return 'Save Game';
+        if (key === 'btn_exit') return 'Return to Field';
+        return '';
+    };
+
+    Scene_PartyMenu.prototype._renderTooltip = function(text, px, py) {
+        if (!text) {
+            this._tooltipSpr.visible = false;
+            return;
+        }
+        var bmp = this._tooltipBmp;
+        bmp.fontSize = TOOLTIP_FONT_SIZE;
+        bmp.outlineWidth = 2;
+        var textW = Math.ceil(bmp.measureTextWidth(text));
+        var boxW = Math.max(40, textW + 16);
+        var boxH = Math.max(22, TOOLTIP_FONT_SIZE + 8);
+
+        if (bmp.width !== boxW || bmp.height !== boxH) {
+            bmp.resize(boxW, boxH);
+        }
+        bmp.clear();
+        bmp.fillRect(0, 0, boxW, boxH, 'rgba(10, 15, 24, 0.95)');
+        bmp.fillRect(0, 0, boxW, 1, '#ffd83b');
+        bmp.fillRect(0, boxH - 1, boxW, 1, '#ffd83b');
+        bmp.fillRect(0, 0, 1, boxH, '#ffd83b');
+        bmp.fillRect(boxW - 1, 0, 1, boxH, '#ffd83b');
+
+        bmp.fontSize = TOOLTIP_FONT_SIZE;
+        bmp.textColor = '#ffffff';
+        bmp.outlineColor = 'rgba(0, 0, 0, 0.9)';
+        bmp.outlineWidth = 2;
+        bmp.drawText(text, 8, 2, boxW - 16, boxH - 4, 'center');
+        bmp._setDirty();
+
+        var tx = Math.max(8, Math.min(SCREEN_W - boxW - 8, Math.round(px + 10)));
+        var ty = Math.max(8, Math.min(SCREEN_H - boxH - 8, Math.round(py - boxH - 6)));
+        this._tooltipSpr.x = tx;
+        this._tooltipSpr.y = ty;
+        this._tooltipSpr.visible = true;
+    };
+
+    Scene_PartyMenu.prototype._updateHoverTooltip = function() {
+        if (this._activeSubPanel) {
+            this._resetHoverTooltip();
+            return;
+        }
+        var pos = this._getCursorXY();
+        var hovered = this._hitTestAt(pos.x, pos.y);
+        if (!hovered) {
+            this._hoverKey = '';
+            this._resetHoverTooltip();
+            return;
+        }
+        if (hovered !== this._hoverKey) {
+            this._hoverKey = hovered;
+            this._resetHoverTooltip();
+            return;
+        }
+
+        this._hoverFrames += 1;
+        var elapsedMs = nowMs() - this._hoverStartMs;
+        if (!this._tooltipVisible && (elapsedMs >= TOOLTIP_HOVER_MS || this._hoverFrames >= TOOLTIP_HOVER_FRAMES)) {
+            this._tooltipText = this._formatTooltipText(hovered);
+            this._tooltipVisible = true;
+        }
+        if (this._tooltipVisible) {
+            this._renderTooltip(this._tooltipText, pos.x, pos.y);
+        }
+    };
+
     Scene_PartyMenu.prototype._updateMouseInput = function() {
         if (this._activeSubPanel || typeof TouchInput === 'undefined' || !TouchInput) return;
 
-        var mx = TouchInput.x;
-        var my = TouchInput.y;
+        var cursor = this._getCursorXY();
+        var mx = cursor.x;
+        var my = cursor.y;
         var moved = (mx !== this._lastMouseX || my !== this._lastMouseY || (TouchInput.isMoved && TouchInput.isMoved()));
         this._lastMouseX = mx;
         this._lastMouseY = my;
 
         if (moved) {
-            var hovered = this._hitTestTargetAt(mx, my);
+            var hovered = this._hitTestAt(mx, my);
             if (hovered && hovered !== this._currentFocusKey()) {
                 this._setFocusKey(hovered, false);
             }
         }
 
-        // Doctrine S6: holding the mouse on a button keeps it depressed.
-        var heldKey = (TouchInput.isPressed && TouchInput.isPressed()) ? this._hitTestTargetAt(mx, my) : null;
-        for (var hb = 0; hb < this._buttons.length; hb++) {
-            this._buttons[hb].setPressed(heldKey === this._buttons[hb]._keyName);
-        }
-
         if (TouchInput.isTriggered()) {
-            var clicked = this._hitTestTargetAt(mx, my);
+            this._resetHoverTooltip();
+            var clicked = this._hitTestAt(mx, my);
             if (clicked) {
                 if (TouchInput._triggered !== undefined) TouchInput._triggered = false;
                 if (TouchInput._released !== undefined) TouchInput._released = false;
@@ -1377,26 +1584,26 @@
         spr.setFrame(0, 0, sw, sh);
 
         var breatheWave = Math.sin(this._pulseTick * ARROW_BREATHE_SPD);
-        // Doctrine S7/S16: focus lift starts this frame, eases in; +5% brightness.
-        if (spr._focusAmt === undefined) spr._focusAmt = 0;
-        if (spr._restY === undefined) spr._restY = spr.y;
-        var focusTarget = focused ? 1 : 0;
-        spr._focusAmt += (focusTarget - spr._focusAmt) * 0.45;
-        if (Math.abs(focusTarget - spr._focusAmt) < 0.01) spr._focusAmt = focusTarget;
-        var focusEased = easeOutCubic(spr._focusAmt);
-        var focusBoost = focusEased * 0.10;
+        var focusBoost = focused ? 0.10 : 0;
         var mag = spr._baseScale + focusBoost + breatheWave * ARROW_BREATHE_SCALE;
 
         spr.scale.x = spr._dirSign * mag;
         spr.scale.y = mag;
-        if (spr.setColorTone) {
-            var tone = Math.round(HOVER_BRIGHTNESS * focusEased);
-            spr.setColorTone([tone, tone, tone, 0]);
-        }
-        var entranceAlpha = spr._entranceAlpha !== undefined ? spr._entranceAlpha : 1;
-        spr.opacity = Math.round(Math.max(120, Math.min(255,
+        spr.opacity = Math.max(120, Math.min(255, Math.round(
             (focused ? 255 : 225) + breatheWave * ARROW_BREATHE_ALPHA
-        )) * entranceAlpha);
+        )));
+
+        if (spr._vibrateFrames > 0) {
+            spr._vibrateFrames--;
+            var decay = spr._vibrateFrames / Math.max(1, BTN_VIBRATE_FRAMES);
+            var step = BTN_VIBRATE_FRAMES - spr._vibrateFrames;
+            var dir = (step % 2 === 0) ? 1 : -1;
+            spr.x = Math.round(spr._anchorX + dir * BTN_VIBRATE_AMP_X * decay);
+            spr.y = Math.round(spr._anchorY + Math.abs(decay) * BTN_VIBRATE_AMP_Y * 0.5);
+        } else {
+            spr.x = spr._anchorX;
+            spr.y = spr._anchorY;
+        }
     };
 
     Scene_PartyMenu.prototype._updateArrowsAndButtons = function() {
@@ -1452,12 +1659,13 @@
     };
 
     Scene_PartyMenu.prototype._updateSnakeCursor = function() {
-        if (this._activeSubPanel) {
+        var key = this._currentFocusKey();
+        if (this._activeSubPanel || this._isTargetPoppedOut(key)) {
             this._snakeSprite.visible = false;
             return;
         }
 
-        var b = this._getFocusTargetBounds(this._currentFocusKey());
+        var b = this._getFocusBounds();
         if (!this._snakeRect.init) {
             this._snakeRect.x = b.x;
             this._snakeRect.y = b.y;
@@ -1465,16 +1673,16 @@
             this._snakeRect.h = b.h;
             this._snakeRect.init = true;
         } else {
-            // Doctrine P3/S13: eased travel, exact snap at rest (no shimmer).
             this._snakeRect.x += (b.x - this._snakeRect.x) * 0.36;
             this._snakeRect.y += (b.y - this._snakeRect.y) * 0.36;
             this._snakeRect.w += (b.w - this._snakeRect.w) * 0.36;
             this._snakeRect.h += (b.h - this._snakeRect.h) * 0.36;
-            if (Math.abs(b.x - this._snakeRect.x) < 0.5) this._snakeRect.x = b.x;
-            if (Math.abs(b.y - this._snakeRect.y) < 0.5) this._snakeRect.y = b.y;
-            if (Math.abs(b.w - this._snakeRect.w) < 0.5) this._snakeRect.w = b.w;
-            if (Math.abs(b.h - this._snakeRect.h) < 0.5) this._snakeRect.h = b.h;
         }
+
+        var targetRgb = (key.indexOf('btn_') === 0) ? SNAKE_ACCENT_RGB : SNAKE_HEAD_RGB;
+        this._curSnakeRgb.r += (targetRgb.r - this._curSnakeRgb.r) * COLOR_LERP_SPD;
+        this._curSnakeRgb.g += (targetRgb.g - this._curSnakeRgb.g) * COLOR_LERP_SPD;
+        this._curSnakeRgb.b += (targetRgb.b - this._curSnakeRgb.b) * COLOR_LERP_SPD;
 
         var thick = Math.max(1, Math.round(SNAKE_THICKNESS));
         var bw = Math.max(12, Math.round(this._snakeRect.w + SNAKE_PAD * 2));
@@ -1489,12 +1697,12 @@
 
         var perim = Math.max(4, 2 * (bw + bh));
         this._snakeHeadDist = (this._snakeHeadDist + SNAKE_SPEED) % perim;
-        var tailRgb = desaturateRgb(SNAKE_HEAD_RGB, SNAKE_TAIL_DESAT, SNAKE_TAIL_DARKEN);
+        var tailRgb = desaturateRgb(this._curSnakeRgb, SNAKE_TAIL_DESAT, SNAKE_TAIL_DARKEN);
 
         var ctx = bmp._context;
         ctx.save();
-        this._drawSingleSnake(ctx, this._snakeHeadDist, bw, bh, thick, SNAKE_HEAD_RGB, tailRgb);
-        this._drawSingleSnake(ctx, this._snakeHeadDist + perim * 0.5, bw, bh, thick, SNAKE_HEAD_RGB, tailRgb);
+        this._drawSingleSnake(ctx, this._snakeHeadDist, bw, bh, thick, this._curSnakeRgb, tailRgb);
+        this._drawSingleSnake(ctx, this._snakeHeadDist + perim * 0.5, bw, bh, thick, this._curSnakeRgb, tailRgb);
         ctx.restore();
         bmp._setDirty();
 
@@ -1534,31 +1742,13 @@
             this._refreshGoldHud();
         }
 
-        // Doctrine S19: open animation runs on the standard 200ms step.
         if (this._openProgress < 1) {
-            this._openProgress = Math.min(1, this._openProgress + 1 / TIME_STANDARD_FRAMES);
+            this._openProgress = Math.min(1, this._openProgress + PAGE_TRANS_SPEED);
         }
         this._applyOpenAnimation(this._openProgress);
-        if (!this._entranceDone) this._entranceT++;
-        if (this._tabSlideT < 1) this._tabSlideT = Math.min(1, this._tabSlideT + 1 / TIME_STANDARD_FRAMES);
-        if (this._pressPanelT > 0) this._pressPanelT = Math.max(0, this._pressPanelT - 1 / TIME_FAST_FRAMES);
-        this._applyEntrance();
-        // Doctrine P1/S18: sub-panel banner slides in, never cuts.
-        if (this._subPanelBanner.visible && this._bannerT < 1) {
-            this._bannerT = Math.min(1, this._bannerT + 1 / TIME_STANDARD_FRAMES);
-        }
-        if (this._subPanelBanner.visible) {
-            var bannerEased = easeOutCubic(this._bannerT);
-            this._subPanelBanner.y = Math.round(4 - (1 - bannerEased) * 38);
-            this._subPanelBanner.opacity = Math.round(255 * bannerEased);
-        }
-        // Doctrine S5: first input skips entrance; control is never locked.
-        if (!this._entranceDone &&
-            (Input.isTriggered('ok') || Input.isTriggered('cancel') ||
-             Input.isRepeated('up') || Input.isRepeated('down') ||
-             Input.isRepeated('left') || Input.isRepeated('right') ||
-             TouchInput.isTriggered())) {
-            this._skipEntrance();
+
+        if (typeof TouchInput !== 'undefined' && TouchInput && TouchInput.wheelY) {
+            this._handleWheelScroll(TouchInput.wheelY > 0 ? 1 : -1);
         }
 
         this._pollTabKeys();
@@ -1582,8 +1772,10 @@
             }
         }
 
+        this._updateWindowPopoutsAndDimming();
         this._updateArrowsAndButtons();
         this._updateSnakeCursor();
+        this._updateHoverTooltip();
     };
 
     window.Scene_PartyMenu = Scene_PartyMenu;
