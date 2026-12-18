@@ -2497,7 +2497,6 @@
                 animSprite.y = Graphics.height * 0.5;
             }
 
-            var origRemove = animSprite.remove;
             animSprite.remove = function() {
                 self._cleanupAnimFxForSprite(this);
                 this._duration = 0;
@@ -2516,9 +2515,9 @@
                         }
                     }
                 }
-                if (origRemove) {
-                    origRemove.call(this);
-                }
+                // Stock Sprite_Animation.remove dereferences this._target
+                // (setBlendColor/show); our target is a plain {x,y} point,
+                // so it throws. Parent removal below replaces it.
                 if (this.parent) {
                     this.parent.removeChild(this);
                 }

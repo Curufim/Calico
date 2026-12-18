@@ -260,8 +260,8 @@
     var EDGE_SNAKE_SPEED     = 2.0;
     var EDGE_SNAKE_THICKNESS = 2;
     var EDGE_SNAKE_PAD       = 3;
-    var EDGE_SNAKE_HEAD_RGB  = [255, 224, 92];
-    var EDGE_SNAKE_TAIL_RGB  = [235, 152, 24];
+    var EDGE_SNAKE_HEAD_RGB  = [96, 255, 128]; // vivid green: allies
+    var EDGE_SNAKE_TAIL_RGB  = [0, 204, 72];
     var EDGE_SNAKE_MIN_ALPHA = 0.12;
     var EDGE_SNAKE_MAX_ALPHA = 1.0;
 
@@ -472,6 +472,11 @@
         this._headFrac = 0;
     };
 
+    Sprite_BattlerEdgeSnake.prototype.setSnakeColors = function(headRgb, tailRgb) {
+        this._headRgb = headRgb;
+        this._tailRgb = tailRgb;
+    };
+
     Sprite_BattlerEdgeSnake.prototype._isSubmenuOpen = function() {
         var scene = SceneManager && SceneManager._scene;
         var sub = scene && scene._subMenuWindow;
@@ -643,9 +648,11 @@
         for (var s = 0; s < len; s++) {
             var frac = len > 1 ? (s / (len - 1)) : 0;
             var alpha = EDGE_SNAKE_MAX_ALPHA + (EDGE_SNAKE_MIN_ALPHA - EDGE_SNAKE_MAX_ALPHA) * frac;
-            var r = Math.round(EDGE_SNAKE_HEAD_RGB[0] + (EDGE_SNAKE_TAIL_RGB[0] - EDGE_SNAKE_HEAD_RGB[0]) * frac);
-            var g = Math.round(EDGE_SNAKE_HEAD_RGB[1] + (EDGE_SNAKE_TAIL_RGB[1] - EDGE_SNAKE_HEAD_RGB[1]) * frac);
-            var b = Math.round(EDGE_SNAKE_HEAD_RGB[2] + (EDGE_SNAKE_TAIL_RGB[2] - EDGE_SNAKE_HEAD_RGB[2]) * frac);
+            var headRgb = this._headRgb || EDGE_SNAKE_HEAD_RGB;
+            var tailRgb = this._tailRgb || EDGE_SNAKE_TAIL_RGB;
+            var r = Math.round(headRgb[0] + (tailRgb[0] - headRgb[0]) * frac);
+            var g = Math.round(headRgb[1] + (tailRgb[1] - headRgb[1]) * frac);
+            var b = Math.round(headRgb[2] + (tailRgb[2] - headRgb[2]) * frac);
             var idx = ((headIndex - s) % perim + perim) % perim;
             var pt = pts[idx];
             // Band flush outward from boundary: center offset by

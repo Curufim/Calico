@@ -154,6 +154,12 @@
                 this._snakeTargets[j] = targetSpr;
                 snake.resetTrail();
             }
+            var tb = targetSpr._battler;
+            if (tb && typeof tb.isEnemy === 'function' && tb.isEnemy()) {
+                snake.setSnakeColors([255, 96, 96], [232, 24, 24]); // vivid red
+            } else {
+                snake.setSnakeColors([96, 255, 128], [0, 204, 72]); // vivid green
+            }
             snake.updateSnake(targetSpr, true);
         }
         this.visible = false; // container only; snakes render on targets
