@@ -481,7 +481,14 @@
 
     Sprite_BattleSubMenu.prototype.close = function() {
         this._active = false;
+        this._openProgress = 0;
         this.visible = false;
+        if (this._dimSprite) {
+            this._dimSprite.opacity = 0;
+        }
+        if (this._root) {
+            this._root.opacity = 0;
+        }
     };
 
     Sprite_BattleSubMenu.prototype.activate = function() {
@@ -1062,13 +1069,9 @@
 
     Sprite_BattleSubMenu.prototype.update = function() {
         Sprite.prototype.update.call(this);
-        if (!this.visible) return;
+        if (!this.visible || !this._active) return;
 
         this._pulseTick++;
-
-        if (this.visible && !this._active && this._openProgress > 0) {
-            this._active = true;
-        }
 
         if (this._openProgress < 1) {
             this._openProgress = Math.min(1, this._openProgress + OPEN_FADE_SPEED);
@@ -1086,7 +1089,9 @@
         this._refreshElementBadge(false);
         this._applyLayoutPositions(popScale);
         this._syncSelectionBorder(false);
-        this._updateInput();
+        if (this._openProgress >= 1) {
+            this._updateInput();
+        }
     };
 
     function attachSubMenuToScene(scene) {

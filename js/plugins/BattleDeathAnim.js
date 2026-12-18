@@ -438,69 +438,72 @@
     // ================================================================
     // Battler Death Trigger & State Tracking
     // ================================================================
-    var _BDA_Sprite_BattlerSV_init = Sprite_BattlerSV.prototype.initialize;
-    Sprite_BattlerSV.prototype.initialize = function(battler, isEnemy) {
-        _BDA_Sprite_BattlerSV_init.call(this, battler, isEnemy);
-        this._deathStarted = false;
-        this._deathFinished = false;
-        this._deathEffect = null;
-    };
+    var BattlerSV = window.Sprite_BattlerSV;
+    if (BattlerSV && BattlerSV.prototype) {
+        var _BDA_Sprite_BattlerSV_init = BattlerSV.prototype.initialize;
+        BattlerSV.prototype.initialize = function(battler, isEnemy) {
+            _BDA_Sprite_BattlerSV_init.call(this, battler, isEnemy);
+            this._deathStarted = false;
+            this._deathFinished = false;
+            this._deathEffect = null;
+        };
 
-    Sprite_BattlerSV.prototype.startCustomDeathAnim = function() {
-        if (this._deathStarted || this._deathFinished) return false;
-        var style = getBattlerDeathStyle(this._battler);
-        if (style === 'none') {
-            this._deathStarted = true;
-            this._deathFinished = true;
-            this.opacity = 0;
-            this.visible = false;
-            return false;
-        }
-
-        this._deathStarted = true;
-        this._deathFinished = false;
-        if (this.cancelBasicAttackAnim) {
-            this.cancelBasicAttackAnim();
-        }
-        this.visible = true;
-        this.opacity = 255;
-
-        var dur = getBattlerDeathDuration(this._battler);
-        var fx = new Sprite_SmoothDeathEffect(this, style, dur);
-        this._deathEffect = fx;
-        if (this.parent) {
-            var idx = this.parent.children.indexOf(this);
-            if (idx >= 0) {
-                this.parent.addChildAt(fx, idx + 1);
-            } else {
-                this.parent.addChild(fx);
+        BattlerSV.prototype.startCustomDeathAnim = function() {
+            if (this._deathStarted || this._deathFinished) return false;
+            var style = getBattlerDeathStyle(this._battler);
+            if (style === 'none') {
+                this._deathStarted = true;
+                this._deathFinished = true;
+                this.opacity = 0;
+                this.visible = false;
+                return false;
             }
-        }
-        return true;
-    };
 
-    Sprite_BattlerSV.prototype.isDeathAnimPlaying = function() {
-        if (!this._deathStarted || this._deathFinished) return false;
-        if (this._deathEffect && !this._deathEffect._done) return true;
-        this._deathFinished = true;
-        return false;
-    };
+            this._deathStarted = true;
+            this._deathFinished = false;
+            if (this.cancelBasicAttackAnim) {
+                this.cancelBasicAttackAnim();
+            }
+            this.visible = true;
+            this.opacity = 255;
 
-    var _BDA_Sprite_BattlerSV_update = Sprite_BattlerSV.prototype.update;
-    Sprite_BattlerSV.prototype.update = function() {
-        if (this._deathStarted && (!this._deathEffect || this._deathEffect._done)) {
+            var dur = getBattlerDeathDuration(this._battler);
+            var fx = new Sprite_SmoothDeathEffect(this, style, dur);
+            this._deathEffect = fx;
+            if (this.parent) {
+                var idx = this.parent.children.indexOf(this);
+                if (idx >= 0) {
+                    this.parent.addChildAt(fx, idx + 1);
+                } else {
+                    this.parent.addChild(fx);
+                }
+            }
+            return true;
+        };
+
+        BattlerSV.prototype.isDeathAnimPlaying = function() {
+            if (!this._deathStarted || this._deathFinished) return false;
+            if (this._deathEffect && !this._deathEffect._done) return true;
             this._deathFinished = true;
-            this.opacity = 0;
-            this.visible = false;
-            return;
-        }
+            return false;
+        };
 
-        _BDA_Sprite_BattlerSV_update.call(this);
+        var _BDA_Sprite_BattlerSV_update = BattlerSV.prototype.update;
+        BattlerSV.prototype.update = function() {
+            if (this._deathStarted && (!this._deathEffect || this._deathEffect._done)) {
+                this._deathFinished = true;
+                this.opacity = 0;
+                this.visible = false;
+                return;
+            }
 
-        if (this._battler && this._battler.isDead() && !this._deathStarted) {
-            this.startCustomDeathAnim();
-        }
-    };
+            _BDA_Sprite_BattlerSV_update.call(this);
+
+            if (this._battler && this._battler.isDead() && !this._deathStarted) {
+                this.startCustomDeathAnim();
+            }
+        };
+    }
 
     // ================================================================
     // Enemy Action Gauge Smooth Fade on Death

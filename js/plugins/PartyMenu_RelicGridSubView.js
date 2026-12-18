@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.8 Phase 4 Party Menu Relic Grid Sub-View: fixed relic states, icon-or-color mode, always-visible locked fixed relics, and 1s hover stat/ability tooltip.
+ * @plugindesc v1.10 Phase 4 Party Menu Relic Grid Sub-View: fixed relic states, icon-or-color mode, locked fixed relics, smooth tint/open transitions, wheel scroll, live snake cursor, and compact tooltip.
  * @author
  *
  * @param Image Directory
@@ -19,8 +19,8 @@
  * @default 82
  *
  * @help
- * PartyMenu_RelicGridSubView.js (v1.8)
- * =====================================
+ * PartyMenu_RelicGridSubView.js (v1.10)
+ * ======================================
  * Load AFTER RelicGridCore.js and Scene_PartyMenu.js.
  */
 (function() {
@@ -36,6 +36,13 @@
     var EDIT_GRAYSCALE_INTENSITY  = 1.00;
     var EDIT_GREEN_TINT_INTENSITY = 0.25;
     var EDIT_GREEN_TINT_RGB       = { r: 95, g: 235, b: 135 };
+    var EDIT_TINT_EASE_SPEED      = 0.10;
+
+    var UNLOCK_INV_DIM_OPACITY    = 180;
+    var EDIT_DIM_CELL_OPACITY     = 180;
+
+    var MODE_EDIT_COLOR           = '#ffd83b';
+    var MODE_UNLOCK_COLOR         = '#9cf5b2';
 
     var SCREEN_W           = Graphics.width || 960;
     var SCREEN_H           = Graphics.height || 540;
@@ -48,20 +55,24 @@
     var BTN_LEFT_W         = 12;
     var BTN_MID_W          = 17;
     var BTN_RIGHT_W        = 12;
-    var BTN_RENDER_H       = 42;
-    var BTN_MIN_INNER      = 34;
-    var BTN_PAD_X          = 0;
+    var BTN_RENDER_H       = 36;
+    var BTN_MIN_INNER      = 24;
+    var BTN_PAD_X          = 2;
     var BTN_GAP_X          = 2;
 
+    var BTN_VIBRATE_FRAMES = 7;
+    var BTN_VIBRATE_AMP_X  = 2.2;
+    var BTN_VIBRATE_AMP_Y  = 1.4;
+
     // Typography — Font Sizes & Text X/Y Offsets
-    var BTN_FONT_SIZE          = 12;
+    var BTN_FONT_SIZE          = 10;
     var POINTS_FONT_SIZE       = 15;
     var MODE_BADGE_FONT_SIZE   = 14;
     var INV_HEADER_FONT_SIZE   = 15;
     var INV_ROW_FONT_SIZE      = 14;
     var INV_EMPTY_FONT_SIZE    = 13;
     var INV_BONUS_FONT_SIZE    = 13;
-    var TOOLTIP_FONT_SIZE      = 13;
+    var TOOLTIP_FONT_SIZE      = INV_ROW_FONT_SIZE;
     var TEXT_OUTLINE_WIDTH     = 2;
     var SMALL_OUTLINE_WIDTH    = 2;
 
@@ -85,8 +96,8 @@
     var TOOLTIP_HOVER_MS       = 1000;
     var TOOLTIP_HOVER_FRAMES   = 60;
 
-    var ROTATE_BTN_SIZE    = 30;
-    var ROTATE_BTN_GAP_X   = 5;
+    var ROTATE_BTN_SIZE    = 28;
+    var ROTATE_BTN_GAP_X   = 4;
 
     var PORTRAIT_BOX_SIZE  = 44;
     var PORTRAIT_GAP_X     = 12;
@@ -96,11 +107,11 @@
     var GRID_CELL_GAP      = 1;
     var RELIC_MAX_BOX      = 6;
     var PAGE_MARGIN        = 10;
-    var PAGE_PAD_X         = 18;
-    var PAGE_PAD_Y         = 16;
-    var COL_GAP_X          = 18;
-    var TOP_ROW_H          = 48;
-    var TOP_TO_BODY_GAP    = 10;
+    var PAGE_PAD_X         = 16;
+    var PAGE_PAD_Y         = 14;
+    var COL_GAP_X          = 12;
+    var TOP_ROW_H          = 46;
+    var TOP_TO_BODY_GAP    = 8;
 
     var LIFT_OFFSET_Y      = 4;
     var LIFT_SCALE_BOOST   = 0.08;
@@ -113,8 +124,8 @@
     var WIGGLE_AMPLITUDE_X = 6;
     var WIGGLE_FREQ        = 1.25;
 
-    var PAGE_TRANS_SPEED   = 0.16;
-    var PAGE_SLIDE_X       = 24;
+    var PAGE_TRANS_SPEED   = 0.065;
+    var PAGE_SLIDE_X       = 28;
 
     var SNAKE_THICKNESS    = 2;
     var SNAKE_LENGTH       = 48;
@@ -129,6 +140,10 @@
             return performance.now();
         }
         return Date.now();
+    }
+
+    function getModeAccentColor(mode) {
+        return mode === 'unlock' ? MODE_UNLOCK_COLOR : MODE_EDIT_COLOR;
     }
 
     function loadGridBitmap(name) {
@@ -275,18 +290,19 @@
         };
     }
 
-    function applyEditModeTintToSprite(sprite, isEditMode) {
+    function applyProgressiveEditTintToSprite(sprite, amt) {
         if (!sprite) return;
-        if (!isEditMode) {
+        var clamped = Math.max(0, Math.min(1, amt || 0));
+        if (clamped <= 0.0005) {
             sprite.setColorTone([0, 0, 0, 0]);
             sprite.setBlendColor([0, 0, 0, 0]);
             return;
         }
-        var grayAmt = Math.max(0, Math.min(1, EDIT_GRAYSCALE_INTENSITY));
+        var grayAmt = Math.max(0, Math.min(1, EDIT_GRAYSCALE_INTENSITY)) * clamped;
         var toneGray = Math.round(255 * grayAmt);
         sprite.setColorTone([0, 0, 0, toneGray]);
 
-        var tintAmt = Math.max(0, Math.min(1, EDIT_GREEN_TINT_INTENSITY));
+        var tintAmt = Math.max(0, Math.min(1, EDIT_GREEN_TINT_INTENSITY)) * clamped;
         var tintAlpha = Math.round(255 * tintAmt);
         var tr = Math.max(0, Math.min(255, Math.round(EDIT_GREEN_TINT_RGB.r)));
         var tg = Math.max(0, Math.min(255, Math.round(EDIT_GREEN_TINT_RGB.g)));
@@ -510,6 +526,8 @@
         this._srcBmp = loadGridBitmap(sheetName || 'grid_window');
         this._winW = SCREEN_W - PAGE_MARGIN * 2;
         this._winH = SCREEN_H - PAGE_MARGIN * 2;
+        this._targetEditTint = 0;
+        this._currentEditTint = 0;
         this._parts = [];
         for (var i = 0; i < 9; i++) {
             var sp = new Sprite();
@@ -529,9 +547,17 @@
         }
     };
 
-    Sprite_RelicGridNineSlice.prototype.applyEditTint = function(isEditMode) {
+    Sprite_RelicGridNineSlice.prototype.setEditModeTarget = function(isEditMode, instant) {
+        this._targetEditTint = isEditMode ? 1 : 0;
+        if (instant) {
+            this._currentEditTint = this._targetEditTint;
+            this._applyTintToAllParts();
+        }
+    };
+
+    Sprite_RelicGridNineSlice.prototype._applyTintToAllParts = function() {
         for (var i = 0; i < this._parts.length; i++) {
-            applyEditModeTintToSprite(this._parts[i], isEditMode);
+            applyProgressiveEditTintToSprite(this._parts[i], this._currentEditTint);
         }
     };
 
@@ -577,6 +603,7 @@
             sp.scale.y = d.scY;
             sp.visible = (d.scX > 0 && d.scY > 0);
         }
+        this._applyTintToAllParts();
         this._dirty = false;
     };
 
@@ -589,6 +616,14 @@
         }
         if (this._dirty) {
             this._syncSlices();
+        }
+
+        if (Math.abs(this._targetEditTint - this._currentEditTint) > 0.001) {
+            this._currentEditTint += (this._targetEditTint - this._currentEditTint) * EDIT_TINT_EASE_SPEED;
+            if (Math.abs(this._targetEditTint - this._currentEditTint) <= 0.001) {
+                this._currentEditTint = this._targetEditTint;
+            }
+            this._applyTintToAllParts();
         }
     };
 
@@ -618,6 +653,7 @@
 
         this._stateKind = 'locked';
         this._selectedForUnlock = false;
+        this._dimmedInEdit = false;
 
         this._liftAmt = 0;
         this._flashFrames = 0;
@@ -626,7 +662,7 @@
         this._pendingDrop = false;
         this._lastAppliedBmp = null;
 
-        this.applyState('locked', false);
+        this.applyState('locked', false, false);
     };
 
     Sprite_GridCellTile.prototype._resolveBitmapForKind = function(kind) {
@@ -639,9 +675,10 @@
         return getFallbackCellBitmap(kind);
     };
 
-    Sprite_GridCellTile.prototype.applyState = function(kind, isSelected) {
+    Sprite_GridCellTile.prototype.applyState = function(kind, isSelected, isDimmedInEdit) {
         this._stateKind = kind;
         this._selectedForUnlock = (kind === 'possible') ? !!isSelected : false;
+        this._dimmedInEdit = !!isDimmedInEdit;
         var bmp = this._resolveBitmapForKind(kind);
         this.bitmap = bmp;
         if (bmp) {
@@ -670,6 +707,7 @@
         this.y = this._centerY;
         this.scale.x = 1;
         this.scale.y = 1;
+        this.opacity = 255;
         this.setBlendColor([0, 0, 0, 0]);
     };
 
@@ -727,6 +765,11 @@
         this.y = Math.round((this._centerY + liftY + this._dropOffsetY) * 100) / 100;
         this.scale.x = scaleVal;
         this.scale.y = scaleVal;
+
+        var targetOp = this._dimmedInEdit ? EDIT_DIM_CELL_OPACITY : 255;
+        if (this.opacity !== targetOp) {
+            this.opacity += Math.sign(targetOp - this.opacity) * Math.min(Math.abs(targetOp - this.opacity), 24);
+        }
     };
 
     // ================================================================
@@ -820,14 +863,12 @@
         var offsets = shapeData.offsets;
 
         if (hasIcon) {
-            // Icon mode: render ONLY the icon per cell (no background color fill)
             for (var j = 0; j < offsets.length; j++) {
                 var ix = offsets[j].dc * pitch;
                 var iy = offsets[j].dr * pitch;
                 bmp.blt(iBmp, 0, 0, iBmp.width, iBmp.height, ix, iy, CELL_SPRITE_SIZE, CELL_SPRITE_SIZE);
             }
         } else {
-            // Color mode: render ONLY the color fill per cell (no icon)
             var fillCol = relic && relic.color ? relic.color : '#ffd83b';
             if (isGhost && isValidPlacement === false) {
                 fillCol = 'rgba(235, 72, 72, 0.78)';
@@ -905,7 +946,7 @@
     };
 
     // ================================================================
-    // Sprite_GridModeButton – 42x22 3-slice button
+    // Sprite_GridModeButton – 42x22 3-slice button with Press Vibration
     // ================================================================
     function Sprite_GridModeButton() { this.initialize.apply(this, arguments); }
     Sprite_GridModeButton.prototype = Object.create(Sprite.prototype);
@@ -921,6 +962,10 @@
         this._repeats = Math.max(1, Math.round(BTN_MIN_INNER / BTN_MID_W));
         this._focused = false;
         this._selectedMode = false;
+        this._modeColor = MODE_EDIT_COLOR;
+        this._anchorX = 0;
+        this._anchorY = 0;
+        this._vibrateFrames = 0;
 
         this._leftSpr = new Sprite();
         this._midContainer = new Sprite();
@@ -938,6 +983,19 @@
 
         this._dirty = true;
         this._redrawLabel();
+    };
+
+    Sprite_GridModeButton.prototype.setBasePos = function(x, y) {
+        this._anchorX = Math.round(x);
+        this._anchorY = Math.round(y);
+        if (this._vibrateFrames <= 0) {
+            this.x = this._anchorX;
+            this.y = this._anchorY;
+        }
+    };
+
+    Sprite_GridModeButton.prototype.triggerPressVibration = function() {
+        this._vibrateFrames = BTN_VIBRATE_FRAMES;
     };
 
     Sprite_GridModeButton.prototype.computeRequiredRepeats = function() {
@@ -974,10 +1032,12 @@
         this._focused = !!flag;
     };
 
-    Sprite_GridModeButton.prototype.setSelectedMode = function(flag) {
-        var next = !!flag;
-        if (this._selectedMode !== next) {
-            this._selectedMode = next;
+    Sprite_GridModeButton.prototype.setModeVisuals = function(selectedMode, modeColor) {
+        var nextSel = !!selectedMode;
+        var nextCol = modeColor || MODE_EDIT_COLOR;
+        if (this._selectedMode !== nextSel || this._modeColor !== nextCol) {
+            this._selectedMode = nextSel;
+            this._modeColor = nextCol;
             this._redrawLabel();
         }
     };
@@ -996,13 +1056,23 @@
             bmp.resize(this._btnW, this._btnH);
         }
         bmp.clear();
-        bmp.fontSize = BTN_FONT_SIZE;
-        bmp.textColor = this._selectedMode ? '#ffd83b' : '#ffffff';
-        bmp.outlineColor = 'rgba(0, 0, 0, 0.88)';
-        bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
-        var textH = Math.min(this._btnH, BTN_FONT_SIZE + 6);
-        var textY = Math.round((this._btnH - textH) * 0.5) - 1;
-        bmp.drawText(this._label, 0, textY, this._btnW, textH, 'center');
+
+        var ctx = bmp._context;
+        ctx.save();
+        ctx.font = BTN_FONT_SIZE + 'px ' + (bmp.fontFace || 'GameFont, sans-serif');
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = TEXT_OUTLINE_WIDTH * 2;
+        ctx.strokeStyle = 'rgba(0, 0, 0, 0.92)';
+        ctx.fillStyle = this._selectedMode ? '#ffffff' : this._modeColor;
+
+        var cx = Math.round(this._btnW * 0.5);
+        var cy = Math.round(this._btnH * 0.5);
+        ctx.strokeText(this._label, cx, cy);
+        ctx.fillText(this._label, cx, cy);
+        ctx.restore();
+
         bmp._setDirty();
     };
 
@@ -1065,6 +1135,24 @@
             this._syncSlices();
         }
         this.opacity = (this._focused || this._selectedMode) ? 255 : 225;
+
+        if (this._vibrateFrames > 0) {
+            this._vibrateFrames--;
+            var decay = this._vibrateFrames / Math.max(1, BTN_VIBRATE_FRAMES);
+            var step = BTN_VIBRATE_FRAMES - this._vibrateFrames;
+            var dir = (step % 2 === 0) ? 1 : -1;
+            var jx = dir * BTN_VIBRATE_AMP_X * decay;
+            var jy = Math.abs(decay) * BTN_VIBRATE_AMP_Y * 0.6;
+            this.x = Math.round(this._anchorX + jx);
+            this.y = Math.round(this._anchorY + jy);
+            if (this._vibrateFrames === 0) {
+                this.x = this._anchorX;
+                this.y = this._anchorY;
+            }
+        } else {
+            this.x = this._anchorX;
+            this.y = this._anchorY;
+        }
     };
 
     // ================================================================
@@ -1093,6 +1181,10 @@
         this._hoverFrames = 0;
         this._tooltipVisible = false;
         this._tooltipText = '';
+        this._wheelDeltaAccum = 0;
+        this._rotateVibrateFrames = 0;
+        this._rotateBaseX = 0;
+        this._rotateBaseY = 0;
 
         this._onHoverMove = function(event) {
             if (!event || !window.Graphics) return;
@@ -1103,10 +1195,22 @@
         this._onMouseDown = function() {
             this._resetHoverTooltip();
         }.bind(this);
+        this._onWheel = function(event) {
+            if (!this._visible || !event) return;
+            var deltaY = event.deltaY || 0;
+            if (deltaY === 0) return;
+            this._wheelDeltaAccum += deltaY;
+            if (Math.abs(this._wheelDeltaAccum) >= 24) {
+                var dir = this._wheelDeltaAccum > 0 ? 1 : -1;
+                this._wheelDeltaAccum = 0;
+                this._scrollInventoryBy(dir, false);
+            }
+        }.bind(this);
 
         if (typeof document !== 'undefined' && document.addEventListener) {
             document.addEventListener('mousemove', this._onHoverMove);
             document.addEventListener('mousedown', this._onMouseDown);
+            document.addEventListener('wheel', this._onWheel, { passive: true });
         }
 
         this._snakeHeadDist = 0;
@@ -1212,17 +1316,16 @@
         this._placedRelicSprites = {};
 
         this._cellCursorSpr = new Sprite(this._makeCellCursorBitmap());
-        this._cellCursorSpr.x = gridX;
-        this._cellCursorSpr.y = gridY;
+        this._cellCursorSpr.visible = false;
         this._pageRoot.addChild(this._cellCursorSpr);
 
         var rightColX = gridX + gridBoardW + COL_GAP_X;
-        var rightColW = Math.max(220, innerX + innerW - rightColX);
+        var rightColW = Math.max(240, innerX + innerW - rightColX);
 
         this._btnUnlock = new Sprite_GridModeButton('Unlock', 'btn_unlock');
         this._btnEdit   = new Sprite_GridModeButton('Equip',   'btn_edit');
-        this._btnSave   = new Sprite_GridModeButton('Save',   'btn_save');
         this._btnCancel = new Sprite_GridModeButton('Cancel', 'btn_cancel');
+        this._btnSave   = new Sprite_GridModeButton('Save',   'btn_save');
 
         var maxRep = Math.max(
             this._btnUnlock.computeRequiredRepeats(),
@@ -1240,30 +1343,27 @@
         this._rotateFallbackBmp = getFallbackRotateBitmap();
         this._rotateSpr = new Sprite();
 
-        var mainRowW = ROTATE_BTN_SIZE + ROTATE_BTN_GAP_X + equalBtnW * 3 + BTN_GAP_X * 2;
-        var totalControlsW = mainRowW + BTN_GAP_X + equalBtnW;
+        var totalControlsW = ROTATE_BTN_SIZE + ROTATE_BTN_GAP_X + equalBtnW * 4 + BTN_GAP_X * 3;
         var startX = rightColX + Math.max(0, Math.floor((rightColW - totalControlsW) * 0.5));
         var controlsY = gridY + gridBoardH - BTN_RENDER_H;
 
         var curX = startX;
-        this._rotateSpr.x = curX;
-        this._rotateSpr.y = controlsY + Math.round((BTN_RENDER_H - ROTATE_BTN_SIZE) * 0.5);
+        this._rotateBaseX = curX;
+        this._rotateBaseY = controlsY + Math.round((BTN_RENDER_H - ROTATE_BTN_SIZE) * 0.5);
+        this._rotateSpr.x = this._rotateBaseX;
+        this._rotateSpr.y = this._rotateBaseY;
         curX += ROTATE_BTN_SIZE + ROTATE_BTN_GAP_X;
 
-        this._btnUnlock.x = curX;
-        this._btnUnlock.y = controlsY;
+        this._btnUnlock.setBasePos(curX, controlsY);
         curX += equalBtnW + BTN_GAP_X;
 
-        this._btnEdit.x = curX;
-        this._btnEdit.y = controlsY;
+        this._btnEdit.setBasePos(curX, controlsY);
         curX += equalBtnW + BTN_GAP_X;
 
-        this._btnCancel.x = curX;
-        this._btnCancel.y = controlsY;
+        this._btnCancel.setBasePos(curX, controlsY);
         curX += equalBtnW + BTN_GAP_X;
 
-        this._btnSave.x = curX;
-        this._btnSave.y = controlsY;
+        this._btnSave.setBasePos(curX, controlsY);
 
         this._pageRoot.addChild(this._rotateSpr);
         this._pageRoot.addChild(this._btnUnlock);
@@ -1271,7 +1371,7 @@
         this._pageRoot.addChild(this._btnCancel);
         this._pageRoot.addChild(this._btnSave);
 
-        var invH = Math.max(96, controlsY - bodyY - 10);
+        var invH = Math.max(96, controlsY - bodyY - 8);
         this._invRect = { x: rightColX, y: bodyY, w: rightColW, h: invH };
         this._invBmp = new Bitmap(rightColW, invH);
         this._invSpr = new Sprite(this._invBmp);
@@ -1286,7 +1386,7 @@
         this._snakeSpr = new Sprite(new Bitmap(64, 32));
         this._pageRoot.addChild(this._snakeSpr);
 
-        this._tooltipBmp = new Bitmap(320, 28);
+        this._tooltipBmp = new Bitmap(220, 22);
         this._tooltipSpr = new Sprite(this._tooltipBmp);
         this._tooltipSpr.visible = false;
         this._pageRoot.addChild(this._tooltipSpr);
@@ -1369,6 +1469,40 @@
         return groups;
     };
 
+    PartyMenu_RelicGridSubViewController.prototype._getInventoryMetrics = function(groupedLength) {
+        var bonusBoxH = 44;
+        var listTop = 34;
+        var listH = Math.max(40, this._invRect.h - listTop - bonusBoxH - 12);
+        var rowH = 24;
+        var maxRows = Math.max(1, Math.floor((listH - 6) / rowH));
+        var maxStartRow = Math.max(0, groupedLength - maxRows);
+        var startRow = 0;
+        if (this._invIndex >= maxRows) {
+            startRow = Math.min(maxStartRow, this._invIndex - maxRows + 1);
+        }
+        return {
+            bonusBoxH: bonusBoxH,
+            listTop: listTop,
+            listH: listH,
+            rowH: rowH,
+            maxRows: maxRows,
+            maxStartRow: maxStartRow,
+            startRow: startRow
+        };
+    };
+
+    PartyMenu_RelicGridSubViewController.prototype._scrollInventoryBy = function(delta, playSe) {
+        var grouped = this._getGroupedUnequippedRelics(this._currentActor(), this._getGridState(this._currentActor()));
+        if (grouped.length <= 0) return;
+        var nextIdx = Math.max(0, Math.min(grouped.length - 1, this._invIndex + delta));
+        if (nextIdx !== this._invIndex) {
+            this._invIndex = nextIdx;
+            if (playSe) SoundManager.playCursor();
+            this._refreshInfoPanel();
+            this._refreshRelicsAndGhost();
+        }
+    };
+
     PartyMenu_RelicGridSubViewController.prototype._findRelicById = function(state, relicId) {
         if (!relicId) return null;
         var all = this._getAllRelics(this._currentActor(), state);
@@ -1442,12 +1576,16 @@
         this._dragRelicSpr.visible = false;
         this._relicRotation = 0;
         this._invIndex = 0;
+        this._wheelDeltaAccum = 0;
+        this._rotateVibrateFrames = 0;
         this._sessionSnapshot = captureRelicSessionSnapshot(actor, state);
         this._snakeRect.init = false;
         this._snakeHeadDist = 0;
         this._hoverKey = '';
         this._hoverRelic = null;
         this._resetHoverTooltip();
+
+        this._bgWindow.setEditModeTarget(true, true);
 
         for (var r = 0; r < GRID_DIM; r++) {
             for (var c = 0; c < GRID_DIM; c++) {
@@ -1515,7 +1653,7 @@
 
     PartyMenu_RelicGridSubViewController.prototype._applyTransition = function(progress) {
         var p = Math.max(0, Math.min(1, progress));
-        var eased = 1 - Math.pow(1 - p, 3);
+        var eased = 1 - Math.pow(1 - p, 4);
         this._pageRoot.opacity = Math.round(255 * eased);
         this._pageRoot.x = Math.round((1 - eased) * PAGE_SLIDE_X);
         this._pageRoot.y = 0;
@@ -1530,6 +1668,7 @@
         this._mode = nextMode;
         this._selectedUnlockCell = null;
         this._focusTarget = nextMode === 'unlock' ? 'btn_unlock' : 'btn_edit';
+        this._bgWindow.setEditModeTarget(this._mode === 'edit', false);
         this._syncModeButtons();
         if (changed && !silent) {
             SoundManager.playOk();
@@ -1538,8 +1677,12 @@
     };
 
     PartyMenu_RelicGridSubViewController.prototype._syncModeButtons = function() {
-        this._btnUnlock.setSelectedMode(this._mode === 'unlock');
-        this._btnEdit.setSelectedMode(this._mode === 'edit');
+        var activeColor = getModeAccentColor(this._mode);
+        this._btnUnlock.setModeVisuals(this._mode === 'unlock', activeColor);
+        this._btnEdit.setModeVisuals(this._mode === 'edit', activeColor);
+        this._btnCancel.setModeVisuals(false, activeColor);
+        this._btnSave.setModeVisuals(false, activeColor);
+
         this._btnUnlock.setFocused(this._focusTarget === 'btn_unlock');
         this._btnEdit.setFocused(this._focusTarget === 'btn_edit');
         this._btnCancel.setFocused(this._focusTarget === 'btn_cancel');
@@ -1591,6 +1734,7 @@
     };
 
     PartyMenu_RelicGridSubViewController.prototype._triggerRotate = function() {
+        this._rotateVibrateFrames = BTN_VIBRATE_FRAMES;
         var active = this._activeRelicForRotation();
         if (!active) {
             SoundManager.playBuzzer();
@@ -1767,8 +1911,9 @@
         var actor = this._currentActor();
         var state = this._getGridState(actor);
         var pts = state ? (state.unlockPoints || 0) : 0;
+        var modeColor = getModeAccentColor(this._mode);
 
-        this._bgWindow.applyEditTint(this._mode === 'edit');
+        this._bgWindow.setEditModeTarget(this._mode === 'edit', false);
 
         var fBmp = (this._frameBmp && this._frameBmp.isReady() && this._frameBmp.width > 0)
             ? this._frameBmp
@@ -1797,7 +1942,7 @@
         var pBmp = this._pointsBmp;
         pBmp.clear();
         pBmp.fontSize = POINTS_FONT_SIZE;
-        pBmp.textColor = '#ffd83b';
+        pBmp.textColor = modeColor;
         pBmp.outlineColor = 'rgba(0, 0, 0, 0.88)';
         pBmp.outlineWidth = TEXT_OUTLINE_WIDTH;
         pBmp.drawText('Points: ' + pts, 0, 0, pBmp.width, pBmp.height, 'left');
@@ -1806,7 +1951,7 @@
         var mBmp = this._modeBadgeBmp;
         mBmp.clear();
         mBmp.fontSize = MODE_BADGE_FONT_SIZE;
-        mBmp.textColor = this._mode === 'unlock' ? '#9cf5b2' : '#ffd83b';
+        mBmp.textColor = modeColor;
         mBmp.outlineColor = 'rgba(0, 0, 0, 0.88)';
         mBmp.outlineWidth = TEXT_OUTLINE_WIDTH;
         mBmp.drawText(this._mode === 'unlock' ? 'UNLOCK MODE' : 'EDIT MODE', 0, 0, mBmp.width, mBmp.height, 'right');
@@ -1816,7 +1961,7 @@
     PartyMenu_RelicGridSubViewController.prototype._refreshGridTiles = function() {
         var actor = this._currentActor();
         var state = this._getGridState(actor);
-        var pitch = CELL_SPRITE_SIZE + GRID_CELL_GAP;
+        var isEdit = (this._mode === 'edit');
 
         for (var r = 0; r < GRID_DIM; r++) {
             for (var c = 0; c < GRID_DIM; c++) {
@@ -1824,13 +1969,14 @@
                 if (!tile) continue;
                 var kind = this._getCellKind(state, r, c);
                 var isSel = !!(this._selectedUnlockCell && this._selectedUnlockCell.r === r && this._selectedUnlockCell.c === c);
-                tile.applyState(kind, isSel);
+                var cellData = (state && state.cells && state.cells[r] && state.cells[r][c]) ? state.cells[r][c] : null;
+                var hasRelic = !!(cellData && (cellData.occupantId || cellData.fixedRelicId));
+                var dimInEdit = isEdit && !hasRelic && (kind === 'locked' || kind === 'possible' || kind === 'fixed_locked');
+                tile.applyState(kind, isSel, dimInEdit);
             }
         }
 
-        this._cellCursorSpr.visible = (this._focusTarget === 'grid');
-        this._cellCursorSpr.x = this._gridRect.x + this._gridCol * pitch;
-        this._cellCursorSpr.y = this._gridRect.y + this._gridRow * pitch;
+        this._cellCursorSpr.visible = false;
     };
 
     PartyMenu_RelicGridSubViewController.prototype._getCursorXY = function() {
@@ -2010,12 +2156,12 @@
 
     PartyMenu_RelicGridSubViewController.prototype._formatCompactTooltipText = function(relic) {
         if (!relic || !relic.itemId || !window.RelicGridCore || typeof window.RelicGridCore.getRelicMeta !== 'function') {
-            return '[None]';
+            return 'None';
         }
         var meta = window.RelicGridCore.getRelicMeta(relic.itemId);
         var shortLabels = {
-            mhp: 'MHP',
-            mmp: 'MMP',
+            mhp: 'HP',
+            mmp: 'MP',
             atk: 'ATK',
             def: 'DEF',
             mat: 'MAT',
@@ -2042,9 +2188,9 @@
             }
         }
         if (parts.length === 0) {
-            return '[No Bonus]';
+            return 'No Bonus';
         }
-        return '[' + parts.join(' ') + ']';
+        return parts.join(' · ');
     };
 
     PartyMenu_RelicGridSubViewController.prototype._getHoveredRelicAt = function(px, py) {
@@ -2082,18 +2228,11 @@
         if (px >= this._invRect.x && px <= this._invRect.x + this._invRect.w &&
             py >= this._invRect.y && py <= this._invRect.y + this._invRect.h) {
             var grouped = this._getGroupedUnequippedRelics(actor, state);
-            var bonusBoxH = 44;
-            var listTop = this._invRect.y + 34;
-            var listH = Math.max(40, this._invRect.h - 34 - bonusBoxH - 12);
-            var rowH = 24;
-            var maxRows = Math.max(1, Math.floor((listH - 6) / rowH));
-            var startRow = 0;
-            if (this._invIndex >= maxRows) {
-                startRow = Math.min(Math.max(0, grouped.length - maxRows), this._invIndex - maxRows + 1);
-            }
-            if (py >= listTop + 4 && py <= listTop + 4 + maxRows * rowH) {
-                var rowIdx = Math.floor((py - (listTop + 4)) / rowH);
-                var idx = startRow + rowIdx;
+            var metrics = this._getInventoryMetrics(grouped.length);
+            var topY = this._invRect.y + metrics.listTop + 4;
+            if (py >= topY && py <= topY + metrics.maxRows * metrics.rowH) {
+                var rowIdx = Math.floor((py - topY) / metrics.rowH);
+                var idx = metrics.startRow + rowIdx;
                 if (idx >= 0 && idx < grouped.length && grouped[idx] && grouped[idx].relic) {
                     return { key: 'inv_' + grouped[idx].key, relic: grouped[idx].relic };
                 }
@@ -2108,28 +2247,28 @@
         bmp.fontSize = TOOLTIP_FONT_SIZE;
         bmp.outlineWidth = SMALL_OUTLINE_WIDTH;
         var textW = Math.ceil(bmp.measureTextWidth(text));
-        var boxW = Math.max(64, Math.min(SCREEN_W - 24, textW + 18));
-        var boxH = 26;
+        var boxW = Math.max(36, textW + 14);
+        var boxH = Math.max(20, TOOLTIP_FONT_SIZE + 6);
 
         if (bmp.width !== boxW || bmp.height !== boxH) {
             bmp.resize(boxW, boxH);
         }
         bmp.clear();
         bmp.fillRect(0, 0, boxW, boxH, 'rgba(10, 15, 24, 0.95)');
-        bmp.fillRect(0, 0, boxW, 2, '#ffd83b');
-        bmp.fillRect(0, boxH - 2, boxW, 2, '#ffd83b');
-        bmp.fillRect(0, 0, 2, boxH, '#ffd83b');
-        bmp.fillRect(boxW - 2, 0, 2, boxH, '#ffd83b');
+        bmp.fillRect(0, 0, boxW, 1, '#ffd83b');
+        bmp.fillRect(0, boxH - 1, boxW, 1, '#ffd83b');
+        bmp.fillRect(0, 0, 1, boxH, '#ffd83b');
+        bmp.fillRect(boxW - 1, 0, 1, boxH, '#ffd83b');
 
         bmp.fontSize = TOOLTIP_FONT_SIZE;
         bmp.textColor = '#ffffff';
         bmp.outlineColor = 'rgba(0, 0, 0, 0.9)';
         bmp.outlineWidth = SMALL_OUTLINE_WIDTH;
-        bmp.drawText(text, 8, 3, boxW - 16, boxH - 4, 'center');
+        bmp.drawText(text, 7, 2, boxW - 14, boxH - 3, 'center');
         bmp._setDirty();
 
-        var tx = Math.max(PAGE_MARGIN + 4, Math.min(this._winRect.x + this._winRect.w - boxW - 6, Math.round(px + 12)));
-        var ty = Math.max(PAGE_MARGIN + 4, Math.min(this._winRect.y + this._winRect.h - boxH - 6, Math.round(py - boxH - 8)));
+        var tx = Math.max(PAGE_MARGIN + 4, Math.min(this._winRect.x + this._winRect.w - boxW - 6, Math.round(px + 10)));
+        var ty = Math.max(PAGE_MARGIN + 4, Math.min(this._winRect.y + this._winRect.h - boxH - 6, Math.round(py - boxH - 6)));
         this._tooltipSpr.x = tx - this._pageRoot.x;
         this._tooltipSpr.y = ty - this._pageRoot.y;
         this._tooltipSpr.visible = true;
@@ -2218,11 +2357,12 @@
         var state = this._getGridState(actor);
         var unequipped = this._getUnequippedRelics(actor, state);
         var grouped = this._getGroupedUnequippedRelics(actor, state);
+        var modeColor = getModeAccentColor(this._mode);
 
         bmp.fillRect(0, 0, bmp.width, bmp.height, 'rgba(10, 16, 26, 0.72)');
 
         bmp.fontSize = INV_HEADER_FONT_SIZE;
-        bmp.textColor = '#ffd83b';
+        bmp.textColor = modeColor;
         bmp.outlineColor = 'rgba(0, 0, 0, 0.85)';
         bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
         bmp.drawText(
@@ -2234,9 +2374,10 @@
             'left'
         );
 
-        var bonusBoxH = 44;
-        var listTop = 34;
-        var listH = Math.max(40, bmp.height - listTop - bonusBoxH - 12);
+        var metrics = this._getInventoryMetrics(grouped.length);
+        var bonusBoxH = metrics.bonusBoxH;
+        var listTop = metrics.listTop;
+        var listH = metrics.listH;
         bmp.fillRect(10, listTop, bmp.width - 20, listH, 'rgba(6, 10, 18, 0.65)');
 
         var inspectedRelic = null;
@@ -2260,14 +2401,12 @@
                 'left'
             );
         } else {
-            var rowH = 24;
-            var maxRows = Math.max(1, Math.floor((listH - 6) / rowH));
-            var startRow = 0;
-            if (this._invIndex >= maxRows) {
-                startRow = Math.min(Math.max(0, grouped.length - maxRows), this._invIndex - maxRows + 1);
-            }
+            var rowH = metrics.rowH;
+            var maxRows = metrics.maxRows;
+            var startRow = metrics.startRow;
+            var visibleCount = Math.min(grouped.length - startRow, maxRows);
 
-            for (var i = 0; i < Math.min(grouped.length - startRow, maxRows); i++) {
+            for (var i = 0; i < visibleCount; i++) {
                 var idx = startRow + i;
                 var entry = grouped[idx];
                 var ry = Math.round(listTop + 4 + i * rowH);
@@ -2281,7 +2420,6 @@
                 var rightEdge = bmp.width - 18 + Math.round(INV_META_OFFSET_X);
                 var textY = Math.round(ry + INV_ROW_TEXT_OFFSET_Y);
 
-                // 1. Cell count + rendered yellow star on far right
                 var cellsW = this._drawCellCountWithStar(
                     bmp,
                     entry.cellCount,
@@ -2291,7 +2429,6 @@
                     sel ? INV_CELLS_COLOR : '#e6d899'
                 );
 
-                // 2. Tiny dot shape visualization left of cell count
                 var shapeRightX = rightEdge - cellsW - 8;
                 var shapeW = this._drawShapeDots(
                     bmp,
@@ -2302,7 +2439,6 @@
                     sel ? '#ffd83b' : '#b7c7e0'
                 );
 
-                // 3. Quantity badge (e.g. 5x) left of shape
                 bmp.fontSize = INV_ROW_FONT_SIZE;
                 bmp.outlineWidth = SMALL_OUTLINE_WIDTH;
                 var qtyStr = entry.count + 'x';
@@ -2318,13 +2454,24 @@
                     'right'
                 );
 
-                // 4. Relic name on left
                 var nameX = Math.round(20 + INV_ROW_TEXT_OFFSET_X);
                 var nameW = Math.max(24, qtyX - nameX - 6);
                 bmp.fontSize = INV_ROW_FONT_SIZE;
                 bmp.outlineWidth = SMALL_OUTLINE_WIDTH;
                 bmp.textColor = sel ? '#ffffff' : '#c6d2e6';
                 bmp.drawText(entry.name, nameX, textY, nameW, rowDrawH, 'left');
+            }
+
+            if (grouped.length > maxRows) {
+                var trackX = bmp.width - 8;
+                var trackY = listTop + 4;
+                var trackH = Math.max(12, maxRows * rowH - 4);
+                var thumbH = Math.max(12, Math.round(trackH * (maxRows / grouped.length)));
+                var maxScrollOffset = Math.max(1, metrics.maxStartRow);
+                var scrollRatio = Math.max(0, Math.min(1, startRow / maxScrollOffset));
+                var thumbY = trackY + Math.round((trackH - thumbH) * scrollRatio);
+                bmp.fillRect(trackX, trackY, 3, trackH, 'rgba(255, 255, 255, 0.14)');
+                bmp.fillRect(trackX, thumbY, 3, thumbH, modeColor);
             }
         }
 
@@ -2355,6 +2502,14 @@
         bmp._setDirty();
     };
 
+    PartyMenu_RelicGridSubViewController.prototype._updateInventoryDimming = function() {
+        if (!this._invSpr) return;
+        var targetOp = (this._mode === 'unlock') ? UNLOCK_INV_DIM_OPACITY : 255;
+        if (this._invSpr.opacity !== targetOp) {
+            this._invSpr.opacity += Math.sign(targetOp - this._invSpr.opacity) * Math.min(Math.abs(targetOp - this._invSpr.opacity), 18);
+        }
+    };
+
     PartyMenu_RelicGridSubViewController.prototype._refreshRotateSprite = function() {
         var useCustom = this._rotateBmp && this._rotateBmp.isReady() &&
                         this._rotateBmp.width > 0 && this._rotateBmp.height > 0;
@@ -2364,6 +2519,18 @@
         this._rotateSpr.scale.x = ROTATE_BTN_SIZE / Math.max(1, srcBmp.width);
         this._rotateSpr.scale.y = ROTATE_BTN_SIZE / Math.max(1, srcBmp.height);
         this._rotateSpr.opacity = this._focusTarget === 'btn_rotate' ? 255 : 225;
+
+        if (this._rotateVibrateFrames > 0) {
+            this._rotateVibrateFrames--;
+            var decay = this._rotateVibrateFrames / Math.max(1, BTN_VIBRATE_FRAMES);
+            var step = BTN_VIBRATE_FRAMES - this._rotateVibrateFrames;
+            var dir = (step % 2 === 0) ? 1 : -1;
+            this._rotateSpr.x = Math.round(this._rotateBaseX + dir * BTN_VIBRATE_AMP_X * decay);
+            this._rotateSpr.y = Math.round(this._rotateBaseY + Math.abs(decay) * BTN_VIBRATE_AMP_Y * 0.6);
+        } else {
+            this._rotateSpr.x = this._rotateBaseX;
+            this._rotateSpr.y = this._rotateBaseY;
+        }
     };
 
     PartyMenu_RelicGridSubViewController.prototype._refreshAll = function() {
@@ -2372,34 +2539,50 @@
         this._refreshRelicsAndGhost();
         this._refreshInfoPanel();
         this._refreshRotateSprite();
+        this._updateInventoryDimming();
     };
 
     PartyMenu_RelicGridSubViewController.prototype._getFocusBounds = function() {
         if (this._focusTarget === 'btn_rotate') {
-            return { x: this._rotateSpr.x, y: this._rotateSpr.y, w: ROTATE_BTN_SIZE, h: ROTATE_BTN_SIZE };
+            return { x: this._rotateBaseX, y: this._rotateBaseY, w: ROTATE_BTN_SIZE, h: ROTATE_BTN_SIZE };
         }
         if (this._focusTarget === 'btn_unlock') {
-            return { x: this._btnUnlock.x, y: this._btnUnlock.y, w: this._btnUnlock._btnW, h: this._btnUnlock._btnH };
+            return { x: this._btnUnlock._anchorX, y: this._btnUnlock._anchorY, w: this._btnUnlock._btnW, h: this._btnUnlock._btnH };
         }
         if (this._focusTarget === 'btn_edit') {
-            return { x: this._btnEdit.x, y: this._btnEdit.y, w: this._btnEdit._btnW, h: this._btnEdit._btnH };
+            return { x: this._btnEdit._anchorX, y: this._btnEdit._anchorY, w: this._btnEdit._btnW, h: this._btnEdit._btnH };
         }
         if (this._focusTarget === 'btn_cancel') {
-            return { x: this._btnCancel.x, y: this._btnCancel.y, w: this._btnCancel._btnW, h: this._btnCancel._btnH };
+            return { x: this._btnCancel._anchorX, y: this._btnCancel._anchorY, w: this._btnCancel._btnW, h: this._btnCancel._btnH };
         }
         if (this._focusTarget === 'btn_save') {
-            return { x: this._btnSave.x, y: this._btnSave.y, w: this._btnSave._btnW, h: this._btnSave._btnH };
+            return { x: this._btnSave._anchorX, y: this._btnSave._anchorY, w: this._btnSave._btnW, h: this._btnSave._btnH };
         }
         if (this._focusTarget === 'inv') {
             return { x: this._invRect.x, y: this._invRect.y, w: this._invRect.w, h: this._invRect.h };
         }
+
         var pitch = CELL_SPRITE_SIZE + GRID_CELL_GAP;
-        return {
-            x: this._gridRect.x + this._gridCol * pitch,
-            y: this._gridRect.y + this._gridRow * pitch,
-            w: CELL_SPRITE_SIZE,
-            h: CELL_SPRITE_SIZE
-        };
+        var baseX = this._gridRect.x + this._gridCol * pitch;
+        var baseY = this._gridRect.y + this._gridRow * pitch;
+        var tile = this._cellSprites && this._cellSprites[this._gridRow] && this._cellSprites[this._gridRow][this._gridCol];
+
+        if (tile) {
+            var sx = tile.scale ? tile.scale.x : 1;
+            var sy = tile.scale ? tile.scale.y : 1;
+            var w = CELL_SPRITE_SIZE * sx;
+            var h = CELL_SPRITE_SIZE * sy;
+            var cx = this._gridRect.x + tile.x;
+            var cy = this._gridRect.y + tile.y;
+            return {
+                x: cx - w * 0.5,
+                y: cy - h * 0.5,
+                w: w,
+                h: h
+            };
+        }
+
+        return { x: baseX, y: baseY, w: CELL_SPRITE_SIZE, h: CELL_SPRITE_SIZE };
     };
 
     PartyMenu_RelicGridSubViewController.prototype._snakePointAtDistance = function(dist, w, h, thick) {
@@ -2580,18 +2763,22 @@
             return;
         }
         if (this._focusTarget === 'btn_unlock') {
+            this._btnUnlock.triggerPressVibration();
             this._setMode('unlock', false);
             return;
         }
         if (this._focusTarget === 'btn_edit') {
+            this._btnEdit.triggerPressVibration();
             this._setMode('edit', false);
             return;
         }
         if (this._focusTarget === 'btn_cancel') {
+            this._btnCancel.triggerPressVibration();
             this._cancelAndDiscard();
             return;
         }
         if (this._focusTarget === 'btn_save') {
+            this._btnSave.triggerPressVibration();
             this._saveAndReturn();
             return;
         }
@@ -2626,24 +2813,24 @@
     };
 
     PartyMenu_RelicGridSubViewController.prototype._hitTestAt = function(px, py) {
-        if (px >= this._rotateSpr.x && px <= this._rotateSpr.x + ROTATE_BTN_SIZE &&
-            py >= this._rotateSpr.y && py <= this._rotateSpr.y + ROTATE_BTN_SIZE) {
+        if (px >= this._rotateBaseX && px <= this._rotateBaseX + ROTATE_BTN_SIZE &&
+            py >= this._rotateBaseY && py <= this._rotateBaseY + ROTATE_BTN_SIZE) {
             return { target: 'btn_rotate' };
         }
-        if (px >= this._btnUnlock.x && px <= this._btnUnlock.x + this._btnUnlock._btnW &&
-            py >= this._btnUnlock.y && py <= this._btnUnlock.y + this._btnUnlock._btnH) {
+        if (px >= this._btnUnlock._anchorX && px <= this._btnUnlock._anchorX + this._btnUnlock._btnW &&
+            py >= this._btnUnlock._anchorY && py <= this._btnUnlock._anchorY + this._btnUnlock._btnH) {
             return { target: 'btn_unlock' };
         }
-        if (px >= this._btnEdit.x && px <= this._btnEdit.x + this._btnEdit._btnW &&
-            py >= this._btnEdit.y && py <= this._btnEdit.y + this._btnEdit._btnH) {
+        if (px >= this._btnEdit._anchorX && px <= this._btnEdit._anchorX + this._btnEdit._btnW &&
+            py >= this._btnEdit._anchorY && py <= this._btnEdit._anchorY + this._btnEdit._btnH) {
             return { target: 'btn_edit' };
         }
-        if (px >= this._btnCancel.x && px <= this._btnCancel.x + this._btnCancel._btnW &&
-            py >= this._btnCancel.y && py <= this._btnCancel.y + this._btnCancel._btnH) {
+        if (px >= this._btnCancel._anchorX && px <= this._btnCancel._anchorX + this._btnCancel._btnW &&
+            py >= this._btnCancel._anchorY && py <= this._btnCancel._anchorY + this._btnCancel._btnH) {
             return { target: 'btn_cancel' };
         }
-        if (px >= this._btnSave.x && px <= this._btnSave.x + this._btnSave._btnW &&
-            py >= this._btnSave.y && py <= this._btnSave.y + this._btnSave._btnH) {
+        if (px >= this._btnSave._anchorX && px <= this._btnSave._anchorX + this._btnSave._btnW &&
+            py >= this._btnSave._anchorY && py <= this._btnSave._anchorY + this._btnSave._btnH) {
             return { target: 'btn_save' };
         }
         if (px >= this._gridRect.x && px <= this._gridRect.x + this._gridRect.w &&
@@ -2657,16 +2844,21 @@
         }
         if (px >= this._invRect.x && px <= this._invRect.x + this._invRect.w &&
             py >= this._invRect.y && py <= this._invRect.y + this._invRect.h) {
-            var listTop = this._invRect.y + 34 + 4;
-            var rowH = 24;
-            var clickedRow = Math.floor((py - listTop) / rowH);
-            return { target: 'inv', invRow: clickedRow };
+            var grouped = this._getGroupedUnequippedRelics(this._currentActor(), this._getGridState(this._currentActor()));
+            var metrics = this._getInventoryMetrics(grouped.length);
+            var listTop = this._invRect.y + metrics.listTop + 4;
+            var clickedRow = Math.floor((py - listTop) / metrics.rowH);
+            return { target: 'inv', invRow: clickedRow, startRow: metrics.startRow };
         }
         return null;
     };
 
     PartyMenu_RelicGridSubViewController.prototype._updateInput = function() {
         if (!this._visible) return;
+
+        if (typeof TouchInput !== 'undefined' && TouchInput && TouchInput.wheelY) {
+            this._scrollInventoryBy(TouchInput.wheelY > 0 ? 1 : -1, false);
+        }
 
         if (TouchInput.isCancelled()) {
             if (TouchInput && TouchInput._cancelled !== undefined) TouchInput._cancelled = false;
@@ -2754,11 +2946,7 @@
                         this._gridCol = hit.col;
                     } else if (hit.target === 'inv' && typeof hit.invRow === 'number' && hit.invRow >= 0) {
                         var grouped = this._getGroupedUnequippedRelics(this._currentActor(), this._getGridState(this._currentActor()));
-                        var maxRows = Math.max(1, Math.floor((this._invRect.h - 34 - 44 - 12 - 6) / 24));
-                        var startRow = 0;
-                        if (this._invIndex >= maxRows) {
-                            startRow = Math.min(Math.max(0, grouped.length - maxRows), this._invIndex - maxRows + 1);
-                        }
+                        var startRow = typeof hit.startRow === 'number' ? hit.startRow : 0;
                         var actualIdx = startRow + hit.invRow;
                         if (actualIdx >= 0 && actualIdx < grouped.length) {
                             this._invIndex = actualIdx;
@@ -2778,6 +2966,7 @@
             this._openProgress = Math.min(1, this._openProgress + PAGE_TRANS_SPEED);
         }
         this._applyTransition(this._openProgress);
+        this._updateInventoryDimming();
         this._refreshRotateSprite();
         this._syncSnakeCursor(false);
         this._updateInput();
@@ -2805,6 +2994,9 @@
                 }
                 if (this._relicGridSubView._onMouseDown) {
                     document.removeEventListener('mousedown', this._relicGridSubView._onMouseDown);
+                }
+                if (this._relicGridSubView._onWheel) {
+                    document.removeEventListener('wheel', this._relicGridSubView._onWheel);
                 }
             }
         }

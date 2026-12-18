@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.1 Custom battle damage, heal & status flying number popups, style rolls, and combo damage tracking.
+ * @plugindesc v1.2 Custom battle damage, heal & status flying number popups, style rolls, and combo damage tracking.
  * @author
  *
  * @param Numbers Sheet Name
@@ -7,75 +7,90 @@
  * @default numbers
  *
  * @param Total Duration Frames
- * @desc Total display duration (frames) for graze, hit, crit, and heal popups (~60 fps).
- * @default 84
+ * @desc Total display duration (frames) for popups (~60 fps). Longer = more readable & weighty.
+ * @default 120
  *
  * @param Glyph Spacing
- * @desc Extra horizontal spacing (px) between rendered character sprites (can be negative for tight kerning).
- * @default -2
+ * @desc Extra horizontal spacing (px) between rendered character sprites (negative = tighter gap).
+ * @default -6
  *
  * @param Popup Offset Y
  * @desc Vertical offset above target sprite top where numbers spawn.
  * @default 26
  *
  * @param Crit Exclamation
- * @desc Append '!' to critical hit numbers (true/false).
+ * @desc Append '!!' to critical hit numbers (true/false).
  * @default true
  * @type boolean
  *
  * @param Pool Size
  * @desc Maximum number of active popup groups kept alive simultaneously.
- * @default 28
+ * @default 32
  *
  * @param Combo Reset Frames
  * @desc Frames of inactivity before combo damage resets.
- * @default 150
+ * @default 165
  *
  * @help
- * BattleDamage.js (v1.1)
+ * BattleDamage.js (v1.2)
  * ======================
  * Sprite Sheet Format (img/battle/numbers.png):
  *   Dimensions: 288 x 32 px
  *   12 cells of 24 x 32 px in exact order:
  *     0  1  2  3  4  5  6  7  8  9  !  +
  *
- * Differentiation (Equal Total Duration Across Styles):
- *   - graze : Slower/softer pop overshoot, gentle float, no shake.
- *   - hit   : Balanced pop-in, smooth upward float & gradual fade.
- *   - crit  : Snappy pop, brief impact tremor, higher initial lift + '!'.
- *   - heal  : Uses 'hit' motion with '+' prefix and green tint.
- *   - status: Supports $poison (damage) and $regen (green '+' heal) popups.
+ * Punctuation Rules:
+ *   - graze : no '!'
+ *   - hit   : single '!'
+ *   - crit  : double '!!' (when Crit Exclamation is true)
+ *
+ * Motion Arc:
+ *   - Smooth, deliberate jump/glide in from bottom-left while fading in
+ *   - Brief hold in place so weight & numbers read clearly
+ *   - Slight upward float while fading out
  */
 (function() {
     'use strict';
 
     var params = PluginManager.parameters('BattleDamage');
     var NUMBERS_SHEET_NAME    = String(params['Numbers Sheet Name'] || 'numbers');
-    var TOTAL_DURATION_FRAMES = Math.max(24, Number(params['Total Duration Frames'] || 84));
-    var GLYPH_SPACING         = Number(params['Glyph Spacing'] != null ? params['Glyph Spacing'] : -2);
+    var TOTAL_DURATION_FRAMES = Math.max(36, Number(params['Total Duration Frames'] || 120));
+    var GLYPH_SPACING         = Number(params['Glyph Spacing'] != null ? params['Glyph Spacing'] : -6);
     var POPUP_OFFSET_Y        = Number(params['Popup Offset Y'] != null ? params['Popup Offset Y'] : 26);
     var CRIT_EXCLAMATION      = String(params['Crit Exclamation'] || 'true').toLowerCase() === 'true';
-    var POOL_SIZE             = Math.max(8, Number(params['Pool Size'] || 28));
-    var COMBO_RESET_FRAMES    = Math.max(10, Number(params['Combo Reset Frames'] || 150));
+    var POOL_SIZE             = Math.max(8, Number(params['Pool Size'] || 32));
+    var COMBO_RESET_FRAMES    = Math.max(10, Number(params['Combo Reset Frames'] || 165));
 
     // ================================================================
-    // Customization — Sheet Layout, Motion Curves & Tints
+    // Customization — Sheet Layout, Weight Curves, Hold & Spread
     // ================================================================
     var GLYPH_ORDER          = '0123456789!+';
     var SHEET_DIR            = 'img/battle/';
     var GLYPH_W              = 24;
     var GLYPH_H              = 32;
 
-    var POP_END_RATIO        = 0.30;
-    var FADE_START_RATIO     = 0.68;
+    // Timing ratios along [0..1] duration (slow & fluid)
+    var JUMP_IN_END_RATIO    = 0.28; // Jump from bottom-left + fade in
+    var HOLD_START_RATIO     = 0.28; // Hold nearly still in place
+    var HOLD_END_RATIO       = 0.46; // End of still hold
+    var FADE_OUT_START_RATIO = 0.26; // Slight upward float + smooth fade out
+
+    // Entry jump from bottom-left (positive Y is down in RPG Maker / PIXI)
+    var ENTRY_FROM_X         = -22;
+    var ENTRY_FROM_Y         = 16;
+    var ENTRY_ARC_LIFT       = 5;
+    var EXIT_FLOAT_UP        = 11;   // Slight straight-ish upward float at the end
+    var EXIT_DRIFT_X         = 0.2;  // Minimal horizontal drift during float-out
 
     var STYLE_CONFIGS = {
         graze: {
-            popPeakScale:  1.12,
-            restScale:     0.92,
-            riseDistance:  22,
-            arcAmplitude:  2.0,
-            driftX:       -3.0,
+            entryScale:    0.72,
+            popPeakScale:  0.98,
+            restScale:     0.88,
+            weightScale:   0.78,
+            jumpScale:     0.82,
+            holdBobAmp:    0.0,
+            holdBobFreq:   0.04,
             shakeAmpX:     0.0,
             shakeAmpY:     0.0,
             shakeFreqX:    0.0,
@@ -83,35 +98,41 @@
             tintHex:       null
         },
         hit: {
-            popPeakScale:  1.30,
-            restScale:     1.00,
-            riseDistance:  32,
-            arcAmplitude:  4.0,
-            driftX:        0.0,
-            shakeAmpX:     0.0,
-            shakeAmpY:     0.0,
-            shakeFreqX:    0.0,
-            shakeFreqY:    0.0,
+            entryScale:    0.76,
+            popPeakScale:  1.16,
+            restScale:     1.02,
+            weightScale:   1.00,
+            jumpScale:     1.00,
+            holdBobAmp:    0.35,
+            holdBobFreq:   0.05,
+            shakeAmpX:     0.8,
+            shakeAmpY:     0.6,
+            shakeFreqX:    0.9,
+            shakeFreqY:    1.1,
             tintHex:       null
         },
         crit: {
-            popPeakScale:  1.50,
-            restScale:     1.12,
-            riseDistance:  40,
-            arcAmplitude:  7.0,
-            driftX:        2.5,
-            shakeAmpX:     2.6,
-            shakeAmpY:     1.8,
-            shakeFreqX:    1.45,
-            shakeFreqY:    1.95,
+            entryScale:    0.82,
+            popPeakScale:  1.34,
+            restScale:     1.14,
+            weightScale:   1.26,
+            jumpScale:     1.18,
+            holdBobAmp:    0.55,
+            holdBobFreq:   0.065,
+            shakeAmpX:     1.8,
+            shakeAmpY:     1.3,
+            shakeFreqX:    1.15,
+            shakeFreqY:    1.45,
             tintHex:       null
         },
         heal: {
-            popPeakScale:  1.30,
-            restScale:     1.00,
-            riseDistance:  32,
-            arcAmplitude:  4.0,
-            driftX:        0.0,
+            entryScale:    0.74,
+            popPeakScale:  1.12,
+            restScale:     0.98,
+            weightScale:   0.95,
+            jumpScale:     0.92,
+            holdBobAmp:    0.35,
+            holdBobFreq:   0.045,
             shakeAmpX:     0.0,
             shakeAmpY:     0.0,
             shakeFreqX:    0.0,
@@ -119,11 +140,13 @@
             tintHex:       '#4dff77'
         },
         mp: {
-            popPeakScale:  1.24,
+            entryScale:    0.74,
+            popPeakScale:  1.10,
             restScale:     0.96,
-            riseDistance:  28,
-            arcAmplitude:  3.0,
-            driftX:        0.0,
+            weightScale:   0.92,
+            jumpScale:     0.90,
+            holdBobAmp:    0.30,
+            holdBobFreq:   0.045,
             shakeAmpX:     0.0,
             shakeAmpY:     0.0,
             shakeFreqX:    0.0,
@@ -131,11 +154,13 @@
             tintHex:       '#55b8ff'
         },
         revive: {
-            popPeakScale:  1.35,
-            restScale:     1.05,
-            riseDistance:  36,
-            arcAmplitude:  5.0,
-            driftX:        0.0,
+            entryScale:    0.78,
+            popPeakScale:  1.22,
+            restScale:     1.06,
+            weightScale:   1.10,
+            jumpScale:     1.05,
+            holdBobAmp:    0.45,
+            holdBobFreq:   0.055,
             shakeAmpX:     0.0,
             shakeAmpY:     0.0,
             shakeFreqX:    0.0,
@@ -144,15 +169,18 @@
         }
     };
 
-    var AOE_WINDOW_FRAMES    = 6;
-    var AOE_DELAY_STEP       = 6;
-    var AOE_OFFSET_X_STEP    = 20;
-    var AOE_OFFSET_Y_STEP    = -12;
+    // Spread pool & multi-hit origins more noticeably (with slight overlap allowed)
+    var AOE_WINDOW_FRAMES       = 10;
+    var AOE_DELAY_STEP          = 7;
+    var AOE_OFFSET_X_STEP       = 34;
+    var AOE_OFFSET_Y_STEP       = -18;
 
-    var MULTIHIT_ARC_X_STEP      = 12;
-    var MULTIHIT_ARC_Y_STEP      = -4;
-    var MULTIHIT_DRIFT_X_STEP    = 5.5;
-    var MULTIHIT_ARC_AMP_STEP    = 3.5;
+    var MULTIHIT_OFFSET_X_STEP  = 26;
+    var MULTIHIT_OFFSET_Y_STEP  = -14;
+    var MULTIHIT_JITTER_X       = 10;
+    var MULTIHIT_JITTER_Y       = 8;
+    var MULTIHIT_EXIT_X_STEP    = 3.5;
+    var MULTIHIT_EXIT_UP_STEP   = 1.5;
 
     // ================================================================
     // Combo Damage Tracker
@@ -282,80 +310,80 @@
     }
 
     // ================================================================
-    // Easing & Motion Helpers
+    // Smooth Easing & Weight Helpers
     // ================================================================
     function clamp01(v) {
         return v < 0 ? 0 : (v > 1 ? 1 : v);
     }
 
-    function easeOutCubic(t) {
+    function smoothStep(t) {
+        var c = clamp01(t);
+        return c * c * (3 - 2 * c);
+    }
+
+    function easeOutQuart(t) {
         var inv = 1 - clamp01(t);
-        return 1 - inv * inv * inv;
+        return 1 - inv * inv * inv * inv;
     }
 
-    function easeOutSine(t) {
-        return Math.sin(clamp01(t) * Math.PI * 0.5);
+    function easeInOutSine(t) {
+        return 0.5 - 0.5 * Math.cos(Math.PI * clamp01(t));
     }
 
-    function easeInQuad(t) {
+    function easeInCubic(t) {
         var c = clamp01(t);
-        return c * c;
+        return c * c * c;
     }
 
-    function easeOutBackSoft(t, overshoot) {
-        var c = clamp01(t);
-        var s = overshoot != null ? overshoot : 1.5;
-        var x = c - 1;
-        return 1 + (s + 1) * x * x * x + s * x * x;
-    }
-
-    function computePopScale(progress, style, cfg) {
+    function computeScaleAtProgress(progress, style, cfg) {
         var p = clamp01(progress);
         var rest = cfg.restScale;
         var peak = cfg.popPeakScale;
 
-        if (p <= POP_END_RATIO) {
-            var popT = p / POP_END_RATIO;
-            if (style === 'graze') {
-                var gEase = easeOutSine(popT);
-                return rest * (0.62 + (peak / rest - 0.62) * gEase);
+        if (p < JUMP_IN_END_RATIO) {
+            var jt = easeOutQuart(p / JUMP_IN_END_RATIO);
+            var startS = cfg.entryScale;
+            // Smooth rise to peak near end of jump-in, then settle to rest
+            if (jt < 0.75) {
+                return startS + (peak - startS) * smoothStep(jt / 0.75);
             }
-            if (style === 'crit') {
-                var cPop = easeOutBackSoft(Math.min(1, popT * 1.15), 2.0);
-                return rest * (0.50 + (peak / rest - 0.50) * cPop);
-            }
-            var hPop = easeOutBackSoft(popT, 1.65);
-            return rest * (0.55 + (peak / rest - 0.55) * hPop);
+            return peak + (rest - peak) * smoothStep((jt - 0.75) / 0.25);
         }
 
-        var settleSpan = Math.max(0.05, FADE_START_RATIO - POP_END_RATIO);
-        var settleT = clamp01((p - POP_END_RATIO) / settleSpan);
-        var settleCurve = style === 'graze' ? easeOutSine(settleT) : easeOutBackSoft(settleT, 1.05);
-        return peak + (rest - peak) * settleCurve;
+        if (p <= HOLD_END_RATIO) {
+            var ht = clamp01((p - HOLD_START_RATIO) / Math.max(0.01, HOLD_END_RATIO - HOLD_START_RATIO));
+            var microBreath = Math.sin(ht * Math.PI) * (style === 'crit' ? 0.03 : 0.012);
+            return rest + microBreath;
+        }
+
+        var ft = clamp01((p - HOLD_END_RATIO) / Math.max(0.01, 1 - HOLD_END_RATIO));
+        return rest * (1 - 0.05 * smoothStep(ft));
     }
 
-    function computeMultiHitArcBias(hitIndex, totalHits) {
+    function computeMultiHitSpread(hitIndex, totalHits) {
         var total = Math.max(1, Number(totalHits) || 1);
         var idx = Math.max(0, Number(hitIndex) || 0);
         if (total <= 1) {
             return {
                 offsetX: 0,
                 offsetY: 0,
-                driftX: 0,
-                arcAmp: 0,
-                riseBonus: 0
+                exitX: 0,
+                exitUp: 0
             };
         }
 
-        var dir = (idx % 2 === 0) ? -1 : 1;
+        // Fan across left/right and stagger vertically so sequential hits stay distinct
+        var centered = idx - (total - 1) * 0.5;
+        var altSign = (idx % 2 === 0) ? -1 : 1;
         var tier = Math.floor(idx / 2) + 1;
+        var jitterX = (Math.random() - 0.5) * MULTIHIT_JITTER_X;
+        var jitterY = (Math.random() - 0.5) * MULTIHIT_JITTER_Y;
 
         return {
-            offsetX: dir * Math.min(36, tier * MULTIHIT_ARC_X_STEP),
-            offsetY: Math.max(-24, idx * MULTIHIT_ARC_Y_STEP),
-            driftX: dir * Math.min(22, tier * MULTIHIT_DRIFT_X_STEP),
-            arcAmp: dir * Math.min(14, tier * MULTIHIT_ARC_AMP_STEP),
-            riseBonus: Math.min(12, idx * 2.5)
+            offsetX: centered * MULTIHIT_OFFSET_X_STEP + altSign * 8 + jitterX,
+            offsetY: idx * MULTIHIT_OFFSET_Y_STEP - tier * 4 + jitterY,
+            exitX: altSign * Math.min(14, tier * MULTIHIT_EXIT_X_STEP),
+            exitUp: Math.min(8, idx * MULTIHIT_EXIT_UP_STEP)
         };
     }
 
@@ -385,9 +413,8 @@
         this._baseX = 0;
         this._baseY = 0;
         this._totalWidth = 0;
-        this._hitDriftX = 0;
-        this._hitArcAmp = 0;
-        this._hitRiseBonus = 0;
+        this._hitExitX = 0;
+        this._hitExitUp = 0;
     };
 
     Sprite_DamagePopup.prototype.isActive = function() {
@@ -412,13 +439,18 @@
         var str = String(absVal);
         if (isHeal || style === 'mp') {
             str = '+' + str;
-        } else if (style === 'crit' && CRIT_EXCLAMATION) {
+        } else if (style === 'crit') {
+            if (CRIT_EXCLAMATION) str = str + '!!';
+        } else if (style === 'graze') {
+            // Grazes are the only numbers without exclamation mark
+        } else {
+            // Normal hits ('hit' / 'revive' non-heal / etc.) have 1 '!'
             str = str + '!';
         }
         return str;
     };
 
-    Sprite_DamagePopup.prototype.setup = function(x, y, amount, style, isHeal, delayFrames, extraOffsetX, extraOffsetY, arcBias) {
+    Sprite_DamagePopup.prototype.setup = function(x, y, amount, style, isHeal, delayFrames, extraOffsetX, extraOffsetY, spreadBias) {
         var normalizedStyle;
         if (style === 'mp' && STYLE_CONFIGS['mp']) {
             normalizedStyle = 'mp';
@@ -432,7 +464,7 @@
         var cfg = STYLE_CONFIGS[normalizedStyle];
         var text = this._buildTextString(amount, normalizedStyle, !!isHeal);
         var sheetBmp = getNumbersBitmap();
-        var bias = arcBias || { offsetX: 0, offsetY: 0, driftX: 0, arcAmp: 0, riseBonus: 0 };
+        var spread = spreadBias || { offsetX: 0, offsetY: 0, exitX: 0, exitUp: 0 };
 
         var validChars = [];
         for (var i = 0; i < text.length; i++) {
@@ -472,22 +504,21 @@
 
         this._style = normalizedStyle;
         this._cfg = cfg;
-        this._baseX = x + (extraOffsetX || 0) + (bias.offsetX || 0);
-        this._baseY = y + (extraOffsetY || 0) + (bias.offsetY || 0);
-        this._hitDriftX = bias.driftX || 0;
-        this._hitArcAmp = bias.arcAmp || 0;
-        this._hitRiseBonus = bias.riseBonus || 0;
+        this._baseX = x + (extraOffsetX || 0) + (spread.offsetX || 0);
+        this._baseY = y + (extraOffsetY || 0) + (spread.offsetY || 0);
+        this._hitExitX = spread.exitX || 0;
+        this._hitExitUp = spread.exitUp || 0;
         this._totalWidth = totalW;
         this._delay = Math.max(0, Math.floor(delayFrames || 0));
         this._frame = 0;
         this._duration = TOTAL_DURATION_FRAMES;
         this._active = true;
 
-        this.x = this._baseX;
-        this.y = this._baseY;
-        this.scale.x = 0.6;
-        this.scale.y = 0.6;
-        this.opacity = this._delay > 0 ? 0 : 255;
+        this.x = this._baseX + ENTRY_FROM_X * cfg.jumpScale;
+        this.y = this._baseY + ENTRY_FROM_Y * cfg.jumpScale;
+        this.scale.x = cfg.entryScale;
+        this.scale.y = cfg.entryScale;
+        this.opacity = 0;
         this.visible = this._delay === 0;
     };
 
@@ -508,42 +539,61 @@
         var progress = clamp01(this._frame / this._duration);
         var cfg = this._cfg;
 
-        var scaleVal = computePopScale(progress, this._style, cfg);
+        var scaleVal = computeScaleAtProgress(progress, this._style, cfg);
         this.scale.x = scaleVal;
         this.scale.y = scaleVal;
 
-        var riseEase;
-        if (this._style === 'crit') {
-            riseEase = easeOutCubic(Math.min(1, progress * 1.12));
-        } else if (this._style === 'graze') {
-            riseEase = easeOutSine(progress * 0.85);
-        } else {
-            riseEase = easeOutCubic(progress * 0.92);
+        // 1) Jump from bottom-left into anchor position
+        var jumpT = easeOutQuart(Math.min(1, progress / JUMP_IN_END_RATIO));
+        var jumpArch = Math.sin(jumpT * Math.PI) * ENTRY_ARC_LIFT * cfg.jumpScale;
+        var posX = this._baseX + ENTRY_FROM_X * cfg.jumpScale * (1 - jumpT) + jumpArch * 0.35;
+        var posY = this._baseY + ENTRY_FROM_Y * cfg.jumpScale * (1 - jumpT) - jumpArch;
+
+        // 2) Brief hold still in place (with subtle weight settle)
+        if (progress > HOLD_START_RATIO) {
+            var holdSpan = Math.max(0.01, HOLD_END_RATIO - HOLD_START_RATIO);
+            var holdFrac = clamp01((progress - HOLD_START_RATIO) / holdSpan);
+            if (progress <= HOLD_END_RATIO && cfg.holdBobAmp > 0) {
+                posY += Math.sin(holdFrac * Math.PI) * cfg.holdBobAmp;
+            }
         }
 
-        var totalRise = cfg.riseDistance + (this._hitRiseBonus || 0);
-        var floatY = -totalRise * riseEase;
-        var arcX = Math.sin(progress * Math.PI) * (cfg.arcAmplitude + (this._hitArcAmp || 0)) +
-            (cfg.driftX + (this._hitDriftX || 0)) * easeOutSine(progress);
+        // 3) Slight almost-straight upward float after hold
+        if (progress > HOLD_END_RATIO) {
+            var floatSpan = Math.max(0.01, 1 - HOLD_END_RATIO);
+            var floatT = easeInOutSine((progress - HOLD_END_RATIO) / floatSpan);
+            var upDist = (EXIT_FLOAT_UP + this._hitExitUp) * cfg.weightScale;
+            posY -= upDist * floatT;
+            posX += (EXIT_DRIFT_X + this._hitExitX) * floatT;
+        }
 
+        // Weight tremor on landing / crit impact (damped smoothly)
         var shakeX = 0;
         var shakeY = 0;
         if (cfg.shakeAmpX > 0 || cfg.shakeAmpY > 0) {
-            var shakeEnvelope = progress < 0.60 ? (1 - progress / 0.60) : 0;
-            shakeX = Math.sin(this._frame * cfg.shakeFreqX) * cfg.shakeAmpX * shakeEnvelope;
-            shakeY = Math.cos(this._frame * cfg.shakeFreqY) * cfg.shakeAmpY * shakeEnvelope;
+            var impactCenter = JUMP_IN_END_RATIO;
+            var distFromImpact = Math.abs(progress - impactCenter);
+            var windowHalf = this._style === 'crit' ? 0.22 : 0.14;
+            if (distFromImpact < windowHalf) {
+                var env = Math.cos((distFromImpact / windowHalf) * Math.PI * 0.5);
+                shakeX = Math.sin(this._frame * cfg.shakeFreqX) * cfg.shakeAmpX * env;
+                shakeY = Math.cos(this._frame * cfg.shakeFreqY) * cfg.shakeAmpY * env;
+            }
         }
 
-        this.x = this._baseX + arcX + shakeX;
-        this.y = this._baseY + floatY + shakeY;
+        this.x = posX + shakeX;
+        this.y = posY + shakeY;
 
-        if (progress <= FADE_START_RATIO) {
-            this.opacity = 255;
-        } else {
-            var fadeT = (progress - FADE_START_RATIO) / Math.max(0.01, 1 - FADE_START_RATIO);
-            var alphaFactor = 1 - easeInQuad(fadeT);
-            this.opacity = Math.max(0, Math.min(255, Math.round(255 * alphaFactor)));
+        // Fade in during jump-in, stay solid across hold, fade out smoothly near end
+        var alpha = 255;
+        if (progress < JUMP_IN_END_RATIO) {
+            var inT = smoothStep(progress / Math.max(0.01, JUMP_IN_END_RATIO * 0.85));
+            alpha = Math.round(255 * inT);
+        } else if (progress > FADE_OUT_START_RATIO) {
+            var outT = clamp01((progress - FADE_OUT_START_RATIO) / Math.max(0.01, 1 - FADE_OUT_START_RATIO));
+            alpha = Math.round(255 * (1 - easeInCubic(outT)));
         }
+        this.opacity = Math.max(0, Math.min(255, alpha));
 
         if (this._frame >= this._duration) {
             this._active = false;
@@ -553,7 +603,7 @@
     };
 
     // ================================================================
-    // Scene_Battle Integration & Cascade Scheduler
+    // Scene_Battle Integration & Spread Scheduler
     // ================================================================
     var _BD_Scene_Battle_create = Scene_Battle.prototype.create;
     Scene_Battle.prototype.create = function() {
@@ -638,10 +688,12 @@
 
         var sign = (idx % 2 === 1) ? 1 : -1;
         var tier = Math.ceil(idx / 2);
+        var jitterX = (Math.random() - 0.5) * 10;
+        var jitterY = (Math.random() - 0.5) * 8;
         return {
             delay: isMultiHit ? 0 : (idx * AOE_DELAY_STEP),
-            dx: isMultiHit ? 0 : (sign * tier * AOE_OFFSET_X_STEP),
-            dy: isMultiHit ? 0 : ((idx % 3) * AOE_OFFSET_Y_STEP * 0.5)
+            dx: isMultiHit ? 0 : (sign * tier * AOE_OFFSET_X_STEP + jitterX),
+            dy: isMultiHit ? 0 : (idx * AOE_OFFSET_Y_STEP * 0.5 + jitterY)
         };
     };
 
@@ -665,7 +717,7 @@
 
         var anchor = this._getTargetPopupAnchor(target);
         var cascade = this._computeCascadeOffsets(hTotal);
-        var arcBias = computeMultiHitArcBias(hIdx, hTotal);
+        var spreadBias = computeMultiHitSpread(hIdx, hTotal);
         var popup = this._acquireDamagePopup();
         popup.setup(
             anchor.x,
@@ -676,7 +728,7 @@
             cascade.delay + (extraDelay || 0),
             cascade.dx,
             cascade.dy,
-            arcBias
+            spreadBias
         );
     };
 

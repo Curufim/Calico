@@ -1700,6 +1700,9 @@
             if (maxMp > 0) {
                 var mpGain = Math.max(1, Math.floor(maxMp * PARTY_TURN_END_MP_RATIO));
                 battler.gainMp(mpGain);
+                if (window.BattleDamage && typeof BattleDamage.spawnMpPopup === 'function') {
+                    BattleDamage.spawnMpPopup(battler, mpGain);
+                }
             }
         }
 
@@ -2692,6 +2695,9 @@
 
         if (isMpHeal) {
             target.gainMp(amount);
+            if (amount > 0 && window.BattleDamage && typeof BattleDamage.spawnMpPopup === 'function') {
+                BattleDamage.spawnMpPopup(target, amount, 0);
+            }
         } else {
             target.gainHp(amount);
             if (amount > 0 && window.BattleDamage && BattleDamage.spawnPopup) {
@@ -2870,6 +2876,9 @@
         if (hit.kind === 'heal') {
             if (hit.isMpHeal) {
                 hit.target.gainMp(hit.healAmount);
+                if (hit.healAmount > 0 && window.BattleDamage && typeof BattleDamage.spawnMpPopup === 'function') {
+                    BattleDamage.spawnMpPopup(hit.target, hit.healAmount, 0);
+                }
             } else {
                 hit.target.gainHp(hit.healAmount);
                 if (hit.healAmount > 0 && window.BattleDamage && BattleDamage.spawnPopup) {

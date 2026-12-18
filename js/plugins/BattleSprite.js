@@ -41,6 +41,12 @@
 (function() {
     'use strict';
 
+    var BattlerSV = window.Sprite_BattlerSV;
+    if (!BattlerSV || !BattlerSV.prototype) {
+        console.warn('[BattleSprite] Sprite_BattlerSV not found; skipping sprite prototype hooks.');
+        return;
+    }
+
     // ================================================================
     // State configuration
     // ================================================================
@@ -98,8 +104,8 @@
     // ================================================================
     // Initialize — state fields
     // ================================================================
-    var _BS_initialize = Sprite_BattlerSV.prototype.initialize;
-    Sprite_BattlerSV.prototype.initialize = function(battler, isEnemy) {
+    var _BS_initialize = BattlerSV.prototype.initialize;
+    BattlerSV.prototype.initialize = function(battler, isEnemy) {
         _BS_initialize.call(this, battler, isEnemy);
         this._currentState = 'idle';
         this._persistentState = 'idle';
@@ -116,15 +122,15 @@
     // ================================================================
     // Legacy detection + frame size
     // ================================================================
-    Sprite_BattlerSV.prototype._isLegacySheet = function() {
+    BattlerSV.prototype._isLegacySheet = function() {
         if (this._legacyCache == null) {
             this._legacyCache = isLegacyBattler(this._battler);
         }
         return this._legacyCache;
     };
 
-    var _BS_computeFrameSize = Sprite_BattlerSV.prototype._computeFrameSize;
-    Sprite_BattlerSV.prototype._computeFrameSize = function() {
+    var _BS_computeFrameSize = BattlerSV.prototype._computeFrameSize;
+    BattlerSV.prototype._computeFrameSize = function() {
         if (this._isLegacySheet()) {
             return _BS_computeFrameSize.call(this);
         }
@@ -143,8 +149,8 @@
     // ================================================================
     // Frame application
     // ================================================================
-    var _BS_updateFrame = Sprite_BattlerSV.prototype._updateFrame;
-    Sprite_BattlerSV.prototype._updateFrame = function() {
+    var _BS_updateFrame = BattlerSV.prototype._updateFrame;
+    BattlerSV.prototype._updateFrame = function() {
         if (this._isLegacySheet()) {
             return _BS_updateFrame.call(this);
         }
@@ -160,7 +166,7 @@
         this.setFrame(pattern * fs.fw, row * fs.fh, fs.fw, fs.fh);
     };
 
-    Sprite_BattlerSV.prototype._stateFrameCount = function(stateName) {
+    BattlerSV.prototype._stateFrameCount = function(stateName) {
         var cfg = STATES[stateName];
         if (!cfg) return 8;
         var override = readStateFrameOverride(this._battler, stateName);
@@ -171,7 +177,7 @@
     // ================================================================
     // State machine
     // ================================================================
-    Sprite_BattlerSV.prototype.playState = function(stateName) {
+    BattlerSV.prototype.playState = function(stateName) {
         if (this._isLegacySheet()) return false;
         var cfg = STATES[stateName];
         if (!cfg) return false;
@@ -200,7 +206,7 @@
         return true;
     };
 
-    Sprite_BattlerSV.prototype.updateSpriteAnimation = function() {
+    BattlerSV.prototype.updateSpriteAnimation = function() {
         if (this._isLegacySheet()) return;
         if (this._frozen) return;
 
@@ -247,7 +253,7 @@
         }
     };
 
-    Sprite_BattlerSV.prototype.determinePersistentState = function() {
+    BattlerSV.prototype.determinePersistentState = function() {
         if (!this._battler) return 'idle';
         if (this._battler.isDead()) return 'dead';
         if (this._guarding || this._battler._guarding) return 'guard';
@@ -272,7 +278,7 @@
         return 'idle';
     };
 
-    Sprite_BattlerSV.prototype._onOneShotComplete = function(stateName) {
+    BattlerSV.prototype._onOneShotComplete = function(stateName) {
         if (stateName === 'dead' && this._isEnemy && this._pendingShatter) {
             this._pendingShatter = false;
             this._deathStarted = false;
@@ -286,8 +292,8 @@
     // ================================================================
     // Main update
     // ================================================================
-    var _BS_update = Sprite_BattlerSV.prototype.update;
-    Sprite_BattlerSV.prototype.update = function() {
+    var _BS_update = BattlerSV.prototype.update;
+    BattlerSV.prototype.update = function() {
         _BS_update.call(this);
 
         if (!this._isLegacySheet()) {
@@ -322,9 +328,15 @@
     // ================================================================
     // Revive
     // ================================================================
-    var _BS_reviveFromDeath = Sprite_BattlerSV.prototype.reviveFromDeath;
-    Sprite_BattlerSV.prototype.reviveFromDeath = function() {
-        _BS_reviveFromDeath.call(this);
+    var _BS_reviveFromDeath = BattlerSV.prototype.reviveFromDeath;
+    BattlerSV.prototype.reviveFromDeath = function() {
+        if (typeof _BS_reviveFromDeath === 'function') {
+            _BS_reviveFromDeath.call(this);
+        } else {
+            this._deathStarted = false;
+            this.visible = true;
+            this.opacity = 255;
+        }
         this._deadStatePlayed = false;
         this._pendingShatter = false;
         this._allyDeathHold = false;
@@ -339,8 +351,8 @@
     // ================================================================
     // Death flow
     // ================================================================
-    var _BS_startCustomDeathAnim = Sprite_BattlerSV.prototype.startCustomDeathAnim;
-    Sprite_BattlerSV.prototype.startCustomDeathAnim = function() {
+    var _BS_startCustomDeathAnim = BattlerSV.prototype.startCustomDeathAnim;
+    BattlerSV.prototype.startCustomDeathAnim = function() {
         if (this._deadStatePlayed) {
             return false;
         }
