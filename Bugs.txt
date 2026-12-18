@@ -1,7 +1,66 @@
-When enemies use aoe abilities only one ally is targeted possible BattleEnemyAI/Rule targeting flaw
-BattleEngine possibly: When atks are used new atks are prompted before animation finishes
-BattleEngine: flee action not defined = crash
-ParticleBeams: rpg_managers.js:1618 TypeError: undefined is not a function
+CALICO - BUGS
+====================================================================================================
+Merged document: original Bugs.txt notes + full bug audit, 2026-12-18.
+Method: read-only code reading of the repository. No code executed, no files changed.
+Runtime files are absent from the repo, so findings depending on stock core behavior
+are marked suspected; everything else is confirmed by reading.
+Severity: Critical = crash / soft-lock / data loss. Major = wrong behavior.
+Minor = cosmetic / performance / edge case.
+Counts: 63 findings total. Critical 12 (K4 + C1-C11), Major 33 (K1-K3 + M1-M30),
+Minor 18 (m1-m18). Known issues below are counted in their severity totals.
+Status note: everything is under development and prone to change or discard;
+this list is for testing and evaluation, not a fix commitment.
+
+----------------------------------------------------------------------------------------------------
+KNOWN ISSUES (original notes, with audit verdicts)
+----------------------------------------------------------------------------------------------------
+
+[K1] When enemies use aoe abilities only one ally is targeted possible BattleEnemyAI/Rule targeting flaw
+  Verdict: Enemy AoE targets only one ally — CONFIRMED, root cause found. Severity: Major.
+  Confidence: confirmed by reading.
+  Location: BattleEnemyRule.js:604-680 resolveTargets(); enemyai/vulture.json:6;
+            BattleEngine.js:2088-2104 _normalizeActionTargets().
+  Root cause: Every rule selector branch (random, target, stat extrema, foe: undead) returns a one-
+              element array. Skill scope is checked only when the rule has no ON selector, and even
+              then scope 2 (all enemies = whole party from enemy side) falls through to return
+              [pickRandomElement(foes)]. The documented rule form forces a selector (IF turn = 3 USE
+              skill 2 ON random), bypassing the only scope check. Downstream,
+              _normalizeActionTargets returns any non-empty action.targets without expanding by
+              scope.
+  Note: Two layers both fail to expand AoE scope; either fix alone would mask it.
+  Repro: Enemy with <ai_profile: vulture>, skill 2 scope 2, 3+ party alive, wait for turn 3.
+  Expected/actual: all living party hit. Actual: one random member.
+
+[K2] BattleEngine possibly: When atks are used new atks are prompted before animation finishes
+  Verdict: Attacks prompted before animation finishes — CONFIRMED. Severity: Major.
+  Confidence: confirmed by reading.
+  Location: BattleEngine.js:2868-2869 _beginAction; :1598-1649 _runActionExecuteStep;
+            _isAnyBattleAnimPlaying() at :2499-2508 never called in the wait path.
+            BattleSprite.js:423-446 attacker state starts after resolution.
+  Root cause: Non-dash actions end on fixed timers (baseTail 30 frames single-hit / 24 multi-hit,
+              plus last trigger + 16). Damage applies immediately (:2765-2767) while DB animation
+              starts at :2745. Attacker item/casting sprite state plays after damage/heal/status
+              already applied; item row is 8×18 frames vs 30-frame timer.
+  Repro: Non-melee skill/item with DB animation longer than ~15 frames, especially an item.
+  Expected/actual: next prompt after animation + death FX. Actual: re-prompt/counter overlaps
+                   animation; effect lands before caster animation. Dash melee exempt (BattleDashFX
+                   waits). This is also the doto.txt particle-duration integration gap: particle
+                   duration is not consulted either.
+
+[K3] BattleEngine: flee action not defined = crash
+  Verdict: Flee action not defined = crash — STALE, replaced by unreachable flee. Severity: Major.
+  Confidence: confirmed by reading.
+  Location: BattleEngine.js:2142-2151 onCommandEscape, :2554-2594 _executeFleeAction;
+            BattleUI.js:1777-1782 diamond nodes only attack/magic/special/items.
+  Root cause: Flee execution is fully defined for actors and enemies; no undefined-function path
+              found. But no UI node, key, or cancel path invokes it.
+  Repro: Enter battle, try every diamond direction and Cancel.
+  Expected/actual: Escape selectable. Actual: no flee option exists; Cancel reopens/resets menu.
+                   Successful flee via external call also skips escape presentation
+                   (BattleEngine.js:1630-1639 sets phase directly, bypassing BattleSprite.js:451-464
+                   escape row).
+
+[K4] ParticleBeams: rpg_managers.js:1618 TypeError: undefined is not a function
     at destroyAnchorOverlay (/C:/Users/lobat/Documents/Games/Project1/js/plugins/ParticleBeams.js:1032)
     at Function.SceneManager.goto (/C:/Users/lobat/Documents/Games/Project1/js/plugins/ParticleBeams.js:1309)
     at Function.SceneManager.goto (/C:/Users/lobat/Documents/Games/Project1/js/plugins/ParticleAtmosphere.js:488)
@@ -12,3 +71,760 @@ ParticleBeams: rpg_managers.js:1618 TypeError: undefined is not a function
     at Scene_Battle.update (/C:/Users/lobat/Documents/Games/Project1/js/plugins/BattleEngine.js:1311)
     at Scene_Battle.update (/C:/Users/lobat/Documents/Games/Project1/js/plugins/BattleUI.js:2266)
     at Scene_Battle.update (/C:/Users/lobat/Documents/Games/Project1/js/plugins/BattleDamage.js:681)
+  Verdict: ParticleBeams destroyAnchorOverlay TypeError — CONFIRMED, still present. Severity:
+           Critical.
+  Confidence: confirmed by reading.
+  Location: ParticleBeams.js:1042-1053 destroyAnchorOverlay, callers :1310-1315, :1328-1340.
+  Root cause: Calls _anchorOverlay.bitmap.dispose() at :1048; MV Bitmap has no dispose(). Exception
+              fires before _anchorOverlay = null and before _SceneManager_goto.call(...), so
+              transition aborts and every retry re-crashes. Overlay exists only when Show Anchor
+              Crosshairs enabled (default false, :83), hence intermittent.
+  Repro: Enable crosshairs → battle → win/flee → scene pop.
+  Expected/actual: transition completes. Actual: TypeError, soft-lock on battle scene. ---
+
+----------------------------------------------------------------------------------------------------
+CRITICAL (12 total: K4 above + C1-C11 below)
+Crash, soft-lock, or data loss.
+----------------------------------------------------------------------------------------------------
+
+C1. Submenu OK/Cancel input re-read by BattleTarget same frame
+  Location: BattleSubMenu.js:986-1051 _updateInput/_onConfirm, :1054-1067 _onCancel;
+            BattleTarget.js:232-240, :360-363, :400-402.
+  Mechanism: Confirm closes submenu without consuming OK; BattleTarget update then sees same
+             Input.isTriggered('ok') and instantly confirms first target, deducting costs. Cancel
+             similarly re-read; with stale _targetReturnSource==='submenu' it reopens submenu —
+             Cancel loop.
+  Repro: Open Magic, press OK once. Expected: target cursor for manual selection. Actual: first
+         target auto-confirmed.
+  Confidence: confirmed by reading.
+
+C2. Empty target pool soft-locks turn
+  Location: BattleSubMenu.js:1043-1051; BattleTarget.js:301-310; BattleEngine.js:1500-1511.
+  Mechanism: Submenu closes first; _beginTargetSelection buzzes and returns on empty pool without
+             reopening any menu; engine waits with menuOpened=true forever. Same class: missing
+             BattleSubMenu/BattleUI dependency (BattleEngine.js:2067-2073, BattleUI.js:2177-2185)
+             waits indefinitely.
+  Repro: Select revive skill/item with nobody dead. Expected: buzzer, return to submenu. Actual: no
+         menu, no cursor, soft-lock.
+  Confidence: confirmed by reading.
+
+C3. Victory rewards, troop events, canEscape/canLose not honored
+  Location: BattleEngine.js:657-662, :727 (isBusy forced false), :1356-1373 (no troop interpreter
+            update), :3061-3103 finishBattle, :3083-3088 defeat.
+  Repro: Win battle with EXP/gold/drops; no-escape or can-lose event battle; troop battle-event
+         pages.
+  Expected/actual: MV rewards/events/flags. Actual: no rewards, flee bypasses no-escape, defeat
+                   always Game Over, troop events never run.
+  Confidence: confirmed by reading.
+
+C4. Ally melee dash discards counters and turn-end
+  Location: BattleDashFX.js:415-422, :501-510; BattleEngine.js:1375-1381, :2917-2922, :3001-3006.
+  Mechanism: Dash finish calls finishTurn(), clearing queue containing queued counter and
+             turn_end_status steps.
+  Repro: $melee attack vs counter-stance enemy. Expected: counter, then turn-end status/MP. Actual:
+         both discarded.
+  Confidence: confirmed by reading.
+
+C5. Death outro phase preset makes endBattle early-return
+  Location: BattleDeathAnim.js:667-676; BattleEngine.js:3037-3049.
+  Mechanism: this._phase='end' set before endBattle(res); endBattle returns immediately, skipping
+             _endResult, outro timer, window closing, cursor hide, BGM fade. Result later inferred
+             from active battlers (:3061-3071).
+  Repro: Kill final enemy / lose party via death outro. Expected: result recorded, outro
+         initialized. Actual: stale/null result, windows possibly open.
+  Confidence: confirmed by reading.
+
+C6. Placeholder battler dash crash
+  Location: BattleEngine.js:915-925 sets _placeholderBitmap=true (boolean); BattleDashFX.js:34-36,
+            :324-325.
+  Repro: Ally with no battler sprite name uses $melee, dashes far enough for echoes. Actual:
+         true.isReady is not a function.
+  Expected: Dash completes with placeholder sprite.
+  Actual: Crash: true.isReady is not a function.
+  Confidence: confirmed by reading.
+
+C7. Show Choices / Number / Item after Show Text soft-locks
+  Location: TopMessageStrip.js:403-409, :464-471.
+  Mechanism: Strip clears $gameMessage directly, bypassing terminateMessage/startInput;
+             Window_Message.visible set false, never restored in file.
+  Repro: Event Show Text → Show Choices (also Input Number, Select Item), advance text.
+  Expected/actual: input window opens. Actual: no input window, event stuck.
+  Confidence: mixed - see mechanism (confirmed parts + suspected stock-core parts).
+
+C8. Two camera systems double-apply zoom/offset/smoothing
+  Location: js/plugins.js:13,26,31 (BetterCamera true, duplicate false, CameraControl true);
+            BetterCamera.js:92, :149, :156-171; CameraControl.js:257-287, :307-312, :341-355.
+  Mechanism: BetterCamera eases then calls setDisplayPos, which CameraControl lerps again plus own
+             offset. Zooms multiply, offsets add. CameraControl.setTarget and stock Scroll Map
+             overridden by player-follow updateScroll.
+  Repro: Camera zoom 2 then CameraZoom 2 (~4x); both offsets 2 (~4 tiles); Camera panTo 20 15 60
+         arrival lag; Scroll Map command.
+  Expected: One camera authority applies zoom/offset once.
+  Actual: Zoom ~4x, offset ~4 tiles, pan lag, Scroll Map overridden.
+  Confidence: mixed - see mechanism (confirmed parts + suspected stock-core parts).
+
+C9. Diagonal direction 1/3/7/9 breaks front-tile interaction
+  Location: EightDir17x8SpriteReader.js:185-196; EightDirectionMovment.js:94-96.
+  Repro: Move diagonally adjacent to NPC/signpost, press OK. Expected: event triggers. Actual: no
+         trigger until cardinal turn; front tile = player tile.
+  Confidence: mixed - see mechanism (confirmed parts + suspected stock-core parts).
+
+C10. DevFastStart enabled with destructive defaults
+  Location: js/plugins.js:28; DevFastStart.js:92-127, :155-169.
+  Mechanism: SkipTitle + AutoGameOver + AutoNewGameAfterGameOver all true. No title/load/options;
+             game over instantly starts fresh new game. Header says testing only. Release blocker,
+             harmless in dev.
+  Repro: Launch the build as-is; trigger game over.
+  Expected: Title screen on launch; game-over screen on defeat (release).
+  Actual: Title skipped; game over instantly starts a fresh new game.
+  Confidence: confirmed by reading.
+
+C11. Camera state not saved/reset on load
+  Location: BetterCamera.js:75-87, reset :176-185; CameraControl.js:105-115, reset :164-172. No
+            DataManager hooks.
+  Repro: Pan far, save, title, load other save same map. Actual: manualPan persists, player possibly
+         off-screen until Camera follow. ---
+  Expected: Camera resets to player on load.
+  Actual: manualPan persists; player possibly off-screen until Camera follow.
+  Confidence: mixed - see mechanism (confirmed parts + suspected stock-core parts).
+
+----------------------------------------------------------------------------------------------------
+MAJOR (33 total: K1-K3 above + M1-M30 below)
+Wrong behavior. M1-M10 battle logic, M11-M16 relic grid / party menu,
+M17-M25 particles, M26-M30 map / UI plugins.
+----------------------------------------------------------------------------------------------------
+
+M1. Scope semantics incomplete (random/none/dead scopes)
+  Location: BattleEngine.js:302-308, :2379-2381; BattleTarget.js:242-284, :265-278. Confirmed.
+  Mechanism: Scopes 0, 3–6 fall through to selectable single-enemy; auto-pick always pool[0], never
+             random. Scope 10 revive includes living/actor/fled; dead-scope with no dead falls back
+             to living allies; _resolveReviveTarget (:2643-2648) heals living as revive.
+  Repro: Scope 3–6 skill; scope 0 skill; all-dead revive with allies alive.
+  Expected: Stock MV scope semantics.
+  Actual: Single selectable enemy / pool[0] / living healed as revive.
+  Confidence: confirmed by reading.
+
+M2. Database skill/item effects ignored
+  Location: BattleEngine.js:2610-2768, :2842-2859. Confirmed in audited files.
+  Mechanism: Only note-tag statuses/counter + formula applied. Effects (state add/remove, buffs,
+             drain, TP gain, common event, grow/learn), variance, element rates, guard ignored.
+             Damage-type 0 enemy-scope can deal min 1.
+  Repro: Skill with Add State / Buff / Drain / Common Event, no note tag.
+  Expected: Database effects apply.
+  Actual: Effects ignored; only formula + note-tag statuses apply.
+  Confidence: confirmed by reading.
+
+M3. 1-turn statuses expire before acting; silence guard dead; restrictions ignored
+  Location: BattleStatus.js:374-427, :307-327 (guards nonexistent
+            Window_BattleSubMenu._buildMagicCommands; real class Sprite_BattleSubMenu._buildEntries
+            BattleSubMenu.js:542-603); BattleEngine.js:1451-1512; BattleUI.js:1951-1959. Confirmed.
+  Mechanism: $blind:1/$silence:1/$fury:1/$haste:1/$slow:1 ticked off at turn start before selection.
+             Silenced actor casts Magic freely. Stun/paralysis/confusion still opens full command
+             menu; all-unusable + no flee = trap.
+  Repro: Apply $blind:1 / $silence:1 / stun, then take that actor's turn.
+  Expected: Status affects the turn; silenced actor cannot cast Magic; stunned actor gets no menu.
+  Actual: 1-turn status expires before acting; Magic casts freely; full menu opens.
+  Confidence: confirmed by reading.
+
+M4. Counter identity, chaining, stance duration
+  Location: BattleEngine.js:186-206, :1400-1405 (UID = enemy DB id, duplicates share), :1567-1576
+            (countered set reset per action incl. counters), :2771-2788; BattleStatus.js:358-372.
+            Confirmed.
+  Repro: AoE two identical counter enemies (only one counters); both sides counter stance (ping-pong
+         chain); $counterstance:<id>,1 non-mapped state (stance may persist indefinitely).
+  Expected: Each enemy counters once; no chain; stance lasts 1 turn.
+  Actual: Only one duplicate counters; ping-pong chain; stance may persist indefinitely.
+  Confidence: confirmed by reading.
+
+M5. Double/triple sprite updates
+  Location: BattleEngine.js:741-746 BattleField manually updates children after Sprite.update;
+            BattleDamage.js:621-631, :746-762; BattleDeathAnim.js:646-658. Confirmed assuming stock
+            Sprite child update.
+  Mechanism: BattleField children advance 2x/frame (dash, shake, hearts, DB anims); damage popups
+             ~half duration; death effect ~3x during outro (~40 of 120 frames).
+  Repro: Time damage popup and death animation durations against their frame constants.
+  Expected: Durations match constants.
+  Actual: Popups ~half duration; death effect ~3x speed in outro; field anims 2x.
+  Confidence: confirmed by reading.
+
+M6. Death/revive visual state defects
+  Location: BattleSprite.js:180-181, :300-310, :354-369; BattleDeathAnim.js:493-529;
+            BattleEnemyHealth.js:418-445. Confirmed.
+  Mechanism: Ally collapse frozen on first dead frame. $svlegacy enemy vanishes immediately, no
+             death FX. Revived enemy hearts stay hidden if rounded HP matches cached key; gauge
+             opacity never restored to 255.
+  Repro: Kill an ally; kill a $svlegacy enemy; revive an enemy to same rounded HP.
+  Expected: Collapse animates; death FX plays; hearts/gauge return on revive.
+  Actual: Ally frozen on first dead frame; enemy vanishes; hearts stay hidden, gauge dim.
+  Confidence: confirmed by reading.
+
+M7. Costs consumed on fizzle; cost-type split
+  Location: BattleTarget.js:447-470, :556-571; BattleEngine.js:2174-2191, :2811-2816;
+            BattleSubMenu.js:252-267, :580-583. Confirmed.
+  Mechanism: MP/TP/item deducted before execution; empty targets at execution = cost + turn lost.
+             tpCost-only Special buzzers after submenu closed (possible soft-lock, see C2); Magic TP
+             cost unpaid; Special MP cost ignored.
+  Repro: Use tpCost-only Special; kill target before execution; Magic with TP cost; Special with MP
+         cost.
+  Expected: Cost paid once, correct type, refunded/no turn loss on fizzle.
+  Actual: Possible soft-lock; cost + turn lost on fizzle; TP unpaid / MP ignored.
+  Confidence: confirmed by reading.
+
+M8. Enemy fallback AI ignores MV action rules
+  Location: BattleEngine.js:1520-1546. Confirmed when BattleEnemyAI absent/returns null.
+  Mechanism: Uniform random skill; rating, conditions, costs, silence/seal, occasion ignored; MP
+             zeroed.
+  Repro: Remove/disable BattleEnemyAI (or make it return null); enemy takes turn with
+         rated/conditional/costly skills.
+  Expected: Stock MV action rules: rating, conditions, costs, silence/seal, occasion.
+  Actual: Uniform random skill; MP zeroed.
+  Confidence: confirmed by reading.
+
+M9. CTB roster snapshot; AoE FX N² jobs
+  Location: BattleEngine.js:600-642; :1869-1923, :2842-2859. Confirmed.
+  Mechanism: Summoned/added battlers never charge, likely no sprite/HUD/hearts. Tie favors party
+             order. 4-target AoE with $fxtravel schedules up to 16 particle jobs instead of 4.
+  Repro: Summon/add a battler mid-battle; 4-target AoE with $fxtravel.
+  Expected: New battler charges and renders; 4 particle jobs.
+  Actual: New battler never charges, likely no sprite/HUD; up to 16 jobs.
+  Confidence: confirmed by reading.
+
+M10. Enemy rule target pool ignores scope orientation
+  Location: BattleEnemyRule.js:611-680, :709; BattleEnemyAI.js:224. Confirmed.
+  Mechanism: Ally-heal ON lowest hp heals party member; revive scopes 9/10 never select dead (pool
+             filters alive); scope 0 returns a foe; usability probe + execution resolve random
+             twice.
+  Repro: IF always USE skill <ally-heal> ON lowest hp, wounded ally + party member. ---
+  Expected: Enemy ally healed.
+  Actual: Party member healed; revive scopes never pick dead; scope 0 returns a foe.
+  Confidence: confirmed by reading.
+
+M11. Menu scope mapping inverted
+  Location: PartyMenu_ItemSubView.js:988, :1255-1256; PartyMenu_SkillsSubView.js:1094, :1379-1380,
+            :1433. Confirmed.
+  Mechanism: Scope 2 (all enemies) treated as all party; item scope 8 (all allies) hits one; enemy-
+             scope items usable on ally; scope 11 (user) allows other actor; skill scopes 0/3–6
+             applied to caster. Item Game_Action subject = target, not menu actor (formula/common-
+             event subject wrong).
+  Repro: Scope 8 heal item and scope 2 menu-occasion item from Party Menu → Item.
+  Expected: Scope 8 hits all party; scope 2 rejected in menu.
+  Actual: Scope 8 hits one; scope 2 treated as all party; subject = target.
+  Confidence: confirmed by reading.
+
+M12. mhp relic alias broken
+  Location: RelicGridCore.js:74 (mhp:'hp'), :292-306, :995-1008. Confirmed.
+  Mechanism: <RelicParam: mhp+50> writes NaN to unused params.hp; bonus 0, no tooltip.
+             hp+50/maxhp+50 work.
+  Repro: Equip relic with <RelicParam: mhp+50>; check Max HP and tooltip.
+  Expected: +50 Max HP.
+  Actual: Bonus 0, no tooltip (NaN written to unused params.hp).
+  Confidence: confirmed by reading.
+
+M13. Grid Cancel does not discard after actor swap
+  Location: PartyMenu_RelicGridSubView.js:1581, :1638-1652, :2659-2672. Confirmed.
+  Mechanism: Single session snapshot overwritten on swap; previous actor edits + inventory changes
+             permanent.
+  Repro: Equip on A, PageDown to B, Cancel, reopen A. Actual: A keeps equip.
+  Expected: Cancel discards A's edits.
+  Actual: A keeps the equip; inventory changes permanent.
+  Confidence: confirmed by reading.
+
+M14. Relic removal deletes naturally learned skill
+  Location: RelicGridCore.js:1057-1097. Confirmed. Data loss, persists in save.
+  Mechanism: Granted skill pushed to actor._skills with no provenance; removal splices
+             unconditionally.
+  Repro: Learn X by level, equip relic granting X, unequip. Actual: X gone.
+  Expected: X retained (naturally learned).
+  Actual: X permanently deleted; loss persists in save.
+  Confidence: confirmed by reading.
+
+M15. Relic state no save migration/validation; unlock-point farming
+  Location: RelicGridCore.js:460-472, :545, :1043-1049; Scene_PartyMenu.js:832-855;
+            PartyMenu_RelicGridSubView.js:2044-2052. Confirmed staleness/farming; suspected crash by
+            save vintage.
+  Mechanism: Grid Size / Fixed Relics / shape-note changes never reconciled with saves; malformed
+             state reaches unguarded state.cells[r][c]. levelUp grants points, levelDown unhooked,
+             no high-water mark: level down/up cycle farms points.
+  Repro: Save, change Fixed Relics param, load, open Party Menu. Event lowers then raises level
+         repeatedly.
+  Expected: State migrated/validated; unlock points granted once per level reached.
+  Actual: Stale state, possible crash; level down/up farms unlock points.
+  Confidence: mixed - see mechanism (confirmed parts + suspected stock-core parts).
+
+M16. Fixed relic overlap/center defects; grid dimension mismatch
+  Location: RelicGridCore.js:392-438, :589-613; PartyMenu_RelicGridSubView.js:105 (GRID_DIM=20
+            hardcoded vs core param 4–20). Confirmed.
+  Mechanism: Fully overlapped fixed relic unreachable; fixed relic inside starter 2×2 never grants
+             (already unlocked, canUnlockCell rejects, fDef.unlocked false); one cell unlocks whole
+             multi-cell fixed relic for 1 point. Grid Size 10 still renders 20×20 dead board. ---
+  Repro: Fixed relic inside starter 2x2; fully overlapped fixed relic; set Grid Size 10.
+  Expected: Fixed relic grants; board renders 10x10.
+  Actual: Never grants / unreachable; one cell unlocks whole relic; 20x20 dead board.
+  Confidence: confirmed by reading.
+
+M17. Scene push destroys ambient state, no pop restore
+  Location: ParticleCore.js:981-986; ParticleBeams.js:1335-1340; ParticleAtmosphere.js:479-496;
+            ParticleEffects.js:627-644; ParticleDecals.js:452-458. Confirmed.
+  Repro: Mist+vignette+swarm on map → menu/battle → return. Actual: gone until event re-runs start
+         calls; consumed autorun does not re-fire.
+  Expected: Ambient state resumes on return.
+  Actual: Gone until event re-runs start calls; consumed autorun does not re-fire.
+  Confidence: confirmed by reading.
+
+M18. AoE beams all target last battler (closure capture)
+  Location: ParticleBeams.js:1194, :1222-1223. Confirmed. var target function-scoped; provider
+            closures resolve after loop.
+  Repro: $beam: skill, 3 enemies, duration>0. Actual: 3 stacked beams on final target.
+  Expected: One beam per target.
+  Actual: 3 stacked beams on the final target.
+  Confidence: confirmed by reading.
+
+M19. God rays/foliage invisible (opacity contract mismatch)
+  Location: ParticleEffects.js:181-184, :314-324 vs ParticleCore.js:556, :939, :954-962. Confirmed.
+  Mechanism: Callbacks read p.life/write p.opacity; Core uses maxLife, start/end opacity, overwrites
+             after onUpdate. Foliage 0→0 fully invisible; rays near-invisible; foliage rotation adds
+             degrees into radian field (~34°/frame).
+  Repro: startWindFoliage / startGodRays on a map.
+  Expected: Visible, peak opacity mid-life.
+  Actual: Foliage fully invisible; rays near-invisible; rotation ~34 deg/frame.
+  Confidence: confirmed by reading.
+
+M20. Swarm saturates pool, steals unrelated particles
+  Location: ParticleEffects.js:488-598; ParticleCore.js:286-298. Confirmed.
+  Mechanism: 1 particle/boid/frame, life 36: 14 boids ≈504 demand vs pool 300. Exhaustion steals
+             oldest particle regardless of owner; beams/mist vanish mid-life.
+  Repro: Run swarm (14+ boids) together with a beam or mist.
+  Expected: Neither steals the other's particles.
+  Actual: Pool saturates; oldest particles stolen regardless of owner.
+  Confidence: confirmed by reading.
+
+M21. Decals full-map rescan per frame; freeze without regions
+  Location: ParticleDecals.js:72-86, :380. Confirmed.
+  Mechanism: 100×100 map = 10,000 regionId()/frame uncached. Early return skips aging: manual decals
+             frozen forever on region-free maps.
+  Repro: 100x100 map, watch frame time; manual decal on region-free map.
+  Expected: No per-frame full-map scan; decal fades.
+  Actual: 10,000 regionId()/frame; decal frozen forever.
+  Confidence: confirmed by reading.
+
+M22. Delayed beam with default duration never fires; stop does not kill particles
+  Location: ParticleBeams.js:672, :982-1036; ParticleAtmosphere.js:38, :343-346;
+            ParticleEffects.js:202-206, :343-347, :602-608. Confirmed.
+  Mechanism: delay=60 no duration: removed frame 1. stopAll clears timers only; mist lives up to
+             ~50s; restart stacks seeds over old mist.
+  Repro: Beam with delay=60 and no duration; stopAll on mist in same scene.
+  Expected: Beam fires at frame 60; mist stops.
+  Actual: Beam removed frame 1, never fires; mist lives up to ~50s, restart stacks.
+  Confidence: confirmed by reading.
+
+M23. Emitter drift/delay/burst semantics broken
+  Location: ParticleCore.js:702-774. Confirmed.
+  Mechanism: Documented vx/vy always 0 (only emitterVx/emitterVy work); initialBurst ignores delay;
+             emission before _activeEmitters.push, so onSpawn stop cannot stop it.
+  Repro: Emitter with vx/vy drift, delay + initialBurst; onSpawn stop attempt.
+  Expected: Drift applies; burst waits for delay; stop works.
+  Actual: vx/vy always 0; burst ignores delay; emission cannot be stopped.
+  Confidence: confirmed by reading.
+
+M24. Particle state not persisted; unknown preset silent
+  Location: No DataManager hooks in particle files; ParticleCore.js:505-556. Confirmed.
+  Mechanism: Presets/emitters/ambient/decals runtime-only; typo preset spawns invisible null-bitmap
+             particle 30 frames, no warning. Save/load loses ambient unless map event restarts.
+  Repro: Typo a preset name; save/load with ambient effects running.
+  Expected: Warning on unknown preset; ambient restored after load.
+  Actual: Invisible null-bitmap particle, no warning; ambient lost.
+  Confidence: confirmed by reading.
+
+M25. bullet.js null deref, hardcoded target; conductor fragility
+  Location: js/beams/bullet.js:1-6; js/beams/anchor_sequence.js:33-50;
+            js/beams/star_heal_volley.js:160-189. Confirmed bullet; suspected conductor.
+  Mechanism: $gameMap.event(2) unchecked, ignores ctx/target; error caught, _beamFired already set,
+             no retry. Delayed shots ride invisible conductor particles 120–390 frames; pool steal
+             (M20) deletes silently; star volley clock source switching can bunch launches. ---
+  Repro: $beamFile:bullet in battle; delayed beam shots under pool pressure.
+  Expected: Beam hits intended target; delayed shots fire.
+  Actual: Null deref / hardcoded event 2; conductor particles stolen, shots vanish.
+  Confidence: mixed - see mechanism (confirmed parts + suspected stock-core parts).
+
+M26. Camera instant/NaN; param-name mismatches; diagonal speed
+  Location: BetterCamera.js:71 (reads SmoothCamera params), :197-237; EightDirectionMovment.js:42
+            (reads EightDirectionMovement, file is Movment), :61-108 no speed normalization;
+            TopMessageStrip.js:35-41 param names mismatch; EightDir17x8SpriteReader.js:62-64 breath
+            params unread. Confirmed mismatches; suspected stock diagonal math.
+  Mechanism: Camera instant snaps to event, crashes from common event (null character). Camera panTo
+             missing args → NaN camera until transfer. Editor config for
+             easing/SE/breathing/diagonal factor silently dead. Diagonal ~41% faster than cardinal.
+  Repro: Camera instant from common event; Camera panTo with missing args; edit
+         easing/SE/breathing/diagonal params in editor; move diagonally.
+  Expected: No crash/NaN; editor params apply; diagonal = cardinal speed.
+  Actual: Crash / NaN camera; params silently dead; diagonal ~41% faster.
+  Confidence: mixed - see mechanism (confirmed parts + suspected stock-core parts).
+
+M27. Sprite reader hijacks all $ sheets; animation bypasses
+  Location: EightDir17x8SpriteReader.js:95-97, :118-129, :152-196, :283-357;
+            EightDirectionMovment.js:82-96. Confirmed; bush suspected.
+  Mechanism: Any $ sheet sliced 17×8 (stock NPC garbled). Direction-fix ignored; stepping animation
+             no-op; run cycle in place against wall / during wait routes; blocked diagonal facing
+             stuck; bush half-body likely bypassed.
+  Repro: Stock $ NPC sprite on map; direction-fixed event; walk into wall; bush tile.
+  Expected: Correct slicing and facing; stepping/bush behavior stock.
+  Actual: Sheet sliced 17x8 garbled; direction-fix ignored; run cycle in place.
+  Confidence: mixed - see mechanism (confirmed parts + suspected stock-core parts).
+
+M28. Camera clamp/zoom/transfer defects
+  Location: BetterCamera.js:133-149, :215-218; CameraControl.js:217-259, :290-300, :346-355.
+            Confirmed; picture contents suspected.
+  Mechanism: Clamp ignores zoom (edges unreachable zoomed in), breaks loop maps, zoom unbounded
+             (0.1/10 accepted, black margins), CameraControl zoom scales pictures/weather. Same-map
+             transfer half-resets combined state and drifts by offset.
+  Repro: Zoom 2, walk to map corner; loop map; same-map transfer with offset.
+  Expected: Edge reachable; seamless loop; no drift.
+  Actual: Clamp ignores zoom; loop breaks; state half-resets and drifts.
+  Confidence: mixed - see mechanism (confirmed parts + suspected stock-core parts).
+
+M29. Message strip escape codes/scroll/long text
+  Location: TopMessageStrip.js:90-97, :240-362. Confirmed.
+  Mechanism: \V[n] \C[n] \{ \. \| \! \^ literal/unsubstituted; Scroll Text treated as normal text;
+             long lines horizontally squished, >4 lines clipped; name-without-face overlaps text.
+  Repro: Show Text \V[1] \C[2]test\. next\^; 6-line text; \n<Name> no face.
+  Expected: Stock text behavior.
+  Actual: Escape codes literal; scroll treated as normal; squished/clipped; overlap.
+  Confidence: confirmed by reading.
+
+M30. WASD overwrites PageDown, drives menus
+  Location: AWSDMovement.js:10-13. Overwrite confirmed; stock binding suspected.
+  Mechanism: Keycode 87 stock pagedown dead; WASD navigates every menu. Actor swap in grid uses
+             PageDown — check keyboard path still exists. ---
+  Mechanism: m1. Hot loops: BattleUI diamond rebuild + probe Bitmaps/frame (BattleUI.js:1537-1593,
+             :1805-1815, :2047); announcement rebuild/frame, attacker name never shown (:741-813);
+             note regex scans, TP gauge redraw, HUD signature/frame (BattleSprite.js:169-279,
+             BattleUI.js:621-686, :1252-1328); particle count O(burst×active), anchor defs re-
+             parsed/frame + full-screen crosshair redraw (ParticleCore.js:286-328, :393, :538,
+             :776-787, :968; ParticleBeams.js:455-488, :594, :1117-1140); status menu double bitmap
+             redraw/frame incl. invisible, drag placement 20×20 scans + swap search/frame, paramPlus
+             recompute per read (PartyMenu_StatusSubView.js:530-688,
+             PartyMenu_RelicGridSubView.js:2962-2975, RelicGridCore.js:737-836, :1051-1097);
+             typewriter full-canvas redraw/char (TopMessageStrip.js:364-450). All confirmed code
+             paths; frame impact hardware-dependent.
+  Mechanism: m2. Note-tag parsing: $lb:10 → tier 1 (BattleEngine :247-251, SkillsSubView :222-228);
+             $svscale:abc NaN invisible sprite (:465-483); $fxanchor:hand->chest split breaks anchor
+             (:1751-1756); relic blank shape rows compress, empty tokens shift, >6×6 truncates, all-
+             zero → phantom 1×1, only first <RelicSkill:> read, decimal/percent params ignored,
+             <relicId:> phantom relic (RelicGridCore.js:226-265, :351, :486-489); beam first $beam:
+             only, unknown keys/anchors silent, $beamFile: no spaces, failed script consumes action
+             (ParticleBeams.js:439-453, :574-797, :1188); portrait regex comma capture (sub-views,
+             e.g. Status :99). Confirmed.
+  Mechanism: m3. AI preset loading: missing preset re-reads sync I/O + warning every enemy turn,
+             path traversal via ../ in profile name (BattleEnemyRule.js:95-107, :298-313); presence
+             conditions cap at 3, exact-count semantics (:457-475) — template AoE rule stops firing
+             with 4 party members.
+  Mechanism: m4. Teardown/state leaks: battle terminate leaves _activeBattleAnims, announcement,
+             combo, HUD alpha, bound emitters; unbounded bitmap caches; save-serialized
+             _svCache/_svStatusTurns/_charge/_groupTp unversioned (BattleEngine.js:3106-3126 etc.).
+             Particle layers never destroyed, stale layer identity after spriteset rebuild, caches
+             never evict (ParticleCore.js:96-370, :831-839; ParticleDecals.js:60-189;
+             ParticleEffects.js:405-415).
+  Mechanism: m5. Update-loop reentrancy: particle onUpdate spawn/stop/clear mid-iteration, steal
+             recycles updating particle (ParticleCore.js:888-969; ParticleBeams.js:1014-1036).
+  Mechanism: m6. HUD caps: party HUD max 3 (BattleUI.js:98, :1252-1275); hearts cap 240 HP
+             (BattleEnemyHealth.js:324-383). 4th ally no HUD; damage above 240 invisible.
+  Mechanism: m7. Combo/popup suppression: combo resets on target change/KO; identical same-frame
+             popups deduped; pool steals active popup (BattleDamage.js:214-238, :648-716).
+  Mechanism: m8. Status map empty-cache: BattleStatus.js:65-69 caches empty maps if called before
+             $dataStates load; statuses never map that session.
+  Mechanism: m9. Load-order guards: BattleUI/BattleDashFX/BattleDeathAnim capture engine methods
+             unchecked; reorder → TypeError (BattleUI.js:2144-2159, BattleDashFX.js:402-413,
+             BattleDeathAnim.js:605-617).
+  Mechanism: m10. Decal tracker: stride flips before validation, manual stamp duplicate, teleport
+             stamps hundreds in one frame; region 254 double-used by decals + water ripples
+             (ParticleDecals.js:27, :293-376; ParticleAtmosphere.js:83).
+  Mechanism: m11. Mist direction semantics inconsistent: horizontal = origin side, vertical =
+             movement direction; seeded mist opacity pop (ParticleAtmosphere.js:133-170, :229-269).
+  Mechanism: m12. NaN/unbounded inputs: Pool Size abc → empty pool; invalid intervals → spawn every
+             frame or never; fireBeam count:100000 unclamped freeze (ParticleCore.js:91;
+             ParticleBeams.js:84-87, :914; ParticleEffects.js:195-355; ParticleAtmosphere.js:282).
+  Mechanism: m13. Beam script loading: sync XHR fallback blocks main thread, Android/WebView risk;
+             preload callback throw stops rest (ParticleBeams.js:271-407).
+  Mechanism: m14. Message strip minors: identical consecutive Show Text does not re-type; grace scan
+             misses conditional/common/parallel dialogue (TopMessageStrip.js:122-146, :432-449).
+  Mechanism: m15. Follower chase corner-cutting; pre-plugin save sprite state; idle during dialogue
+             (EightDir17x8SpriteReader.js:134-143, :199-281).
+  Mechanism: m16. Resolution box behind windows; resize/fullscreen timing; 960×540 fractional tile
+             view (CustomResolution.js:100-284; TopMessageStrip.js:452-456). Confirmed z-order;
+             suspected NW.js timing.
+  Mechanism: m17. Formation/Save menu stubs: banner only, Esc exits (Scene_PartyMenu.js:940-941,
+             :1068-1072, :1329-1367). Known placeholder, not soft-lock.
+  Mechanism: m18. Unchecked battler API in beams: weapons()/states()/attackSkillId() assumed shapes,
+             uncaught throw in battle hooks (ParticleBeams.js:466-807). Confirmed code, trigger
+             depends on custom battlers. --- | # | Test | Finding | Pass condition |
+             |---|------|---------|----------------| | 1 | Vulture turn 3 AoE vs 3+ party | K1 | All
+             party hit | | 2 | Long-animation item, watch next prompt timing | K2 | Prompt after
+             animation ends | | 3 | Try to flee via UI | K3 | Escape option exists and works | | 4 |
+             Crosshairs on, win battle | K4 | No TypeError, scene exits | | 5 | Magic → OK once | C1
+             | Target cursor waits for second OK | | 6 | Revive skill, nobody dead | C2 | Buzzer +
+             back to submenu | | 7 | Win battle, check EXP/gold/drops | C3 | Rewards granted | | 8 |
+             No-escape / can-lose event battle | C3 | Flags honored | | 9 | Melee vs counter stance
+             | C4 | Counter fires, turn-end applies | | 10 | Kill final enemy | C5 | Outro + result
+             correct | | 11 | No-sprite ally melee dash | C6 | No crash | | 12 | Show Text → Show
+             Choices | C7 | Choice window works | | 13 | Both camera zooms/offsets, Scroll Map | C8
+             | Single authority behavior | | 14 | Diagonal approach, OK on NPC | C9 | Event triggers
+             | | 15 | Launch build, game over | C10 | Title + game-over screens (release) | | 16 |
+             Pan, save, load other save | C11 | Camera sane, player visible | | 17 | Scope 0 / 3–6 /
+             10 skills | M1 | MV scope semantics | | 18 | Add State / Drain / Common Event skill |
+             M2 | Effects apply | | 19 | $blind:1, silence, stun | M3 | Status affects turn; Magic
+             blocked; no menu | | 20 | Duplicate counter enemies; both-side counter | M4 | Each
+             counters once, no chain | | 21 | Damage popup duration, death anim duration | M5 |
+             Frame counts match constants | | 22 | Kill ally; kill $svlegacy enemy; revive enemy |
+             M6 | Collapse animates; hearts/gauge return | | 23 | tpCost-only Special; target dies
+             pre-execution | M7 | No soft-lock, cost refunded | | 24 | Enemy AI ally-heal rule | M10
+             | Ally healed, not party | | 25 | Scope 8 / scope 2 menu items | M11 | Scope 8 all
+             party; scope 2 rejected | | 26 | <RelicParam: mhp+50> | M12 | +50 Max HP | | 27 | Equip
+             A, swap B, Cancel | M13 | A unchanged | | 28 | Learned skill + relic skill, unequip |
+             M14 | Skill retained | | 29 | Change fixed relics, load save; level down/up | M15 |
+             Migrated; no point farming | | 30 | Fixed relic at center; Grid Size 10 | M16 | Grants;
+             10×10 board | | 31 | Ambient map → menu → return | M17 | Ambient resumes | | 32 | $beam
+             AoE 3 targets | M18 | Beam per target | | 33 | startWindFoliage / startGodRays | M19 |
+             Visible, peak mid-life | | 34 | Swarm + beam together | M20 | Neither steals the other
+             | | 35 | Large map frame time; manual decal, no regions | M21 | No per-frame scan;
+             decal fades | | 36 | $beam delay=60; stopAll mist same scene | M22 | Beam fires at 60;
+             mist stops | | 37 | Emitter vx/delay/initialBurst | M23 | Drift + delayed burst | | 38
+             | Preset typo; save/load ambient | M24 | Warning; ambient restored | | 39 |
+             $beamFile:bullet in battle | M25 | Beam to target, no error | | 40 | Camera
+             instant/panTo bad args; editor param edits | M26 | No crash/NaN; params apply | | 41 |
+             Stock $ NPC sprite; direction-fixed event | M27 | Correct slicing/facing | | 42 | Zoom
+             2 walk to corner; loop map; same-map transfer | M28 | Edge reachable; seamless; no
+             drift | | 43 | Escape codes, scroll text, 6-line text | M29 | Stock text behavior | |
+             44 | W in actor menu | M30 | PageDown works | | 45 | Idle battle/menu frame profile |
+             m1 | No per-frame rebuilds |
+  Repro: Press W in actor menu / relic grid actor swap.
+  Expected: PageDown binding works; WASD only moves on map.
+  Actual: Keycode 87 pagedown dead; WASD navigates every menu.
+  Confidence: mixed - see mechanism (confirmed parts + suspected stock-core parts).
+M17-M25 particles, M26-M30 map / UI plugins.
+
+----------------------------------------------------------------------------------------------------
+MINOR (18 total: m1-m18)
+Cosmetic, performance, edge cases.
+----------------------------------------------------------------------------------------------------
+
+m1. Hot loops
+  Mechanism: BattleUI diamond rebuild + probe Bitmaps/frame (BattleUI.js:1537-1593, :1805-1815,
+             :2047); announcement rebuild/frame, attacker name never shown (:741-813); note regex
+             scans, TP gauge redraw, HUD signature/frame (BattleSprite.js:169-279,
+             BattleUI.js:621-686, :1252-1328); particle count O(burst×active), anchor defs re-
+             parsed/frame + full-screen crosshair redraw (ParticleCore.js:286-328, :393, :538,
+             :776-787, :968; ParticleBeams.js:455-488, :594, :1117-1140); status menu double bitmap
+             redraw/frame incl. invisible, drag placement 20×20 scans + swap search/frame, paramPlus
+             recompute per read (PartyMenu_StatusSubView.js:530-688,
+             PartyMenu_RelicGridSubView.js:2962-2975, RelicGridCore.js:737-836, :1051-1097);
+             typewriter full-canvas redraw/char (TopMessageStrip.js:364-450). All confirmed code
+             paths; frame impact hardware-dependent.
+  Repro: Idle battle/menu frame profile.
+  Expected: No per-frame rebuilds.
+  Actual: Rebuilds/redraws every frame; frame impact hardware-dependent.
+  Confidence: confirmed by reading.
+
+m2. Note-tag parsing
+  Mechanism: $lb:10 → tier 1 (BattleEngine :247-251, SkillsSubView :222-228); $svscale:abc NaN
+             invisible sprite (:465-483); $fxanchor:hand->chest split breaks anchor (:1751-1756);
+             relic blank shape rows compress, empty tokens shift, >6×6 truncates, all-zero → phantom
+             1×1, only first <RelicSkill:> read, decimal/percent params ignored, <relicId:> phantom
+             relic (RelicGridCore.js:226-265, :351, :486-489); beam first $beam: only, unknown
+             keys/anchors silent, $beamFile: no spaces, failed script consumes action
+             (ParticleBeams.js:439-453, :574-797, :1188); portrait regex comma capture (sub-views,
+             e.g. Status :99). Confirmed.
+  Repro: Use $lb:10, $svscale:abc, $fxanchor:hand->chest, malformed relic shapes, multiple
+         <RelicSkill:>.
+  Expected: Tags parse as documented or warn.
+  Actual: Silent misparse: tier 1, NaN sprite, broken anchor, phantom relic, etc.
+  Confidence: confirmed by reading.
+
+m3. AI preset loading
+  Mechanism: missing preset re-reads sync I/O + warning every enemy turn, path traversal via ../ in
+             profile name (BattleEnemyRule.js:95-107, :298-313); presence conditions cap at 3,
+             exact-count semantics (:457-475) — template AoE rule stops firing with 4 party members.
+             Confirmed.
+  Repro: Enemy with missing ai_profile; 4 party members vs template AoE rule.
+  Expected: Preset loads once / warns once; rule fires.
+  Actual: Sync re-read + warning every turn; exact-count rule stops firing.
+  Confidence: confirmed by reading.
+
+m4. Teardown/state leaks
+  Mechanism: battle terminate leaves _activeBattleAnims, announcement, combo, HUD alpha, bound
+             emitters; unbounded bitmap caches; save-serialized
+             _svCache/_svStatusTurns/_charge/_groupTp unversioned (BattleEngine.js:3106-3126 etc.).
+             Particle layers never destroyed, stale layer identity after spriteset rebuild, caches
+             never evict (ParticleCore.js:96-370, :831-839; ParticleDecals.js:60-189;
+             ParticleEffects.js:405-415). Confirmed paths, visible severity suspected.
+  Repro: End battle, start another; rebuild spriteset; long session.
+  Expected: State and caches cleaned between battles/scenes.
+  Actual: Stale anims/HUD/emitters/layers; caches never evict.
+  Confidence: mixed - see mechanism (confirmed parts + suspected stock-core parts).
+
+m5. Update-loop reentrancy
+  Mechanism: particle onUpdate spawn/stop/clear mid-iteration, steal recycles updating particle
+             (ParticleCore.js:888-969; ParticleBeams.js:1014-1036). Suspected severity.
+  Repro: Particle onUpdate that spawns/stops/clears during iteration.
+  Expected: Safe iteration.
+  Actual: Mid-iteration mutation; steal recycles the updating particle.
+  Confidence: suspected.
+
+m6. HUD caps
+  Mechanism: party HUD max 3 (BattleUI.js:98, :1252-1275); hearts cap 240 HP
+             (BattleEnemyHealth.js:324-383). 4th ally no HUD; damage above 240 invisible. Confirmed.
+  Repro: 4-ally party in battle; enemy with >240 HP taking damage.
+  Expected: HUD for every ally; full HP range visible.
+  Actual: 4th ally no HUD; damage above 240 HP invisible.
+  Confidence: confirmed by reading.
+
+m7. Combo/popup suppression
+  Mechanism: combo resets on target change/KO; identical same-frame popups deduped; pool steals
+             active popup (BattleDamage.js:214-238, :648-716). Confirmed.
+  Repro: Change target / KO mid-combo; identical same-frame popups.
+  Expected: Combo and popups persist accurately.
+  Actual: Combo resets; popups deduped or stolen from pool.
+  Confidence: confirmed by reading.
+
+m8. Status map empty-cache
+  Mechanism: BattleStatus.js:65-69 caches empty maps if called before $dataStates load; statuses
+             never map that session. Suspected timing.
+  Repro: BattleStatus called before $dataStates load (early plugin call).
+  Expected: Status map built after data load.
+  Actual: Empty map cached; statuses never map that session.
+  Confidence: suspected.
+
+m9. Load-order guards
+  Mechanism: BattleUI/BattleDashFX/BattleDeathAnim capture engine methods unchecked; reorder →
+             TypeError (BattleUI.js:2144-2159, BattleDashFX.js:402-413, BattleDeathAnim.js:605-617).
+             Suspected.
+  Repro: Reorder BattleUI/BattleDashFX/BattleDeathAnim before engine in plugin list.
+  Expected: Load-order guard or clear error.
+  Actual: Unchecked capture -> TypeError.
+  Confidence: suspected.
+
+m10. Decal tracker
+  Mechanism: stride flips before validation, manual stamp duplicate, teleport stamps hundreds in one
+             frame; region 254 double-used by decals + water ripples (ParticleDecals.js:27,
+             :293-376; ParticleAtmosphere.js:83). Confirmed.
+  Repro: Manual decal stamp; teleport across map; region 254 tiles.
+  Expected: One stamp per stride; no stamp flood.
+  Actual: Duplicates; hundreds stamped in one frame; region double-used.
+  Confidence: confirmed by reading.
+
+m11. Mist direction semantics inconsistent
+  Mechanism: horizontal = origin side, vertical = movement direction; seeded mist opacity pop
+             (ParticleAtmosphere.js:133-170, :229-269). Confirmed.
+  Repro: Seeded mist, horizontal vs vertical direction settings.
+  Expected: Consistent direction semantics, no opacity pop.
+  Actual: Horizontal = origin side, vertical = movement; seeded pop.
+  Confidence: confirmed by reading.
+
+m12. NaN/unbounded inputs
+  Mechanism: Pool Size abc → empty pool; invalid intervals → spawn every frame or never; fireBeam
+             count:100000 unclamped freeze (ParticleCore.js:91; ParticleBeams.js:84-87, :914;
+             ParticleEffects.js:195-355; ParticleAtmosphere.js:282). Confirmed.
+  Repro: Pool Size abc; invalid intervals; fireBeam count:100000.
+  Expected: Inputs validated/clamped.
+  Actual: Empty pool; spawn every frame or never; unclamped freeze.
+  Confidence: confirmed by reading.
+
+m13. Beam script loading
+  Mechanism: sync XHR fallback blocks main thread, Android/WebView risk; preload callback throw
+             stops rest (ParticleBeams.js:271-407). Confirmed.
+  Repro: Beam script load on slow/Android/WebView; preload callback throws.
+  Expected: Async load; one failure does not stop rest.
+  Actual: Sync XHR blocks main thread; throw stops remaining preloads.
+  Confidence: confirmed by reading.
+
+m14. Message strip minors
+  Mechanism: identical consecutive Show Text does not re-type; grace scan misses
+             conditional/common/parallel dialogue (TopMessageStrip.js:122-146, :432-449). Confirmed.
+  Repro: Two identical consecutive Show Text; dialogue in conditional/common/parallel event.
+  Expected: Text re-types; strip handles all dialogue.
+  Actual: No re-type; grace scan misses those events.
+  Confidence: confirmed by reading.
+
+m15. Follower chase corner-cutting; pre-plugin save sprite state; idle during dialogue
+  Mechanism: (EightDir17x8SpriteReader.js:134-143, :199-281). Suspected.
+  Repro: Followers around corners; load pre-plugin save; idle during dialogue.
+  Expected: Followers track path; sprite state sane.
+  Actual: Corner-cutting; stale sprite state; idle animation issues.
+  Confidence: suspected.
+
+m16. Resolution box behind windows; resize/fullscreen timing; 960×540 fractional tile view
+  Mechanism: (CustomResolution.js:100-284; TopMessageStrip.js:452-456). Confirmed z-order; suspected
+             NW.js timing.
+  Repro: Resize/fullscreen; message strip near windows; 960x540 view.
+  Expected: Correct z-order and scaling.
+  Actual: Resolution box behind windows; fractional tile view.
+  Confidence: mixed - see mechanism (confirmed parts + suspected stock-core parts).
+
+m17. Formation/Save menu stubs
+  Mechanism: banner only, Esc exits (Scene_PartyMenu.js:940-941, :1068-1072, :1329-1367). Known
+             placeholder, not soft-lock. Confirmed.
+  Repro: Party Menu > Formation / Save.
+  Expected: Working sub-views (when implemented).
+  Actual: Banner only; Esc exits. Known placeholder, not soft-lock.
+  Confidence: confirmed by reading.
+
+m18. Unchecked battler API in beams
+  Mechanism: weapons()/states()/attackSkillId() assumed shapes, uncaught throw in battle hooks
+             (ParticleBeams.js:466-807). Confirmed code, trigger depends on custom battlers.
+  Repro: Beam hooks on custom battler lacking weapons()/states()/attackSkillId() shapes.
+  Expected: Guarded API access.
+  Actual: Uncaught throw in battle hooks.
+  Confidence: confirmed by reading.
+
+----------------------------------------------------------------------------------------------------
+TEST CHECKLIST (check off during at-home testing)
+----------------------------------------------------------------------------------------------------
+
+[ ] 1. (K1) Vulture turn 3 AoE vs 3+ party -- pass: All party hit
+[ ] 2. (K2) Long-animation item, watch next prompt timing -- pass: Prompt after animation ends
+[ ] 3. (K3) Try to flee via UI -- pass: Escape option exists and works
+[ ] 4. (K4) Crosshairs on, win battle -- pass: No TypeError, scene exits
+[ ] 5. (C1) Magic → OK once -- pass: Target cursor waits for second OK
+[ ] 6. (C2) Revive skill, nobody dead -- pass: Buzzer + back to submenu
+[ ] 7. (C3) Win battle, check EXP/gold/drops -- pass: Rewards granted
+[ ] 8. (C3) No-escape / can-lose event battle -- pass: Flags honored
+[ ] 9. (C4) Melee vs counter stance -- pass: Counter fires, turn-end applies
+[ ] 10. (C5) Kill final enemy -- pass: Outro + result correct
+[ ] 11. (C6) No-sprite ally melee dash -- pass: No crash
+[ ] 12. (C7) Show Text → Show Choices -- pass: Choice window works
+[ ] 13. (C8) Both camera zooms/offsets, Scroll Map -- pass: Single authority behavior
+[ ] 14. (C9) Diagonal approach, OK on NPC -- pass: Event triggers
+[ ] 15. (C10) Launch build, game over -- pass: Title + game-over screens (release)
+[ ] 16. (C11) Pan, save, load other save -- pass: Camera sane, player visible
+[ ] 17. (M1) Scope 0 / 3–6 / 10 skills -- pass: MV scope semantics
+[ ] 18. (M2) Add State / Drain / Common Event skill -- pass: Effects apply
+[ ] 19. (M3) $blind:1, silence, stun -- pass: Status affects turn; Magic blocked; no menu
+[ ] 20. (M4) Duplicate counter enemies; both-side counter -- pass: Each counters once, no chain
+[ ] 21. (M5) Damage popup duration, death anim duration -- pass: Frame counts match constants
+[ ] 22. (M6) Kill ally; kill $svlegacy enemy; revive enemy -- pass: Collapse animates; hearts/gauge
+        return
+[ ] 23. (M7) tpCost-only Special; target dies pre-execution -- pass: No soft-lock, cost refunded
+[ ] 24. (M10) Enemy AI ally-heal rule -- pass: Ally healed, not party
+[ ] 25. (M11) Scope 8 / scope 2 menu items -- pass: Scope 8 all party; scope 2 rejected
+[ ] 26. (M12) <RelicParam: mhp+50> -- pass: +50 Max HP
+[ ] 27. (M13) Equip A, swap B, Cancel -- pass: A unchanged
+[ ] 28. (M14) Learned skill + relic skill, unequip -- pass: Skill retained
+[ ] 29. (M15) Change fixed relics, load save; level down/up -- pass: Migrated; no point farming
+[ ] 30. (M16) Fixed relic at center; Grid Size 10 -- pass: Grants; 10×10 board
+[ ] 31. (M17) Ambient map → menu → return -- pass: Ambient resumes
+[ ] 32. (M18) $beam AoE 3 targets -- pass: Beam per target
+[ ] 33. (M19) startWindFoliage / startGodRays -- pass: Visible, peak mid-life
+[ ] 34. (M20) Swarm + beam together -- pass: Neither steals the other
+[ ] 35. (M21) Large map frame time; manual decal, no regions -- pass: No per-frame scan; decal fades
+[ ] 36. (M22) $beam delay=60; stopAll mist same scene -- pass: Beam fires at 60; mist stops
+[ ] 37. (M23) Emitter vx/delay/initialBurst -- pass: Drift + delayed burst
+[ ] 38. (M24) Preset typo; save/load ambient -- pass: Warning; ambient restored
+[ ] 39. (M25) $beamFile:bullet in battle -- pass: Beam to target, no error
+[ ] 40. (M26) Camera instant/panTo bad args; editor param edits -- pass: No crash/NaN; params apply
+[ ] 41. (M27) Stock $ NPC sprite; direction-fixed event -- pass: Correct slicing/facing
+[ ] 42. (M28) Zoom 2 walk to corner; loop map; same-map transfer -- pass: Edge reachable; seamless;
+        no drift
+[ ] 43. (M29) Escape codes, scroll text, 6-line text -- pass: Stock text behavior
+[ ] 44. (M30) W in actor menu -- pass: PageDown works
+[ ] 45. (m1) Idle battle/menu frame profile -- pass: No per-frame rebuilds
+
+End of file. 63 findings: K1-K4, C1-C11, M1-M30, m1-m18.
