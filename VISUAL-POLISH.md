@@ -1,7 +1,7 @@
 # Calico — Visual Polish Doctrine
 
 Testament of development direction. Finalized by OP assessment, 2026-12-18.
-Applies to all Calico work. Repository changes occur only on explicit OP order.
+Applies to all Calico work. **All code changes that include any visual element must be made with this doctrine in mind.** Repository changes occur only on explicit OP order.
 
 ## Principles
 
@@ -23,7 +23,7 @@ Applies to all Calico work. Repository changes occur only on explicit OP order.
 - **S6. Press depth.** Button depresses 2–4px with shadow reduction; release springs back.
 - **S7. Hover lift.** Element raises 1–2px, brightness +5%, cursor response immediate, no delay.
 - **S8. Impact weight.** Hit-stop frames and knockback proportional to force. Screen shake is **constant**, not scaled to damage.
-- **S9. Sound-visual pairing.
+- **S9. Sound-visual pairing.** Every visual feedback event has a matched audio cue at equal intensity. Silent feedback reads as broken.
 - **S10. State legibility.** Disabled, selected, focused, and pressed states are visually distinct at a glance. No state communicated by color alone.
 
 ## Sharpness and Rendering
