@@ -140,6 +140,18 @@
     var _cache = {};
     var _fallbackCache = {};
 
+    // Dogica is monospace: every glyph advances exactly 1em, so text
+    // width is deterministic and must not depend on canvas font metrics
+    // (font-load timing / fallback metrics mismatch variable containers).
+    function dogicaTextWidth(text, fontSize) {
+        var s = String(text == null ? '' : text);
+        var icons = s.match(/\\I\[[^\]]*\]/gi);
+        var iconCount = icons ? icons.length : 0;
+        s = s.replace(/\\[A-Za-z](\[[^\]]*\])?/g, '');
+        s = s.replace(/[\u0300-\u036f]/g, '');
+        return Array.from(s).length * fontSize + iconCount * 32;
+    }
+
     function nowMs() {
         if (typeof performance !== 'undefined' && performance.now) {
             return performance.now();
@@ -421,10 +433,9 @@
 
     Sprite_ItemNameDivider.prototype.setItemName = function(nameText) {
         var next = String(nameText || '');
-        var probe = new Bitmap(420, ITEM_FRAME_SRC_H);
-        probe.fontSize = ITEM_FRAME_FONT_SIZE;
-        var textW = Math.ceil(probe.measureTextWidth(next));
-        var desiredW = Math.max(ITEM_FRAME_SRC_W, textW + FRAME_LEFT_W + FRAME_RIGHT_W + FRAME_SIDE_PAD * 2);
+        var textW = dogicaTextWidth(next, ITEM_FRAME_FONT_SIZE);
+        var desiredW = Math.min(544, Math.max(ITEM_FRAME_SRC_W,
+            textW + TEXT_OUTLINE_WIDTH * 2 + FRAME_LEFT_W + FRAME_RIGHT_W + FRAME_SIDE_PAD * 2));
 
         if (next !== this._text || desiredW !== this._badgeW) {
             this._text = next;
@@ -450,15 +461,11 @@
     };
 
     Sprite_ItemNameDivider.prototype._redrawText = function() {
-        var bmp = this._textBmp;
-        if (bmp.width !== this._badgeW || bmp.height !== this._badgeH) {
-            bmp.resize(this._badgeW, this._badgeH);
-        }
-        bmp.clear();
+        var bmp = new Bitmap(this._badgeW, this._badgeH);
+        this._textBmp = bmp;
+        this._textSpr.bitmap = bmp;
 
-        var midStartX = FRAME_LEFT_W;
         var midSpanW = Math.max(12, this._badgeW - FRAME_LEFT_W - FRAME_RIGHT_W);
-        var innerLeft = midStartX + FRAME_SIDE_PAD;
         var innerW = Math.max(8, midSpanW - FRAME_SIDE_PAD * 2);
         var innerH = Math.max(12, this._badgeH - FRAME_VERT_PAD * 2);
 
@@ -467,14 +474,14 @@
         bmp.outlineColor = 'rgba(0, 0, 0, 0.88)';
         bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
 
-        var measured = bmp.measureTextWidth(this._text);
+        var measured = dogicaTextWidth(this._text, ITEM_FRAME_FONT_SIZE);
         if (measured > innerW && measured > 0) {
             bmp.fontSize = Math.max(10, Math.floor(ITEM_FRAME_FONT_SIZE * (innerW / measured)));
         }
 
-        var drawX = Math.round(innerLeft + ITEM_FRAME_TEXT_OFFSET_X);
         var drawY = Math.round(FRAME_VERT_PAD + ITEM_FRAME_TEXT_OFFSET_Y);
-        bmp.drawText(this._text, drawX, drawY, Math.round(innerW), Math.round(innerH), 'center');
+        bmp.drawText(this._text, Math.round(ITEM_FRAME_TEXT_OFFSET_X), drawY,
+            this._badgeW, Math.round(innerH), 'center');
         bmp._setDirty();
     };
 
@@ -1569,14 +1576,14 @@
             return;
         }
         var bmp = this._tooltipBmp;
-        bmp.fontSize = TOOLTIP_FONT_SIZE;
-        bmp.outlineWidth = SMALL_OUTLINE_WIDTH;
-        var textW = Math.ceil(bmp.measureTextWidth(text));
+        var textW = dogicaTextWidth(text, TOOLTIP_FONT_SIZE);
         var boxW = Math.max(40, textW + 16);
         var boxH = Math.max(22, TOOLTIP_FONT_SIZE + 8);
 
         if (bmp.width !== boxW || bmp.height !== boxH) {
-            bmp.resize(boxW, boxH);
+            bmp = new Bitmap(boxW, boxH);
+            this._tooltipBmp = bmp;
+            this._tooltipSpr.bitmap = bmp;
         }
         bmp.clear();
         bmp.fillRect(0, 0, boxW, boxH, 'rgba(10, 15, 24, 0.95)');

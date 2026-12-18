@@ -135,6 +135,18 @@
     var _bmpCache = {};
     var _fallbackCache = {};
 
+    // Dogica is monospace: every glyph advances exactly 1em, so text
+    // width is deterministic and must not depend on canvas font metrics
+    // (font-load timing / fallback metrics mismatch variable containers).
+    function dogicaTextWidth(text, fontSize) {
+        var s = String(text == null ? '' : text);
+        var icons = s.match(/\\I\[[^\]]*\]/gi);
+        var iconCount = icons ? icons.length : 0;
+        s = s.replace(/\\[A-Za-z](\[[^\]]*\])?/g, '');
+        s = s.replace(/[\u0300-\u036f]/g, '');
+        return Array.from(s).length * fontSize + iconCount * 32;
+    }
+
     function nowMs() {
         if (typeof performance !== 'undefined' && performance.now) {
             return performance.now();
@@ -999,12 +1011,11 @@
     };
 
     Sprite_GridModeButton.prototype.computeRequiredRepeats = function() {
-        var probe = new Bitmap(240, BTN_RENDER_H);
-        probe.fontSize = BTN_FONT_SIZE;
-        var textW = Math.ceil(probe.measureTextWidth(this._label));
+        var textW = dogicaTextWidth(this._label, BTN_FONT_SIZE);
         var scaleY = this._btnH / BTN_SRC_H;
         var midUnitW = BTN_MID_W * scaleY;
-        var neededInnerW = Math.max(BTN_MIN_INNER, textW + BTN_PAD_X * 2);
+        var neededInnerW = Math.max(BTN_MIN_INNER,
+            textW + Math.max(BTN_PAD_X, TEXT_OUTLINE_WIDTH) * 2);
         return Math.max(1, Math.ceil(neededInnerW / midUnitW));
     };
 
@@ -1051,28 +1062,14 @@
     };
 
     Sprite_GridModeButton.prototype._redrawLabel = function() {
-        var bmp = this._labelBmp;
-        if (bmp.width !== this._btnW || bmp.height !== this._btnH) {
-            bmp.resize(this._btnW, this._btnH);
-        }
-        bmp.clear();
-
-        var ctx = bmp._context;
-        ctx.save();
-        ctx.font = BTN_FONT_SIZE + 'px ' + (bmp.fontFace || 'GameFont, sans-serif');
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.lineJoin = 'round';
-        ctx.lineWidth = TEXT_OUTLINE_WIDTH * 2;
-        ctx.strokeStyle = 'rgba(0, 0, 0, 0.92)';
-        ctx.fillStyle = this._selectedMode ? '#ffffff' : this._modeColor;
-
-        var cx = Math.round(this._btnW * 0.5);
-        var cy = Math.round(this._btnH * 0.5);
-        ctx.strokeText(this._label, cx, cy);
-        ctx.fillText(this._label, cx, cy);
-        ctx.restore();
-
+        var bmp = new Bitmap(this._btnW, this._btnH);
+        this._labelBmp = bmp;
+        this._labelSpr.bitmap = bmp;
+        bmp.fontSize = BTN_FONT_SIZE;
+        bmp.textColor = this._selectedMode ? '#ffffff' : this._modeColor;
+        bmp.outlineColor = 'rgba(0, 0, 0, 0.92)';
+        bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
+        bmp.drawText(this._label, 0, 0, this._btnW, this._btnH, 'center');
         bmp._setDirty();
     };
 
@@ -1327,23 +1324,20 @@
         this._btnCancel = new Sprite_GridModeButton('Cancel', 'btn_cancel');
         this._btnSave   = new Sprite_GridModeButton('Save',   'btn_save');
 
-        var maxRep = Math.max(
-            this._btnUnlock.computeRequiredRepeats(),
-            this._btnEdit.computeRequiredRepeats(),
-            this._btnCancel.computeRequiredRepeats(),
-            this._btnSave.computeRequiredRepeats()
-        );
-        var equalBtnW = this._btnUnlock.widthForRepeats(maxRep);
-        this._btnUnlock.applyRepeats(maxRep);
-        this._btnEdit.applyRepeats(maxRep);
-        this._btnCancel.applyRepeats(maxRep);
-        this._btnSave.applyRepeats(maxRep);
+        var modeBtns = [this._btnUnlock, this._btnEdit, this._btnCancel, this._btnSave];
+        var btnWidths = [];
+        var totalBtnW = 0;
+        for (var bi = 0; bi < modeBtns.length; bi++) {
+            modeBtns[bi].applyRepeats(modeBtns[bi].computeRequiredRepeats());
+            btnWidths.push(modeBtns[bi]._btnW);
+            totalBtnW += modeBtns[bi]._btnW;
+        }
 
         this._rotateBmp = loadGridBitmap('rotate');
         this._rotateFallbackBmp = getFallbackRotateBitmap();
         this._rotateSpr = new Sprite();
 
-        var totalControlsW = ROTATE_BTN_SIZE + ROTATE_BTN_GAP_X + equalBtnW * 4 + BTN_GAP_X * 3;
+        var totalControlsW = ROTATE_BTN_SIZE + ROTATE_BTN_GAP_X + totalBtnW + BTN_GAP_X * 3;
         var startX = rightColX + Math.max(0, Math.floor((rightColW - totalControlsW) * 0.5));
         var controlsY = gridY + gridBoardH - BTN_RENDER_H;
 
@@ -1354,16 +1348,10 @@
         this._rotateSpr.y = this._rotateBaseY;
         curX += ROTATE_BTN_SIZE + ROTATE_BTN_GAP_X;
 
-        this._btnUnlock.setBasePos(curX, controlsY);
-        curX += equalBtnW + BTN_GAP_X;
-
-        this._btnEdit.setBasePos(curX, controlsY);
-        curX += equalBtnW + BTN_GAP_X;
-
-        this._btnCancel.setBasePos(curX, controlsY);
-        curX += equalBtnW + BTN_GAP_X;
-
-        this._btnSave.setBasePos(curX, controlsY);
+        for (var bj = 0; bj < modeBtns.length; bj++) {
+            modeBtns[bj].setBasePos(curX, controlsY);
+            curX += btnWidths[bj] + BTN_GAP_X;
+        }
 
         this._pageRoot.addChild(this._rotateSpr);
         this._pageRoot.addChild(this._btnUnlock);
@@ -2244,14 +2232,14 @@
 
     PartyMenu_RelicGridSubViewController.prototype._renderTooltip = function(text, px, py) {
         var bmp = this._tooltipBmp;
-        bmp.fontSize = TOOLTIP_FONT_SIZE;
-        bmp.outlineWidth = SMALL_OUTLINE_WIDTH;
-        var textW = Math.ceil(bmp.measureTextWidth(text));
+        var textW = dogicaTextWidth(text, TOOLTIP_FONT_SIZE);
         var boxW = Math.max(36, textW + 14);
         var boxH = Math.max(20, TOOLTIP_FONT_SIZE + 6);
 
         if (bmp.width !== boxW || bmp.height !== boxH) {
-            bmp.resize(boxW, boxH);
+            bmp = new Bitmap(boxW, boxH);
+            this._tooltipBmp = bmp;
+            this._tooltipSpr.bitmap = bmp;
         }
         bmp.clear();
         bmp.fillRect(0, 0, boxW, boxH, 'rgba(10, 15, 24, 0.95)');
@@ -2332,8 +2320,8 @@
         bmp.outlineWidth = SMALL_OUTLINE_WIDTH;
         var starGlyph = '★';
         var numStr = String(cellCount);
-        var starW = Math.ceil(bmp.measureTextWidth(starGlyph));
-        var numW = Math.ceil(bmp.measureTextWidth(numStr));
+        var starW = dogicaTextWidth(starGlyph, INV_ROW_FONT_SIZE);
+        var numW = dogicaTextWidth(numStr, INV_ROW_FONT_SIZE);
         var gap = 2;
         var totalW = numW + gap + starW;
         var numX = Math.round(rightEdgeX - totalW);
@@ -2442,7 +2430,7 @@
                 bmp.fontSize = INV_ROW_FONT_SIZE;
                 bmp.outlineWidth = SMALL_OUTLINE_WIDTH;
                 var qtyStr = entry.count + 'x';
-                var qtyW = Math.ceil(bmp.measureTextWidth(qtyStr)) + 4;
+                var qtyW = dogicaTextWidth(qtyStr, INV_ROW_FONT_SIZE) + 4;
                 var qtyX = Math.round(shapeRightX - shapeW - 8 - qtyW);
                 bmp.textColor = sel ? '#9fd3ff' : INV_COUNT_COLOR;
                 bmp.drawText(

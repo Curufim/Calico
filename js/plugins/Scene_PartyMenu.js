@@ -162,6 +162,18 @@
     var _bmpCache = {};
     var _fallbackCache = {};
 
+    // Dogica is monospace: every glyph advances exactly 1em, so text
+    // width is deterministic and must not depend on canvas font metrics
+    // (font-load timing / fallback metrics mismatch variable containers).
+    function dogicaTextWidth(text, fontSize) {
+        var s = String(text == null ? '' : text);
+        var icons = s.match(/\\I\[[^\]]*\]/gi);
+        var iconCount = icons ? icons.length : 0;
+        s = s.replace(/\\[A-Za-z](\[[^\]]*\])?/g, '');
+        s = s.replace(/[\u0300-\u036f]/g, '');
+        return Array.from(s).length * fontSize + iconCount * 32;
+    }
+
     function nowMs() {
         if (typeof performance !== 'undefined' && performance.now) {
             return performance.now();
@@ -432,9 +444,7 @@
     };
 
     Sprite_ThreeSliceButton.prototype.computeRequiredRepeats = function() {
-        var probe = new Bitmap(240, BTN_RENDER_H);
-        probe.fontSize = BTN_FONT_SIZE;
-        var textW = Math.ceil(probe.measureTextWidth(this._label));
+        var textW = dogicaTextWidth(this._label, BTN_FONT_SIZE);
         var scaleY = this._btnH / BTN_SRC_H;
         var midUnitW = BTN_MID_W * scaleY;
         var neededInnerW = Math.max(BTN_MIN_INNER, textW + BTN_PAD_X * 2);
@@ -482,11 +492,9 @@
     };
 
     Sprite_ThreeSliceButton.prototype._redrawLabel = function() {
-        var bmp = this._labelBmp;
-        if (bmp.width !== this._btnW || bmp.height !== this._btnH) {
-            bmp.resize(this._btnW, this._btnH);
-        }
-        bmp.clear();
+        var bmp = new Bitmap(this._btnW, this._btnH);
+        this._labelBmp = bmp;
+        this._labelSpr.bitmap = bmp;
         bmp.fontSize = BTN_FONT_SIZE;
         bmp.textColor = this._enabled ? '#ffffff' : '#9aa2b2';
         bmp.outlineColor = 'rgba(0, 0, 0, 0.85)';
@@ -926,16 +934,16 @@
         var coinW = coinBmp ? coinBmp.width : 18;
         var coinH = coinBmp ? coinBmp.height : 18;
 
-        var bmp = this._goldTextBmp;
-        bmp.clear();
+        var label = String(gold);
+        var textW = Math.max(12, dogicaTextWidth(label, 18));
+        var bmp = new Bitmap(textW, 28);
+        this._goldTextBmp = bmp;
+        this._goldTextSpr.bitmap = bmp;
         bmp.fontSize = 18;
         bmp.textColor = '#ffd83b';
         bmp.outlineColor = 'rgba(0, 0, 0, 0.88)';
         bmp.outlineWidth = 3;
-
-        var label = String(gold);
-        var textW = Math.min(bmp.width - 8, Math.max(12, Math.round(bmp.measureTextWidth(label))));
-        bmp.drawText(label, 0, 0, bmp.width, bmp.height, 'right');
+        bmp.drawText(label, 0, 0, textW, bmp.height, 'right');
         bmp._setDirty();
 
         this._goldCoinSpr.bitmap = coinBmp;
@@ -949,7 +957,7 @@
         this._goldHudContainer.x = Math.round(SCREEN_W - GOLD_HUD_RIGHT_MARGIN - totalW);
         this._goldHudContainer.y = Math.round(GOLD_HUD_TOP_MARGIN);
 
-        this._goldTextSpr.x = Math.round(-(bmp.width - textW));
+        this._goldTextSpr.x = 0;
         this._goldTextSpr.y = Math.round((rowH - bmp.height) * 0.5);
 
         this._goldCoinSpr.x = Math.round(textW + GOLD_HUD_COIN_GAP);
@@ -1664,14 +1672,14 @@
         }
         this._tooltipRenderKey = renderKey;
         var bmp = this._tooltipBmp;
-        bmp.fontSize = TOOLTIP_FONT_SIZE;
-        bmp.outlineWidth = 2;
-        var textW = Math.ceil(bmp.measureTextWidth(text));
+        var textW = dogicaTextWidth(text, TOOLTIP_FONT_SIZE);
         var boxW = Math.max(40, textW + 16);
         var boxH = Math.max(22, TOOLTIP_FONT_SIZE + 8);
 
         if (bmp.width !== boxW || bmp.height !== boxH) {
-            bmp.resize(boxW, boxH);
+            bmp = new Bitmap(boxW, boxH);
+            this._tooltipBmp = bmp;
+            this._tooltipSpr.bitmap = bmp;
         }
         bmp.clear();
         bmp.fillRect(0, 0, boxW, boxH, 'rgba(10, 15, 24, 0.95)');

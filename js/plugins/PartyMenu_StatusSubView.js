@@ -123,6 +123,18 @@
     var _bmpCache = {};
     var _fallbackCache = {};
 
+    // Dogica is monospace: every glyph advances exactly 1em, so text
+    // width is deterministic and must not depend on canvas font metrics
+    // (font-load timing / fallback metrics mismatch variable containers).
+    function dogicaTextWidth(text, fontSize) {
+        var s = String(text == null ? '' : text);
+        var icons = s.match(/\\I\[[^\]]*\]/gi);
+        var iconCount = icons ? icons.length : 0;
+        s = s.replace(/\\[A-Za-z](\[[^\]]*\])?/g, '');
+        s = s.replace(/[\u0300-\u036f]/g, '');
+        return Array.from(s).length * fontSize + iconCount * 32;
+    }
+
     function nowMs() {
         if (typeof performance !== 'undefined' && performance.now) {
             return performance.now();
@@ -454,18 +466,24 @@
         fillSpr.y = roundedY;
         fillSpr.visible = fillW > 0;
 
-        if (textBmp.width !== barW || textBmp.height !== barH) {
-            textBmp.resize(barW, barH);
+        if (!textSpr.bitmap || textSpr.bitmap.width !== barW || textSpr.bitmap.height !== barH) {
+            textSpr.bitmap = new Bitmap(barW, barH);
         }
+        textBmp = textSpr.bitmap;
         textBmp.clear();
-        textBmp.fontSize = Math.max(FONT_SIZE_GAUGE_MIN, Math.min(FONT_SIZE_GAUGE_MAX, barH - 2));
-        textBmp.textColor = '#ffffff';
-        textBmp.outlineColor = 'rgba(0, 0, 0, 0.92)';
-        textBmp.outlineWidth = GAUGE_OUTLINE_WIDTH;
         var label = String(Math.max(0, Math.floor(curVal || 0))) + '/' + String(Math.max(0, Math.floor(maxVal || 0)));
         var gTextX = Math.round(GAUGE_TEXT_PAD_L + GAUGE_TEXT_OFFSET_X);
         var gTextY = Math.round(GAUGE_TEXT_OFFSET_Y);
-        textBmp.drawText(label, gTextX, gTextY, Math.max(12, barW - gTextX - 2), barH, 'left');
+        var gaugeFontSize = Math.max(FONT_SIZE_GAUGE_MIN, Math.min(FONT_SIZE_GAUGE_MAX, barH - 2));
+        while (gaugeFontSize > 8 && dogicaTextWidth(label, gaugeFontSize) > barW - gTextX - 2) {
+            gaugeFontSize--;
+        }
+        textBmp.fontSize = gaugeFontSize;
+        textBmp.textColor = '#ffffff';
+        textBmp.outlineColor = 'rgba(0, 0, 0, 0.92)';
+        textBmp.outlineWidth = GAUGE_OUTLINE_WIDTH;
+        textBmp.drawText(label, gTextX, gTextY,
+            Math.max(12, barW - gTextX - 2, dogicaTextWidth(label, gaugeFontSize)), barH, 'left');
         textBmp._setDirty();
 
         textSpr.y = roundedY;
@@ -484,7 +502,7 @@
         var lvText = 'Lv.' + (actor.level || 1);
         hBmp.fontSize = FONT_SIZE_LEVEL;
         hBmp.outlineWidth = TEXT_OUTLINE_WIDTH;
-        var lvW = Math.ceil(hBmp.measureTextWidth(lvText)) + 6;
+        var lvW = dogicaTextWidth(lvText, FONT_SIZE_LEVEL) + 6;
         hBmp.textColor = '#ffd83b';
         hBmp.outlineColor = 'rgba(0, 0, 0, 0.85)';
         var lvX = Math.round(this._colW - lvW + LEVEL_TEXT_OFFSET_X);
@@ -1012,14 +1030,14 @@
             return;
         }
         var bmp = this._tooltipBmp;
-        bmp.fontSize = FONT_SIZE_TOOLTIP;
-        bmp.outlineWidth = SMALL_OUTLINE_WIDTH;
-        var textW = Math.ceil(bmp.measureTextWidth(text));
+        var textW = dogicaTextWidth(text, FONT_SIZE_TOOLTIP);
         var boxW = Math.max(40, textW + 16);
         var boxH = Math.max(22, FONT_SIZE_TOOLTIP + 8);
 
         if (bmp.width !== boxW || bmp.height !== boxH) {
-            bmp.resize(boxW, boxH);
+            bmp = new Bitmap(boxW, boxH);
+            this._tooltipBmp = bmp;
+            this._tooltipSpr.bitmap = bmp;
         }
         bmp.clear();
         bmp.fillRect(0, 0, boxW, boxH, 'rgba(10, 15, 24, 0.95)');

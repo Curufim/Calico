@@ -190,6 +190,18 @@
     var _bmpCache = {};
     var _fallbackCache = {};
 
+    // Dogica is monospace: every glyph advances exactly 1em, so text
+    // width is deterministic and must not depend on canvas font metrics
+    // (font-load timing / fallback metrics mismatch variable containers).
+    function dogicaTextWidth(text, fontSize) {
+        var s = String(text == null ? '' : text);
+        var icons = s.match(/\\I\[[^\]]*\]/gi);
+        var iconCount = icons ? icons.length : 0;
+        s = s.replace(/\\[A-Za-z](\[[^\]]*\])?/g, '');
+        s = s.replace(/[\u0300-\u036f]/g, '');
+        return Array.from(s).length * fontSize + iconCount * 32;
+    }
+
     function nowMs() {
         if (typeof performance !== 'undefined' && performance.now) {
             return performance.now();
@@ -1628,14 +1640,14 @@
             return;
         }
         var bmp = this._tooltipBmp;
-        bmp.fontSize = TOOLTIP_FONT_SIZE;
-        bmp.outlineWidth = SMALL_OUTLINE_WIDTH;
-        var textW = Math.ceil(bmp.measureTextWidth(text));
+        var textW = dogicaTextWidth(text, TOOLTIP_FONT_SIZE);
         var boxW = Math.max(40, textW + 16);
         var boxH = Math.max(22, TOOLTIP_FONT_SIZE + 8);
 
         if (bmp.width !== boxW || bmp.height !== boxH) {
-            bmp.resize(boxW, boxH);
+            bmp = new Bitmap(boxW, boxH);
+            this._tooltipBmp = bmp;
+            this._tooltipSpr.bitmap = bmp;
         }
         bmp.clear();
         bmp.fillRect(0, 0, boxW, boxH, 'rgba(10, 15, 24, 0.95)');

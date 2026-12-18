@@ -272,6 +272,18 @@
     var ALLY_DIM_TINT       = 0xDCE2EC;
     var ALLY_DIM_LERP_SPEED = 0.25;
 
+    // Dogica is monospace: every glyph advances exactly 1em, so text
+    // width is deterministic and must not depend on canvas font metrics
+    // (font-load timing / fallback metrics mismatch variable containers).
+    function dogicaTextWidth(text, fontSize) {
+        var s = String(text == null ? '' : text);
+        var icons = s.match(/\\I\[[^\]]*\]/gi);
+        var iconCount = icons ? icons.length : 0;
+        s = s.replace(/\\[A-Za-z](\[[^\]]*\])?/g, '');
+        s = s.replace(/[\u0300-\u036f]/g, '');
+        return Array.from(s).length * fontSize + iconCount * 32;
+    }
+
     function nowMs() {
         if (typeof performance !== 'undefined' && performance.now) {
             return performance.now();
@@ -880,26 +892,27 @@
             return;
         }
 
-        bmp.fontSize = 14;
-        bmp.textColor = '#ffffff';
-        bmp.outlineColor = 'rgba(0, 0, 0, 0.85)';
-        bmp.outlineWidth = 3;
-
         var maxTextW = ANN_MAX_W - (ANN_LEFT_W + ANN_RIGHT_W) - ANN_PAD_X * 2;
         var displayText = actionText;
-        if (bmp.measureTextWidth(displayText) > maxTextW) {
-            while (displayText.length > 3 && bmp.measureTextWidth(displayText + '…') > maxTextW) {
+        if (dogicaTextWidth(displayText, 14) > maxTextW) {
+            while (displayText.length > 3 && dogicaTextWidth(displayText + '…', 14) > maxTextW) {
                 displayText = displayText.slice(0, -1);
             }
             displayText = displayText + '…';
         }
 
-        var textW = Math.ceil(bmp.measureTextWidth(displayText));
+        var textW = dogicaTextWidth(displayText, 14);
         var desiredW = ANN_LEFT_W + Math.max(ANN_MIN_MID_W, textW + ANN_PAD_X * 2) + ANN_RIGHT_W;
         this._rebuildSlices(desiredW);
 
-        bmp.clear();
-        bmp.drawText(displayText, 0, 0, bmp.width, ANN_SLICE_H, 'center');
+        bmp = new Bitmap(desiredW, ANN_SLICE_H);
+        this._textBitmap = bmp;
+        this._textSprite.bitmap = bmp;
+        bmp.fontSize = 14;
+        bmp.textColor = '#ffffff';
+        bmp.outlineColor = 'rgba(0, 0, 0, 0.85)';
+        bmp.outlineWidth = 3;
+        bmp.drawText(displayText, 0, 0, desiredW, ANN_SLICE_H, 'center');
         bmp._setDirty();
     };
 
@@ -1689,9 +1702,7 @@
     };
 
     Sprite_DiamondActionNode.prototype._computeRepeatCount = function() {
-        var probe = new Bitmap(240, ACTION_SPRITE_H);
-        probe.fontSize = ACTION_NODE_FONT_SZ;
-        var textW = probe.measureTextWidth(this._label);
+        var textW = dogicaTextWidth(this._label, ACTION_NODE_FONT_SZ);
         var innerBudget = Math.max(8, ACTION_TEXT_INNER_W);
         if (textW <= innerBudget) return 1;
         var usablePerRepeat = Math.max(10, ACTION_BODY_W - ACTION_TEXT_PAD_X * 2);
@@ -2258,14 +2269,14 @@
             return;
         }
         var bmp = this._tooltipBmp;
-        bmp.fontSize = FONT_SIZE_TOOLTIP;
-        bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
-        var textW = Math.ceil(bmp.measureTextWidth(text));
+        var textW = dogicaTextWidth(text, FONT_SIZE_TOOLTIP);
         var boxW = Math.max(40, textW + 16);
         var boxH = Math.max(24, FONT_SIZE_TOOLTIP + 10);
 
         if (bmp.width !== boxW || bmp.height !== boxH) {
-            bmp.resize(boxW, boxH);
+            bmp = new Bitmap(boxW, boxH);
+            this._tooltipBmp = bmp;
+            this._tooltipSpr.bitmap = bmp;
         }
         bmp.clear();
         var borderHex = rgbToHex(this._currentModeTint);
