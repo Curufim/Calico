@@ -66,6 +66,13 @@
  *   $fxframe:4               - Skill/item tag: delays $fx spawn until DB animation frame 4.
  *   $fxtravel:[caster,target]- Skill/item tag: moves $fx from caster anchor to target anchor.
  *   $fxanchor:hand,chest     - Optional skill/item tag: sets origin and target anchor names.
+ *
+ * Party formation:
+ *   $gameParty.formation() returns formation slots in battle-member order.
+ *   Default for three heroes is [3, 2, 1]: slot #1 is rightmost, #2 is
+ *   center, and #3 is leftmost. Battle sprite positions use these slots.
+ *   $gameParty.setFormation([3, 2, 1]) changes the assignment for a later
+ *   FormationSubView; actorAtFormationSlot(slot) resolves a slot to a hero.
  */
 (function() {
     'use strict';
@@ -106,6 +113,7 @@
     var MAGICAL_CAST_ANIM_ID             = 1;
     var MAGICAL_POST_CAST_EXTRA_DELAY    = 0;
     var MAGICAL_CAST_SAFETY_MAX_FRAMES   = 240;
+    var ANNOUNCEMENT_FRAMES              = 180;
 
     var PARTY_TURN_END_MP_RATIO          = 0.10;
 
@@ -508,6 +516,105 @@
     };
     Game_Party.prototype.resetGroupTp = function() { this._groupTp = 0; };
 
+    // Formation slots are stored by actor ID so a later FormationSubView can
+    // rearrange heroes without depending on party order. Slot #1 is the
+    // rightmost battle position; higher slots move left. The default
+    // three-hero assignment in battle-member order is therefore [3, 2, 1].
+    Game_Party.prototype._normalizeFormation = function() {
+        var members = this.battleMembers ? this.battleMembers() : [];
+        var total = members.length;
+        var source = this._formationByActorId || {};
+        var normalized = {};
+        var usedSlots = {};
+        var i;
+        var actorId;
+        var slot;
+
+        for (i = 0; i < members.length; i++) {
+            actorId = members[i].actorId();
+            slot = Number(source[actorId]);
+            if (slot >= 1 && slot <= total && Math.floor(slot) === slot &&
+                    !usedSlots[slot]) {
+                normalized[actorId] = slot;
+                usedSlots[slot] = true;
+            }
+        }
+
+        for (i = 0; i < members.length; i++) {
+            actorId = members[i].actorId();
+            if (normalized[actorId]) continue;
+            slot = total - i;
+            if (usedSlots[slot]) {
+                slot = 1;
+                while (slot <= total && usedSlots[slot]) slot++;
+            }
+            if (slot <= total) {
+                normalized[actorId] = slot;
+                usedSlots[slot] = true;
+            }
+        }
+
+        this._formationByActorId = normalized;
+        return normalized;
+    };
+
+    Game_Party.prototype.formation = function() {
+        var members = this.battleMembers ? this.battleMembers() : [];
+        var slotsByActorId = this._normalizeFormation();
+        var result = [];
+        for (var i = 0; i < members.length; i++) {
+            result.push(slotsByActorId[members[i].actorId()]);
+        }
+        return result;
+    };
+
+    Game_Party.prototype.setFormation = function(slots) {
+        var members = this.battleMembers ? this.battleMembers() : [];
+        if (!Array.isArray(slots) || slots.length !== members.length) {
+            return false;
+        }
+        var usedSlots = {};
+        var next = {};
+        for (var i = 0; i < members.length; i++) {
+            var slot = Number(slots[i]);
+            if (slot < 1 || slot > members.length ||
+                    Math.floor(slot) !== slot || usedSlots[slot]) {
+                return false;
+            }
+            usedSlots[slot] = true;
+            next[members[i].actorId()] = slot;
+        }
+        this._formationByActorId = next;
+        return true;
+    };
+
+    Game_Party.prototype.formationSlotFor = function(actor) {
+        if (!actor) return null;
+        var actorId = (typeof actor === 'number') ? actor : actor.actorId();
+        var slotsByActorId = this._normalizeFormation();
+        return slotsByActorId[actorId] || null;
+    };
+
+    Game_Party.prototype.actorAtFormationSlot = function(slot) {
+        var members = this.battleMembers ? this.battleMembers() : [];
+        var slotsByActorId = this._normalizeFormation();
+        for (var i = 0; i < members.length; i++) {
+            if (slotsByActorId[members[i].actorId()] === Number(slot)) {
+                return members[i];
+            }
+        }
+        return null;
+    };
+
+    Game_Party.prototype.formationMembers = function() {
+        var members = this.battleMembers ? this.battleMembers() : [];
+        var result = [];
+        for (var slot = 1; slot <= members.length; slot++) {
+            result.push(this.actorAtFormationSlot(slot));
+        }
+        return result;
+    };
+
     var _Game_Actor_gainHp = Game_Actor.prototype.gainHp;
     Game_Actor.prototype.gainHp = function(value) {
         var before = this._hp;
@@ -701,7 +808,7 @@
     BattleManager.announce = function(name, action) {
         this._announcement.name = name;
         this._announcement.action = action;
-        this._announcement.timer = 120;
+        this._announcement.timer = ANNOUNCEMENT_FRAMES;
     };
     BattleManager.announcement = function() { return this._announcement; };
     BattleManager.updateAnnouncement = function() {
@@ -838,7 +945,17 @@
         if (this._isEnemy) {
             p = formationPos(false, this._battler.index(), $gameTroop.members().length);
         } else {
-            p = formationPos(true, this._battler.index(), $gameParty.battleMembers().length);
+            var formationSlot = ($gameParty && $gameParty.formationSlotFor)
+                ? $gameParty.formationSlotFor(this._battler)
+                : null;
+            var formationIndex = formationSlot
+                ? formationSlot - 1
+                : this._battler.index();
+            p = formationPos(
+                true,
+                formationIndex,
+                $gameParty.battleMembers().length
+            );
         }
         this.x = this._targetX = p.x;
         this.y = this._targetY = p.y;
@@ -3270,6 +3387,7 @@
         SPECIAL_GRADIENT: SPECIAL_GRADIENT,
         SPECIAL_GRAD_ROT_SPEED: SPECIAL_GRAD_ROT_SPEED,
         MAX_ACTION_WAIT_FRAMES: MAX_ACTION_WAIT_FRAMES,
+        ANNOUNCEMENT_FRAMES: ANNOUNCEMENT_FRAMES,
         MAGICAL_POST_CAST_EXTRA_DELAY: MAGICAL_POST_CAST_EXTRA_DELAY,
         ENABLE_ANIM_PARTICLES: ENABLE_ANIM_PARTICLES,
         ANIM_PARTICLE_DEBUG: ANIM_PARTICLE_DEBUG,

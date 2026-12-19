@@ -51,7 +51,9 @@
  * ===================================
  * Home to HUD elements, diamond command UI,
  * active-ally edge-glow snake, and dim/desaturation on unselected allies.
- * Pairs with BattleSubMenu.js and requires BattleEngine.js.
+ * The announcement banner shows "choose target" for the full duration of
+ * party target selection. Pairs with BattleSubMenu.js and requires
+ * BattleEngine.js.
  */
 (function() {
     'use strict';
@@ -99,6 +101,7 @@
     var ANN_SLIDE_LERP     = 0.10;
     var ANN_BOB_AMP        = 1.5;
     var ANN_BOB_SPEED      = 0.035;
+    var ANN_CHOOSE_TARGET_TEXT = 'choose target';
 
     var COMBO_FLOAT_X         = SCREEN_W - 30;
     var COMBO_FLOAT_Y         = 72;
@@ -1043,8 +1046,24 @@
         Sprite.prototype.update.call(this);
         var ann = BattleManager.announcement ? BattleManager.announcement() : { name: '', action: '', timer: 0 };
         var introDone = !(BattleManager.isIntroRevealDone && !BattleManager.isIntroRevealDone());
-        var shouldShow = !!(introDone && ann && ann.timer > 0 && ann.action);
-        var nextAction = shouldShow ? String(ann.action) : '';
+        var scene = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
+        var selectingBattler = null;
+        if (scene && scene._pendingTargetAction &&
+                scene._targetPool && scene._targetPool.length > 0) {
+            if (scene._phase === 'turn_queue' && scene._activeStep &&
+                    scene._activeStep.kind === 'action_select_target') {
+                selectingBattler = scene._activeStep.battler;
+            } else if (scene._phase === 'target_select') {
+                selectingBattler = scene._currentBattler;
+            }
+        }
+        var partyChoosingTarget = !!(selectingBattler &&
+            selectingBattler.isActor && selectingBattler.isActor());
+        var shouldShow = !!(introDone &&
+            (partyChoosingTarget || (ann && ann.timer > 0 && ann.action)));
+        var nextAction = partyChoosingTarget
+            ? ANN_CHOOSE_TARGET_TEXT
+            : (shouldShow ? String(ann.action) : '');
 
         if (nextAction !== this._lastAction || (ann && ann.timer !== this._lastTimer && ANNOUNCE_BMP && ANNOUNCE_BMP.isReady())) {
             this._lastAction = nextAction;

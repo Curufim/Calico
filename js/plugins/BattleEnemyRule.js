@@ -46,6 +46,8 @@
  *   foe: undead
  *   self
  *   random
+ *   formation              (party formation slots: #1 40%, #2 35%, #3 25%;
+ *                           weights renormalize over alive available slots)
  *   target                 (from context.matchedTargets; random tie-break)
  *
  * Public API (window.BattleEnemyRule):
@@ -401,6 +403,35 @@
         return arr[Math.floor(Math.random() * arr.length)];
     }
 
+    var FORMATION_TARGET_WEIGHTS = [40, 35, 25];
+
+    function pickFormationTarget(pool) {
+        if (!pool || pool.length === 0 || !$gameParty ||
+                !$gameParty.actorAtFormationSlot) {
+            return null;
+        }
+
+        var candidates = [];
+        var totalWeight = 0;
+        for (var slot = 1; slot <= FORMATION_TARGET_WEIGHTS.length; slot++) {
+            var actor = $gameParty.actorAtFormationSlot(slot);
+            if (!actor || pool.indexOf(actor) < 0 || !isBattlerAlive(actor)) {
+                continue;
+            }
+            var weight = FORMATION_TARGET_WEIGHTS[slot - 1];
+            candidates.push({ actor: actor, weight: weight });
+            totalWeight += weight;
+        }
+        if (candidates.length === 0 || totalWeight <= 0) return null;
+
+        var roll = Math.random() * totalWeight;
+        for (var i = 0; i < candidates.length; i++) {
+            roll -= candidates[i].weight;
+            if (roll < 0) return candidates[i].actor;
+        }
+        return candidates[candidates.length - 1].actor;
+    }
+
     // ================================================================
     // Preprogrammed Condition Evaluators
     // ================================================================
@@ -668,6 +699,12 @@
             return randPick ? [randPick] : [];
         }
 
+        if (selector === 'formation') {
+            var formationPick = pickFormationTarget(pool);
+            if (!formationPick) formationPick = pickRandomElement(pool);
+            return formationPick ? [formationPick] : [];
+        }
+
         if (selector === 'foe: undead' || selector === 'foe:undead') {
             var undeadPool = pool.filter(function(f) { return isBattlerUndead(f); });
             var pickedUndead = pickRandomElement(undeadPool);
@@ -763,6 +800,8 @@
         evaluateCondition:      evaluateCondition,
         isActionUsable:         isActionUsable,
         resolveTargets:         resolveTargets,
+        formationTargetWeights: FORMATION_TARGET_WEIGHTS.slice(),
+        pickFormationTarget:    pickFormationTarget,
         registerCondition:      registerCondition,
         registerTargetSelector: registerTargetSelector
     };

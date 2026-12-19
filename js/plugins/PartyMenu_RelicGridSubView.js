@@ -65,7 +65,7 @@
     var BTN_VIBRATE_AMP_Y  = 1.4;
 
     // Typography — Font Sizes & Text X/Y Offsets
-    var BTN_FONT_SIZE          = 9;
+    var BTN_FONT_SIZE          = 14;
     var POINTS_FONT_SIZE       = 15;
     var MODE_BADGE_FONT_SIZE   = 14;
     var INV_HEADER_FONT_SIZE   = 15;
@@ -1038,6 +1038,13 @@
         this._redrawLabel();
     };
 
+    Sprite_GridModeButton.prototype.setLabel = function(label) {
+        var nextLabel = String(label || '');
+        if (this._label === nextLabel) return;
+        this._label = nextLabel;
+        this._redrawLabel();
+    };
+
     Sprite_GridModeButton.prototype.setBasePos = function(x, y) {
         this._anchorX = Math.round(x);
         this._anchorY = Math.round(y);
@@ -1201,7 +1208,7 @@
         this._visible = false;
         this._openProgress = 0;
         this._mode = 'edit';
-        this._focusTarget = 'btn_edit';
+        this._focusTarget = 'btn_mode';
         this._gridRow = 0;
         this._gridCol = 0;
         this._selectedUnlockCell = null;
@@ -1361,51 +1368,46 @@
         var rightColX = gridX + gridBoardW + COL_GAP_X;
         var rightColW = Math.max(240, innerX + innerW - rightColX);
 
-        this._btnUnlock = new Sprite_GridModeButton('Unlock', 'btn_unlock');
-        this._btnEdit   = new Sprite_GridModeButton('Equip',   'btn_edit');
+        // One mode button toggles Equip/Unlock. It is created with the
+        // wider "Unlock" label so its width remains stable when the label
+        // swaps to "Equip"; _syncModeButtons sets the current label.
+        this._btnMode   = new Sprite_GridModeButton('Unlock', 'btn_mode');
         this._btnCancel = new Sprite_GridModeButton('Cancel', 'btn_cancel');
         this._btnSave   = new Sprite_GridModeButton('Save',   'btn_save');
 
-        var modeBtns = [this._btnUnlock, this._btnEdit, this._btnCancel, this._btnSave];
-        // Equal width for all four buttons, based on the widest label:
-        // every button takes the maximum required repeats. At font 9 the
-        // widest labels (Unlock/Cancel, 54px) fit 2 repeats (96px), so
-        // the row totals 4*96 + gaps = 390px inside the right column.
-        var equalRepeats = 1;
-        for (var bi = 0; bi < modeBtns.length; bi++) {
-            equalRepeats = Math.max(equalRepeats, modeBtns[bi].computeRequiredRepeats());
-        }
+        var modeBtns = [this._btnMode, this._btnCancel, this._btnSave];
         var btnWidths = [];
         var totalBtnW = 0;
-        for (var bj2 = 0; bj2 < modeBtns.length; bj2++) {
-            modeBtns[bj2].applyRepeats(equalRepeats);
-            btnWidths.push(modeBtns[bj2]._btnW);
-            totalBtnW += modeBtns[bj2]._btnW;
+        for (var bi = 0; bi < modeBtns.length; bi++) {
+            modeBtns[bi].applyRepeats(modeBtns[bi].computeRequiredRepeats());
+            btnWidths.push(modeBtns[bi]._btnW);
+            totalBtnW += modeBtns[bi]._btnW;
         }
 
         this._rotateBmp = loadGridBitmap('rotate');
         this._rotateFallbackBmp = getFallbackRotateBitmap();
         this._rotateSpr = new Sprite();
 
-        var totalControlsW = totalBtnW + BTN_GAP_X * 3;
+        // Rotate is leftmost below the inventory window. At font 14 the
+        // labeled buttons are 152 + 152 + 124px; with the 28px Rotate
+        // button and three 2px gaps, the centered row totals 462px.
+        var totalControlsW = ROTATE_BTN_SIZE + totalBtnW + BTN_GAP_X * 3;
         var startX = rightColX + Math.max(0, Math.floor((rightColW - totalControlsW) * 0.5));
         var controlsY = gridY + gridBoardH - BTN_RENDER_H;
 
-        var curX = startX;
-        // Rotate sits top middle, centered above the rightmost grid cell.
-        this._rotateBaseX = Math.round(gridX + (GRID_DIM - 1) * pitch + CELL_SPRITE_SIZE * 0.5 - ROTATE_BTN_SIZE * 0.5);
-        this._rotateBaseY = gridY - ROTATE_BTN_SIZE - 4;
+        this._rotateBaseX = startX;
+        this._rotateBaseY = controlsY + Math.floor((BTN_RENDER_H - ROTATE_BTN_SIZE) * 0.5);
         this._rotateSpr.x = this._rotateBaseX;
         this._rotateSpr.y = this._rotateBaseY;
 
+        var curX = startX + ROTATE_BTN_SIZE + BTN_GAP_X;
         for (var bj = 0; bj < modeBtns.length; bj++) {
             modeBtns[bj].setBasePos(curX, controlsY);
             curX += btnWidths[bj] + BTN_GAP_X;
         }
 
         this._pageRoot.addChild(this._rotateSpr);
-        this._pageRoot.addChild(this._btnUnlock);
-        this._pageRoot.addChild(this._btnEdit);
+        this._pageRoot.addChild(this._btnMode);
         this._pageRoot.addChild(this._btnCancel);
         this._pageRoot.addChild(this._btnSave);
 
@@ -1608,7 +1610,7 @@
         this._rootLayer.visible = true;
         this._openProgress = 0;
         this._mode = 'edit';
-        this._focusTarget = 'btn_edit';
+        this._focusTarget = 'btn_mode';
         this._selectedUnlockCell = null;
         this._heldRelic = null;
         this._dragRelicSpr.visible = false;
@@ -1721,7 +1723,7 @@
         var changed = (this._mode !== nextMode);
         this._mode = nextMode;
         this._selectedUnlockCell = null;
-        this._focusTarget = nextMode === 'unlock' ? 'btn_unlock' : 'btn_edit';
+        this._focusTarget = 'btn_mode';
         this._bgWindow.setEditModeTarget(this._mode === 'edit', false);
         this._syncModeButtons();
         if (changed && !silent) {
@@ -1732,13 +1734,12 @@
 
     PartyMenu_RelicGridSubViewController.prototype._syncModeButtons = function() {
         var activeColor = getModeAccentColor(this._mode);
-        this._btnUnlock.setModeVisuals(this._mode === 'unlock', activeColor);
-        this._btnEdit.setModeVisuals(this._mode === 'edit', activeColor);
+        this._btnMode.setLabel(this._mode === 'unlock' ? 'Unlock' : 'Equip');
+        this._btnMode.setModeVisuals(true, activeColor);
         this._btnCancel.setModeVisuals(false, activeColor);
         this._btnSave.setModeVisuals(false, activeColor);
 
-        this._btnUnlock.setFocused(this._focusTarget === 'btn_unlock');
-        this._btnEdit.setFocused(this._focusTarget === 'btn_edit');
+        this._btnMode.setFocused(this._focusTarget === 'btn_mode');
         this._btnCancel.setFocused(this._focusTarget === 'btn_cancel');
         this._btnSave.setFocused(this._focusTarget === 'btn_save');
     };
@@ -2591,11 +2592,8 @@
         if (this._focusTarget === 'btn_rotate') {
             return { x: this._rotateBaseX, y: this._rotateBaseY, w: ROTATE_BTN_SIZE, h: ROTATE_BTN_SIZE };
         }
-        if (this._focusTarget === 'btn_unlock') {
-            return { x: this._btnUnlock._anchorX, y: this._btnUnlock._anchorY, w: this._btnUnlock._btnW, h: this._btnUnlock._btnH };
-        }
-        if (this._focusTarget === 'btn_edit') {
-            return { x: this._btnEdit._anchorX, y: this._btnEdit._anchorY, w: this._btnEdit._btnW, h: this._btnEdit._btnH };
+        if (this._focusTarget === 'btn_mode') {
+            return { x: this._btnMode._anchorX, y: this._btnMode._anchorY, w: this._btnMode._btnW, h: this._btnMode._btnH };
         }
         if (this._focusTarget === 'btn_cancel') {
             return { x: this._btnCancel._anchorX, y: this._btnCancel._anchorY, w: this._btnCancel._btnW, h: this._btnCancel._btnH };
@@ -2745,7 +2743,7 @@
                 if (this._gridRow > 0) this._gridRow--;
             } else if (dir === 'down') {
                 if (this._gridRow < GRID_DIM - 1) this._gridRow++;
-                else this._focusTarget = this._mode === 'unlock' ? 'btn_unlock' : 'btn_edit';
+                else this._focusTarget = 'btn_mode';
             } else if (dir === 'left') {
                 if (this._gridCol > 0) this._gridCol--;
             } else if (dir === 'right') {
@@ -2766,7 +2764,7 @@
                 this._focusTarget = 'grid';
             } else if (dir === 'down') {
                 if (grouped.length > 1 && this._invIndex < grouped.length - 1) this._invIndex++;
-                else this._focusTarget = this._mode === 'unlock' ? 'btn_unlock' : 'btn_edit';
+                else this._focusTarget = 'btn_mode';
             } else if (dir === 'up') {
                 if (this._invIndex > 0) this._invIndex--;
             }
@@ -2787,7 +2785,7 @@
             return;
         }
 
-        var order = ['btn_rotate', 'btn_unlock', 'btn_edit', 'btn_cancel', 'btn_save'];
+        var order = ['btn_rotate', 'btn_mode', 'btn_cancel', 'btn_save'];
         var idx = order.indexOf(this._focusTarget);
         if (idx < 0) idx = 1;
         if (dir === 'left' && idx > 0) {
@@ -2810,14 +2808,9 @@
             this._triggerRotate();
             return;
         }
-        if (this._focusTarget === 'btn_unlock') {
-            this._btnUnlock.triggerPressVibration();
-            this._setMode('unlock', false);
-            return;
-        }
-        if (this._focusTarget === 'btn_edit') {
-            this._btnEdit.triggerPressVibration();
-            this._setMode('edit', false);
+        if (this._focusTarget === 'btn_mode') {
+            this._btnMode.triggerPressVibration();
+            this._setMode(this._mode === 'unlock' ? 'edit' : 'unlock', false);
             return;
         }
         if (this._focusTarget === 'btn_cancel') {
@@ -2865,13 +2858,9 @@
             py >= this._rotateBaseY && py <= this._rotateBaseY + ROTATE_BTN_SIZE) {
             return { target: 'btn_rotate' };
         }
-        if (px >= this._btnUnlock._anchorX && px <= this._btnUnlock._anchorX + this._btnUnlock._btnW &&
-            py >= this._btnUnlock._anchorY && py <= this._btnUnlock._anchorY + this._btnUnlock._btnH) {
-            return { target: 'btn_unlock' };
-        }
-        if (px >= this._btnEdit._anchorX && px <= this._btnEdit._anchorX + this._btnEdit._btnW &&
-            py >= this._btnEdit._anchorY && py <= this._btnEdit._anchorY + this._btnEdit._btnH) {
-            return { target: 'btn_edit' };
+        if (px >= this._btnMode._anchorX && px <= this._btnMode._anchorX + this._btnMode._btnW &&
+            py >= this._btnMode._anchorY && py <= this._btnMode._anchorY + this._btnMode._btnH) {
+            return { target: 'btn_mode' };
         }
         if (px >= this._btnCancel._anchorX && px <= this._btnCancel._anchorX + this._btnCancel._btnW &&
             py >= this._btnCancel._anchorY && py <= this._btnCancel._anchorY + this._btnCancel._btnH) {

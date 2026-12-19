@@ -34,6 +34,9 @@
  *   $svframes:<state>=<count>  Override frame count
  *   $melee / $ranged / $magical Action tag mode for dash & cast animations
  *
+ * Enemy troop sprites use 'casting' for $magical skills. The 'dashing'
+ * state is disabled for enemy troop sprites.
+ *
  * DEBUG
  * -----
  *   Plugin command:  SpriteAnim play <stateName>
@@ -179,6 +182,7 @@
     // ================================================================
     BattlerSV.prototype.playState = function(stateName) {
         if (this._isLegacySheet()) return false;
+        if (this._isEnemy && stateName === 'dashing') return false;
         var cfg = STATES[stateName];
         if (!cfg) return false;
 
@@ -413,8 +417,8 @@
         var hasMagical = /\$magical\b/i.test(note);
         var hasRanged = /\$ranged\b/i.test(note);
 
+        if (hasMagical) return 'magical';
         if (hasMelee && !hasRanged) return 'melee';
-        if (hasMagical && !hasRanged) return 'magical';
         if (hasRanged) return 'ranged';
         return 'ranged';
     }
@@ -444,9 +448,13 @@
 
         if (action.type === 'attack' || action.type === 'skill') {
             var mode = _getActionTagMode(action, attacker);
+            var attackerIsEnemy = !!(attacker.isEnemy && attacker.isEnemy());
             if (mode === 'melee') {
-                if (!attackerSpr._dashPhase) attackerSpr.playState('dashing');
+                if (!attackerIsEnemy && !attackerSpr._dashPhase) {
+                    attackerSpr.playState('dashing');
+                }
             } else if (mode === 'magical') {
+                // Party and enemy troop sprites both cast for $magical.
                 // N4: BattleEngine's magical cast hold already played 'casting'
                 // for this action; replaying here doubles the animation whenever
                 // the one-shot finished before _beginAction.

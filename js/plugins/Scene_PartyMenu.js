@@ -26,6 +26,9 @@
  *   button.png        - 42x22 px (12px left, 17px repeated middle, 12px right)
  *   arrow.png         - 22x16 px (left-pointing; mirrored for right arrow)
  *   coin.png          - gold currency icon shown at top-right beside gold amount
+ *   party_menu_paper_bg.png - 960x540 light beige pixel-art paper texture
+ *                             with gold border details; gradient fallback
+ *                             remains if the image is absent
  *
  * OPENING THE SCENE (from Event Script or JS):
  *   Scene_PartyMenu.open();
@@ -99,8 +102,9 @@
     var GRID_H          = 236;
     var ITEM_W          = STATUS_W + PANEL_GAP_X + GRID_W;
     var ITEM_H          = 150;
-    var BOTTOM_Y        = SCREEN_H - BOTTOM_MARGIN_Y - BTN_RENDER_H;
-    var TOP_Y           = Math.max(8, Math.floor((BOTTOM_Y - (STATUS_H + SECTION_GAP_Y + ITEM_H)) * 0.5));
+    var BOTTOM_BUTTON_LIFT_Y = 8;
+    var BOTTOM_Y        = SCREEN_H - BOTTOM_MARGIN_Y - BTN_RENDER_H - BOTTOM_BUTTON_LIFT_Y;
+    var TOP_Y           = Math.max(8, Math.floor(((BOTTOM_Y + BOTTOM_BUTTON_LIFT_Y) - (STATUS_H + SECTION_GAP_Y + ITEM_H)) * 0.5));
 
     // Doctrine timing scale (S19, 60 FPS): fast 100ms, standard 200ms,
     // emphasis 400ms. Open entrance: 200ms per group, 50ms stagger (S2),
@@ -778,6 +782,31 @@
         bgBmp.gradientFillRect(0, 0, SCREEN_W, SCREEN_H, '#161b26', '#0a0d14', true);
         this._bgSprite = new Sprite(bgBmp);
         this.addChild(this._bgSprite);
+
+        this._paperBgBmp = loadUiBitmap('party_menu_paper_bg');
+        this._paperBgSprite = new Sprite(this._paperBgBmp);
+        this._paperBgSprite.visible = false;
+        this.addChild(this._paperBgSprite);
+
+        var self = this;
+        var syncPaperBackground = function() {
+            var bmp = self._paperBgBmp;
+            if (!bmp || !bmp.isReady() || bmp.width <= 0 || bmp.height <= 0) {
+                self._paperBgSprite.visible = false;
+                return;
+            }
+            self._paperBgSprite.bitmap = bmp;
+            self._paperBgSprite.setFrame(0, 0, bmp.width, bmp.height);
+            self._paperBgSprite.x = 0;
+            self._paperBgSprite.y = 0;
+            self._paperBgSprite.scale.x = SCREEN_W / bmp.width;
+            self._paperBgSprite.scale.y = SCREEN_H / bmp.height;
+            self._paperBgSprite.visible = true;
+        };
+        if (this._paperBgBmp && this._paperBgBmp.addLoadListener) {
+            this._paperBgBmp.addLoadListener(syncPaperBackground);
+        }
+        syncPaperBackground();
     };
 
     Scene_PartyMenu.prototype._createContentRoot = function() {
@@ -1096,8 +1125,11 @@
             this._snakeSprite.opacity = snakeState.opacity;
         }
 
-        // S18 banner travel/fade instead of instant visibility.
-        var bannerTarget = this._activeSubPanel ? 1 : 0;
+        // S18 banner travel/fade instead of instant visibility. Real
+        // sub-views own their full-screen presentation and must not show
+        // the stale phase banner; only Formation/Save stubs use it.
+        var bannerTarget = (this._activeSubPanel === 'formation' ||
+            this._activeSubPanel === 'save') ? 1 : 0;
         if (this._bannerProgress < bannerTarget) {
             this._bannerProgress = Math.min(bannerTarget, this._bannerProgress + 1 / TIME_STANDARD_FRAMES);
         } else if (this._bannerProgress > bannerTarget) {
@@ -1404,21 +1436,25 @@
     };
 
     Scene_PartyMenu.prototype._refreshSubPanelBanner = function() {
-        if (!this._activeSubPanel) return;
+        if (!this._subPanelBanner) return;
         var bmp = this._subPanelBanner.bitmap;
         bmp.clear();
+        if (this._activeSubPanel !== 'formation' &&
+                this._activeSubPanel !== 'save') {
+            this._bannerProgress = 0;
+            this._subPanelBanner.visible = false;
+            this._subPanelBanner.opacity = 0;
+            bmp._setDirty();
+            return;
+        }
         bmp.fillRect(0, 0, bmp.width, bmp.height, 'rgba(12, 16, 26, 0.92)');
         bmp.fontSize = 15;
         bmp.textColor = '#ffd83b';
         var labelMap = {
-            status:    'Status Sub-View (Phase 3) — Press Esc to return',
-            grid:      'Relic Grid Sub-View (Phase 4) — Press Esc to return',
-            item:      'Item Grid Sub-View (Phase 3) — Press Esc to return',
-            skills:    'Menu Skills Sub-View (Phase 3) — Press Esc to return',
             formation: 'Formation Sub-Menu (Stubbed for later) — Press Esc to return',
             save:      'Save Sub-Menu (Stubbed for later) — Press Esc to return'
         };
-        bmp.drawText(labelMap[this._activeSubPanel] || this._activeSubPanel, 12, 5, bmp.width - 24, 24, 'center');
+        bmp.drawText(labelMap[this._activeSubPanel], 12, 5, bmp.width - 24, 24, 'center');
         bmp._setDirty();
     };
 
