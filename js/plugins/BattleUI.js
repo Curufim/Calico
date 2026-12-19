@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.7.1 Battle UI: TP gauge, integrated actor plates, boss HP gauge, announcement banner, combo counter, diamond action menu, hover tooltips, and ally highlight/dimming.
+ * @plugindesc v1.8 Battle UI: TP gauge, integrated actor plates, boss HP gauge, announcement banner, combo counter, diamond action menu, hover tooltips, and ally highlight/dimming.
  * @author
  *
  * @param Party Panel Background
@@ -118,7 +118,7 @@
     // Bottom HUD layout
     var PARTY_X = 12;
     var PARTY_W = 268;
-    var PARTY_H = 212;
+    var PARTY_H = 230;
     var PARTY_Y = SCREEN_H - PARTY_H - 6;
     var PARTY_MAX_MEMBERS = 3;
 
@@ -479,8 +479,7 @@
         var data = (typeof $dataEnemies !== 'undefined' && enemy._enemyId)
             ? $dataEnemies[enemy._enemyId] : null;
         var note = data && data.note ? String(data.note) : '';
-        if (/\$boss\b/i.test(note) || /<boss>/i.test(note)) return true;
-        return (enemy.mhp || 0) >= 300;
+        return /\$boss\b/i.test(note);
     }
 
     function findBossEnemy() {
@@ -1151,14 +1150,15 @@
         this._fullSprite = new Sprite(BOSS_HP_FULL_BMP);
         this.addChild(this._fullSprite);
 
-        this._nameSprite = new Sprite(new Bitmap(360, 15));
-        this._nameSprite.x = 228;
+        this._nameSprite = new Sprite(new Bitmap(220, 15));
+        this._nameSprite.x = 298;
         this._nameSprite.y = 0;
         this.addChild(this._nameSprite);
 
         this._numericSprite = new Sprite(new Bitmap(130, 15));
         this._numericSprite.x = 676;
         this._numericSprite.y = 0;
+        this._numericSprite.visible = false;
         this.addChild(this._numericSprite);
     };
 
@@ -1172,7 +1172,7 @@
             bmp.textColor = '#ffffff';
             bmp.outlineColor = 'rgba(0,0,0,0.95)';
             bmp.outlineWidth = 3;
-            bmp.drawText(name, 0, 0, 360, 15, 'center');
+            bmp.drawText(name, 0, 0, 220, 15, 'center');
             bmp._setDirty();
         }
         var numeric = boss ? Math.max(0, boss.hp) + '/' + Math.max(0, boss.mhp) : '';
@@ -1239,6 +1239,13 @@
             this._trailSprite.visible = true;
         } else this._trailSprite.visible = false;
         this._refreshText(boss);
+        var scene = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
+        var bossSprite = (scene && scene._spriteFor) ? scene._spriteFor(boss) : null;
+        if (bossSprite) {
+            this._nameSprite.visible = true;
+            this._nameSprite.x = Math.round(bossSprite.x - this.x - 110);
+            this._nameSprite.y = Math.round(bossSprite.y + 3 - this.y);
+        } else this._nameSprite.visible = false;
     };
 
     // ================================================================
@@ -1974,7 +1981,14 @@
             ctx.stroke();
         }
         if (active) {
-            corner(3, 3, 1, 1, '#eed84c');
+            for (var ay = 3; ay <= 53; ay += 2) {
+                var alpha = Math.abs(ay + 1 - 28) / 25;
+                ctx.fillStyle = 'rgba(238,216,76,' + alpha.toFixed(3) + ')';
+                ctx.fillRect(2, ay, 3, 2);
+            }
+            ctx.fillStyle = '#eed84c';
+            ctx.fillRect(2, 2, 26, 3);
+            ctx.fillRect(2, 51, 26, 3);
         }
         if (targeted) {
             corner(6, 6, 1, 1, '#60ff80');
@@ -2116,7 +2130,7 @@
         this.opacity = 0;
         this.backOpacity = 0;
         this._lastFull = {};
-        this._rowHeight = 68;
+        this._rowHeight = 74;
         this._rowSprites = [];
         this._lastStateSig = '';
         this._highlightedActor = null;
@@ -2145,7 +2159,7 @@
         }
         this._rowSprites = [];
         var members = $gameParty.battleMembers();
-        this._rowHeight = 68;
+        this._rowHeight = 74;
 
         for (var idx = 0; idx < members.length && idx < PARTY_MAX_MEMBERS; idx++) {
             var actor = members[idx];

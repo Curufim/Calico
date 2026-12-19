@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.2.0 Target selection, single/all scope resolution, and floating target cursor controller. Requires BattleEngine.
+ * @plugindesc v1.2.1 Target selection, single/all scope resolution, and floating target cursor controller. Requires BattleEngine.
  * @author
  *
  * @param Cursor Offset Y
@@ -133,7 +133,6 @@
         }
         var sprites = [];
         for (var i = 0; i < targets.length; i++) {
-            if (targets[i] && targets[i].isEnemy && targets[i].isEnemy()) continue;
             var sp = spriteLookupFn(targets[i]);
             if (sp && sprites.indexOf(sp) < 0) sprites.push(sp);
         }
@@ -155,7 +154,12 @@
                 this._snakeTargets[j] = targetSpr;
                 snake.resetTrail();
             }
-            snake.setSnakeColors([96, 255, 128], [0, 204, 72]); // vivid green ally target
+            var tb = targetSpr._battler;
+            if (tb && typeof tb.isEnemy === 'function' && tb.isEnemy()) {
+                snake.setSnakeColors([255, 96, 96], [232, 24, 24]); // vivid red enemy target
+            } else {
+                snake.setSnakeColors([96, 255, 128], [0, 204, 72]); // vivid green ally target
+            }
             snake.updateSnake(targetSpr, true);
         }
         this.visible = false; // container only; snakes render on targets
