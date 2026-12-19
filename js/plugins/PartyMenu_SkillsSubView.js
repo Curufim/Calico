@@ -2230,6 +2230,7 @@
         if (this._activeSubPanel === 'skills' && this._skillsSubView && this._skillsSubView.isVisible()) {
             Scene_Base.prototype.update.call(this);
             this._skillsSubView.update();
+            this._updateSubViewGrayscale();
             return;
         }
         _PMSS_Scene_PartyMenu_update.call(this);

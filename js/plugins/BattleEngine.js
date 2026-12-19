@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.9.1 Core battle engine: CTB turn flow, action/turn queue mini-phases, damage/heal/multi-hit execution, counter stance, non-turn-consuming items, hit-stop, $magical cast hold, Flee/Escape & DB animation FX bridge.
+ * @plugindesc v2.9.2 Core battle engine: CTB turn flow, action/turn queue mini-phases, damage/heal/multi-hit execution, counter stance, non-turn-consuming items, hit-stop, $magical cast hold, Flee/Escape & DB animation FX bridge.
  * @author
  *
  * @param Idle Frame Frames
@@ -1099,8 +1099,20 @@
     var ENEMY_ACTION_H = 8;
     var _enemyGaugeBitmapCache = {};
 
-    function enemyGaugeBitmap(filled) {
-        var key = filled ? 'full' : 'empty';
+    function enemyActionSpeedState(battler) {
+        if (window.BattleHUDActionSpeedState) return BattleHUDActionSpeedState(battler);
+        return 'normal';
+    }
+    function enemyActionPalette(state) {
+        var palettes = window.BattleHUDActionSpeedPalettes || {
+            normal: ['#fff3a1', '#eed84c', '#8a7414'],
+            haste: ['#ffd09a', '#ff8a2a', '#8a3d08'],
+            slow: ['#e2c6ff', '#a45cff', '#4b2382']
+        };
+        return palettes[state] || palettes.normal;
+    }
+    function enemyGaugeBitmap(filled, speedState) {
+        var key = (filled ? 'full' : 'empty') + '|' + (speedState || 'normal');
         if (_enemyGaugeBitmapCache[key]) return _enemyGaugeBitmapCache[key];
         var bmp = new Bitmap(ENEMY_ACTION_W, ENEMY_ACTION_H);
         var ctx = bmp._context;
@@ -1111,13 +1123,13 @@
         ctx.lineTo(ENEMY_ACTION_W - 5, ENEMY_ACTION_H - 1);
         ctx.lineTo(0, ENEMY_ACTION_H - 1);
         ctx.closePath();
-        ctx.fillStyle = filled ? '#eed84c' : '#100e0e';
+        ctx.fillStyle = filled ? enemyActionPalette(speedState)[1] : '#100e0e';
         ctx.fill();
         ctx.clip();
         if (filled) {
-            ctx.fillStyle = '#fff3a1';
+            ctx.fillStyle = enemyActionPalette(speedState)[0];
             ctx.fillRect(0, 0, ENEMY_ACTION_W, 3);
-            ctx.fillStyle = '#8a7414';
+            ctx.fillStyle = enemyActionPalette(speedState)[2];
             ctx.fillRect(0, ENEMY_ACTION_H - 2, ENEMY_ACTION_W, 2);
         } else {
             ctx.fillStyle = 'rgba(73,61,52,0.55)';
@@ -1217,12 +1229,18 @@
         this._flashTimer = 0;
         this._lastQueueRank = -1;
         this._lastCastKey = '';
+        this._speedState = enemyActionSpeedState(battler);
+        this._speedTransition = 0;
 
         this._bgSprite = new Sprite(enemyGaugeBitmap(false));
         this._bgSprite.x = -ENEMY_ACTION_W / 2;
         this.addChild(this._bgSprite);
 
-        this._fillSprite = new Sprite(enemyGaugeBitmap(true));
+        this._prevFillSprite = new Sprite(enemyGaugeBitmap(true, this._speedState));
+        this._prevFillSprite.x = -ENEMY_ACTION_W / 2;
+        this._prevFillSprite.visible = false;
+        this.addChild(this._prevFillSprite);
+        this._fillSprite = new Sprite(enemyGaugeBitmap(true, this._speedState));
         this._fillSprite.x = -ENEMY_ACTION_W / 2;
         this._fillSprite.visible = false;
         this.addChild(this._fillSprite);
@@ -1258,7 +1276,7 @@
         this._tipSprite.visible = false;
         this.addChild(this._tipSprite);
 
-        this._readyDiamond = new Sprite(enemyDiamondBitmap(12, '#eed84c', true));
+        this._readyDiamond = new Sprite(enemyDiamondBitmap(12, enemyActionPalette(this._speedState)[1], true));
         this._readyDiamond.anchor.x = 0.5;
         this._readyDiamond.anchor.y = 0.5;
         this._readyDiamond.x = ENEMY_ACTION_W / 2 - 2;
@@ -1280,9 +1298,9 @@
         this._drawTargetTicks();
         this.addChild(this._targetTicks);
 
-        this._queueSprite = new Sprite(new Bitmap(18, 18));
-        this._queueSprite.x = ENEMY_ACTION_W / 2 + 3;
-        this._queueSprite.y = -5;
+        this._queueSprite = new Sprite(new Bitmap(22, 22));
+        this._queueSprite.x = ENEMY_ACTION_W / 2 + 1;
+        this._queueSprite.y = -7;
         this.addChild(this._queueSprite);
 
         this._castSprite = new Sprite(new Bitmap(20, 20));
@@ -1340,7 +1358,7 @@
             ctx.lineTo(0, ENEMY_ACTION_H - 1);
             ctx.lineTo(2, ENEMY_ACTION_H / 2);
             ctx.closePath();
-            ctx.fillStyle = ENEMY_ACTION_TIP_COLOR;
+            ctx.fillStyle = enemyActionPalette(this._speedState)[0];
             ctx.fill();
             ctx.strokeStyle = '#100e0e';
             ctx.lineWidth = 1;
@@ -1354,7 +1372,7 @@
     Sprite_ChargeGauge.prototype._getParticleBitmap = function() {
         if (!this._particleBmp) {
             this._particleBmp = new Bitmap(3, 3);
-            this._particleBmp.fillRect(0, 0, 3, 3, ENEMY_ACTION_PARTICLE_COLOR);
+            this._particleBmp.fillRect(0, 0, 3, 3, enemyActionPalette(this._speedState)[1]);
             this._particleBmp._setDirty();
         }
         return this._particleBmp;
@@ -1406,10 +1424,10 @@
             var ctx = bmp._context;
             ctx.save();
             ctx.beginPath();
-            ctx.moveTo(9, 1);
-            ctx.lineTo(17, 9);
-            ctx.lineTo(9, 17);
-            ctx.lineTo(1, 9);
+            ctx.moveTo(11, 1);
+            ctx.lineTo(21, 11);
+            ctx.lineTo(11, 21);
+            ctx.lineTo(1, 11);
             ctx.closePath();
             ctx.fillStyle = rank === 1 ? '#eed84c' : '#100e0e';
             ctx.fill();
@@ -1417,10 +1435,10 @@
             ctx.lineWidth = 2;
             ctx.stroke();
             ctx.restore();
-            bmp.fontSize = 11;
+            bmp.fontSize = 9;
             bmp.textColor = rank === 1 ? '#100e0e' : '#eed84c';
             bmp.outlineWidth = 0;
-            bmp.drawText(String(rank), 0, 2, 18, 14, 'center');
+            bmp.drawText(['', 'I', 'II', 'III'][rank] || String(rank), 0, 4, 22, 14, 'center');
         }
         bmp._setDirty();
     };
@@ -1503,6 +1521,21 @@
             return;
         }
 
+        var nextSpeedState = enemyActionSpeedState(this._battler);
+        if (nextSpeedState !== this._speedState) {
+            this._prevFillSprite.bitmap = enemyGaugeBitmap(true, this._speedState);
+            this._speedState = nextSpeedState;
+            this._fillSprite.bitmap = enemyGaugeBitmap(true, this._speedState);
+            this._readyDiamond.bitmap = enemyDiamondBitmap(12,
+                enemyActionPalette(this._speedState)[1], true);
+            this._tipBmp = null;
+            this._tipSprite.bitmap = this._getTipBitmap();
+            for (var ci = 0; ci < this._chevrons.length; ci++) {
+                this._chevrons[ci].bitmap = this._getTipBitmap();
+            }
+            this._particleBmp = null;
+            this._speedTransition = 12;
+        }
         var targetRatio = this._getTargetRatio();
         var targetDelta = targetRatio - this._lastTargetRatio;
         if (Math.abs(targetDelta) > 0.035 && this._lastTargetRatio > 0.001 &&
@@ -1522,6 +1555,17 @@
             this._fillSprite.setFrame(0, 0, Math.max(1, fillW + 4), ENEMY_ACTION_H);
             this._fillSprite.visible = true;
         } else this._fillSprite.visible = false;
+        if (this._speedTransition > 0) {
+            this._speedTransition--;
+            var speedBlend = 1 - this._speedTransition / 12;
+            this._prevFillSprite.setFrame(0, 0, Math.max(1, fillW + 4), ENEMY_ACTION_H);
+            this._prevFillSprite.opacity = Math.round(255 * (1 - speedBlend));
+            this._prevFillSprite.visible = fillW > 0;
+            this._fillSprite.opacity = Math.round(255 * speedBlend);
+        } else {
+            this._prevFillSprite.visible = false;
+            this._fillSprite.opacity = 255;
+        }
 
         if (this._ghostTimer > 0) {
             this._ghostTimer--;
@@ -1532,7 +1576,8 @@
             this._ghostSprite.scale.x = Math.max(0, Math.round((b - a) * (ENEMY_ACTION_W - 5)));
             this._ghostSprite.scale.y = ENEMY_ACTION_H - 2;
             this._ghostSprite.visible = this._ghostSprite.scale.x > 0;
-            this._ghostSprite.opacity = Math.round(220 * this._ghostTimer / 12);
+            this._ghostSprite.bitmap = enemySolidBitmap(enemyActionPalette(this._speedState)[0]);
+            this._ghostSprite.opacity = Math.round(180 * this._ghostTimer / 12);
         } else this._ghostSprite.visible = false;
 
         var isFull = targetRatio >= 1.0;
@@ -2159,9 +2204,21 @@
             return;
         }
 
+        var counterSkill = (stance && stance.skillId && typeof $dataSkills !== 'undefined')
+            ? $dataSkills[stance.skillId] : null;
+        var counterMpCost = counterSkill ? (counterSkill.mpCost || 0) : 0;
+        if (counterMpCost > 0) {
+            if ((counterer.mp || 0) < counterMpCost) {
+                this._activeStep = null;
+                return;
+            }
+            if (counterer.gainMp) counterer.gainMp(-counterMpCost);
+        }
+
         var counterAction = {
             type: stance && stance.skillId ? 'skill' : 'attack',
             skillId: stance && stance.skillId ? stance.skillId : undefined,
+            mpCost: counterMpCost,
             source: 'counter',
             attacker: counterer,
             label: 'Counter',

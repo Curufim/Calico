@@ -2021,6 +2021,7 @@
         if (this._activeSubPanel === 'item' && this._itemSubView && this._itemSubView.isVisible()) {
             Scene_Base.prototype.update.call(this);
             this._itemSubView.update();
+            this._updateSubViewGrayscale();
             return;
         }
         _PMIS_Scene_PartyMenu_update.call(this);

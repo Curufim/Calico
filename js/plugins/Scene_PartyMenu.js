@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.3 Phase 2 Scene_PartyMenu: Dedicated sprite-driven party scene with 9-slice windows, tiled 3-slice buttons, breathing arrow.png tabs, 2px chasing snake focus, top-right coin HUD, and full mouse support.
+ * @plugindesc v1.3.1 Phase 2 Scene_PartyMenu: Dedicated sprite-driven party scene with 9-slice windows, tiled 3-slice buttons, breathing arrow.png tabs, 2px chasing snake focus, top-right coin HUD, and full mouse support.
  * @author
  *
  * @param Image Directory
@@ -1971,6 +1971,43 @@
         }
     };
 
+
+    Scene_PartyMenu.prototype._updateSubViewGrayscale = function() {
+        var active = this._activeSubPanel === 'item' ||
+            this._activeSubPanel === 'skills' ||
+            this._activeSubPanel === 'status';
+        if (this._subViewGrayProgress == null) this._subViewGrayProgress = 0;
+        if (active && this._subViewGrayProgress < 1) {
+            this._subViewGrayProgress = Math.min(1, this._subViewGrayProgress + 1 / 12);
+        } else if (!active && this._subViewGrayProgress > 0) {
+            this._subViewGrayProgress = Math.max(0, this._subViewGrayProgress - 1 / 12);
+        }
+        var progress = this._subViewGrayProgress;
+        var amount = active ? 1 - Math.pow(1 - progress, 3) : progress * progress * progress;
+        this._subViewGrayAmount = amount;
+        if (!(window.PIXI && PIXI.GrayFilter)) return;
+        var foreground = [];
+        if (this._itemSubView && this._itemSubView._root) foreground.push(this._itemSubView._root);
+        if (this._skillsSubView && this._skillsSubView._rootLayer) foreground.push(this._skillsSubView._rootLayer);
+        if (this._statusSubView && this._statusSubView._rootLayer) foreground.push(this._statusSubView._rootLayer);
+        for (var i = 0; i < this.children.length; i++) {
+            var child = this.children[i];
+            if (!child || foreground.indexOf(child) >= 0) continue;
+            if (!child._partySubViewGrayFilter) {
+                child._partySubViewGrayFilter = new PIXI.GrayFilter();
+                if (window.PIXI && PIXI.Rectangle) child.filterArea = new PIXI.Rectangle(0, 0, Graphics.width, Graphics.height);
+                var filters = Array.isArray(child.filters) ? child.filters.slice() : [];
+                filters.push(child._partySubViewGrayFilter);
+                child.filters = filters;
+                child._partySubViewGrayLast = -1;
+            }
+            if (child._partySubViewGrayLast !== amount) {
+                child._partySubViewGrayLast = amount;
+                child._partySubViewGrayFilter.gray = amount;
+            }
+        }
+    };
+
     Scene_PartyMenu.prototype.update = function() {
         Scene_Base.prototype.update.call(this);
         this._pulseTick++;
@@ -2017,6 +2054,7 @@
         this._updateSnakeCursor();
         this._updateHoverTooltip();
         this._applyOpenAnimation(this._openProgress);
+        this._updateSubViewGrayscale();
     };
 
     // Map menu call (ESC / X / right-click cancel) opens the party

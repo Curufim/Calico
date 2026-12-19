@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.8 Battle UI: TP gauge, integrated actor plates, boss HP gauge, announcement banner, combo counter, diamond action menu, hover tooltips, and ally highlight/dimming.
+ * @plugindesc v1.9 Battle UI: TP gauge, integrated actor plates, boss HP gauge, announcement banner, combo counter, diamond action menu, hover tooltips, and ally highlight/dimming.
  * @author
  *
  * @param Party Panel Background
@@ -168,9 +168,9 @@
 
     // Gauge sizes: HP/MP = 128x12, Action = 96x8 (order: HP -> MP -> Action)
     var BAR_HP_W        = 152;
-    var BAR_HP_H        = 12;
+    var BAR_HP_H        = 14;
     var BAR_MP_W        = 152;
-    var BAR_MP_H        = 10;
+    var BAR_MP_H        = 12;
     var BAR_ACT_W       = 152;
     var BAR_ACT_H       = 8;
     var BAR_HP_OFFSET_Y = 14;
@@ -419,7 +419,7 @@
         var clamped = Math.max(0, Math.min(1, satAmount));
         if (stateCache.lastSat === clamped) return;
         stateCache.lastSat = clamped;
-        filter.reset();
+filter.reset();
         if (clamped > 0.001) {
             filter.saturate(-clamped, false);
         }
@@ -514,17 +514,32 @@
         ctx.closePath();
     }
 
+    var ACTION_SPEED_PALETTES = {
+        normal: ['#fff3a1', '#eed84c', '#8a7414'],
+        haste: ['#ffd09a', '#ff8a2a', '#8a3d08'],
+        slow: ['#e2c6ff', '#a45cff', '#4b2382']
+    };
+    function actionSpeedState(battler) {
+        if (!battler || !battler.hasSvStatus) return 'normal';
+        var modifier = 1;
+        if (battler.hasSvStatus('haste')) modifier *= 1.3;
+        if (battler.hasSvStatus('slow')) modifier *= 0.8;
+        return modifier > 1.001 ? 'haste' : modifier < 0.999 ? 'slow' : 'normal';
+    }
+    window.BattleHUDActionSpeedState = actionSpeedState;
+    window.BattleHUDActionSpeedPalettes = ACTION_SPEED_PALETTES;
+
     var _hudGaugeBitmapCache = {};
-    function hudGaugeBitmap(kind, filled) {
+    function hudGaugeBitmap(kind, filled, speedState) {
         var size = getBarSize(kind);
-        var key = kind + '|' + size.w + 'x' + size.h + '|' + (filled ? 'full' : 'empty');
+        var key = kind + '|' + size.w + 'x' + size.h + '|' + (filled ? 'full' : 'empty') + '|' + (speedState || 'normal');
         if (_hudGaugeBitmapCache[key]) return _hudGaugeBitmapCache[key];
         var bmp = new Bitmap(size.w, size.h);
         var ctx = bmp._context;
         var colors = {
             hp: ['#ff6b72', '#f23a42', '#621618'],
             mp: ['#8cecff', '#37cbe7', '#18515c'],
-            action: ['#fff3a1', '#eed84c', '#8a7414']
+            action: ACTION_SPEED_PALETTES[speedState] || ACTION_SPEED_PALETTES.normal
         }[kind] || ['#ffffff', '#cccccc', '#555555'];
         ctx.save();
         drawHudPolygon(ctx, 0, 0, size.w, size.h, 4);
@@ -1208,11 +1223,11 @@
             this._lastNumeric = '';
             this._entrance = 0;
         }
-        this._entrance = Math.min(1, this._entrance + 1 / 12);
+        this._entrance = Math.min(1, this._entrance + 1 / 24);
         var ease = 1 - Math.pow(1 - this._entrance, 3);
         this.visible = true;
-        this.opacity = Math.round(hudAlpha * ease);
-        this.y = TP_TOP_MARGIN + TP_BAR_H + 2 - Math.round((1 - ease) * 6);
+        this.opacity = hudAlpha;
+        this.y = TP_TOP_MARGIN + TP_BAR_H + 2;
 
         var target = boss.mhp > 0 ? Math.max(0, Math.min(1, boss.hp / boss.mhp)) : 0;
         var prev = this._displayRatio;
@@ -1228,14 +1243,25 @@
             this._trailRatio -= (this._trailRatio - this._displayRatio) * 0.06;
         }
 
+        var clipW = Math.max(0, Math.min(816, Math.round(816 * ease)));
+        var clipLeft = Math.floor((816 - clipW) / 2);
+        var clipRight = clipLeft + clipW;
+        this._emptySprite.x = clipLeft;
+        this._emptySprite.setFrame(clipLeft, 0, clipW, 15);
+        this._emptySprite.visible = clipW > 0;
+        this._clipWidth = clipW;
         var fillW = Math.floor(816 * this._displayRatio);
-        if (fillW > 0) {
-            this._fullSprite.setFrame(0, 0, fillW, 15);
+        var fillRight = Math.min(fillW, clipRight);
+        if (fillRight > clipLeft) {
+            this._fullSprite.x = clipLeft;
+            this._fullSprite.setFrame(clipLeft, 0, fillRight - clipLeft, 15);
             this._fullSprite.visible = true;
         } else this._fullSprite.visible = false;
         var trailW = Math.floor(816 * this._trailRatio);
-        if (trailW > fillW) {
-            this._trailSprite.setFrame(0, 0, trailW, 15);
+        var trailRight = Math.min(trailW, clipRight);
+        if (trailW > fillW && trailRight > clipLeft) {
+            this._trailSprite.x = clipLeft;
+            this._trailSprite.setFrame(clipLeft, 0, trailRight - clipLeft, 15);
             this._trailSprite.visible = true;
         } else this._trailSprite.visible = false;
         this._refreshText(boss);
@@ -1243,6 +1269,7 @@
         var bossSprite = (scene && scene._spriteFor) ? scene._spriteFor(boss) : null;
         if (bossSprite) {
             this._nameSprite.visible = true;
+            this._nameSprite.opacity = Math.round(255 * ease);
             this._nameSprite.x = Math.round(bossSprite.x - this.x - 110);
             this._nameSprite.y = Math.round(bossSprite.y + 3 - this.y);
         } else this._nameSprite.visible = false;
@@ -1575,6 +1602,8 @@
         this._ghostTo = initialRatio;
         this._ghostTimer = 0;
         this._lastNumeric = '';
+        this._speedState = kind === 'action' ? actionSpeedState(actor) : 'normal';
+        this._speedTransition = 0;
 
         this._bgSprite = new Sprite(hudGaugeBitmap(kind, false));
         this.addChild(this._bgSprite);
@@ -1583,12 +1612,12 @@
         this._previewSprite.visible = false;
         this.addChild(this._previewSprite);
 
-        this._trailSprite = new Sprite(hudGaugeBitmap(kind, true));
+        this._trailSprite = new Sprite(hudGaugeBitmap(kind, true, this._speedState));
         this._trailSprite.opacity = BAR_TRAIL_OPACITY;
         this._trailSprite.visible = false;
         this.addChild(this._trailSprite);
 
-        this._fillSprite = new Sprite(hudGaugeBitmap(kind, true));
+        this._fillSprite = new Sprite(hudGaugeBitmap(kind, true, this._speedState));
         this.addChild(this._fillSprite);
 
         this._impactSprite = new Sprite(hudSolidBitmap('#ffffff'));
@@ -1618,7 +1647,7 @@
             this._tipSprite = new Sprite(this._getTipBitmap());
             this._tipSprite.visible = false;
             this.addChild(this._tipSprite);
-            this._readyDiamond = new Sprite(hudDiamondBitmap(12, '#eed84c', true));
+            this._readyDiamond = new Sprite(hudDiamondBitmap(12, ACTION_SPEED_PALETTES[this._speedState][1], true));
             this._readyDiamond.anchor.x = 0.5;
             this._readyDiamond.anchor.y = 0.5;
             this._readyDiamond.x = this._barW - 2;
@@ -1630,7 +1659,7 @@
         if (kind === 'hp' || kind === 'mp') {
             this._numericSprite = new Sprite(new Bitmap(76, this._barH + 2));
             this._numericSprite.x = this._barW - 78;
-            this._numericSprite.y = -1;
+            this._numericSprite.y = 0;
             this.addChild(this._numericSprite);
         }
 
@@ -1647,7 +1676,7 @@
     Sprite_AllyBar.prototype._getParticleBitmap = function() {
         if (!this._particleBmp) {
             this._particleBmp = new Bitmap(4, 4);
-            this._particleBmp.fillRect(0, 0, 4, 4, ACTION_PARTICLE_COLOR);
+            this._particleBmp.fillRect(0, 0, 4, 4, ACTION_SPEED_PALETTES[this._speedState][1]);
             this._particleBmp._setDirty();
         }
         return this._particleBmp;
@@ -1740,11 +1769,11 @@
         this._lastNumeric = text;
         var bmp = this._numericSprite.bitmap;
         bmp.clear();
-        bmp.fontSize = 10;
+        bmp.fontSize = 11;
         bmp.textColor = '#ffffff';
         bmp.outlineColor = 'rgba(0,0,0,0.95)';
         bmp.outlineWidth = 3;
-        bmp.drawText(text, 0, 0, 76, this._barH + 2, 'right');
+        bmp.drawText(text, 0, 1, 76, this._barH, 'right');
         bmp._setDirty();
     };
 
@@ -1763,6 +1792,20 @@
 
     Sprite_AllyBar.prototype.update = function() {
         Sprite.prototype.update.call(this);
+        if (this._kind === 'action') {
+            var nextSpeedState = actionSpeedState(this._actor);
+            if (nextSpeedState !== this._speedState) {
+                this._trailSprite.bitmap = hudGaugeBitmap('action', true, this._speedState);
+                this._speedState = nextSpeedState;
+                this._fillSprite.bitmap = hudGaugeBitmap('action', true, this._speedState);
+                this._readyDiamond.bitmap = hudDiamondBitmap(12,
+                    ACTION_SPEED_PALETTES[this._speedState][1], true);
+                this._tipBmp = null;
+                if (this._tipSprite) this._tipSprite.bitmap = this._getTipBitmap();
+                this._particleBmp = null;
+                this._speedTransition = 12;
+            }
+        }
         var targetRatio = this._getTargetRatio();
         var targetDelta = targetRatio - this._lastTargetRatio;
 
@@ -1809,10 +1852,22 @@
         } else this._fillSprite.visible = false;
 
         var trailW = Math.floor((this._barW - 5) * this._trailRatio);
-        if (trailW > fillW && this._kind !== 'action') {
+        if (this._kind === 'action' && this._speedTransition > 0) {
+            this._speedTransition--;
+            var blend = 1 - this._speedTransition / 12;
+            this._trailSprite.setFrame(0, 0, Math.max(1, fillW + 4), this._barH);
+            this._trailSprite.opacity = Math.round(255 * (1 - blend));
+            this._trailSprite.visible = fillW > 0;
+            this._fillSprite.opacity = Math.round(255 * blend);
+        } else if (trailW > fillW && this._kind !== 'action') {
+            this._trailSprite.opacity = BAR_TRAIL_OPACITY;
             this._trailSprite.setFrame(0, 0, Math.max(1, trailW + 4), this._barH);
             this._trailSprite.visible = true;
-        } else this._trailSprite.visible = false;
+            this._fillSprite.opacity = 255;
+        } else {
+            this._trailSprite.visible = false;
+            this._fillSprite.opacity = 255;
+        }
 
         if (this._previewTimer > 0) this._previewTimer--;
         else this._previewDelta = 0;
@@ -1846,7 +1901,8 @@
         if (this._ghostTimer > 0) {
             this._ghostTimer--;
             this._placeSegment(this._ghostSprite, this._ghostFrom, this._ghostTo, 1);
-            this._ghostSprite.opacity = Math.round(220 * this._ghostTimer / 12);
+            this._ghostSprite.bitmap = hudSolidBitmap(ACTION_SPEED_PALETTES[this._speedState][0]);
+            this._ghostSprite.opacity = Math.round(180 * this._ghostTimer / 12);
         } else this._ghostSprite.visible = false;
 
         var lowHp = this._kind === 'hp' && targetRatio > 0 && targetRatio <= LOW_HP_THRESHOLD;
@@ -2196,9 +2252,9 @@
             actionBar.y = 40;
             container.addChild(actionBar);
 
-            var queueSprite = new Sprite(new Bitmap(18, 18));
-            queueSprite.x = -7;
-            queueSprite.y = -7;
+            var queueSprite = new Sprite(new Bitmap(22, 22));
+            queueSprite.x = -9;
+            queueSprite.y = -9;
             container.addChild(queueSprite);
 
             var statusSprite = new Sprite(new Bitmap(112, 16));
@@ -2314,10 +2370,10 @@
             var ctx = bmp._context;
             ctx.save();
             ctx.beginPath();
-            ctx.moveTo(9, 1);
-            ctx.lineTo(17, 9);
-            ctx.lineTo(9, 17);
-            ctx.lineTo(1, 9);
+            ctx.moveTo(11, 1);
+            ctx.lineTo(21, 11);
+            ctx.lineTo(11, 21);
+            ctx.lineTo(1, 11);
             ctx.closePath();
             ctx.fillStyle = rank === 1 ? '#eed84c' : '#100e0e';
             ctx.fill();
@@ -2325,10 +2381,10 @@
             ctx.lineWidth = 2;
             ctx.stroke();
             ctx.restore();
-            bmp.fontSize = 11;
+            bmp.fontSize = 9;
             bmp.textColor = rank === 1 ? '#100e0e' : '#eed84c';
             bmp.outlineWidth = 0;
-            bmp.drawText(String(rank), 0, 2, 18, 14, 'center');
+            bmp.drawText(['', 'I', 'II', 'III'][rank] || String(rank), 0, 4, 22, 14, 'center');
         }
         bmp._setDirty();
     };
@@ -2555,7 +2611,7 @@
         var clamped = Math.max(0, Math.min(1, satAmount));
         if (this._lastFilterSat === clamped) return;
         this._lastFilterSat = clamped;
-        this._colorMatrixFilter.reset();
+this._colorMatrixFilter.reset();
         if (clamped > 0.001) {
             this._colorMatrixFilter.saturate(-clamped, false);
         }

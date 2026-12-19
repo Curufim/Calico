@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.8.1 Sprite-based 9-slice battle submenus (Magic, Special, Items) with element frame/icons, dynamic grid sizing, chasing two-snake selection border, hover tooltips, micro-animations, and full mouse/keyboard support.
+ * @plugindesc v1.8.2 Sprite-based 9-slice battle submenus (Magic, Special, Items) with element frame/icons, dynamic grid sizing, chasing two-snake selection border, hover tooltips, micro-animations, and full mouse/keyboard support.
  * @author
  *
  * @param Image Directory
@@ -1626,6 +1626,39 @@
         this._updateHoverTooltip();
     };
 
+
+    function updateBattleSubMenuGrayscale(scene) {
+        if (!scene || !scene.children) return;
+        var active = !!(scene._subMenuWindow && scene._subMenuWindow.isOpen &&
+            scene._subMenuWindow.isOpen() && scene._subMenuWindow.visible);
+        if (scene._subMenuGrayProgress == null) scene._subMenuGrayProgress = 0;
+        if (active && scene._subMenuGrayProgress < 1) {
+            scene._subMenuGrayProgress = Math.min(1, scene._subMenuGrayProgress + 1 / 12);
+        } else if (!active && scene._subMenuGrayProgress > 0) {
+            scene._subMenuGrayProgress = Math.max(0, scene._subMenuGrayProgress - 1 / 12);
+        }
+        var progress = scene._subMenuGrayProgress;
+        var amount = active ? 1 - Math.pow(1 - progress, 3) : progress * progress * progress;
+        scene._subMenuGrayAmount = amount;
+        if (!(window.PIXI && PIXI.GrayFilter)) return;
+        for (var i = 0; i < scene.children.length; i++) {
+            var child = scene.children[i];
+            if (!child || child === scene._subMenuWindow) continue;
+            if (!child._subMenuGrayFilter) {
+                child._subMenuGrayFilter = new PIXI.GrayFilter();
+                if (window.PIXI && PIXI.Rectangle) child.filterArea = new PIXI.Rectangle(0, 0, Graphics.width, Graphics.height);
+                var filters = Array.isArray(child.filters) ? child.filters.slice() : [];
+                filters.push(child._subMenuGrayFilter);
+                child.filters = filters;
+                child._subMenuGrayLast = -1;
+            }
+            if (child._subMenuGrayLast !== amount) {
+                child._subMenuGrayLast = amount;
+                child._subMenuGrayFilter.gray = amount;
+            }
+        }
+    }
+
     function attachSubMenuToScene(scene) {
         if (!scene) return;
         if (!scene._subMenuWindow) {
@@ -1669,10 +1702,12 @@
                 this._subMenuWindow._resetHoverTooltip();
                 SoundManager.playCancel();
                 this._subMenuWindow._onCancel();
+                updateBattleSubMenuGrayscale(this);
                 return;
             }
         }
         _BSM_Scene_Battle_update.call(this);
+        updateBattleSubMenuGrayscale(this);
     };
 
     Scene_Battle.prototype._openActionSubmenu = function(mode, actorOverride) {

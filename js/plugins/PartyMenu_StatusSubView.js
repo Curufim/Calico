@@ -1395,6 +1395,7 @@
         if (this._activeSubPanel === 'status' && this._statusSubView && this._statusSubView.isVisible()) {
             Scene_Base.prototype.update.call(this);
             this._statusSubView.update();
+            this._updateSubViewGrayscale();
             return;
         }
         _PMST_Scene_PartyMenu_update.call(this);
