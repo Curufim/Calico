@@ -7,7 +7,7 @@
     "IF foe: undead USE skill 4 ON target",
     "IF 1 foe present USE skill 1 ON lowest hp",
     "IF 2 foe present USE skill 9 ON target",
-    "IF self hp > 50 USE skill 1 ON random"
+    "IF self hp > 50 USE skill 1 ON formation"
   ],
-  "fallback": "USE attack ON random"
+  "fallback": "USE attack ON formation"
 }

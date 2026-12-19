@@ -16,9 +16,9 @@
     // Game frames (animFrame * 2):
     // Hit 1 = 30 * 2 = 60  | Hit 2 = 90 * 2 = 180 | Hit 3 = 180 * 2 = 360
     var STAR_SCHEDULE = [
-        { launchFrame: 32,  landFrame: 60,  arcPeak: 24,  swirl: 0.08  },
-        { launchFrame: 146, landFrame: 180, arcPeak: -30, swirl: -0.08 },
-        { launchFrame: 322, landFrame: 360, arcPeak: 36,  swirl: 0.10  }
+        { launchFrame: 1,  landFrame: 60,  arcPeak: 24,  swirl: 0.08  },
+        { launchFrame: 1, landFrame: 180, arcPeak: -30, swirl: -0.08 },
+        { launchFrame: 1, landFrame: 360, arcPeak: 36,  swirl: 0.10  }
     ];
 
     function getPos(battler, anchorName, isOrigin, fallback) {
