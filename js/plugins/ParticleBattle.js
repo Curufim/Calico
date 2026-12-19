@@ -1,0 +1,1586 @@
+/*:
+ * @plugindesc v1.0.0 Battle particle integration: cast charge, projectiles, impacts, status auras, counter flash, death dissolution, boss ambience.
+ * @author
+ *
+ * @help
+ * ParticleBattle.js v1.0.0
+ * ===================================
+ * Load order:
+ *   ParticleCore.js -> ParticleBeams.js -> ParticleDecals.js ->
+ *   ParticleAtmosphere.js -> ParticleEffects.js -> ParticleBattle.js
+ * BattleEngine.js (and BattleStatus/BattleSprite/BattleDeathAnim when used)
+ * must already be loaded; this plugin wraps Scene_Battle prototypes that
+ * exist at load time and never changes damage, healing, or turn timing.
+ *
+ * Automatic behaviour:
+ *   $magical cast hold  Elemental charge motes converge on the caster with
+ *                       a ground rune/ring pulse; released on completion,
+ *                       immediately before _beginAction runs.
+ *   _beginAction        One travelling projectile (trail + spark
+ *                       sub-emitter, arced, live target anchor) per target
+ *                       for magical / $ranged / elemental non-melee actions.
+ *   applyDamage         Elemental impact burst + flipbook accent per hit,
+ *                       scaled by style (crit/graze) and multi-hit index.
+ *   Heal / revive       Rising heal burst; revive adds halo + rune.
+ *   Status auras        Low-rate emitters reconciled from _svStatusTurns and
+ *                       state notes: poison, blind, silence, regen, sleep,
+ *                       fury, immune, haste, slow, counter/counter_stance.
+ *                       Maximum two auras per battler, by priority.
+ *   Counter             Gold diamond/ring flash when a counter is queued,
+ *                       slash flare when the counter step executes.
+ *   Death               One dissolution burst augmenting the existing
+ *                       vaporize/shatter animation (subtle for allies,
+ *                       stronger for enemies). Never repeats per death.
+ *   Boss ambience       $boss enemies only: ember/mote aura plus an
+ *                       occasional expanding ring, following the boss.
+ * No lingering residue is produced: no ground pools and no post-impact
+ * emitters remain after an impact dissipates.
+ *
+ * Skill / item note tags:
+ *   $element:fire|water|earth|air|holy|shadow|poison|heal|physical
+ *   $fire $water $air $earth $holy $shadow $poison $heal $physical
+ *                       Element shorthand (also $ice, $lightning, $light,
+ *                       $dark, $nature aliases).
+ *   $magical / $ranged  Projectile-eligible. $melee suppresses projectiles.
+ *   $castfx:preset      Override cast-charge preset.
+ *   $projectilefx:preset Override projectile head preset.
+ *   $impactfx:preset    Override impact burst preset.
+ *   $noparticles        Disable all automatic ParticleBattle effects.
+ *   $particlebattle:off Same as $noparticles.
+ *   $particlebattle:on  Force ParticleBattle projectile/impact even when a
+ *                       legacy $fx / $beamFile / $beam effect is present.
+ * Legacy rule: an action carrying $fx:, $beamFile: or $beam: keeps its
+ * authored effect and does not also receive a ParticleBattle projectile or
+ * impact (cast charge still applies) unless $particlebattle:on is present.
+ *
+ * Presets (registered on load, textures preloaded):
+ *   particlebattle_<element>_cast / _projectile / _impact / _aura
+ *     element = fire water earth air holy shadow poison heal physical
+ *   particlebattle_status_<tag>   tag = poison blind silence regen sleep
+ *                                 fury immune haste slow counter
+ *   particlebattle_heal_impact, particlebattle_revive_impact,
+ *   particlebattle_counter_queue, particlebattle_counter_execute,
+ *   particlebattle_death_ally, particlebattle_death_enemy,
+ *   particlebattle_boss_ambience
+ * All particles carry tags beginning "particlebattle:" for cleanup.
+ *
+ * Public API (window.ParticleBattle):
+ *   registerPresets()
+ *   castCharge(scene, battler, action)        releaseCast(scene, battler, action)
+ *   projectile(scene, attacker, target, action, opts)
+ *   impact(scene, attacker, target, action, style, hitIndex, totalHits, kind)
+ *   healImpact(scene, attacker, target, action, kind)  kind: 'heal'|'revive'
+ *   reconcileAuras(scene)  startAura(scene, battler, tag)
+ *   stopAura(scene, battler, tag)  stopAuras(scene, battler)
+ *   counterFlash(scene, battler, phase)       phase: 'queue'|'execute'
+ *   deathDissolution(scene, battler)
+ *   reconcileBossAmbience(scene)  stopBossAmbience(scene)
+ *   clear(scene)  getStats(scene)  elementForAction(action, attacker)
+ * scene may be omitted from most calls; SceneManager._scene is used.
+ *
+ * Audio: cast charge plays a quiet elemental cue, counter queue/execute and
+ * death play conservative stock cues (all verified in audio/se). Impact and
+ * heal visuals intentionally add no SE: the database animation already owns
+ * that cue, and doubling it would break sound-visual pairing intensity.
+ */
+(function() {
+    'use strict';
+
+    if (window.ParticleBattle && window.ParticleBattle._installed) return;
+
+    // ================================================================
+    // Element / status definitions
+    // ================================================================
+    var ELEMENTS = {
+        fire: {
+            cast: ['ember_a', 'ember_b', 'flame_a', 'flame_b'],
+            head: ['flame_a', 'flame_b', 'orb_a'],
+            impact: ['ember_a', 'ember_b', 'spark_a', 'spark_b', 'flame_a'],
+            aura: ['ember_a', 'ember_b', 'mote_a'],
+            flip: 'flame_flip', blend: 'add',
+            colors: ['#ffffff', '#ffd23e', '#ff6a1a', '#7a1608'],
+            gravityY: -0.03, impactGravityY: 0.02, se: 'Fire1', impactCount: 16
+        },
+        water: {
+            cast: ['droplet_a', 'droplet_b', 'bubble_a', 'bubble_b'],
+            head: ['orb_a', 'orb_b', 'droplet_a'],
+            impact: ['droplet_a', 'droplet_b', 'splash_a', 'splash_b', 'bubble_a'],
+            aura: ['bubble_a', 'bubble_b', 'droplet_a'],
+            flip: 'splash_flip', blend: 'add',
+            colors: ['#ffffff', '#bfe9ff', '#2f7fe0', '#123a7a'],
+            gravityY: 0.01, impactGravityY: 0.09, se: 'Water1', impactCount: 15
+        },
+        earth: {
+            cast: ['dust_a', 'dust_b', 'shard_a', 'leaf_a'],
+            head: ['shard_a', 'shard_b', 'orb_b'],
+            impact: ['shard_a', 'shard_b', 'shard_c', 'dust_a', 'dust_b'],
+            aura: ['dust_a', 'dust_b', 'mote_b'],
+            flip: 'smoke_flip', blend: 'normal',
+            colors: ['#fff2d8', '#e0a458', '#9a5a24', '#4a2c10'],
+            gravityY: 0.02, impactGravityY: 0.13, se: 'Earth1', impactCount: 15
+        },
+        air: {
+            cast: ['mote_a', 'mote_b', 'leaf_a', 'leaf_b', 'wave_a'],
+            head: ['orb_a', 'wave_a', 'wave_b'],
+            impact: ['spark_a', 'spark_c', 'wave_a', 'wave_b', 'leaf_b'],
+            aura: ['mote_a', 'mote_b', 'leaf_c'],
+            flip: 'spark_flip', blend: 'add',
+            colors: ['#ffffff', '#dcfff4', '#7fe8d8', '#2a7a86'],
+            gravityY: -0.015, impactGravityY: -0.01, se: 'Wind1', impactCount: 14
+        },
+        holy: {
+            cast: ['star_a', 'star_b', 'halo_a', 'rune_a'],
+            head: ['orb_a', 'star_a', 'halo_a'],
+            impact: ['star_a', 'star_b', 'spark_b', 'halo_b', 'rune_b'],
+            aura: ['star_a', 'mote_a', 'halo_a'],
+            flip: 'rune_flip', blend: 'add',
+            colors: ['#ffffff', '#fff3b0', '#f4c542', '#9a6a10'],
+            gravityY: -0.02, impactGravityY: -0.02, se: 'Bell1', impactCount: 15
+        },
+        shadow: {
+            cast: ['smoke_a', 'smoke_b', 'mote_b', 'orb_b'],
+            head: ['orb_b', 'smoke_a', 'orb_a'],
+            impact: ['smoke_a', 'smoke_b', 'smoke_c', 'mote_b', 'shard_c'],
+            aura: ['smoke_a', 'smoke_c', 'mote_b'],
+            flip: 'smoke_flip', blend: 'add',
+            colors: ['#e8dcff', '#a678ff', '#5a2ea6', '#180a33'],
+            gravityY: -0.01, impactGravityY: 0.01, se: 'Darkness1', impactCount: 15
+        },
+        poison: {
+            cast: ['bubble_a', 'bubble_b', 'droplet_b', 'mote_a'],
+            head: ['orb_b', 'droplet_b', 'bubble_a'],
+            impact: ['bubble_a', 'bubble_b', 'droplet_a', 'droplet_b', 'splash_b'],
+            aura: ['bubble_a', 'bubble_b', 'mote_a'],
+            flip: 'splash_flip', blend: 'add',
+            colors: ['#f4ffd8', '#b8f04a', '#4fae1e', '#173d08'],
+            gravityY: -0.02, impactGravityY: 0.05, se: 'Poison', impactCount: 14
+        },
+        heal: {
+            cast: ['star_a', 'petal_a', 'petal_b', 'halo_a'],
+            head: ['orb_a', 'star_b', 'halo_a'],
+            impact: ['star_a', 'star_b', 'petal_a', 'petal_b', 'halo_b'],
+            aura: ['petal_a', 'star_a', 'mote_a'],
+            flip: 'rune_flip', blend: 'add',
+            colors: ['#ffffff', '#d8ffd0', '#5fd86a', '#1e6a3a'],
+            gravityY: -0.025, impactGravityY: -0.04, se: 'Heal1', impactCount: 14
+        },
+        physical: {
+            cast: ['spark_a', 'dust_a', 'mote_b'],
+            head: ['slash_a', 'slash_b', 'shard_b'],
+            impact: ['spark_a', 'spark_b', 'spark_c', 'shard_a', 'dust_b'],
+            aura: ['dust_a', 'mote_b'],
+            flip: 'spark_flip', blend: 'add',
+            colors: ['#ffffff', '#e8eef4', '#93a5b8', '#3a4654'],
+            gravityY: 0.01, impactGravityY: 0.07, se: 'Magic1', impactCount: 13
+        }
+    };
+
+    var ELEMENT_ALIASES = {
+        ice: 'water', frost: 'water', lightning: 'air', thunder: 'air',
+        wind: 'air', light: 'holy', dark: 'shadow', darkness: 'shadow',
+        nature: 'earth', rock: 'earth', stone: 'earth', venom: 'poison',
+        cure: 'heal', restoration: 'heal', slash: 'physical'
+    };
+
+    var STATUS_AURAS = {
+        poison:  { priority: 80, anchor: 'chest', images: ['bubble_a', 'bubble_b', 'mote_a'],
+                   colors: ['#f4ffd8', '#9fe84a', '#2e7a12'], blend: 'add',
+                   interval: 13, lifeMin: 34, lifeMax: 52, gravityY: -0.035, waveAmp: 5, waveFreq: 0.09 },
+        blind:   { priority: 65, anchor: 'head', images: ['smoke_a', 'smoke_b', 'diamond_b'],
+                   colors: ['#cfc4e8', '#6a5a9a', '#241a3d'], blend: 'normal',
+                   interval: 16, lifeMin: 36, lifeMax: 54, gravityY: 0.004, swirl: 0.02 },
+        silence: { priority: 70, anchor: 'head', images: ['rune_a', 'rune_b', 'diamond_a'],
+                   colors: ['#e8e4f4', '#9a8fc4', '#3d3566'], blend: 'add',
+                   interval: 17, lifeMin: 32, lifeMax: 48, gravityY: 0.02 },
+        regen:   { priority: 55, anchor: 'chest', images: ['petal_a', 'petal_b', 'star_a'],
+                   colors: ['#ffffff', '#b8ffc8', '#2e9a4a'], blend: 'add',
+                   interval: 14, lifeMin: 38, lifeMax: 58, gravityY: -0.04, waveAmp: 4, waveFreq: 0.07 },
+        sleep:   { priority: 75, anchor: 'head', images: ['mote_a', 'mote_b', 'star_b'],
+                   colors: ['#ffffff', '#bcd4ff', '#4a62b8'], blend: 'add',
+                   interval: 18, lifeMin: 44, lifeMax: 66, gravityY: -0.018, waveAmp: 6, waveFreq: 0.05 },
+        fury:    { priority: 60, anchor: 'chest', images: ['flame_a', 'flame_b', 'ember_a'],
+                   colors: ['#ffffff', '#ffb03e', '#c41e0e'], blend: 'add',
+                   interval: 9, lifeMin: 24, lifeMax: 38, gravityY: -0.06 },
+        immune:  { priority: 90, anchor: 'chest', images: ['halo_a', 'halo_b', 'ring_a'],
+                   colors: ['#ffffff', '#ffeeb0', '#c49a2a'], blend: 'add',
+                   interval: 20, lifeMin: 40, lifeMax: 56, gravityY: -0.008, scaleStart: 0.5, scaleEnd: 0.9 },
+        haste:   { priority: 50, anchor: 'chest', images: ['slash_a', 'mote_a', 'spark_b'],
+                   colors: ['#ffffff', '#ffd09a', '#ff8a2a'], blend: 'add',
+                   interval: 11, lifeMin: 20, lifeMax: 32, gravityY: 0, speedMin: 0.7, speedMax: 1.4 },
+        slow:    { priority: 50, anchor: 'chest', images: ['droplet_b', 'mote_b', 'bubble_b'],
+                   colors: ['#f0e4ff', '#c49aff', '#5a2ea6'], blend: 'add',
+                   interval: 16, lifeMin: 42, lifeMax: 64, gravityY: 0.028 },
+        counter: { priority: 100, anchor: 'chest', images: ['diamond_a', 'diamond_b', 'slash_b'],
+                   colors: ['#ffffff', '#ffe98a', '#d8a41e'], blend: 'add',
+                   interval: 15, lifeMin: 26, lifeMax: 40, gravityY: -0.012, ring: true }
+    };
+
+    var MAX_PROJECTILES = 8;
+    var MAX_AURAS_PER_BATTLER = 2;
+    var MAX_BOSS_AMBIENCE = 2;
+    var RECONCILE_INTERVAL = 6;
+    var BOSS_RING_INTERVAL = 150;
+    var CAST_RING_INTERVAL = 36;
+
+    var _presetsRegistered = false;
+    var _warnedPresets = {};
+    var _counters = { cast: 0, projectile: 0, impact: 0, heal: 0, counter: 0, death: 0 };
+
+    // ================================================================
+    // Small helpers
+    // ================================================================
+    function core() {
+        return (window.ParticleCore && typeof window.ParticleCore.spawn === 'function')
+            ? window.ParticleCore : null;
+    }
+
+    function resolveScene(scene) {
+        if (scene && typeof scene === 'object') return scene;
+        return (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
+    }
+
+    function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+    function noteOf(obj) {
+        return (obj && obj.note) ? String(obj.note).replace(/\r\n/g, '\n') : '';
+    }
+
+    function playSe(name, volume, pitch) {
+        if (!name || typeof AudioManager === 'undefined' || !AudioManager.playSe) return;
+        try {
+            AudioManager.playSe({ name: name, volume: volume || 40, pitch: pitch || 100, pan: 0 });
+        } catch (e) { /* audio must never break battle flow */ }
+    }
+
+    function battlerUid(scene, battler) {
+        if (!battler) return '';
+        if (scene && typeof scene._battlerUid === 'function') {
+            try { return scene._battlerUid(battler); } catch (e) { /* fall through */ }
+        }
+        if (battler.isActor && battler.isActor()) return 'actor_' + battler._actorId;
+        if (battler.isEnemy && battler.isEnemy()) {
+            return 'enemy_' + (battler.index ? battler.index() : 0) + '_' + (battler._enemyId || 0);
+        }
+        return 'b_' + (battler.index ? battler.index() : 0);
+    }
+
+    function isAlive(battler) {
+        if (!battler) return false;
+        if (battler.hasFled && battler.hasFled()) return false;
+        if (battler.isAlive) return !!battler.isAlive();
+        return (battler.hp || 0) > 0;
+    }
+
+    function isDead(battler) {
+        if (!battler) return false;
+        if (battler.isDead) return !!battler.isDead();
+        return (battler.hp || 0) <= 0;
+    }
+
+    function allBattlers(scene) {
+        var out = [];
+        var i;
+        if (scene && Array.isArray(scene._battlerSprites)) {
+            for (i = 0; i < scene._battlerSprites.length; i++) {
+                var sp = scene._battlerSprites[i];
+                if (sp && sp._battler && out.indexOf(sp._battler) < 0) out.push(sp._battler);
+            }
+            if (out.length) return out;
+        }
+        if (typeof $gameParty !== 'undefined' && $gameParty && $gameParty.battleMembers) {
+            out = out.concat($gameParty.battleMembers());
+        }
+        if (typeof $gameTroop !== 'undefined' && $gameTroop && $gameTroop.members) {
+            out = out.concat($gameTroop.members());
+        }
+        return out;
+    }
+
+    function spriteFor(scene, battler) {
+        if (scene && typeof scene._spriteFor === 'function') {
+            try { return scene._spriteFor(battler); } catch (e) { return null; }
+        }
+        return null;
+    }
+
+    function anchorPos(scene, battler, anchorName, isOrigin) {
+        var name = anchorName || 'chest';
+        if (window.ParticleBeams && typeof window.ParticleBeams.getBattlerAnchor === 'function') {
+            try {
+                var pt = window.ParticleBeams.getBattlerAnchor(battler, scene, name, !!isOrigin);
+                if (pt && typeof pt.x === 'number' && typeof pt.y === 'number') {
+                    return { x: pt.x, y: pt.y };
+                }
+            } catch (e) { /* fallback below */ }
+        }
+        var spr = spriteFor(scene, battler);
+        var gw = (typeof Graphics !== 'undefined' && Graphics.width) || 960;
+        var gh = (typeof Graphics !== 'undefined' && Graphics.height) || 540;
+        if (!spr) return { x: gw * 0.5, y: gh * 0.5 };
+        var x = (spr.x != null ? spr.x : gw * 0.5) + (spr._shakeOffsetX || 0) + (spr._dashOffsetX || 0);
+        var y = (spr.y != null ? spr.y : gh * 0.5) + (spr._shakeOffsetY || 0) + (spr._dashOffsetY || 0);
+        if (name === 'head') y -= 84;
+        else if (name === 'chest') y -= 44;
+        else if (name === 'hand') { y -= 48; x += (battler && battler.isActor && battler.isActor()) ? 18 : -18; }
+        return { x: x, y: y };
+    }
+
+    function sceneState(scene) {
+        if (!scene) return null;
+        if (!scene._particleBattleState) {
+            scene._particleBattleState = {
+                frame: 0,
+                lastReconcile: -999,
+                cast: {},          // uid -> handle
+                auras: {},         // uid -> { tag -> handle }
+                boss: {},          // uid -> handle
+                deathSeen: {},     // uid -> true
+                tags: {},          // tag -> true (cleanup registry)
+                activeProjectiles: 0,
+                lastProjectileAction: null,
+                lastProjectileFrame: -999
+            };
+        }
+        return scene._particleBattleState;
+    }
+
+    function registerTag(scene, tag) {
+        var st = sceneState(scene);
+        if (st && tag) st.tags[tag] = true;
+        return tag;
+    }
+
+    // ================================================================
+    // Action / element resolution
+    // ================================================================
+    function actionDbObject(action, attacker) {
+        if (!action) return null;
+        if (action.type === 'skill' && action.skillId && typeof $dataSkills !== 'undefined') {
+            return $dataSkills[action.skillId] || null;
+        }
+        if (action.type === 'item' && action.itemId && typeof $dataItems !== 'undefined') {
+            return $dataItems[action.itemId] || null;
+        }
+        if (typeof $dataSkills !== 'undefined') {
+            var atkId = (attacker && attacker.attackSkillId) ? attacker.attackSkillId() : 1;
+            return $dataSkills[atkId] || null;
+        }
+        return null;
+    }
+
+    function battlerNote(battler) {
+        if (!battler) return '';
+        if (battler.isEnemy && battler.isEnemy() && typeof $dataEnemies !== 'undefined' &&
+            $dataEnemies[battler._enemyId]) {
+            return noteOf($dataEnemies[battler._enemyId]);
+        }
+        if (battler.isActor && battler.isActor() && typeof $dataActors !== 'undefined' &&
+            $dataActors[battler._actorId]) {
+            return noteOf($dataActors[battler._actorId]);
+        }
+        return '';
+    }
+
+    function normalizeElement(raw) {
+        var e = String(raw || '').toLowerCase().trim();
+        if (ELEMENTS[e]) return e;
+        if (ELEMENT_ALIASES[e]) return ELEMENT_ALIASES[e];
+        return null;
+    }
+
+    function elementFromNote(note) {
+        if (!note) return null;
+        var m = note.match(/\$element:\s*([a-z]+)/i);
+        if (m) {
+            var named = normalizeElement(m[1]);
+            if (named) return named;
+        }
+        var shorthand = ['fire', 'water', 'air', 'earth', 'holy', 'shadow',
+            'poison', 'heal', 'physical', 'ice', 'lightning', 'light', 'dark', 'nature'];
+        for (var i = 0; i < shorthand.length; i++) {
+            var re = new RegExp('\\$' + shorthand[i] + '(?![\\w:])', 'i');
+            if (re.test(note)) return normalizeElement(shorthand[i]);
+        }
+        return null;
+    }
+
+    function actionCategory(action, attacker) {
+        if (window.BattleEngine && typeof BattleEngine.getActionCategory === 'function') {
+            try { return BattleEngine.getActionCategory(action, attacker); } catch (e) { /* fallback */ }
+        }
+        var obj = actionDbObject(action, attacker);
+        var dmgType = (obj && obj.damage) ? obj.damage.type : 1;
+        var scope = obj ? (obj.scope != null ? obj.scope : 1) : 1;
+        if ((scope === 9 || scope === 10) && dmgType === 3) return 'revive';
+        if (dmgType === 3 || dmgType === 4) return 'heal';
+        if (dmgType === 0 && scope >= 7) return 'buff';
+        return 'damage';
+    }
+
+    function elementForAction(action, attacker) {
+        var obj = actionDbObject(action, attacker);
+        var note = noteOf(obj);
+        var el = elementFromNote(note);
+        if (el) return el;
+        var category = actionCategory(action, attacker);
+        if (category === 'heal' || category === 'revive') return 'heal';
+        // Status-flavoured skills read through their status palette.
+        if (/\$poison(?::|\b)/i.test(note)) return 'poison';
+        if (/\$regen(?::|\b)/i.test(note)) return 'heal';
+        if (/\$sleep(?::|\b)/i.test(note) || /\$blind(?::|\b)/i.test(note) ||
+            /\$silence(?::|\b)/i.test(note)) return 'shadow';
+        if (/\$fury(?::|\b)/i.test(note)) return 'fire';
+        if (/\$haste(?::|\b)/i.test(note)) return 'air';
+        if (/\$slow(?::|\b)/i.test(note)) return 'water';
+        if (/\$immune(?::|\b)/i.test(note)) return 'holy';
+        if (action && action.element) {
+            var fromAction = normalizeElement(action.element);
+            if (fromAction) return fromAction;
+        }
+        var battlerEl = elementFromNote(battlerNote(attacker));
+        if (battlerEl) return battlerEl;
+        return 'physical';
+    }
+
+    function isOptedOut(action, attacker) {
+        var note = noteOf(actionDbObject(action, attacker));
+        return /\$noparticles\b/i.test(note) || /\$particlebattle:\s*off\b/i.test(note);
+    }
+
+    function hasLegacyFx(action, attacker) {
+        var note = noteOf(actionDbObject(action, attacker));
+        if (/\$particlebattle:\s*on\b/i.test(note)) return false;
+        return /\$fx:/i.test(note) || /\$beamfile:/i.test(note) || /\$beam:/i.test(note);
+    }
+
+    function overridePreset(action, attacker, tag) {
+        var note = noteOf(actionDbObject(action, attacker));
+        var m = note.match(new RegExp('\\$' + tag + ':\\s*([^\\s,;]+)', 'i'));
+        if (!m) return null;
+        var name = m[1].trim();
+        var pc = core();
+        if (pc && typeof pc.hasPreset === 'function' && !pc.hasPreset(name)) {
+            if (!_warnedPresets[name]) {
+                _warnedPresets[name] = true;
+                console.warn('[ParticleBattle] Unknown preset "' + name + '" in $' + tag + '; using default.');
+            }
+            return null;
+        }
+        return name;
+    }
+
+    function isMagical(action, attacker) {
+        return /\$magical\b/i.test(noteOf(actionDbObject(action, attacker)));
+    }
+
+    function isRanged(action, attacker) {
+        return /\$ranged\b/i.test(noteOf(actionDbObject(action, attacker)));
+    }
+
+    function isMelee(action, attacker) {
+        var note = noteOf(actionDbObject(action, attacker));
+        return /\$melee\b/i.test(note) && !/\$ranged\b/i.test(note) && !/\$magical\b/i.test(note);
+    }
+
+    // ================================================================
+    // Presets
+    // ================================================================
+    function ramp(def) {
+        return {
+            colorStart: def.colors[1] || def.colors[0],
+            colorMid: def.colors[2] || def.colors[1],
+            colorEnd: def.colors[3] || def.colors[2],
+            colorMidPoint: 0.45
+        };
+    }
+
+    function mergeInto(base, extra) {
+        for (var k in extra) {
+            if (Object.prototype.hasOwnProperty.call(extra, k)) base[k] = extra[k];
+        }
+        return base;
+    }
+
+    function registerPresets(force) {
+        var pc = core();
+        if (!pc || typeof pc.registerPreset !== 'function') return false;
+        if (_presetsRegistered && !force) return true;
+        var images = [];
+        var elName;
+        var i;
+
+        for (elName in ELEMENTS) {
+            if (!Object.prototype.hasOwnProperty.call(ELEMENTS, elName)) continue;
+            var def = ELEMENTS[elName];
+            images = images.concat(def.cast, def.head, def.impact, def.aura, [def.flip]);
+
+            // Cast charge: motes spawn on a ring and converge on the caster.
+            pc.registerPreset('particlebattle_' + elName + '_cast', mergeInto({
+                images: def.cast.slice(), imageMode: 'random',
+                layer: 'world', space: 'world', blend: def.blend,
+                shape: 'ring', radius: 36, innerRadius: 27,
+                interval: 3, burstCount: 1, duration: 300, maxParticles: 18,
+                lifeMin: 28, lifeMax: 42, speedMin: 0.15, speedMax: 0.4,
+                angleMin: 0, angleMax: 360, swirl: 0.045, gravityY: def.gravityY,
+                scaleStart: 0.38, scaleEnd: 0.08,
+                opacityStart: 205, opacityEnd: 0, easing: 'easeOut',
+                onSpawn: function(p, emitter) {
+                    if (emitter) {
+                        var dx = emitter.x - p.x;
+                        var dy = emitter.y - p.y;
+                        var life = Math.max(10, p.maxLife || 30);
+                        p.vx = dx / life * 1.15;
+                        p.vy = dy / life * 1.15;
+                    }
+                }
+            }, ramp(def)));
+
+            // Projectile head: discrete orb with trail + spark sub-emitter.
+            pc.registerPreset('particlebattle_' + elName + '_projectile', mergeInto({
+                images: def.head.slice(), imageMode: 'random',
+                layer: 'world', space: 'world', blend: def.blend,
+                life: 26, scaleStart: 0.62, scaleEnd: 0.42,
+                scalePulseAmp: 0.12, scalePulseFreq: 0.35,
+                opacityStart: 255, opacityEnd: 220, easing: 'linear',
+                trail: {
+                    interval: 2, life: 16, images: def.aura.slice(),
+                    blend: def.blend, scaleStart: 0.55, scaleEnd: 0.08,
+                    opacityStart: 150, opacityEnd: 0, maxCount: 14,
+                    inheritColor: true
+                },
+                subEmitters: [
+                    { trigger: 'interval', interval: 4, count: 1, inheritColor: true,
+                      config: { images: def.impact.slice(), blend: def.blend,
+                                lifeMin: 10, lifeMax: 18, speedMin: 0.2, speedMax: 0.8,
+                                angleMin: 0, angleMax: 360, scaleStart: 0.35, scaleEnd: 0.05,
+                                opacityStart: 190, opacityEnd: 0 } },
+                    { trigger: 'death', count: 6, inheritColor: true, inheritVelocity: 0.25,
+                      config: { images: def.impact.slice(), blend: def.blend,
+                                lifeMin: 12, lifeMax: 24, speedMin: 0.8, speedMax: 2.2,
+                                angleMin: 0, angleMax: 360, damping: 0.92,
+                                gravityY: def.impactGravityY,
+                                scaleStart: 0.45, scaleEnd: 0.06,
+                                opacityStart: 230, opacityEnd: 0 } }
+                ]
+            }, ramp(def)));
+
+            // Impact burst: one-shot emitter, dissipates fully (no residue).
+            pc.registerPreset('particlebattle_' + elName + '_impact', mergeInto({
+                images: def.impact.slice(), imageMode: 'random',
+                layer: 'world', space: 'world', blend: def.blend,
+                shape: 'circle', radius: 9,
+                interval: 999, burstCount: def.impactCount, duration: 2,
+                maxParticles: 24, immediate: true,
+                lifeMin: 20, lifeMax: 38, speedMin: 1.1, speedMax: 3.4,
+                angleMin: 0, angleMax: 360, damping: 0.92,
+                gravityY: def.impactGravityY,
+                scaleStart: 0.46, scaleEnd: 0.06,
+                opacityStart: 240, opacityEnd: 0, easing: 'easeOut',
+                subEmitters: [
+                    { trigger: 'death', count: 1, probability: 0.22, inheritColor: true,
+                      config: { images: def.aura.slice(), blend: def.blend,
+                                lifeMin: 12, lifeMax: 22, speedMin: 0.1, speedMax: 0.5,
+                                angleMin: 0, angleMax: 360, gravityY: def.gravityY,
+                                scaleStart: 0.4, scaleEnd: 0.08,
+                                opacityStart: 130, opacityEnd: 0 } }
+                ]
+            }, ramp(def)));
+
+            // Ambient elemental aura (also the base for status variants).
+            pc.registerPreset('particlebattle_' + elName + '_aura', mergeInto({
+                images: def.aura.slice(), imageMode: 'random',
+                layer: 'world', space: 'world', blend: def.blend,
+                shape: 'ring', radius: 30, innerRadius: 18,
+                interval: 14, burstCount: 1, duration: -1, maxParticles: 7,
+                lifeMin: 36, lifeMax: 58, speedMin: 0.1, speedMax: 0.45,
+                angleMin: 0, angleMax: 360, gravityY: def.gravityY,
+                waveAmp: 3, waveFreq: 0.07,
+                scaleStart: 0.38, scaleEnd: 0.1,
+                opacityStart: 150, opacityEnd: 0, easing: 'easeOut'
+            }, ramp(def)));
+        }
+
+        for (var tag in STATUS_AURAS) {
+            if (!Object.prototype.hasOwnProperty.call(STATUS_AURAS, tag)) continue;
+            var sd = STATUS_AURAS[tag];
+            images = images.concat(sd.images);
+            pc.registerPreset('particlebattle_status_' + tag, {
+                images: sd.images.slice(), imageMode: 'random',
+                layer: 'world', space: 'world', blend: sd.blend,
+                shape: 'ring', radius: 28, innerRadius: 15,
+                interval: sd.interval, burstCount: 1, duration: -1, maxParticles: 7,
+                lifeMin: sd.lifeMin, lifeMax: sd.lifeMax,
+                speedMin: sd.speedMin != null ? sd.speedMin : 0.1,
+                speedMax: sd.speedMax != null ? sd.speedMax : 0.45,
+                angleMin: tag === 'haste' ? 160 : 0,
+                angleMax: tag === 'haste' ? 200 : 360,
+                gravityY: sd.gravityY || 0,
+                swirl: sd.swirl || 0,
+                waveAmp: sd.waveAmp || 0, waveFreq: sd.waveFreq || 0,
+                scaleStart: sd.scaleStart != null ? sd.scaleStart : 0.4,
+                scaleEnd: sd.scaleEnd != null ? sd.scaleEnd : 0.1,
+                opacityStart: 165, opacityEnd: 0, easing: 'easeOut',
+                colorStart: sd.colors[0], colorMid: sd.colors[1],
+                colorEnd: sd.colors[2], colorMidPoint: 0.4
+            });
+        }
+
+        pc.registerPreset('particlebattle_heal_impact', mergeInto({
+            images: ELEMENTS.heal.impact.slice(), imageMode: 'random',
+            layer: 'world', space: 'world', blend: 'add',
+            shape: 'circle', radius: 16,
+            interval: 999, burstCount: 13, duration: 2, maxParticles: 20, immediate: true,
+            lifeMin: 30, lifeMax: 50, speedMin: 0.3, speedMax: 1.1,
+            angleMin: 235, angleMax: 305, gravityY: -0.045, waveAmp: 4, waveFreq: 0.09,
+            scaleStart: 0.5, scaleEnd: 0.12,
+            opacityStart: 235, opacityEnd: 0, easing: 'easeOut'
+        }, ramp(ELEMENTS.heal)));
+
+        pc.registerPreset('particlebattle_revive_impact', mergeInto({
+            images: ['halo_a', 'halo_b', 'star_a', 'star_b', 'petal_a', 'rune_a'],
+            imageMode: 'random',
+            layer: 'world', space: 'world', blend: 'add',
+            shape: 'ring', radius: 26, innerRadius: 10,
+            interval: 999, burstCount: 18, duration: 2, maxParticles: 24, immediate: true,
+            lifeMin: 36, lifeMax: 60, speedMin: 0.4, speedMax: 1.5,
+            angleMin: 225, angleMax: 315, gravityY: -0.05, swirl: 0.03,
+            scaleStart: 0.6, scaleEnd: 0.14,
+            opacityStart: 250, opacityEnd: 0, easing: 'easeOut'
+        }, ramp(ELEMENTS.heal)));
+
+        pc.registerPreset('particlebattle_counter_queue', {
+            images: ['diamond_a', 'diamond_b', 'star_b'], imageMode: 'random',
+            layer: 'world', space: 'world', blend: 'add',
+            shape: 'ring', radius: 24, innerRadius: 16,
+            interval: 999, burstCount: 8, duration: 2, maxParticles: 12, immediate: true,
+            lifeMin: 22, lifeMax: 36, speedMin: 0.2, speedMax: 0.7,
+            angleMin: 0, angleMax: 360, swirl: 0.06, gravityY: -0.02,
+            scaleStart: 0.55, scaleEnd: 0.12,
+            opacityStart: 240, opacityEnd: 0, easing: 'easeOut',
+            colorStart: '#ffffff', colorMid: '#ffe98a', colorEnd: '#d8a41e', colorMidPoint: 0.35
+        });
+
+        pc.registerPreset('particlebattle_counter_execute', {
+            images: ['slash_a', 'slash_b', 'diamond_a', 'spark_b'], imageMode: 'random',
+            layer: 'world', space: 'world', blend: 'add',
+            shape: 'circle', radius: 8,
+            interval: 999, burstCount: 11, duration: 2, maxParticles: 16, immediate: true,
+            lifeMin: 16, lifeMax: 30, speedMin: 1.2, speedMax: 3.0,
+            angleMin: 0, angleMax: 360, damping: 0.9,
+            scaleStart: 0.7, scaleEnd: 0.1,
+            opacityStart: 250, opacityEnd: 0, easing: 'easeOut',
+            colorStart: '#ffffff', colorMid: '#ffe98a', colorEnd: '#b87a10', colorMidPoint: 0.3
+        });
+
+        pc.registerPreset('particlebattle_death_ally', {
+            images: ['smoke_a', 'smoke_b', 'mote_a', 'star_b', 'petal_b'], imageMode: 'random',
+            layer: 'world', space: 'world', blend: 'add',
+            shape: 'circle', radius: 20,
+            interval: 999, burstCount: 14, duration: 2, maxParticles: 18, immediate: true,
+            lifeMin: 40, lifeMax: 70, speedMin: 0.2, speedMax: 0.9,
+            angleMin: 230, angleMax: 310, gravityY: -0.03, waveAmp: 4, waveFreq: 0.06,
+            scaleStart: 0.55, scaleEnd: 0.12,
+            opacityStart: 190, opacityEnd: 0, easing: 'easeOut',
+            colorStart: '#ffffff', colorMid: '#cfdcff', colorEnd: '#5a6ea6', colorMidPoint: 0.4
+        });
+
+        pc.registerPreset('particlebattle_death_enemy', {
+            images: ['smoke_a', 'smoke_b', 'smoke_c', 'shard_a', 'shard_b', 'mote_b'],
+            imageMode: 'random',
+            layer: 'world', space: 'world', blend: 'add',
+            shape: 'circle', radius: 24,
+            interval: 999, burstCount: 26, duration: 2, maxParticles: 32, immediate: true,
+            lifeMin: 30, lifeMax: 64, speedMin: 0.5, speedMax: 2.6,
+            angleMin: 0, angleMax: 360, damping: 0.95, gravityY: -0.015, swirl: 0.025,
+            scaleStart: 0.7, scaleEnd: 0.1,
+            opacityStart: 235, opacityEnd: 0, easing: 'easeOut',
+            colorStart: '#ffffff', colorMid: '#b8a6e8', colorEnd: '#2a1a4d', colorMidPoint: 0.35,
+            subEmitters: [
+                { trigger: 'death', count: 1, probability: 0.3, inheritColor: true,
+                  config: { images: ['mote_a', 'mote_b'], blend: 'add',
+                            lifeMin: 16, lifeMax: 30, speedMin: 0.1, speedMax: 0.5,
+                            angleMin: 0, angleMax: 360, gravityY: -0.03,
+                            scaleStart: 0.4, scaleEnd: 0.06,
+                            opacityStart: 150, opacityEnd: 0 } }
+            ]
+        });
+
+        pc.registerPreset('particlebattle_boss_ambience', {
+            images: ['ember_a', 'ember_b', 'mote_a', 'mote_b', 'smoke_c'], imageMode: 'random',
+            layer: 'world', space: 'world', blend: 'add',
+            shape: 'ring', radius: 52, innerRadius: 30,
+            interval: 7, burstCount: 1, duration: -1, maxParticles: 12,
+            lifeMin: 44, lifeMax: 72, speedMin: 0.15, speedMax: 0.55,
+            angleMin: 0, angleMax: 360, gravityY: -0.035, swirl: 0.02,
+            waveAmp: 4, waveFreq: 0.06,
+            scaleStart: 0.5, scaleEnd: 0.1,
+            opacityStart: 175, opacityEnd: 0, easing: 'easeOut',
+            colorStart: '#fff3d8', colorMid: '#ff9a3e', colorEnd: '#5a1408', colorMidPoint: 0.4
+        });
+
+        images = images.concat(['ring_a', 'ring_b', 'ring_flip', 'rune_flip',
+            'halo_a', 'halo_b', 'diamond_a', 'diamond_b', 'slash_a', 'slash_b',
+            'petal_a', 'petal_b', 'flare_a', 'flare_b']);
+        if (typeof pc.preloadImages === 'function') {
+            var seen = {};
+            var unique = [];
+            for (i = 0; i < images.length; i++) {
+                if (!seen[images[i]]) { seen[images[i]] = true; unique.push(images[i]); }
+            }
+            pc.preloadImages(unique);
+        }
+        _presetsRegistered = true;
+        return true;
+    }
+
+    // ================================================================
+    // Spawn primitives
+    // ================================================================
+    function burst(scene, presetName, x, y, count, tag, extra) {
+        var pc = core();
+        if (!pc || typeof pc.createEmitter !== 'function') return null;
+        var opts = {
+            x: x, y: y, layer: 'world', space: 'world',
+            tag: registerTag(scene, tag),
+            burstCount: Math.max(1, Math.floor(count)),
+            interval: 999, duration: 2, immediate: true,
+            maxParticles: Math.max(8, Math.floor(count) + 8)
+        };
+        if (extra) mergeInto(opts, extra);
+        return pc.createEmitter(presetName, opts);
+    }
+
+    function ringPulse(scene, x, y, tag, colors, scaleEnd, life, flat) {
+        var pc = core();
+        if (!pc) return null;
+        return pc.spawn({
+            images: ['ring_a', 'ring_b'], imageMode: 'random',
+            x: x, y: y, layer: 'world', space: 'world', blend: 'add',
+            tag: registerTag(scene, tag),
+            life: life || 24,
+            scaleXStart: 0.25, scaleXEnd: scaleEnd || 1.5,
+            scaleYStart: flat ? 0.1 : 0.25,
+            scaleYEnd: flat ? (scaleEnd || 1.5) * 0.38 : (scaleEnd || 1.5),
+            opacityStart: 210, opacityEnd: 0, easing: 'easeOut',
+            colorStart: colors[0], colorMid: colors[1],
+            colorEnd: colors[2] || colors[1], colorMidPoint: 0.35
+        });
+    }
+
+    function flipbookAccent(scene, element, x, y, tag, scale) {
+        var pc = core();
+        var def = ELEMENTS[element] || ELEMENTS.physical;
+        if (!pc || !def.flip) return null;
+        return pc.spawn(mergeInto({
+            image: def.flip, frameCols: 8, frameRows: 1,
+            frameStart: 0, frameEnd: 7, frameMode: 'life',
+            x: x, y: y, layer: 'world', space: 'world', blend: def.blend,
+            tag: registerTag(scene, tag),
+            life: 24, scaleStart: scale || 1.0, scaleEnd: (scale || 1.0) * 1.25,
+            opacityStart: 235, opacityEnd: 0, easing: 'easeOut',
+            rotMin: -14, rotMax: 14
+        }, ramp(def)));
+    }
+
+    function stopHandle(handle, killOwned) {
+        var pc = core();
+        if (handle && handle.emitter && pc && typeof pc.stopEmitter === 'function') {
+            pc.stopEmitter(handle.emitter, !!killOwned);
+        }
+    }
+
+    function updateFollowAnchors(scene) {
+        var st = sceneState(scene);
+        if (!st) return;
+        var uid, tag;
+        for (uid in st.cast) {
+            if (!Object.prototype.hasOwnProperty.call(st.cast, uid)) continue;
+            var ch = st.cast[uid];
+            var cp = anchorPos(scene, ch.battler, 'chest', true);
+            ch.anchor.x = cp.x; ch.anchor.y = cp.y;
+            if (st.frame >= ch.nextRingFrame) {
+                ch.nextRingFrame = st.frame + CAST_RING_INTERVAL;
+                var feet = anchorPos(scene, ch.battler, 'feet', true);
+                var cdef = ELEMENTS[ch.element] || ELEMENTS.physical;
+                ringPulse(scene, feet.x, feet.y + 2, 'particlebattle:cast', cdef.colors, 1.35, 30, true);
+            }
+        }
+        for (uid in st.auras) {
+            if (!Object.prototype.hasOwnProperty.call(st.auras, uid)) continue;
+            for (tag in st.auras[uid]) {
+                if (!Object.prototype.hasOwnProperty.call(st.auras[uid], tag)) continue;
+                var ah = st.auras[uid][tag];
+                var ap = anchorPos(scene, ah.battler, ah.anchorName, false);
+                ah.anchor.x = ap.x; ah.anchor.y = ap.y;
+            }
+        }
+        for (uid in st.boss) {
+            if (!Object.prototype.hasOwnProperty.call(st.boss, uid)) continue;
+            var bh = st.boss[uid];
+            var bp = anchorPos(scene, bh.battler, 'chest', false);
+            bh.anchor.x = bp.x; bh.anchor.y = bp.y;
+            if (st.frame >= bh.nextRingFrame) {
+                bh.nextRingFrame = st.frame + BOSS_RING_INTERVAL;
+                var bfeet = anchorPos(scene, bh.battler, 'feet', false);
+                ringPulse(scene, bfeet.x, bfeet.y + 2, 'particlebattle:boss',
+                    ['#fff3d8', '#ff9a3e', '#7a2408'], 2.0, 36, true);
+            }
+        }
+    }
+
+    // ================================================================
+    // Cast charge / release
+    // ================================================================
+    function castCharge(scene, battler, action) {
+        scene = resolveScene(scene);
+        var pc = core();
+        if (!scene || !battler || !pc) return null;
+        if (action && isOptedOut(action, battler)) return null;
+        registerPresets();
+        var st = sceneState(scene);
+        var uid = battlerUid(scene, battler);
+        if (st.cast[uid]) return st.cast[uid];
+
+        var element = elementForAction(action, battler);
+        var def = ELEMENTS[element];
+        var preset = overridePreset(action, battler, 'castfx') ||
+            ('particlebattle_' + element + '_cast');
+        var pos = anchorPos(scene, battler, 'chest', true);
+        var anchor = { x: pos.x, y: pos.y };
+        var emitter = pc.createEmitter(preset, {
+            x: pos.x, y: pos.y, layer: 'world', space: 'world',
+            tag: registerTag(scene, 'particlebattle:cast'),
+            follow: anchor
+        });
+        if (!emitter) return null;
+        var handle = {
+            emitter: emitter, anchor: anchor, battler: battler,
+            element: element, action: action || null,
+            nextRingFrame: st.frame + CAST_RING_INTERVAL
+        };
+        st.cast[uid] = handle;
+        _counters.cast++;
+
+        var feet = anchorPos(scene, battler, 'feet', true);
+        pc.spawn(mergeInto({
+            image: 'rune_flip', frameCols: 8, frameRows: 1,
+            frameStart: 0, frameEnd: 7, frameMode: 'life',
+            x: feet.x, y: feet.y + 2, layer: 'world', space: 'world', blend: 'add',
+            tag: registerTag(scene, 'particlebattle:cast'),
+            life: 36, scaleXStart: 1.5, scaleXEnd: 1.7,
+            scaleYStart: 0.55, scaleYEnd: 0.62,
+            opacityStart: 200, opacityEnd: 0, easing: 'easeOut'
+        }, ramp(def)));
+        ringPulse(scene, feet.x, feet.y + 2, 'particlebattle:cast', def.colors, 1.35, 30, true);
+        playSe(def.se, 34, 96 + Math.floor(Math.random() * 9));
+        return handle;
+    }
+
+    function releaseCast(scene, battler, action) {
+        scene = resolveScene(scene);
+        if (!scene || !battler) return false;
+        var st = sceneState(scene);
+        var uid = battlerUid(scene, battler);
+        var handle = st.cast[uid];
+        if (!handle) return false;
+        delete st.cast[uid];
+        stopHandle(handle, false); // live motes finish their convergence
+
+        var element = handle.element || elementForAction(action, battler);
+        var def = ELEMENTS[element] || ELEMENTS.physical;
+        var pos = anchorPos(scene, battler, 'hand', true);
+        burst(scene, 'particlebattle_' + element + '_impact', pos.x, pos.y, 7,
+            'particlebattle:cast', { speedMin: 0.6, speedMax: 1.8, lifeMin: 14, lifeMax: 24 });
+        ringPulse(scene, pos.x, pos.y, 'particlebattle:cast', def.colors, 0.95, 20, false);
+        return true;
+    }
+
+    // ================================================================
+    // Projectile
+    // ================================================================
+    function projectile(scene, attacker, target, action, opts) {
+        scene = resolveScene(scene);
+        var pc = core();
+        opts = opts || {};
+        if (!scene || !attacker || !target || attacker === target || !pc) return null;
+        if (action && isOptedOut(action, attacker)) return null;
+        registerPresets();
+        var st = sceneState(scene);
+        if (st.activeProjectiles >= MAX_PROJECTILES) return null;
+
+        var element = opts.element || elementForAction(action, attacker);
+        var def = ELEMENTS[element] || ELEMENTS.physical;
+        var preset = opts.preset || overridePreset(action, attacker, 'projectilefx') ||
+            ('particlebattle_' + element + '_projectile');
+        var start = anchorPos(scene, attacker, 'hand', true);
+        var end = anchorPos(scene, target, 'chest', false);
+        var dx = end.x - start.x;
+        var dy = end.y - start.y;
+        var dist = Math.sqrt(dx * dx + dy * dy);
+        var duration = Math.floor(clamp(opts.duration || (16 + dist / 26), 18, 36));
+        var arc = opts.arc != null ? Number(opts.arc)
+            : clamp(dist * 0.16, 14, 64) * (dx >= 0 ? -1 : 1);
+        var tag = registerTag(scene, 'particlebattle:projectile');
+        var arrived = false;
+        var counted = true;
+        st.activeProjectiles++;
+        _counters.projectile++;
+
+        var particle = pc.spawn(preset, {
+            x: start.x, y: start.y, layer: 'world', space: 'world',
+            tag: tag, life: duration, easing: 'linear',
+            onUpdate: function(p) {
+                var t = clamp(p.age / Math.max(1, p.maxLife), 0, 1);
+                var e = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+                var liveEnd = anchorPos(scene, target, 'chest', false);
+                var px = start.x + (liveEnd.x - start.x) * e;
+                var py = start.y + (liveEnd.y - start.y) * e;
+                var ddx = liveEnd.x - start.x;
+                var ddy = liveEnd.y - start.y;
+                var len = Math.sqrt(ddx * ddx + ddy * ddy) || 1;
+                var lift = Math.sin(e * Math.PI) * arc;
+                px += (-ddy / len) * lift;
+                py += (ddx / len) * lift;
+                var prevX = p.x;
+                var prevY = p.y;
+                p.x = px;
+                p.y = py;
+                p.vx = px - prevX;
+                p.vy = py - prevY;
+                if (Math.abs(p.vx) > 0.01 || Math.abs(p.vy) > 0.01) {
+                    p.rotation = Math.atan2(p.vy, p.vx);
+                }
+                if (!arrived && p.age >= p.maxLife - 1) {
+                    arrived = true;
+                    // Arrival accent only; damage timing stays with the engine.
+                    ringPulse(scene, liveEnd.x, liveEnd.y, 'particlebattle:projectile',
+                        def.colors, 0.8, 18, false);
+                    flipbookAccent(scene, element, liveEnd.x, liveEnd.y,
+                        'particlebattle:projectile', 0.8);
+                }
+                if (counted && p.age >= p.maxLife - 1) {
+                    counted = false;
+                    st.activeProjectiles = Math.max(0, st.activeProjectiles - 1);
+                }
+            }
+        });
+        if (!particle) {
+            st.activeProjectiles = Math.max(0, st.activeProjectiles - 1);
+            return null;
+        }
+        return particle;
+    }
+
+    function projectileEligible(action, attacker) {
+        if (!action || isOptedOut(action, attacker) || hasLegacyFx(action, attacker)) return false;
+        if (isMelee(action, attacker)) return false;
+        if (action.type === 'flee' || action.type === 'escape') return false;
+        if (isMagical(action, attacker) || isRanged(action, attacker)) return true;
+        var element = elementForAction(action, attacker);
+        if (element !== 'physical') return true;
+        var category = actionCategory(action, attacker);
+        return category === 'heal' || category === 'revive';
+    }
+
+    function fireProjectilesForAction(scene, action, attacker) {
+        if (!projectileEligible(action, attacker)) return 0;
+        var targets = (action && Array.isArray(action.targets)) ? action.targets : [];
+        if (!targets.length && scene && typeof scene._normalizeActionTargets === 'function') {
+            try { targets = scene._normalizeActionTargets(attacker, action) || []; } catch (e) { targets = []; }
+        }
+        var fired = 0;
+        for (var i = 0; i < targets.length; i++) {
+            var target = targets[i];
+            if (!target || target === attacker) continue;
+            if (target.hasFled && target.hasFled()) continue;
+            // Dead targets only receive revive projectiles.
+            if (isDead(target) && actionCategory(action, attacker) !== 'revive') continue;
+            if (projectile(scene, attacker, target, action)) fired++;
+        }
+        return fired;
+    }
+
+    // ================================================================
+    // Impact / heal
+    // ================================================================
+    function impact(scene, attacker, target, action, style, hitIndex, totalHits, kind) {
+        scene = resolveScene(scene);
+        if (!scene || !target || !core()) return null;
+        if (action && (isOptedOut(action, attacker) || hasLegacyFx(action, attacker))) return null;
+        registerPresets();
+        var element = elementForAction(action, attacker);
+        var def = ELEMENTS[element] || ELEMENTS.physical;
+        var pos = anchorPos(scene, target, 'chest', false);
+        var total = Math.max(1, Math.floor(Number(totalHits) || 1));
+        var idx = Math.max(0, Math.floor(Number(hitIndex) || 0));
+        var scale = 1;
+        if (style === 'crit') scale = 1.35;
+        else if (style === 'graze') scale = 0.65;
+        if (total > 1) scale *= (idx >= total - 1) ? 1.1 : 0.78;
+        if (kind === 'status') scale *= 0.7;
+        var count = Math.floor(clamp(def.impactCount * scale, 6, 22));
+        var preset = overridePreset(action, attacker, 'impactfx') ||
+            ('particlebattle_' + element + '_impact');
+        var emitter = burst(scene, preset, pos.x, pos.y, count, 'particlebattle:impact', {
+            speedMin: 1.0 * scale, speedMax: 3.4 * scale
+        });
+        if (total === 1 || idx === 0 || idx >= total - 1 || style === 'crit') {
+            flipbookAccent(scene, element, pos.x, pos.y, 'particlebattle:impact', 0.72 * scale);
+            ringPulse(scene, pos.x, pos.y, 'particlebattle:impact', def.colors,
+                1.25 * scale, 22, false);
+        }
+        if (element === 'physical' && attacker) {
+            var from = anchorPos(scene, attacker, 'chest', true);
+            var pc = core();
+            pc.spawn(mergeInto({
+                images: ['slash_a', 'slash_b'], imageMode: 'random',
+                x: pos.x, y: pos.y, layer: 'world', space: 'world', blend: 'add',
+                tag: registerTag(scene, 'particlebattle:impact'),
+                life: 16, scaleStart: 1.15 * scale, scaleEnd: 1.35 * scale,
+                opacityStart: 245, opacityEnd: 0, easing: 'easeOut',
+                rotation: Math.atan2(pos.y - from.y, pos.x - from.x) * 180 / Math.PI +
+                    (Math.random() * 36 - 18)
+            }, ramp(def)));
+        }
+        _counters.impact++;
+        return emitter;
+    }
+
+    function healImpact(scene, attacker, target, action, kind) {
+        scene = resolveScene(scene);
+        if (!scene || !target || !core()) return null;
+        if (action && (isOptedOut(action, attacker) || hasLegacyFx(action, attacker))) return null;
+        registerPresets();
+        var revive = kind === 'revive';
+        var pos = anchorPos(scene, target, 'chest', false);
+        var emitter = burst(scene,
+            revive ? 'particlebattle_revive_impact' : 'particlebattle_heal_impact',
+            pos.x, pos.y, revive ? 18 : 13, 'particlebattle:heal');
+        var feet = anchorPos(scene, target, 'feet', false);
+        ringPulse(scene, feet.x, feet.y + 2, 'particlebattle:heal',
+            ELEMENTS.heal.colors, revive ? 1.7 : 1.3, 30, true);
+        if (revive) {
+            flipbookAccent(scene, 'holy', pos.x, pos.y, 'particlebattle:heal', 1.15);
+        }
+        _counters.heal++;
+        return emitter;
+    }
+
+    // ================================================================
+    // Status auras
+    // ================================================================
+    function desiredAuraTags(battler) {
+        var found = {};
+        var i;
+        if (battler._svStatusTurns) {
+            for (var key in battler._svStatusTurns) {
+                if (!Object.prototype.hasOwnProperty.call(battler._svStatusTurns, key)) continue;
+                if ((battler._svStatusTurns[key] || 0) <= 0) continue;
+                var tag = key.indexOf('counter_stance_') === 0 ? 'counter' : key;
+                if (STATUS_AURAS[tag]) found[tag] = true;
+            }
+        }
+        if (typeof battler.states === 'function') {
+            var states = battler.states() || [];
+            for (i = 0; i < states.length; i++) {
+                var note = noteOf(states[i]);
+                if (!note) continue;
+                if (/\$counter:(?:full|partial)/i.test(note)) found.counter = true;
+                for (var t in STATUS_AURAS) {
+                    if (!Object.prototype.hasOwnProperty.call(STATUS_AURAS, t) || t === 'counter') continue;
+                    if (new RegExp('\\$' + t + '(?![\\w:])', 'i').test(note)) found[t] = true;
+                }
+            }
+        }
+        var tags = [];
+        for (var k in found) {
+            if (Object.prototype.hasOwnProperty.call(found, k)) tags.push(k);
+        }
+        tags.sort(function(a, b) {
+            return STATUS_AURAS[b].priority - STATUS_AURAS[a].priority;
+        });
+        return tags.slice(0, MAX_AURAS_PER_BATTLER);
+    }
+
+    function startAura(scene, battler, tag) {
+        scene = resolveScene(scene);
+        var pc = core();
+        if (!scene || !battler || !pc || !STATUS_AURAS[tag]) return null;
+        registerPresets();
+        var st = sceneState(scene);
+        var uid = battlerUid(scene, battler);
+        if (!st.auras[uid]) st.auras[uid] = {};
+        if (st.auras[uid][tag]) return st.auras[uid][tag];
+        var def = STATUS_AURAS[tag];
+        var pos = anchorPos(scene, battler, def.anchor, false);
+        var anchor = { x: pos.x, y: pos.y };
+        var emitter = pc.createEmitter('particlebattle_status_' + tag, {
+            x: pos.x, y: pos.y, layer: 'world', space: 'world',
+            tag: registerTag(scene, 'particlebattle:aura:' + tag),
+            follow: anchor
+        });
+        if (!emitter) return null;
+        var handle = {
+            emitter: emitter, anchor: anchor, battler: battler,
+            tag: tag, anchorName: def.anchor
+        };
+        st.auras[uid][tag] = handle;
+        return handle;
+    }
+
+    function stopAura(scene, battler, tag) {
+        scene = resolveScene(scene);
+        if (!scene || !battler) return false;
+        var st = sceneState(scene);
+        var uid = battlerUid(scene, battler);
+        if (!st.auras[uid] || !st.auras[uid][tag]) return false;
+        stopHandle(st.auras[uid][tag], true);
+        delete st.auras[uid][tag];
+        return true;
+    }
+
+    function stopAuras(scene, battler) {
+        scene = resolveScene(scene);
+        if (!scene) return;
+        var st = sceneState(scene);
+        var uid = battler ? battlerUid(scene, battler) : null;
+        for (var u in st.auras) {
+            if (!Object.prototype.hasOwnProperty.call(st.auras, u)) continue;
+            if (uid && u !== uid) continue;
+            for (var tag in st.auras[u]) {
+                if (Object.prototype.hasOwnProperty.call(st.auras[u], tag)) {
+                    stopHandle(st.auras[u][tag], true);
+                }
+            }
+            delete st.auras[u];
+        }
+    }
+
+    function reconcileAuras(scene) {
+        scene = resolveScene(scene);
+        if (!scene || !core()) return;
+        var st = sceneState(scene);
+        var battlers = allBattlers(scene);
+        var seen = {};
+        var i, tag;
+        for (i = 0; i < battlers.length; i++) {
+            var battler = battlers[i];
+            var uid = battlerUid(scene, battler);
+            seen[uid] = true;
+            var desired = isAlive(battler) ? desiredAuraTags(battler) : [];
+            var current = st.auras[uid] || {};
+            for (tag in current) {
+                if (Object.prototype.hasOwnProperty.call(current, tag) &&
+                    desired.indexOf(tag) < 0) {
+                    stopAura(scene, battler, tag);
+                }
+            }
+            for (var d = 0; d < desired.length; d++) {
+                startAura(scene, battler, desired[d]);
+            }
+        }
+        // Battlers that left the scene lose their auras.
+        for (var u in st.auras) {
+            if (Object.prototype.hasOwnProperty.call(st.auras, u) && !seen[u]) {
+                for (tag in st.auras[u]) {
+                    if (Object.prototype.hasOwnProperty.call(st.auras[u], tag)) {
+                        stopHandle(st.auras[u][tag], true);
+                    }
+                }
+                delete st.auras[u];
+            }
+        }
+    }
+
+    // ================================================================
+    // Counter flash / death / boss ambience
+    // ================================================================
+    function counterFlash(scene, battler, phase) {
+        scene = resolveScene(scene);
+        if (!scene || !battler || !core()) return null;
+        registerPresets();
+        var execute = phase === 'execute';
+        var pos = anchorPos(scene, battler, 'chest', false);
+        var emitter = burst(scene,
+            execute ? 'particlebattle_counter_execute' : 'particlebattle_counter_queue',
+            pos.x, pos.y, execute ? 11 : 8, 'particlebattle:counter');
+        ringPulse(scene, pos.x, pos.y, 'particlebattle:counter',
+            ['#ffffff', '#ffe98a', '#d8a41e'], execute ? 1.35 : 1.05, 22, false);
+        if (!execute) {
+            var feet = anchorPos(scene, battler, 'feet', false);
+            ringPulse(scene, feet.x, feet.y + 2, 'particlebattle:counter',
+                ['#ffffff', '#ffe98a', '#d8a41e'], 1.25, 28, true);
+        }
+        playSe(execute ? 'Slash1' : 'Bell1', execute ? 42 : 30, execute ? 108 : 124);
+        _counters.counter++;
+        return emitter;
+    }
+
+    function deathDissolution(scene, battler) {
+        scene = resolveScene(scene);
+        if (!scene || !battler || !core()) return null;
+        registerPresets();
+        var st = sceneState(scene);
+        var uid = battlerUid(scene, battler);
+        if (st.deathSeen[uid]) return null;
+        st.deathSeen[uid] = true;
+        stopAuras(scene, battler);
+        var ally = !!(battler.isActor && battler.isActor());
+        var pos = anchorPos(scene, battler, 'chest', false);
+        var emitter = burst(scene,
+            ally ? 'particlebattle_death_ally' : 'particlebattle_death_enemy',
+            pos.x, pos.y, ally ? 14 : 26, 'particlebattle:death');
+        ringPulse(scene, pos.x, pos.y, 'particlebattle:death',
+            ally ? ['#ffffff', '#cfdcff', '#5a6ea6'] : ['#ffffff', '#b8a6e8', '#2a1a4d'],
+            ally ? 1.15 : 1.6, 28, false);
+        if (!ally) flipbookAccent(scene, 'shadow', pos.x, pos.y, 'particlebattle:death', 1.2);
+        playSe('Collapse1', ally ? 36 : 48, ally ? 92 : 100);
+        _counters.death++;
+        return emitter;
+    }
+
+    function reconcileDeaths(scene) {
+        var st = sceneState(scene);
+        if (!st) return;
+        var battlers = allBattlers(scene);
+        for (var i = 0; i < battlers.length; i++) {
+            var battler = battlers[i];
+            var uid = battlerUid(scene, battler);
+            if (isAlive(battler)) {
+                if (st.deathSeen[uid]) delete st.deathSeen[uid]; // revived
+                continue;
+            }
+            if (!isDead(battler) || st.deathSeen[uid]) continue;
+            var spr = spriteFor(scene, battler);
+            var pending = !!(spr && (spr._pendingShatter || spr._deathStarted));
+            // Augment vaporize/shatter when detectable; otherwise the dead
+            // transition itself is the trigger. Either way: once per death.
+            if (pending || scene._phase !== 'start') {
+                deathDissolution(scene, battler);
+            }
+        }
+    }
+
+    function isBoss(battler) {
+        return !!(battler && battler.isEnemy && battler.isEnemy() &&
+            /\$boss(?![\w:])/i.test(battlerNote(battler)));
+    }
+
+    function reconcileBossAmbience(scene) {
+        scene = resolveScene(scene);
+        var pc = core();
+        if (!scene || !pc) return;
+        registerPresets();
+        var st = sceneState(scene);
+        var battlers = allBattlers(scene);
+        var desired = {};
+        var count = 0;
+        var i;
+        if (scene._phase !== 'end') {
+            for (i = 0; i < battlers.length && count < MAX_BOSS_AMBIENCE; i++) {
+                if (isBoss(battlers[i]) && isAlive(battlers[i])) {
+                    desired[battlerUid(scene, battlers[i])] = battlers[i];
+                    count++;
+                }
+            }
+        }
+        for (var uid in st.boss) {
+            if (Object.prototype.hasOwnProperty.call(st.boss, uid) && !desired[uid]) {
+                stopHandle(st.boss[uid], true);
+                delete st.boss[uid];
+            }
+        }
+        for (uid in desired) {
+            if (!Object.prototype.hasOwnProperty.call(desired, uid) || st.boss[uid]) continue;
+            var battler = desired[uid];
+            var pos = anchorPos(scene, battler, 'chest', false);
+            var anchor = { x: pos.x, y: pos.y };
+            var emitter = pc.createEmitter('particlebattle_boss_ambience', {
+                x: pos.x, y: pos.y, layer: 'world', space: 'world',
+                tag: registerTag(scene, 'particlebattle:boss'),
+                follow: anchor
+            });
+            if (emitter) {
+                st.boss[uid] = {
+                    emitter: emitter, anchor: anchor, battler: battler,
+                    nextRingFrame: st.frame + 30
+                };
+            }
+        }
+    }
+
+    function stopBossAmbience(scene) {
+        scene = resolveScene(scene);
+        if (!scene) return;
+        var st = sceneState(scene);
+        for (var uid in st.boss) {
+            if (Object.prototype.hasOwnProperty.call(st.boss, uid)) {
+                stopHandle(st.boss[uid], true);
+            }
+        }
+        st.boss = {};
+    }
+
+    // ================================================================
+    // Cleanup / stats
+    // ================================================================
+    function clear(scene) {
+        scene = resolveScene(scene);
+        if (!scene) return;
+        var st = sceneState(scene);
+        var pc = core();
+        var uid, tag;
+        for (uid in st.cast) {
+            if (Object.prototype.hasOwnProperty.call(st.cast, uid)) stopHandle(st.cast[uid], true);
+        }
+        st.cast = {};
+        stopAuras(scene, null);
+        stopBossAmbience(scene);
+        if (pc && typeof pc.killByTag === 'function') {
+            for (tag in st.tags) {
+                if (Object.prototype.hasOwnProperty.call(st.tags, tag)) pc.killByTag(tag);
+            }
+        }
+        st.tags = {};
+        st.deathSeen = {};
+        st.activeProjectiles = 0;
+        st.lastProjectileAction = null;
+    }
+
+    function getStats(scene) {
+        scene = resolveScene(scene);
+        var st = scene ? sceneState(scene) : null;
+        var auraCount = 0;
+        var castCount = 0;
+        var bossCount = 0;
+        var uid, tag;
+        if (st) {
+            for (uid in st.cast) if (Object.prototype.hasOwnProperty.call(st.cast, uid)) castCount++;
+            for (uid in st.boss) if (Object.prototype.hasOwnProperty.call(st.boss, uid)) bossCount++;
+            for (uid in st.auras) {
+                if (!Object.prototype.hasOwnProperty.call(st.auras, uid)) continue;
+                for (tag in st.auras[uid]) {
+                    if (Object.prototype.hasOwnProperty.call(st.auras[uid], tag)) auraCount++;
+                }
+            }
+        }
+        return {
+            presetsRegistered: _presetsRegistered,
+            castCharges: castCount,
+            auras: auraCount,
+            bossAmbience: bossCount,
+            activeProjectiles: st ? st.activeProjectiles : 0,
+            frame: st ? st.frame : 0,
+            totals: {
+                cast: _counters.cast, projectile: _counters.projectile,
+                impact: _counters.impact, heal: _counters.heal,
+                counter: _counters.counter, death: _counters.death
+            },
+            core: (core() && typeof core().getStats === 'function') ? core().getStats() : null
+        };
+    }
+
+    // ================================================================
+    // Scene_Battle hooks (idempotent)
+    // ================================================================
+    function attackerFor(scene, action) {
+        return (scene && scene._activeStep && scene._activeStep.battler) ||
+            (action && action.attacker) ||
+            (scene && scene._currentBattler) || null;
+    }
+
+    function installHooks() {
+        if (typeof Scene_Battle === 'undefined' || !Scene_Battle.prototype) return false;
+        var proto = Scene_Battle.prototype;
+        if (proto._particleBattleHooksInstalled) return true;
+        proto._particleBattleHooksInstalled = true;
+
+        if (typeof proto._updateMagicalCastResolve === 'function') {
+            var origCast = proto._updateMagicalCastResolve;
+            proto._updateMagicalCastResolve = function() {
+                var action = this._pendingAction;
+                var attacker = attackerFor(this, action);
+                var before = this._magicalCastState;
+                // Completion on this call runs _beginAction inside the
+                // original; release first so charge resolves into travel.
+                if (before && !before.completed && before.animsDone &&
+                    before.extraElapsed >= before.extraDelay && attacker) {
+                    releaseCast(this, attacker, action);
+                }
+                var result = origCast.call(this);
+                if (!before && this._magicalCastState && attacker &&
+                    action && isMagical(action, attacker)) {
+                    castCharge(this, attacker, action);
+                }
+                return result;
+            };
+        }
+
+        if (typeof proto._beginAction === 'function') {
+            var origBegin = proto._beginAction;
+            proto._beginAction = function(action) {
+                var attacker = attackerFor(this, action);
+                var st = sceneState(this);
+                var duplicate = action && st.lastProjectileAction === action &&
+                    (st.frame - st.lastProjectileFrame) < 120;
+                if (action && attacker && !duplicate) {
+                    st.lastProjectileAction = action;
+                    st.lastProjectileFrame = st.frame;
+                    // Spawn before resolution so heads are visible the same
+                    // frame; damage/heal timing is untouched.
+                    fireProjectilesForAction(this, action, attacker);
+                }
+                return origBegin.call(this, action);
+            };
+        }
+
+        if (typeof proto.applyDamage === 'function') {
+            var origDamage = proto.applyDamage;
+            proto.applyDamage = function(attacker, target, damage, style, hitIndex, totalHits, action) {
+                var wasDead = isDead(target);
+                var result = origDamage.call(this, attacker, target, damage, style, hitIndex, totalHits, action);
+                var act = action || this._pendingAction;
+                if (target && Number(damage) > 0) {
+                    var kind = (act && act.source === 'status') ? 'status' : 'damage';
+                    impact(this, attacker, target, act, style, hitIndex, totalHits, kind);
+                }
+                if (target && !wasDead && isDead(target)) {
+                    deathDissolution(this, target);
+                }
+                return result;
+            };
+        }
+
+        if (typeof proto._fireHit === 'function') {
+            var origFireHit = proto._fireHit;
+            proto._fireHit = function(hit) {
+                var result = origFireHit.call(this, hit);
+                if (hit && hit.kind === 'heal' && hit.target && hit.healAmount > 0) {
+                    var action = this._pendingAction;
+                    healImpact(this, attackerFor(this, action), hit.target, action, 'heal');
+                }
+                return result;
+            };
+        }
+
+        if (typeof proto._resolveHealTarget === 'function') {
+            var origHeal = proto._resolveHealTarget;
+            proto._resolveHealTarget = function(attacker, action, dbObj, target, animId, multiHitEntries, frameStep, maxTriggerRef) {
+                var queueBefore = (this._hitQueue || []).length;
+                var result = origHeal.call(this, attacker, action, dbObj, target, animId,
+                    multiHitEntries, frameStep, maxTriggerRef);
+                // Multi-hit heals fire through _fireHit; immediate heals land here.
+                var queued = (this._hitQueue || []).length > queueBefore;
+                var undeadDamage = !!(target && target.isUndead && target.isUndead() &&
+                    dbObj && dbObj.damage && dbObj.damage.type === 3);
+                if (!queued && !undeadDamage && target) {
+                    healImpact(this, attacker, target, action, 'heal');
+                }
+                return result;
+            };
+        }
+
+        if (typeof proto._resolveReviveTarget === 'function') {
+            var origRevive = proto._resolveReviveTarget;
+            proto._resolveReviveTarget = function(attacker, action, target, animId) {
+                var wasDead = isDead(target);
+                var result = origRevive.call(this, attacker, action, target, animId);
+                if (target) {
+                    var st = sceneState(this);
+                    if (wasDead && isAlive(target)) {
+                        delete st.deathSeen[battlerUid(this, target)];
+                    }
+                    healImpact(this, attacker, target, action, wasDead ? 'revive' : 'heal');
+                }
+                return result;
+            };
+        }
+
+        if (typeof proto._maybeQueueCounterAttack === 'function') {
+            var origQueueCounter = proto._maybeQueueCounterAttack;
+            proto._maybeQueueCounterAttack = function(attacker, target, damage, action) {
+                var queueBefore = Array.isArray(this._turnQueue) ? this._turnQueue.length : 0;
+                var headBefore = (this._turnQueue && this._turnQueue[0]) || null;
+                var result = origQueueCounter.call(this, attacker, target, damage, action);
+                var queueAfter = Array.isArray(this._turnQueue) ? this._turnQueue.length : 0;
+                var headAfter = (this._turnQueue && this._turnQueue[0]) || null;
+                var queued = queueAfter > queueBefore ||
+                    (headAfter && headAfter !== headBefore && headAfter.kind === 'counter_attack');
+                if (queued && target) counterFlash(this, target, 'queue');
+                return result;
+            };
+        }
+
+        if (typeof proto._runCounterAttackStep === 'function') {
+            var origRunCounter = proto._runCounterAttackStep;
+            proto._runCounterAttackStep = function(step) {
+                var counterer = step && step.counterer;
+                var queueBefore = Array.isArray(this._turnQueue) ? this._turnQueue.length : 0;
+                var result = origRunCounter.call(this, step);
+                var queueAfter = Array.isArray(this._turnQueue) ? this._turnQueue.length : 0;
+                // The original inserts an action_execute step only when the
+                // counter truly executes (stance/MP/target all valid).
+                if (counterer && queueAfter > queueBefore) {
+                    counterFlash(this, counterer, 'execute');
+                }
+                return result;
+            };
+        }
+
+        if (typeof proto.update === 'function') {
+            var origUpdate = proto.update;
+            proto.update = function() {
+                var st = sceneState(this);
+                st.frame++;
+                updateFollowAnchors(this);
+                if (st.frame - st.lastReconcile >= RECONCILE_INTERVAL) {
+                    st.lastReconcile = st.frame;
+                    reconcileAuras(this);
+                    reconcileBossAmbience(this);
+                    reconcileDeaths(this);
+                }
+                var result = origUpdate.call(this);
+                if (this._phase === 'end') {
+                    stopBossAmbience(this);
+                    stopAuras(this, null);
+                }
+                return result;
+            };
+        }
+
+        if (typeof proto.terminate === 'function') {
+            var origTerminate = proto.terminate;
+            proto.terminate = function() {
+                clear(this);
+                return origTerminate.call(this);
+            };
+        }
+
+        return true;
+    }
+
+    registerPresets();
+    installHooks();
+
+    window.ParticleBattle = {
+        _installed: true,
+        registerPresets: registerPresets,
+        castCharge: castCharge,
+        releaseCast: releaseCast,
+        projectile: projectile,
+        impact: impact,
+        healImpact: healImpact,
+        reconcileAuras: reconcileAuras,
+        startAura: startAura,
+        stopAura: stopAura,
+        stopAuras: stopAuras,
+        counterFlash: counterFlash,
+        deathDissolution: deathDissolution,
+        reconcileBossAmbience: reconcileBossAmbience,
+        stopBossAmbience: stopBossAmbience,
+        clear: clear,
+        getStats: getStats,
+        elementForAction: elementForAction,
+        installHooks: installHooks
+    };
+})();
