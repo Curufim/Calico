@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.8.1 Core battle engine: CTB turn flow, action/turn queue mini-phases, damage/heal/multi-hit execution, counter stance, non-turn-consuming items, hit-stop, $magical cast hold, Flee/Escape & DB animation FX bridge.
+ * @plugindesc v2.9.0 Core battle engine: CTB turn flow, action/turn queue mini-phases, damage/heal/multi-hit execution, counter stance, non-turn-consuming items, hit-stop, $magical cast hold, Flee/Escape & DB animation FX bridge.
  * @author
  *
  * @param Idle Frame Frames
@@ -1077,16 +1077,120 @@
     };
 
     var _enemyActionBmpCache = {};
-    function loadEnemyActionBitmap(filename) {
-        if (!filename) return null;
-        if (_enemyActionBmpCache[filename]) return _enemyActionBmpCache[filename];
-        var bmp = ImageManager.loadBitmap(ENEMY_ACTION_DIR, filename, 0, true);
-        _enemyActionBmpCache[filename] = bmp;
+
+    function battleHudQueueRank(battler) {
+        if (!battler || !battler.isAlive || !battler.isAlive()) return 0;
+        var all = [];
+        if (typeof $gameParty !== 'undefined' && $gameParty.battleMembers) {
+            all = all.concat($gameParty.battleMembers());
+        }
+        if (typeof $gameTroop !== 'undefined' && $gameTroop.members) {
+            all = all.concat($gameTroop.members());
+        }
+        all = all.filter(function(b) {
+            return b && b.isAlive && b.isAlive() && (!b.hasFled || !b.hasFled());
+        }).sort(function(a, b) { return (b._charge || 0) - (a._charge || 0); });
+        var idx = all.indexOf(battler);
+        return idx >= 0 && idx < 3 && (battler._charge || 0) >= 0.5 ? idx + 1 : 0;
+    }
+
+    // Enemy action gauge: native 110x8, aligned to the eight-heart span.
+    var ENEMY_ACTION_W = 110;
+    var ENEMY_ACTION_H = 8;
+    var _enemyGaugeBitmapCache = {};
+
+    function enemyGaugeBitmap(filled) {
+        var key = filled ? 'full' : 'empty';
+        if (_enemyGaugeBitmapCache[key]) return _enemyGaugeBitmapCache[key];
+        var bmp = new Bitmap(ENEMY_ACTION_W, ENEMY_ACTION_H);
+        var ctx = bmp._context;
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(4, 0);
+        ctx.lineTo(ENEMY_ACTION_W - 1, 0);
+        ctx.lineTo(ENEMY_ACTION_W - 5, ENEMY_ACTION_H - 1);
+        ctx.lineTo(0, ENEMY_ACTION_H - 1);
+        ctx.closePath();
+        ctx.fillStyle = filled ? '#eed84c' : '#100e0e';
+        ctx.fill();
+        ctx.clip();
+        if (filled) {
+            ctx.fillStyle = '#fff3a1';
+            ctx.fillRect(0, 0, ENEMY_ACTION_W, 3);
+            ctx.fillStyle = '#8a7414';
+            ctx.fillRect(0, ENEMY_ACTION_H - 2, ENEMY_ACTION_W, 2);
+        } else {
+            ctx.fillStyle = 'rgba(73,61,52,0.55)';
+            ctx.fillRect(0, ENEMY_ACTION_H - 2, ENEMY_ACTION_W, 2);
+        }
+        ctx.restore();
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(4.5, 0.5);
+        ctx.lineTo(ENEMY_ACTION_W - 1.5, 0.5);
+        ctx.lineTo(ENEMY_ACTION_W - 5.5, ENEMY_ACTION_H - 1.5);
+        ctx.lineTo(0.5, ENEMY_ACTION_H - 1.5);
+        ctx.closePath();
+        ctx.strokeStyle = '#493d34';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.restore();
+        bmp._setDirty();
+        _enemyGaugeBitmapCache[key] = bmp;
         return bmp;
     }
 
-    var ENEMY_ACTION_EMPTY_BMP = loadEnemyActionBitmap(ENEMY_ACTION_EMPTY_FILE);
-    var ENEMY_ACTION_FULL_BMP  = loadEnemyActionBitmap(ENEMY_ACTION_FULL_FILE);
+    function enemyGaugeTickBitmap() {
+        if (_enemyGaugeBitmapCache.ticks) return _enemyGaugeBitmapCache.ticks;
+        var bmp = new Bitmap(ENEMY_ACTION_W, ENEMY_ACTION_H);
+        var ctx = bmp._context;
+        [0.5, 0.75, 0.9].forEach(function(r) {
+            var x = Math.round(ENEMY_ACTION_W * r);
+            ctx.fillStyle = 'rgba(0,0,0,0.72)';
+            ctx.fillRect(x, 1, 1, ENEMY_ACTION_H - 2);
+            ctx.fillStyle = 'rgba(255,255,255,0.35)';
+            ctx.fillRect(x + 1, 1, 1, ENEMY_ACTION_H - 2);
+        });
+        bmp._setDirty();
+        _enemyGaugeBitmapCache.ticks = bmp;
+        return bmp;
+    }
+
+    function enemySolidBitmap(color) {
+        var key = 'solid|' + color;
+        if (_enemyGaugeBitmapCache[key]) return _enemyGaugeBitmapCache[key];
+        var bmp = new Bitmap(1, 1);
+        bmp.fillRect(0, 0, 1, 1, color);
+        bmp._setDirty();
+        _enemyGaugeBitmapCache[key] = bmp;
+        return bmp;
+    }
+
+    function enemyDiamondBitmap(size, color, filled) {
+        var key = 'diamond|' + size + '|' + color + '|' + filled;
+        if (_enemyGaugeBitmapCache[key]) return _enemyGaugeBitmapCache[key];
+        var bmp = new Bitmap(size, size);
+        var ctx = bmp._context;
+        var c = size / 2;
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(c, 0.5);
+        ctx.lineTo(size - 0.5, c);
+        ctx.lineTo(c, size - 0.5);
+        ctx.lineTo(0.5, c);
+        ctx.closePath();
+        if (filled) {
+            ctx.fillStyle = color;
+            ctx.fill();
+        }
+        ctx.strokeStyle = '#100e0e';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.restore();
+        bmp._setDirty();
+        _enemyGaugeBitmapCache[key] = bmp;
+        return bmp;
+    }
 
     function Sprite_ChargeGauge() { this.initialize.apply(this, arguments); }
     Sprite_ChargeGauge.prototype = Object.create(Sprite.prototype);
@@ -1098,49 +1202,151 @@
         this._battlerSprite = battlerSprite;
         this.anchor.x = 0.5;
         this.anchor.y = 0;
-
+        this._barWidth = ENEMY_ACTION_W;
+        this._barHeight = ENEMY_ACTION_H;
         var initialRatio = this._getTargetRatio();
         this._displayRatio = initialRatio;
-        this._lastClipW = -1;
+        this._lastTargetRatio = initialRatio;
         this._wasFull = initialRatio >= 1.0;
         this._moteTimer = 0;
         this._particles = [];
         this._particleBmp = null;
-        this._tipBmp = null;
+        this._ghostFrom = initialRatio;
+        this._ghostTo = initialRatio;
+        this._ghostTimer = 0;
+        this._flashTimer = 0;
+        this._lastQueueRank = -1;
+        this._lastCastKey = '';
 
-        var scaledW = Math.round(ENEMY_ACTION_NATIVE_W * ENEMY_ACTION_SCALE);
-        var scaledH = Math.max(4, Math.round(ENEMY_ACTION_NATIVE_H * ENEMY_ACTION_SCALE));
-        this._barWidth = scaledW;
-        this._barHeight = scaledH;
-
-        this._bgSprite = new Sprite(ENEMY_ACTION_EMPTY_BMP);
-        this._bgSprite.scale.x = ENEMY_ACTION_SCALE;
-        this._bgSprite.scale.y = ENEMY_ACTION_SCALE;
-        this._bgSprite.x = -scaledW * 0.5;
+        this._bgSprite = new Sprite(enemyGaugeBitmap(false));
+        this._bgSprite.x = -ENEMY_ACTION_W / 2;
         this.addChild(this._bgSprite);
 
-        this._fillSprite = new Sprite(ENEMY_ACTION_FULL_BMP);
-        this._fillSprite.scale.x = ENEMY_ACTION_SCALE;
-        this._fillSprite.scale.y = ENEMY_ACTION_SCALE;
-        this._fillSprite.x = -scaledW * 0.5;
+        this._fillSprite = new Sprite(enemyGaugeBitmap(true));
+        this._fillSprite.x = -ENEMY_ACTION_W / 2;
         this._fillSprite.visible = false;
         this.addChild(this._fillSprite);
 
+        this._ghostSprite = new Sprite(enemySolidBitmap('rgba(255,243,161,0.75)'));
+        this._ghostSprite.visible = false;
+        this.addChild(this._ghostSprite);
+
+        this._tickSprite = new Sprite(enemyGaugeTickBitmap());
+        this._tickSprite.x = -ENEMY_ACTION_W / 2;
+        this.addChild(this._tickSprite);
+
+        this._capSprite = new Sprite(new Bitmap(9, ENEMY_ACTION_H));
+        var capCtx = this._capSprite.bitmap._context;
+        capCtx.save();
+        capCtx.beginPath();
+        capCtx.moveTo(4, 0);
+        capCtx.lineTo(8, 0);
+        capCtx.lineTo(4, ENEMY_ACTION_H - 1);
+        capCtx.lineTo(0, ENEMY_ACTION_H - 1);
+        capCtx.closePath();
+        capCtx.fillStyle = '#100e0e';
+        capCtx.fill();
+        capCtx.strokeStyle = '#6b5847';
+        capCtx.lineWidth = 2;
+        capCtx.stroke();
+        capCtx.restore();
+        this._capSprite.bitmap._setDirty();
+        this._capSprite.x = ENEMY_ACTION_W / 2 - 9;
+        this.addChild(this._capSprite);
+
         this._tipSprite = new Sprite(this._getTipBitmap());
-        this._tipSprite.scale.x = ENEMY_ACTION_SCALE;
-        this._tipSprite.scale.y = ENEMY_ACTION_SCALE;
         this._tipSprite.visible = false;
         this.addChild(this._tipSprite);
 
+        this._readyDiamond = new Sprite(enemyDiamondBitmap(12, '#eed84c', true));
+        this._readyDiamond.anchor.x = 0.5;
+        this._readyDiamond.anchor.y = 0.5;
+        this._readyDiamond.x = ENEMY_ACTION_W / 2 - 2;
+        this._readyDiamond.y = ENEMY_ACTION_H / 2;
+        this._readyDiamond.visible = false;
+        this.addChild(this._readyDiamond);
+
+        this._flashSprite = new Sprite(enemySolidBitmap('#ffffff'));
+        this._flashSprite.x = -ENEMY_ACTION_W / 2;
+        this._flashSprite.scale.x = ENEMY_ACTION_W;
+        this._flashSprite.scale.y = ENEMY_ACTION_H;
+        this._flashSprite.visible = false;
+        this.addChild(this._flashSprite);
+
+        this._targetTicks = new Sprite(new Bitmap(ENEMY_ACTION_W + 8, ENEMY_ACTION_H + 8));
+        this._targetTicks.x = -ENEMY_ACTION_W / 2 - 4;
+        this._targetTicks.y = -4;
+        this._targetTicks.visible = false;
+        this._drawTargetTicks();
+        this.addChild(this._targetTicks);
+
+        this._queueSprite = new Sprite(new Bitmap(18, 18));
+        this._queueSprite.x = ENEMY_ACTION_W / 2 + 3;
+        this._queueSprite.y = -5;
+        this.addChild(this._queueSprite);
+
+        this._castSprite = new Sprite(new Bitmap(20, 20));
+        this._castSprite.anchor.x = 0.5;
+        this._castSprite.anchor.y = 1;
+        this._castSprite.x = 0;
+        this._castSprite.y = -18;
+        this._castSprite.visible = false;
+        this.addChild(this._castSprite);
+
+        this._chevrons = [];
+        for (var i = 0; i < 3; i++) {
+            var chev = new Sprite(this._getTipBitmap());
+            chev.x = 18 + i * 14;
+            chev.visible = false;
+            this._chevrons.push(chev);
+            this.addChild(chev);
+        }
+
         this._fxContainer = new Sprite();
-        this._fxContainer.x = -scaledW * 0.5;
+        this._fxContainer.x = -ENEMY_ACTION_W / 2;
         this.addChild(this._fxContainer);
+    };
+
+    Sprite_ChargeGauge.prototype._drawTargetTicks = function() {
+        var bmp = this._targetTicks.bitmap;
+        var ctx = bmp._context;
+        bmp.clear();
+        ctx.save();
+        ctx.strokeStyle = '#ff6060';
+        ctx.lineWidth = 2;
+        function corner(x, y, dx, dy) {
+            ctx.beginPath();
+            ctx.moveTo(x + dx * 10, y);
+            ctx.lineTo(x, y);
+            ctx.lineTo(x, y + dy * 6);
+            ctx.stroke();
+        }
+        corner(1, 1, 1, 1);
+        corner(ENEMY_ACTION_W + 7, 1, -1, 1);
+        corner(1, ENEMY_ACTION_H + 7, 1, -1);
+        corner(ENEMY_ACTION_W + 7, ENEMY_ACTION_H + 7, -1, -1);
+        ctx.restore();
+        bmp._setDirty();
     };
 
     Sprite_ChargeGauge.prototype._getTipBitmap = function() {
         if (!this._tipBmp) {
-            this._tipBmp = new Bitmap(ENEMY_ACTION_TIP_WIDTH, ENEMY_ACTION_NATIVE_H);
-            this._tipBmp.fillRect(0, 0, ENEMY_ACTION_TIP_WIDTH, ENEMY_ACTION_NATIVE_H, ENEMY_ACTION_TIP_COLOR);
+            this._tipBmp = new Bitmap(7, ENEMY_ACTION_H);
+            var ctx = this._tipBmp._context;
+            ctx.save();
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.lineTo(6, ENEMY_ACTION_H / 2);
+            ctx.lineTo(0, ENEMY_ACTION_H - 1);
+            ctx.lineTo(2, ENEMY_ACTION_H / 2);
+            ctx.closePath();
+            ctx.fillStyle = ENEMY_ACTION_TIP_COLOR;
+            ctx.fill();
+            ctx.strokeStyle = '#100e0e';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            ctx.restore();
+            this._tipBmp._setDirty();
         }
         return this._tipBmp;
     };
@@ -1149,6 +1355,7 @@
         if (!this._particleBmp) {
             this._particleBmp = new Bitmap(3, 3);
             this._particleBmp.fillRect(0, 0, 3, 3, ENEMY_ACTION_PARTICLE_COLOR);
+            this._particleBmp._setDirty();
         }
         return this._particleBmp;
     };
@@ -1162,9 +1369,8 @@
         var bmp = this._getParticleBitmap();
         for (var i = 0; i < count; i++) {
             var pSpr = new Sprite(bmp);
-            pSpr.x = count === 1
-                ? Math.random() * this._barWidth
-                : (i / Math.max(1, count - 1)) * this._barWidth;
+            pSpr.x = count === 1 ? Math.random() * this._barWidth :
+                (i / Math.max(1, count - 1)) * this._barWidth;
             pSpr.y = this._barHeight * 0.5;
             this._fxContainer.addChild(pSpr);
             this._particles.push({
@@ -1191,56 +1397,174 @@
         }
     };
 
+    Sprite_ChargeGauge.prototype._drawQueuePip = function(rank) {
+        if (this._lastQueueRank === rank) return;
+        this._lastQueueRank = rank;
+        var bmp = this._queueSprite.bitmap;
+        bmp.clear();
+        if (rank > 0) {
+            var ctx = bmp._context;
+            ctx.save();
+            ctx.beginPath();
+            ctx.moveTo(9, 1);
+            ctx.lineTo(17, 9);
+            ctx.lineTo(9, 17);
+            ctx.lineTo(1, 9);
+            ctx.closePath();
+            ctx.fillStyle = rank === 1 ? '#eed84c' : '#100e0e';
+            ctx.fill();
+            ctx.strokeStyle = '#eed84c';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+            ctx.restore();
+            bmp.fontSize = 11;
+            bmp.textColor = rank === 1 ? '#100e0e' : '#eed84c';
+            bmp.outlineWidth = 0;
+            bmp.drawText(String(rank), 0, 2, 18, 14, 'center');
+        }
+        bmp._setDirty();
+    };
+
+    Sprite_ChargeGauge.prototype._castCategory = function(scene) {
+        if (!scene || scene._currentBattler !== this._battler) return '';
+        var action = scene._pendingAction;
+        if (!action) return '';
+        var obj = getActionDatabaseObject(action, this._battler);
+        var note = obj && obj.note ? String(obj.note) : '';
+        if (/\$magical\b/i.test(note) || /\$(fire|water|air|earth)\b/i.test(note)) return 'magic';
+        if (/\$guard\b/i.test(note) || /guard/i.test(obj ? obj.name : '')) return 'guard';
+        var category = getActionCategory(action, this._battler);
+        if (category === 'heal' || category === 'revive') return 'heal';
+        if (category === 'buff') return 'buff';
+        if (category === 'damage') return 'physical';
+        return 'unknown';
+    };
+
+    Sprite_ChargeGauge.prototype._drawCastIcon = function(category) {
+        if (category === this._lastCastKey) return;
+        this._lastCastKey = category;
+        var bmp = this._castSprite.bitmap;
+        var ctx = bmp._context;
+        bmp.clear();
+        this._castSprite.visible = !!category;
+        if (!category) {
+            bmp._setDirty();
+            return;
+        }
+        var colors = {
+            physical: '#ff7560', magic: '#60b2ff', heal: '#70e090',
+            guard: '#cfd8dc', buff: '#ffd83b', unknown: '#ffffff'
+        };
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(10, 1);
+        ctx.lineTo(19, 10);
+        ctx.lineTo(10, 19);
+        ctx.lineTo(1, 10);
+        ctx.closePath();
+        ctx.fillStyle = '#100e0e';
+        ctx.fill();
+        ctx.strokeStyle = colors[category] || '#ffffff';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.strokeStyle = colors[category] || '#ffffff';
+        ctx.fillStyle = colors[category] || '#ffffff';
+        ctx.lineWidth = 2;
+        if (category === 'physical') {
+            ctx.beginPath(); ctx.moveTo(6, 14); ctx.lineTo(14, 6); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(11, 5); ctx.lineTo(15, 5); ctx.lineTo(15, 9); ctx.stroke();
+        } else if (category === 'magic') {
+            ctx.beginPath();
+            ctx.moveTo(10, 4); ctx.lineTo(12, 8); ctx.lineTo(16, 10);
+            ctx.lineTo(12, 12); ctx.lineTo(10, 16); ctx.lineTo(8, 12);
+            ctx.lineTo(4, 10); ctx.lineTo(8, 8); ctx.closePath(); ctx.fill();
+        } else if (category === 'heal') {
+            ctx.fillRect(8, 5, 4, 10);
+            ctx.fillRect(5, 8, 10, 4);
+        } else if (category === 'guard') {
+            ctx.beginPath();
+            ctx.moveTo(10, 4); ctx.lineTo(15, 6); ctx.lineTo(14, 12);
+            ctx.lineTo(10, 16); ctx.lineTo(6, 12); ctx.lineTo(5, 6);
+            ctx.closePath(); ctx.fill();
+        } else {
+            bmp.fontSize = 13;
+            bmp.textColor = colors[category] || '#ffffff';
+            bmp.outlineWidth = 0;
+            bmp.drawText(category === 'buff' ? '+' : '!', 0, 2, 20, 16, 'center');
+        }
+        ctx.restore();
+        bmp._setDirty();
+    };
+
     Sprite_ChargeGauge.prototype.update = function() {
         Sprite.prototype.update.call(this);
-
         if (this._battler && this._battler.hasFled && this._battler.hasFled()) {
             this.visible = false;
             return;
         }
 
         var targetRatio = this._getTargetRatio();
+        var targetDelta = targetRatio - this._lastTargetRatio;
+        if (Math.abs(targetDelta) > 0.035 && this._lastTargetRatio > 0.001 &&
+                targetRatio > 0.001) {
+            this._ghostFrom = this._lastTargetRatio;
+            this._ghostTo = targetRatio;
+            this._ghostTimer = 12;
+        }
+        this._lastTargetRatio = targetRatio;
+
         var diff = targetRatio - this._displayRatio;
-        if (Math.abs(diff) <= ENEMY_ACTION_EPSILON) {
-            this._displayRatio = targetRatio;
-        } else {
-            this._displayRatio += diff * ENEMY_ACTION_LERP_SPEED;
-        }
+        if (Math.abs(diff) <= ENEMY_ACTION_EPSILON) this._displayRatio = targetRatio;
+        else this._displayRatio += diff * ENEMY_ACTION_LERP_SPEED;
 
-        var fullBmp = ENEMY_ACTION_FULL_BMP;
-        var srcW = (fullBmp && fullBmp.isReady() && fullBmp.width > 0) ? fullBmp.width : ENEMY_ACTION_NATIVE_W;
-        var srcH = (fullBmp && fullBmp.isReady() && fullBmp.height > 0) ? fullBmp.height : ENEMY_ACTION_NATIVE_H;
-        var clipW = Math.floor(srcW * this._displayRatio);
+        var fillW = Math.floor((ENEMY_ACTION_W - 5) * this._displayRatio);
+        if (fillW > 0) {
+            this._fillSprite.setFrame(0, 0, Math.max(1, fillW + 4), ENEMY_ACTION_H);
+            this._fillSprite.visible = true;
+        } else this._fillSprite.visible = false;
 
-        if (clipW !== this._lastClipW) {
-            this._lastClipW = clipW;
-            if (clipW > 0) {
-                this._fillSprite.setFrame(0, 0, clipW, srcH);
-                this._fillSprite.visible = true;
-            } else {
-                this._fillSprite.visible = false;
-            }
-        }
-
-        var scaledFillW = this._displayRatio * this._barWidth;
-        var tipScaledW = ENEMY_ACTION_TIP_WIDTH * ENEMY_ACTION_SCALE;
-        if (clipW > 0 && this._displayRatio < 1.0) {
-            this._tipSprite.scale.x = ENEMY_ACTION_SCALE;
-            this._tipSprite.scale.y = ENEMY_ACTION_SCALE;
-            this._tipSprite.x = -this._barWidth * 0.5 + Math.max(0, scaledFillW - tipScaledW);
-            this._tipSprite.visible = true;
-        } else {
-            this._tipSprite.visible = false;
-        }
+        if (this._ghostTimer > 0) {
+            this._ghostTimer--;
+            var a = Math.min(this._ghostFrom, this._ghostTo);
+            var b = Math.max(this._ghostFrom, this._ghostTo);
+            this._ghostSprite.x = -ENEMY_ACTION_W / 2 + Math.round(a * (ENEMY_ACTION_W - 5));
+            this._ghostSprite.y = 1;
+            this._ghostSprite.scale.x = Math.max(0, Math.round((b - a) * (ENEMY_ACTION_W - 5)));
+            this._ghostSprite.scale.y = ENEMY_ACTION_H - 2;
+            this._ghostSprite.visible = this._ghostSprite.scale.x > 0;
+            this._ghostSprite.opacity = Math.round(220 * this._ghostTimer / 12);
+        } else this._ghostSprite.visible = false;
 
         var isFull = targetRatio >= 1.0;
-        if (isFull && !this._wasFull) {
-            var isAlly = this._battler.isActor && this._battler.isActor();
-            var seName = isAlly ? ALLY_READY_SE : ENEMY_READY_SE;
-            if (seName) {
-                AudioManager.playSe({ name: seName, volume: 90, pitch: 100, pan: 0 });
+        if (fillW > 0 && !isFull) {
+            this._tipSprite.x = -ENEMY_ACTION_W / 2 + Math.max(0, fillW - 3);
+            this._tipSprite.visible = true;
+            this._tipSprite.opacity = targetRatio >= 0.9
+                ? ((Graphics.frameCount % 12 < 6) ? 255 : 150) : 255;
+        } else this._tipSprite.visible = false;
+
+        this._readyDiamond.visible = isFull;
+        if (isFull) {
+            var diamondScale = 1 + Math.sin(Graphics.frameCount * 0.3) * 0.1;
+            this._readyDiamond.scale.x = diamondScale;
+            this._readyDiamond.scale.y = diamondScale;
+        }
+
+        var nearReady = targetRatio >= 0.75 && !isFull;
+        for (var c = 0; c < this._chevrons.length; c++) {
+            var chev = this._chevrons[c];
+            chev.visible = nearReady;
+            if (nearReady) {
+                var phase = (Graphics.frameCount + c * 6) % 18;
+                chev.opacity = phase < 9 ? 255 : 80;
             }
+        }
+
+        if (isFull && !this._wasFull) {
+            var seName = ENEMY_READY_SE || 'Cursor2';
+            AudioManager.playSe({ name: seName, volume: ENEMY_READY_SE ? 90 : 45, pitch: 100, pan: 0 });
             this._spawnParticles(ENEMY_ACTION_PARTICLE_COUNT, 0.7, 1.8, ENEMY_ACTION_PARTICLE_LIFE);
+            this._flashTimer = 12;
             this._moteTimer = 0;
         } else if (isFull) {
             this._moteTimer++;
@@ -1248,15 +1572,35 @@
                 this._moteTimer = 0;
                 this._spawnParticles(1, 0.4, 0.9, ENEMY_ACTION_MOTE_LIFE);
             }
-        } else {
-            this._moteTimer = 0;
-        }
+        } else this._moteTimer = 0;
         this._wasFull = isFull;
+
+        if (this._flashTimer > 0) {
+            this._flashTimer--;
+            this._flashSprite.visible = true;
+            this._flashSprite.opacity = Math.round(180 * this._flashTimer / 12);
+        } else this._flashSprite.visible = false;
         this._updateParticles();
+        this._drawQueuePip(battleHudQueueRank(this._battler));
+
+        var scene = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
+        var targeted = false;
+        if (scene && scene._targetPool && scene._targetPool.length > 0) {
+            var targets = scene._targetAllMode ? scene._targetPool :
+                [scene._targetPool[scene._targetIndex]].filter(Boolean);
+            targeted = targets.indexOf(this._battler) >= 0;
+        }
+        this._targetTicks.visible = targeted;
+        this._drawCastIcon(this._castCategory(scene));
+
+        var current = scene ? scene._currentBattler : null;
+        var targetOpacity = (!current || current === this._battler || targeted) ? 255 : 150;
+        this.opacity += (targetOpacity - this.opacity) * 0.25;
+        if (Math.abs(targetOpacity - this.opacity) < 1) this.opacity = targetOpacity;
 
         if (this._battlerSprite) {
-            this.x = this._battlerSprite.x;
-            this.y = this._battlerSprite.y + ENEMY_ACTION_OFFSET_Y;
+            this.x = Math.round(this._battlerSprite.x);
+            this.y = Math.round(this._battlerSprite.y + ENEMY_ACTION_OFFSET_Y);
             this.visible = this._battlerSprite.visible && this._battler.isAlive();
         }
     };
@@ -3406,7 +3750,8 @@
         getSkillTpCost: getSkillTpCost,
         rollDamageStyle: rollDamageStyle,
         styleMultiplier: styleMultiplier,
-        getCounterStanceForBattler: getCounterStanceForBattler
+        getCounterStanceForBattler: getCounterStanceForBattler,
+        queueRank: battleHudQueueRank
     };
 
     window.BattleEngine = engineApi;

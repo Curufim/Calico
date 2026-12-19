@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.4 Battle UI: TP gauge, party status HUD, announcement banner, combo counter, diamond action menu, hover tooltips, and ally highlight/dimming.
+ * @plugindesc v1.5 Battle UI: TP gauge, integrated actor plates, boss HP gauge, announcement banner, combo counter, diamond action menu, hover tooltips, and ally highlight/dimming.
  * @author
  *
  * @param Party Panel Background
@@ -117,8 +117,8 @@
 
     // Bottom HUD layout
     var PARTY_X = 12;
-    var PARTY_W = 340;
-    var PARTY_H = 180;
+    var PARTY_W = 268;
+    var PARTY_H = 176;
     var PARTY_Y = SCREEN_H - PARTY_H - 6;
     var PARTY_MAX_MEMBERS = 3;
 
@@ -167,13 +167,13 @@
     var GAUGE_OVERLAP_PX  = 1;
 
     // Gauge sizes: HP/MP = 128x12, Action = 96x8 (order: HP -> MP -> Action)
-    var BAR_HP_W        = 128;
+    var BAR_HP_W        = 152;
     var BAR_HP_H        = 12;
-    var BAR_MP_W        = 128;
-    var BAR_MP_H        = 12;
-    var BAR_ACT_W       = 96;
+    var BAR_MP_W        = 152;
+    var BAR_MP_H        = 10;
+    var BAR_ACT_W       = 152;
     var BAR_ACT_H       = 8;
-    var BAR_HP_OFFSET_Y = 1;
+    var BAR_HP_OFFSET_Y = 14;
     var BAR_GAP_Y       = 2;
 
     // Gauge motion & pulse tuning
@@ -196,11 +196,11 @@
     var RATIO_EPSILON         = 0.001;
 
     // Status icons below action gauge
-    var STATUS_ICON_SIZE = 16;
+    var STATUS_ICON_SIZE = 12;
     var STATUS_ICON_GAP  = 2;
     var STATUS_OFFSET_X  = 0;
     var STATUS_OFFSET_Y  = 2;
-    var STATUS_MAX_ICONS = 6;
+    var STATUS_MAX_ICONS = 4;
 
     var HUD_REVEAL_FADE_SPEED = 12;
     var _hudRevealAlpha = 0;
@@ -450,6 +450,194 @@
         3: loadBattleSprite('actionmenu_icon3'),
         4: loadBattleSprite('actionmenu_icon4')
     };
+
+
+    // ================================================================
+    // Battle HUD shared helpers
+    // ================================================================
+    function hudQueueRank(battler) {
+        if (window.BattleEngine && BattleEngine.queueRank) {
+            return BattleEngine.queueRank(battler);
+        }
+        if (!battler || !battler.isAlive || !battler.isAlive()) return 0;
+        var all = [];
+        if (typeof $gameParty !== 'undefined' && $gameParty.battleMembers) {
+            all = all.concat($gameParty.battleMembers());
+        }
+        if (typeof $gameTroop !== 'undefined' && $gameTroop.members) {
+            all = all.concat($gameTroop.members());
+        }
+        all = all.filter(function(b) {
+            return b && b.isAlive && b.isAlive() && (!b.hasFled || !b.hasFled());
+        }).sort(function(a, b) { return (b._charge || 0) - (a._charge || 0); });
+        var idx = all.indexOf(battler);
+        return idx >= 0 && idx < 3 && (battler._charge || 0) >= 0.5 ? idx + 1 : 0;
+    }
+
+    function isBossEnemy(enemy) {
+        if (!enemy || !enemy.isEnemy || !enemy.isEnemy()) return false;
+        var data = (typeof $dataEnemies !== 'undefined' && enemy._enemyId)
+            ? $dataEnemies[enemy._enemyId] : null;
+        var note = data && data.note ? String(data.note) : '';
+        if (/\$boss\b/i.test(note) || /<boss>/i.test(note)) return true;
+        return (enemy.mhp || 0) >= 300;
+    }
+
+    function findBossEnemy() {
+        if (typeof $gameTroop === 'undefined' || !$gameTroop.members) return null;
+        var members = $gameTroop.members().filter(function(e) {
+            return e && e.isAlive && e.isAlive() && isBossEnemy(e);
+        });
+        members.sort(function(a, b) { return (b.mhp || 0) - (a.mhp || 0); });
+        return members[0] || null;
+    }
+    window.BattleHUDQueueRank = hudQueueRank;
+    window.BattleHUDIsBoss = isBossEnemy;
+    window.BattleHUDFindBoss = findBossEnemy;
+
+    function makeHudTextBitmap(w, h, text, fontSize, color, align) {
+        var bmp = new Bitmap(Math.max(1, w), Math.max(1, h));
+        bmp.fontSize = fontSize || 12;
+        bmp.textColor = color || '#ffffff';
+        bmp.outlineColor = 'rgba(0,0,0,0.92)';
+        bmp.outlineWidth = 3;
+        bmp.drawText(String(text || ''), 0, 0, w, h, align || 'left');
+        bmp._setDirty();
+        return bmp;
+    }
+
+    function drawHudPolygon(ctx, x, y, w, h, skew) {
+        ctx.beginPath();
+        ctx.moveTo(x + skew, y);
+        ctx.lineTo(x + w - 1, y);
+        ctx.lineTo(x + w - 1 - skew, y + h - 1);
+        ctx.lineTo(x, y + h - 1);
+        ctx.closePath();
+    }
+
+    var _hudGaugeBitmapCache = {};
+    function hudGaugeBitmap(kind, filled) {
+        var size = getBarSize(kind);
+        var key = kind + '|' + size.w + 'x' + size.h + '|' + (filled ? 'full' : 'empty');
+        if (_hudGaugeBitmapCache[key]) return _hudGaugeBitmapCache[key];
+        var bmp = new Bitmap(size.w, size.h);
+        var ctx = bmp._context;
+        var colors = {
+            hp: ['#ff6b72', '#f23a42', '#621618'],
+            mp: ['#8cecff', '#37cbe7', '#18515c'],
+            action: ['#fff3a1', '#eed84c', '#8a7414']
+        }[kind] || ['#ffffff', '#cccccc', '#555555'];
+        ctx.save();
+        drawHudPolygon(ctx, 0, 0, size.w, size.h, 4);
+        ctx.fillStyle = filled ? colors[1] : '#100e0e';
+        ctx.fill();
+        ctx.clip();
+        if (filled) {
+            ctx.fillStyle = colors[0];
+            ctx.fillRect(0, 0, size.w, Math.max(2, Math.floor(size.h * 0.34)));
+            ctx.fillStyle = colors[2];
+            ctx.fillRect(0, size.h - Math.max(2, Math.floor(size.h * 0.28)), size.w, size.h);
+        } else {
+            ctx.fillStyle = 'rgba(73,61,52,0.55)';
+            ctx.fillRect(0, size.h - 2, size.w, 2);
+        }
+        ctx.restore();
+        ctx.save();
+        drawHudPolygon(ctx, 0.5, 0.5, size.w - 1, size.h - 1, 4);
+        ctx.strokeStyle = '#493d34';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        drawHudPolygon(ctx, 1.5, 1.5, size.w - 3, size.h - 3, 3);
+        ctx.strokeStyle = 'rgba(0,0,0,0.9)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.restore();
+        bmp._setDirty();
+        _hudGaugeBitmapCache[key] = bmp;
+        return bmp;
+    }
+
+    function hudGaugeCapBitmap(kind) {
+        var size = getBarSize(kind);
+        var key = 'cap|' + kind + '|' + size.h;
+        if (_hudGaugeBitmapCache[key]) return _hudGaugeBitmapCache[key];
+        var bmp = new Bitmap(9, size.h);
+        var ctx = bmp._context;
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(4, 0);
+        ctx.lineTo(8, 0);
+        ctx.lineTo(4, size.h - 1);
+        ctx.lineTo(0, size.h - 1);
+        ctx.closePath();
+        ctx.fillStyle = '#100e0e';
+        ctx.fill();
+        ctx.strokeStyle = '#6b5847';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.restore();
+        bmp._setDirty();
+        _hudGaugeBitmapCache[key] = bmp;
+        return bmp;
+    }
+
+    function hudTickBitmap(kind) {
+        var size = getBarSize(kind);
+        var key = 'ticks|' + kind + '|' + size.w + 'x' + size.h;
+        if (_hudGaugeBitmapCache[key]) return _hudGaugeBitmapCache[key];
+        var bmp = new Bitmap(size.w, size.h);
+        var ctx = bmp._context;
+        var ratios = kind === 'action' ? [0.5, 0.75, 0.9] : [0.25, 0.5, 0.75];
+        ctx.save();
+        ctx.fillStyle = 'rgba(0,0,0,0.72)';
+        ratios.forEach(function(r) {
+            var x = Math.round(size.w * r);
+            ctx.fillRect(x, 1, 1, size.h - 2);
+            ctx.fillStyle = 'rgba(255,255,255,0.35)';
+            ctx.fillRect(x + 1, 1, 1, size.h - 2);
+            ctx.fillStyle = 'rgba(0,0,0,0.72)';
+        });
+        ctx.restore();
+        bmp._setDirty();
+        _hudGaugeBitmapCache[key] = bmp;
+        return bmp;
+    }
+
+    function hudSolidBitmap(color) {
+        var key = 'solid|' + color;
+        if (_hudGaugeBitmapCache[key]) return _hudGaugeBitmapCache[key];
+        var bmp = new Bitmap(1, 1);
+        bmp.fillRect(0, 0, 1, 1, color);
+        bmp._setDirty();
+        _hudGaugeBitmapCache[key] = bmp;
+        return bmp;
+    }
+
+    function hudDiamondBitmap(size, color, filled) {
+        var key = 'diamond|' + size + '|' + color + '|' + filled;
+        if (_hudGaugeBitmapCache[key]) return _hudGaugeBitmapCache[key];
+        var bmp = new Bitmap(size, size);
+        var ctx = bmp._context;
+        var c = size / 2;
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(c, 0.5);
+        ctx.lineTo(size - 0.5, c);
+        ctx.lineTo(c, size - 0.5);
+        ctx.lineTo(0.5, c);
+        ctx.closePath();
+        if (filled) {
+            ctx.fillStyle = color;
+            ctx.fill();
+        }
+        ctx.strokeStyle = '#100e0e';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.restore();
+        bmp._setDirty();
+        _hudGaugeBitmapCache[key] = bmp;
+        return bmp;
+    }
 
     // ================================================================
     // Sprite_BattlerEdgeSnake – two snakes chasing around the outer
@@ -927,6 +1115,132 @@
         bmp._setDirty();
     };
 
+
+    // ================================================================
+    // Sprite_BossHpGauge — bosshp.png frame + bosshp_full.png fill,
+    // top-center directly below the TP gauge
+    // ================================================================
+    var BOSS_HP_EMPTY_BMP = loadBattleSprite('bosshp');
+    var BOSS_HP_FULL_BMP = loadBattleSprite('bosshp_full');
+
+    function Sprite_BossHpGauge() { this.initialize.apply(this, arguments); }
+    Sprite_BossHpGauge.prototype = Object.create(Sprite.prototype);
+    Sprite_BossHpGauge.prototype.constructor = Sprite_BossHpGauge;
+
+    Sprite_BossHpGauge.prototype.initialize = function() {
+        Sprite.prototype.initialize.call(this);
+        this.x = Math.floor((SCREEN_W - 816) / 2);
+        this.y = TP_TOP_MARGIN + TP_BAR_H + 2;
+        this.visible = false;
+        this._boss = null;
+        this._displayRatio = 1;
+        this._trailRatio = 1;
+        this._trailHoldTimer = 0;
+        this._lastName = '';
+        this._lastNumeric = '';
+        this._entrance = 0;
+
+        this._emptySprite = new Sprite(BOSS_HP_EMPTY_BMP);
+        this.addChild(this._emptySprite);
+
+        this._trailSprite = new Sprite(BOSS_HP_FULL_BMP);
+        this._trailSprite.opacity = 130;
+        this._trailSprite.visible = false;
+        this.addChild(this._trailSprite);
+
+        this._fullSprite = new Sprite(BOSS_HP_FULL_BMP);
+        this.addChild(this._fullSprite);
+
+        this._nameSprite = new Sprite(new Bitmap(360, 15));
+        this._nameSprite.x = 228;
+        this._nameSprite.y = 0;
+        this.addChild(this._nameSprite);
+
+        this._numericSprite = new Sprite(new Bitmap(130, 15));
+        this._numericSprite.x = 676;
+        this._numericSprite.y = 0;
+        this.addChild(this._numericSprite);
+    };
+
+    Sprite_BossHpGauge.prototype._refreshText = function(boss) {
+        var name = boss && boss.name ? boss.name() : '';
+        if (name !== this._lastName) {
+            this._lastName = name;
+            var bmp = this._nameSprite.bitmap;
+            bmp.clear();
+            bmp.fontSize = 12;
+            bmp.textColor = '#ffffff';
+            bmp.outlineColor = 'rgba(0,0,0,0.95)';
+            bmp.outlineWidth = 3;
+            bmp.drawText(name, 0, 0, 360, 15, 'center');
+            bmp._setDirty();
+        }
+        var numeric = boss ? Math.max(0, boss.hp) + '/' + Math.max(0, boss.mhp) : '';
+        if (numeric !== this._lastNumeric) {
+            this._lastNumeric = numeric;
+            var nbmp = this._numericSprite.bitmap;
+            nbmp.clear();
+            nbmp.fontSize = 11;
+            nbmp.textColor = '#ffffff';
+            nbmp.outlineColor = 'rgba(0,0,0,0.95)';
+            nbmp.outlineWidth = 3;
+            nbmp.drawText(numeric, 0, 0, 130, 15, 'right');
+            nbmp._setDirty();
+        }
+    };
+
+    Sprite_BossHpGauge.prototype.update = function() {
+        Sprite.prototype.update.call(this);
+        var boss = findBossEnemy();
+        var hudAlpha = updateHudRevealAlpha();
+        window._battleHudBossActive = !!boss;
+        if (!boss || hudAlpha <= 0) {
+            this.visible = false;
+            this._boss = null;
+            this._entrance = 0;
+            return;
+        }
+        if (this._boss !== boss) {
+            this._boss = boss;
+            this._displayRatio = boss.mhp > 0 ? boss.hp / boss.mhp : 0;
+            this._trailRatio = this._displayRatio;
+            this._lastName = '';
+            this._lastNumeric = '';
+            this._entrance = 0;
+        }
+        this._entrance = Math.min(1, this._entrance + 1 / 12);
+        var ease = 1 - Math.pow(1 - this._entrance, 3);
+        this.visible = true;
+        this.opacity = Math.round(hudAlpha * ease);
+        this.y = TP_TOP_MARGIN + TP_BAR_H + 2 - Math.round((1 - ease) * 6);
+
+        var target = boss.mhp > 0 ? Math.max(0, Math.min(1, boss.hp / boss.mhp)) : 0;
+        var prev = this._displayRatio;
+        this._displayRatio += (target - this._displayRatio) * 0.18;
+        if (Math.abs(target - this._displayRatio) < 0.001) this._displayRatio = target;
+        if (this._displayRatio < prev - 0.001) this._trailHoldTimer = 14;
+        else if (this._displayRatio > this._trailRatio) {
+            this._trailRatio = this._displayRatio;
+            this._trailHoldTimer = 0;
+        }
+        if (this._trailHoldTimer > 0) this._trailHoldTimer--;
+        else if (this._trailRatio > this._displayRatio) {
+            this._trailRatio -= (this._trailRatio - this._displayRatio) * 0.06;
+        }
+
+        var fillW = Math.floor(816 * this._displayRatio);
+        if (fillW > 0) {
+            this._fullSprite.setFrame(0, 0, fillW, 15);
+            this._fullSprite.visible = true;
+        } else this._fullSprite.visible = false;
+        var trailW = Math.floor(816 * this._trailRatio);
+        if (trailW > fillW) {
+            this._trailSprite.setFrame(0, 0, trailW, 15);
+            this._trailSprite.visible = true;
+        } else this._trailSprite.visible = false;
+        this._refreshText(boss);
+    };
+
     // ================================================================
     // Sprite_AnnouncementBanner – 73x32 3-slice announce.png banner
     // ================================================================
@@ -1080,13 +1394,14 @@
 
         this.visible = this.opacity > 0;
         if (!this.visible) {
-            this._currentY = ANN_TOP_Y - 5;
+            this._currentY = ANN_TOP_Y - 5 + (window._battleHudBossActive ? 24 : 0);
             this.y = this._currentY;
             return;
         }
 
         this._bobPhase += ANN_BOB_SPEED;
-        var targetY = ANN_TOP_Y + Math.sin(this._bobPhase) * ANN_BOB_AMP;
+        var bossOffset = window._battleHudBossActive ? 24 : 0;
+        var targetY = ANN_TOP_Y + bossOffset + Math.sin(this._bobPhase) * ANN_BOB_AMP;
         this._currentY += (targetY - this._currentY) * ANN_SLIDE_LERP;
         this.y = this._currentY;
     };
@@ -1218,7 +1533,8 @@
     };
 
     // ================================================================
-    // Sprite_AllyBar — 128x12 HP/MP, 96x8 Action, smooth fill & FX
+    // Sprite_AllyBar — aligned 152px HP/MP/action gauges with numeric
+    // readouts, persistent caps, ticks, previews, impact and ghost FX
     // ================================================================
     function Sprite_AllyBar() { this.initialize.apply(this, arguments); }
     Sprite_AllyBar.prototype = Object.create(Sprite.prototype);
@@ -1228,73 +1544,126 @@
         Sprite.prototype.initialize.call(this);
         this._actor = actor;
         this._kind = kind;
-        this._assets = BAR_ASSETS[kind];
         var size = getBarSize(kind);
         this._barW = size.w;
         this._barH = size.h;
-
         var initialRatio = this._getTargetRatio();
         this._displayRatio = initialRatio;
         this._trailRatio = initialRatio;
+        this._lastTargetRatio = initialRatio;
         this._trailHoldTimer = 0;
-        this._lastRenderedFillClip = -1;
-        this._lastRenderedTrailClip = -1;
-
         this._wasFull = initialRatio >= 1.0;
         this._moteTimer = 0;
         this._pulseFrame = 0;
         this._particles = [];
         this._particleBmp = null;
-        this._tipBmp = null;
+        this._previewDelta = 0;
+        this._previewTimer = 0;
+        this._impactFrom = initialRatio;
+        this._impactTo = initialRatio;
+        this._impactTimer = 0;
+        this._gainFrom = initialRatio;
+        this._gainTimer = 0;
+        this._ghostFrom = initialRatio;
+        this._ghostTo = initialRatio;
+        this._ghostTimer = 0;
+        this._lastNumeric = '';
 
-        this._bgSprite = new Sprite(this._assets.empty);
+        this._bgSprite = new Sprite(hudGaugeBitmap(kind, false));
         this.addChild(this._bgSprite);
 
-        this._trailSprite = new Sprite(this._assets.full);
+        this._previewSprite = new Sprite(hudSolidBitmap('#9dffb0'));
+        this._previewSprite.visible = false;
+        this.addChild(this._previewSprite);
+
+        this._trailSprite = new Sprite(hudGaugeBitmap(kind, true));
         this._trailSprite.opacity = BAR_TRAIL_OPACITY;
         this._trailSprite.visible = false;
         this.addChild(this._trailSprite);
 
-        this._fillSprite = new Sprite(this._assets.full);
+        this._fillSprite = new Sprite(hudGaugeBitmap(kind, true));
         this.addChild(this._fillSprite);
 
-        if (this._kind === 'action') {
+        this._impactSprite = new Sprite(hudSolidBitmap('#ffffff'));
+        this._impactSprite.visible = false;
+        this.addChild(this._impactSprite);
+
+        this._gainSprite = new Sprite(hudSolidBitmap('#ffffff'));
+        this._gainSprite.visible = false;
+        this.addChild(this._gainSprite);
+
+        this._ghostSprite = new Sprite(hudSolidBitmap('rgba(255,243,161,0.75)'));
+        this._ghostSprite.visible = false;
+        this.addChild(this._ghostSprite);
+
+        this._tickSprite = new Sprite(hudTickBitmap(kind));
+        this.addChild(this._tickSprite);
+
+        this._capSprite = new Sprite(hudGaugeCapBitmap(kind));
+        this._capSprite.x = this._barW - 9;
+        this.addChild(this._capSprite);
+
+        this._lowBorderSprite = new Sprite(new Bitmap(this._barW, this._barH));
+        this._lowBorderSprite.visible = false;
+        this.addChild(this._lowBorderSprite);
+
+        if (kind === 'action') {
             this._tipSprite = new Sprite(this._getTipBitmap());
             this._tipSprite.visible = false;
             this.addChild(this._tipSprite);
+            this._readyDiamond = new Sprite(hudDiamondBitmap(12, '#eed84c', true));
+            this._readyDiamond.anchor.x = 0.5;
+            this._readyDiamond.anchor.y = 0.5;
+            this._readyDiamond.x = this._barW - 2;
+            this._readyDiamond.y = this._barH / 2;
+            this._readyDiamond.visible = false;
+            this.addChild(this._readyDiamond);
+        }
+
+        if (kind === 'hp' || kind === 'mp') {
+            this._numericSprite = new Sprite(new Bitmap(76, this._barH + 2));
+            this._numericSprite.x = this._barW - 78;
+            this._numericSprite.y = -1;
+            this.addChild(this._numericSprite);
         }
 
         this._fxContainer = new Sprite();
         this.addChild(this._fxContainer);
+        this._refreshNumeric(true);
     };
 
-    Sprite_AllyBar.prototype._syncScale = function() {
-        var emptyBmp = this._assets.empty;
-        var fullBmp = this._assets.full;
-        if (emptyBmp && emptyBmp.isReady() && emptyBmp.width > 0 && emptyBmp.height > 0) {
-            this._bgSprite.scale.x = this._barW / emptyBmp.width;
-            this._bgSprite.scale.y = this._barH / emptyBmp.height;
-        }
-        if (fullBmp && fullBmp.isReady() && fullBmp.width > 0 && fullBmp.height > 0) {
-            this._fillSprite.scale.x = this._barW / fullBmp.width;
-            this._fillSprite.scale.y = this._barH / fullBmp.height;
-            this._trailSprite.scale.x = this._barW / fullBmp.width;
-            this._trailSprite.scale.y = this._barH / fullBmp.height;
-        }
+    Sprite_AllyBar.prototype.setPreview = function(deltaRatio, frames) {
+        this._previewDelta = Number(deltaRatio) || 0;
+        this._previewTimer = Math.max(this._previewTimer, frames || 8);
     };
 
     Sprite_AllyBar.prototype._getParticleBitmap = function() {
         if (!this._particleBmp) {
             this._particleBmp = new Bitmap(4, 4);
             this._particleBmp.fillRect(0, 0, 4, 4, ACTION_PARTICLE_COLOR);
+            this._particleBmp._setDirty();
         }
         return this._particleBmp;
     };
 
     Sprite_AllyBar.prototype._getTipBitmap = function() {
         if (!this._tipBmp) {
-            this._tipBmp = new Bitmap(ACTION_TIP_WIDTH, this._barH);
-            this._tipBmp.fillRect(0, 0, ACTION_TIP_WIDTH, this._barH, ACTION_TIP_COLOR);
+            this._tipBmp = new Bitmap(7, this._barH);
+            var ctx = this._tipBmp._context;
+            ctx.save();
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.lineTo(6, this._barH / 2);
+            ctx.lineTo(0, this._barH - 1);
+            ctx.lineTo(2, this._barH / 2);
+            ctx.closePath();
+            ctx.fillStyle = ACTION_TIP_COLOR;
+            ctx.fill();
+            ctx.strokeStyle = '#100e0e';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            ctx.restore();
+            this._tipBmp._setDirty();
         }
         return this._tipBmp;
     };
@@ -1314,9 +1683,8 @@
         var bmp = this._getParticleBitmap();
         for (var i = 0; i < count; i++) {
             var pSpr = new Sprite(bmp);
-            pSpr.x = count === 1
-                ? Math.random() * this._barW
-                : (i / Math.max(1, count - 1)) * this._barW;
+            pSpr.x = count === 1 ? Math.random() * this._barW :
+                (i / Math.max(1, count - 1)) * this._barW;
             pSpr.y = this._barH * 0.5;
             this._fxContainer.addChild(pSpr);
             this._particles.push({
@@ -1343,15 +1711,75 @@
         }
     };
 
-    Sprite_AllyBar.prototype._updateFillAndTrail = function(targetRatio, srcW, srcH) {
+    Sprite_AllyBar.prototype._placeSegment = function(sprite, fromRatio, toRatio, inset) {
+        var a = Math.max(0, Math.min(1, Math.min(fromRatio, toRatio)));
+        var b = Math.max(0, Math.min(1, Math.max(fromRatio, toRatio)));
+        var x = Math.round(a * (this._barW - 5));
+        var w = Math.max(0, Math.round((b - a) * (this._barW - 5)));
+        sprite.x = x;
+        sprite.y = inset || 2;
+        sprite.scale.x = w;
+        sprite.scale.y = Math.max(1, this._barH - (inset || 2) * 2);
+        sprite.visible = w > 0;
+        return w;
+    };
+
+    Sprite_AllyBar.prototype._refreshNumeric = function(force) {
+        if (!this._numericSprite) return;
+        var text = this._kind === 'hp'
+            ? Math.max(0, this._actor.hp) + '/' + Math.max(0, this._actor.mhp)
+            : Math.max(0, this._actor.mp) + '/' + Math.max(0, this._actor.mmp);
+        if (!force && text === this._lastNumeric) return;
+        this._lastNumeric = text;
+        var bmp = this._numericSprite.bitmap;
+        bmp.clear();
+        bmp.fontSize = 10;
+        bmp.textColor = '#ffffff';
+        bmp.outlineColor = 'rgba(0,0,0,0.95)';
+        bmp.outlineWidth = 3;
+        bmp.drawText(text, 0, 0, 76, this._barH + 2, 'right');
+        bmp._setDirty();
+    };
+
+    Sprite_AllyBar.prototype._drawLowBorder = function(alpha) {
+        var bmp = this._lowBorderSprite.bitmap;
+        var ctx = bmp._context;
+        bmp.clear();
+        ctx.save();
+        drawHudPolygon(ctx, 1, 1, this._barW - 2, this._barH - 2, 4);
+        ctx.strokeStyle = 'rgba(255,64,72,' + alpha + ')';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.restore();
+        bmp._setDirty();
+    };
+
+    Sprite_AllyBar.prototype.update = function() {
+        Sprite.prototype.update.call(this);
+        var targetRatio = this._getTargetRatio();
+        var targetDelta = targetRatio - this._lastTargetRatio;
+
+        if (this._kind !== 'action' && targetDelta < -0.001) {
+            this._impactFrom = this._lastTargetRatio;
+            this._impactTo = targetRatio;
+            this._impactTimer = 12;
+        }
+        if (this._kind !== 'action' && targetDelta > 0.001) {
+            this._gainFrom = this._lastTargetRatio;
+            this._gainTimer = 12;
+        }
+        if (this._kind === 'action' && Math.abs(targetDelta) > 0.035 &&
+                this._lastTargetRatio > 0.001 && targetRatio > 0.001) {
+            this._ghostFrom = this._lastTargetRatio;
+            this._ghostTo = targetRatio;
+            this._ghostTimer = 12;
+        }
+        this._lastTargetRatio = targetRatio;
+
         var prevDisplay = this._displayRatio;
         var diff = targetRatio - this._displayRatio;
-
-        if (Math.abs(diff) <= RATIO_EPSILON) {
-            this._displayRatio = targetRatio;
-        } else {
-            this._displayRatio += diff * BAR_LERP_SPEED;
-        }
+        if (Math.abs(diff) <= RATIO_EPSILON) this._displayRatio = targetRatio;
+        else this._displayRatio += diff * BAR_LERP_SPEED;
 
         if (this._displayRatio < prevDisplay - RATIO_EPSILON) {
             this._trailHoldTimer = BAR_TRAIL_HOLD_FRAMES;
@@ -1359,75 +1787,91 @@
             this._trailRatio = this._displayRatio;
             this._trailHoldTimer = 0;
         }
-
-        if (this._trailHoldTimer > 0) {
-            this._trailHoldTimer--;
-        } else if (this._trailRatio > this._displayRatio) {
+        if (this._trailHoldTimer > 0) this._trailHoldTimer--;
+        else if (this._trailRatio > this._displayRatio) {
             var trailDiff = this._trailRatio - this._displayRatio;
             this._trailRatio = trailDiff <= RATIO_EPSILON
                 ? this._displayRatio
                 : this._trailRatio - trailDiff * BAR_TRAIL_LERP_SPEED;
         }
 
-        var fillClipW = Math.floor(srcW * this._displayRatio);
-        if (fillClipW !== this._lastRenderedFillClip) {
-            this._lastRenderedFillClip = fillClipW;
-            if (fillClipW > 0) {
-                this._fillSprite.setFrame(0, 0, fillClipW, srcH);
-                this._fillSprite.visible = true;
-            } else {
-                this._fillSprite.visible = false;
-            }
-        }
+        var fillW = Math.floor((this._barW - 5) * this._displayRatio);
+        if (fillW > 0) {
+            this._fillSprite.setFrame(0, 0, Math.max(1, fillW + 4), this._barH);
+            this._fillSprite.visible = true;
+        } else this._fillSprite.visible = false;
 
-        var trailClipW = Math.floor(srcW * this._trailRatio);
-        if (trailClipW !== this._lastRenderedTrailClip || fillClipW !== this._lastRenderedFillClip) {
-            this._lastRenderedTrailClip = trailClipW;
-            if (trailClipW > fillClipW && this._kind !== 'action') {
-                this._trailSprite.setFrame(0, 0, trailClipW, srcH);
-                this._trailSprite.visible = true;
-            } else {
-                this._trailSprite.visible = false;
-            }
-        }
+        var trailW = Math.floor((this._barW - 5) * this._trailRatio);
+        if (trailW > fillW && this._kind !== 'action') {
+            this._trailSprite.setFrame(0, 0, Math.max(1, trailW + 4), this._barH);
+            this._trailSprite.visible = true;
+        } else this._trailSprite.visible = false;
 
-        if (this._tipSprite) {
-            var scaledFillW = this._displayRatio * this._barW;
-            if (fillClipW > 0 && this._displayRatio < 1.0) {
-                this._tipSprite.x = Math.max(0, scaledFillW - ACTION_TIP_WIDTH);
-                this._tipSprite.visible = true;
-            } else {
-                this._tipSprite.visible = false;
-            }
-        }
-    };
+        if (this._previewTimer > 0) this._previewTimer--;
+        else this._previewDelta = 0;
+        if (this._previewDelta !== 0) {
+            var previewTo = Math.max(0, Math.min(1, targetRatio + this._previewDelta));
+            this._previewSprite.bitmap = hudSolidBitmap(
+                this._previewDelta > 0 ? 'rgba(157,255,176,0.82)' :
+                (this._kind === 'mp' ? 'rgba(10,54,72,0.88)' : 'rgba(255,255,255,0.72)'));
+            this._placeSegment(this._previewSprite, targetRatio, previewTo, 2);
+            if (this._kind === 'mp' && this._previewDelta < 0 &&
+                    this._actor.mp + this._previewDelta * this._actor.mmp < -0.5) {
+                this._previewSprite.opacity = (Graphics.frameCount % 12 < 6) ? 255 : 90;
+            } else this._previewSprite.opacity = 255;
+        } else this._previewSprite.visible = false;
 
-    Sprite_AllyBar.prototype._updateWarningPulse = function(targetRatio) {
-        if (this._kind === 'hp' && targetRatio > 0 && targetRatio <= LOW_HP_THRESHOLD) {
+        if (this._impactTimer > 0) {
+            this._impactTimer--;
+            this._placeSegment(this._impactSprite, this._impactTo, this._impactFrom, 2);
+            this._impactSprite.opacity = Math.round(255 * this._impactTimer / 12);
+        } else this._impactSprite.visible = false;
+
+        if (this._gainTimer > 0) {
+            this._gainTimer--;
+            var gainEdge = Math.max(this._gainFrom, this._displayRatio);
+            this._placeSegment(this._gainSprite, Math.max(0, gainEdge - 0.018), gainEdge, 1);
+            this._gainSprite.bitmap = hudSolidBitmap(
+                this._kind === 'hp' ? '#c8ffd2' : '#c8f6ff');
+            this._gainSprite.opacity = Math.round(255 * this._gainTimer / 12);
+        } else this._gainSprite.visible = false;
+
+        if (this._ghostTimer > 0) {
+            this._ghostTimer--;
+            this._placeSegment(this._ghostSprite, this._ghostFrom, this._ghostTo, 1);
+            this._ghostSprite.opacity = Math.round(220 * this._ghostTimer / 12);
+        } else this._ghostSprite.visible = false;
+
+        var lowHp = this._kind === 'hp' && targetRatio > 0 && targetRatio <= LOW_HP_THRESHOLD;
+        if (lowHp) {
             this._pulseFrame++;
-            var wave = (Math.sin(this._pulseFrame * LOW_HP_PULSE_SPEED) + 1) * 0.5;
-            this._fillSprite.opacity = Math.max(60, Math.min(255, Math.round(255 - wave * LOW_HP_OPACITY_DELTA)));
+            var wave = (Math.sin(this._pulseFrame * LOW_HP_PULSE_SPEED * 1.8) + 1) * 0.5;
+            this._drawLowBorder(0.45 + wave * 0.55);
+            this._lowBorderSprite.visible = true;
+            this._fillSprite.opacity = 255;
         } else {
             this._pulseFrame = 0;
-            if (this._fillSprite.opacity !== 255) {
-                this._fillSprite.opacity = 255;
-            }
+            this._lowBorderSprite.visible = false;
+            this._fillSprite.opacity = 255;
         }
-    };
-
-    Sprite_AllyBar.prototype.update = function() {
-        Sprite.prototype.update.call(this);
-        this._syncScale();
-        var targetRatio = this._getTargetRatio();
-        var fullBmp = this._assets.full;
-        var srcW = (fullBmp && fullBmp.isReady() && fullBmp.width > 0) ? fullBmp.width : this._barW;
-        var srcH = (fullBmp && fullBmp.isReady() && fullBmp.height > 0) ? fullBmp.height : this._barH;
-
-        this._updateFillAndTrail(targetRatio, srcW, srcH);
-        this._updateWarningPulse(targetRatio);
 
         if (this._kind === 'action') {
             var isFull = targetRatio >= 1.0;
+            if (this._tipSprite) {
+                if (fillW > 0 && !isFull) {
+                    this._tipSprite.x = Math.max(0, fillW - 3);
+                    this._tipSprite.visible = true;
+                    this._tipSprite.opacity = targetRatio >= 0.9
+                        ? ((Graphics.frameCount % 12 < 6) ? 255 : 150) : 255;
+                } else this._tipSprite.visible = false;
+            }
+            if (this._readyDiamond) {
+                this._readyDiamond.visible = isFull;
+                var diamondScale = isFull && this._wasFull ? 1 :
+                    1 + Math.sin(Graphics.frameCount * 0.35) * 0.12;
+                this._readyDiamond.scale.x = diamondScale;
+                this._readyDiamond.scale.y = diamondScale;
+            }
             if (isFull && !this._wasFull) {
                 this._spawnParticles(ACTION_PARTICLE_COUNT, 0.9, 2.3, ACTION_PARTICLE_LIFE);
                 this._moteTimer = 0;
@@ -1437,16 +1881,15 @@
                     this._moteTimer = 0;
                     this._spawnParticles(1, 0.5, 1.1, ACTION_MOTE_LIFE);
                 }
-            } else {
-                this._moteTimer = 0;
-            }
+            } else this._moteTimer = 0;
             this._wasFull = isFull;
             this._updateParticles();
         }
+        this._refreshNumeric(false);
     };
 
     // ================================================================
-    // Sprite_AllyPortrait — 48x48 empty_icon_frame + $portrait:<name>
+    // Sprite_AllyPortrait — state frame, reactions, status/guard badges
     // ================================================================
     function Sprite_AllyPortrait() { this.initialize.apply(this, arguments); }
     Sprite_AllyPortrait.prototype = Object.create(Sprite.prototype);
@@ -1457,32 +1900,237 @@
         this._actor = actor;
         this._portraitName = getActorPortraitName(actor);
         this._portraitBmp = this._portraitName ? loadBattleSprite(this._portraitName) : null;
+        this._lastHp = actor ? actor.hp : 0;
+        this._lastCharge = actor ? (actor._charge || 0) : 0;
+        this._reactionTimer = 0;
+        this._reactionKind = '';
+        this._stateKey = '';
 
         this._frameSprite = new Sprite(EMPTY_ICON_FRAME_BMP);
-        this._frameSprite.scale.x = PORTRAIT_SCALE_X;
-        this._frameSprite.scale.y = PORTRAIT_SCALE_Y;
         this.addChild(this._frameSprite);
 
         this._faceSprite = new Sprite(this._portraitBmp);
-        this._faceSprite.scale.x = PORTRAIT_SCALE_X;
-        this._faceSprite.scale.y = PORTRAIT_SCALE_Y;
         this._faceSprite.visible = false;
         this.addChild(this._faceSprite);
+
+        this._overlaySprite = new Sprite(new Bitmap(56, 56));
+        this._overlaySprite.x = -4;
+        this._overlaySprite.y = -4;
+        this.addChild(this._overlaySprite);
+
+        this._statusBadge = new Sprite();
+        this._statusBadge.x = 34;
+        this._statusBadge.y = 34;
+        this._statusBadge.scale.x = 0.5;
+        this._statusBadge.scale.y = 0.5;
+        this._statusBadge.visible = false;
+        this.addChild(this._statusBadge);
+
+        this._guardBadge = new Sprite(new Bitmap(16, 16));
+        this._guardBadge.x = -3;
+        this._guardBadge.y = 34;
+        this._guardBadge.visible = false;
+        this._drawGuardBadge();
+        this.addChild(this._guardBadge);
+
+        this._readyDiamond = new Sprite(hudDiamondBitmap(12, '#eed84c', true));
+        this._readyDiamond.anchor.x = 0.5;
+        this._readyDiamond.anchor.y = 0.5;
+        this._readyDiamond.x = 48;
+        this._readyDiamond.y = 0;
+        this._readyDiamond.visible = false;
+        this.addChild(this._readyDiamond);
+    };
+
+    Sprite_AllyPortrait.prototype._drawGuardBadge = function() {
+        var bmp = this._guardBadge.bitmap;
+        var ctx = bmp._context;
+        bmp.clear();
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(8, 1);
+        ctx.lineTo(14, 3);
+        ctx.lineTo(13, 10);
+        ctx.lineTo(8, 15);
+        ctx.lineTo(3, 10);
+        ctx.lineTo(2, 3);
+        ctx.closePath();
+        ctx.fillStyle = '#cfd8dc';
+        ctx.fill();
+        ctx.strokeStyle = '#100e0e';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.fillStyle = '#37474f';
+        ctx.fillRect(7, 4, 2, 7);
+        ctx.restore();
+        bmp._setDirty();
+    };
+
+    Sprite_AllyPortrait.prototype._drawOverlay = function(active, targeted, lowHp, dead, ready) {
+        var bmp = this._overlaySprite.bitmap;
+        var ctx = bmp._context;
+        bmp.clear();
+        ctx.save();
+        function corner(x, y, dx, dy, color) {
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.moveTo(x + dx * 13, y);
+            ctx.lineTo(x, y);
+            ctx.lineTo(x, y + dy * 13);
+            ctx.stroke();
+        }
+        if (active) {
+            corner(3, 3, 1, 1, '#eed84c');
+            corner(53, 3, -1, 1, '#eed84c');
+            corner(3, 53, 1, -1, '#eed84c');
+            corner(53, 53, -1, -1, '#eed84c');
+        }
+        if (targeted) {
+            corner(6, 6, 1, 1, '#60ff80');
+            corner(50, 6, -1, 1, '#60ff80');
+            corner(6, 50, 1, -1, '#60ff80');
+            corner(50, 50, -1, -1, '#60ff80');
+        }
+        if (lowHp && !dead) {
+            var pulse = 0.55 + Math.sin(Graphics.frameCount * 0.22) * 0.35;
+            ctx.strokeStyle = 'rgba(255,64,72,' + pulse + ')';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(5, 5, 46, 46);
+            ctx.fillStyle = '#ff4048';
+            ctx.beginPath();
+            ctx.moveTo(10, 13);
+            ctx.lineTo(7, 9);
+            ctx.lineTo(4, 11);
+            ctx.lineTo(4, 15);
+            ctx.lineTo(10, 20);
+            ctx.lineTo(16, 15);
+            ctx.lineTo(16, 11);
+            ctx.lineTo(13, 9);
+            ctx.closePath();
+            ctx.fill();
+            ctx.strokeStyle = '#100e0e';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+        }
+        if (dead) {
+            ctx.strokeStyle = '#ff4048';
+            ctx.lineWidth = 4;
+            ctx.beginPath();
+            ctx.moveTo(7, 7);
+            ctx.lineTo(49, 49);
+            ctx.stroke();
+            ctx.strokeStyle = '#100e0e';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(7, 10);
+            ctx.lineTo(46, 49);
+            ctx.stroke();
+        }
+        ctx.restore();
+        bmp._setDirty();
+    };
+
+    Sprite_AllyPortrait.prototype.setHudState = function(active, targeted) {
+        this._hudActive = !!active;
+        this._hudTargeted = !!targeted;
     };
 
     Sprite_AllyPortrait.prototype.update = function() {
         Sprite.prototype.update.call(this);
+        var actor = this._actor;
+        if (!actor) return;
         if (this._portraitBmp && this._portraitBmp.isReady()) {
             this._faceSprite.bitmap = this._portraitBmp;
             this._faceSprite.setFrame(0, 0, this._portraitBmp.width, this._portraitBmp.height);
             this._faceSprite.visible = true;
+        } else this._faceSprite.visible = false;
+
+        var hpRatio = actor.mhp > 0 ? actor.hp / actor.mhp : 0;
+        var dead = actor.isDead && actor.isDead();
+        var lowHp = !dead && hpRatio > 0 && hpRatio <= LOW_HP_THRESHOLD;
+        var ready = !dead && (actor._charge || 0) >= 1;
+
+        if (actor.hp < this._lastHp) {
+            this._reactionKind = 'damage';
+            this._reactionTimer = 12;
+        } else if (actor.hp > this._lastHp) {
+            this._reactionKind = 'heal';
+            this._reactionTimer = 12;
+        }
+        if (ready && this._lastCharge < 1) {
+            this._reactionKind = 'ready';
+            this._reactionTimer = 12;
+        }
+        this._lastHp = actor.hp;
+        this._lastCharge = actor._charge || 0;
+
+        var offsetX = 0;
+        var offsetY = 0;
+        if (this._reactionTimer > 0) {
+            var t = this._reactionTimer / 12;
+            var wave = Math.sin((1 - t) * Math.PI);
+            if (this._reactionKind === 'damage') offsetX = -2 * wave;
+            else if (this._reactionKind === 'heal') offsetY = -2 * wave;
+            else if (this._reactionKind === 'ready') offsetY = -1 * wave;
+            this._reactionTimer--;
+        }
+        this._frameSprite.x = Math.round(offsetX);
+        this._frameSprite.y = Math.round(offsetY);
+        this._faceSprite.x = Math.round(offsetX);
+        this._faceSprite.y = Math.round(offsetY);
+
+        if (dead) {
+            this._faceSprite.tint = 0x777777;
+            this._faceSprite.opacity = 150;
+        } else if (lowHp) {
+            var desat = Math.round(255 - (LOW_HP_THRESHOLD - hpRatio) / LOW_HP_THRESHOLD * 70);
+            this._faceSprite.tint = (desat << 16) | (desat << 8) | desat;
+            this._faceSprite.opacity = 255;
         } else {
-            this._faceSprite.visible = false;
+            this._faceSprite.tint = 0xffffff;
+            this._faceSprite.opacity = 255;
+        }
+
+        this._readyDiamond.visible = ready;
+        if (ready) {
+            var scale = 1 + Math.sin(Graphics.frameCount * 0.3) * 0.1;
+            this._readyDiamond.scale.x = scale;
+            this._readyDiamond.scale.y = scale;
+        }
+
+        var guarding = !!(actor._guarding || (actor.isGuard && actor.isGuard()));
+        this._guardBadge.visible = guarding && !dead;
+
+        var states = actor.states ? actor.states() : [];
+        var badgeState = null;
+        for (var i = 0; i < states.length; i++) {
+            if (states[i] && states[i].iconIndex > 0 && states[i].id !== 1) {
+                badgeState = states[i];
+                break;
+            }
+        }
+        if (badgeState) {
+            var iconBmp = ImageManager.loadSystem('IconSet');
+            if (iconBmp && iconBmp.isReady()) {
+                this._statusBadge.bitmap = iconBmp;
+                this._statusBadge.setFrame(
+                    (badgeState.iconIndex % 16) * 32,
+                    Math.floor(badgeState.iconIndex / 16) * 32, 32, 32);
+                this._statusBadge.visible = true;
+            }
+        } else this._statusBadge.visible = false;
+
+        var key = [this._hudActive, this._hudTargeted, lowHp, dead, ready,
+            Math.floor(Graphics.frameCount / 4)].join('|');
+        if (key !== this._stateKey) {
+            this._stateKey = key;
+            this._drawOverlay(this._hudActive, this._hudTargeted, lowHp, dead, ready);
         }
     };
 
     // ================================================================
-    // Window_PartyStatus – 1px overlap gauges (HP -> MP -> Action)
+    // Window_PartyStatus — background-free actor plates, no panel fill
     // ================================================================
     function Window_PartyStatus() { this.initialize.apply(this, arguments); }
     Window_PartyStatus.prototype = Object.create(Window_Base.prototype);
@@ -1494,14 +2142,15 @@
         this.createContents();
         this.openness = 255;
         this.opacity = 0;
+        this.backOpacity = 0;
         this._lastFull = {};
-        this._rowHeight = 0;
+        this._rowHeight = 56;
         this._rowSprites = [];
         this._lastStateSig = '';
         this._highlightedActor = null;
-        if (PARTY_BG) {
-            this._bgBitmap = ImageManager.loadBitmap('img/pictures/', PARTY_BG, 0, true);
-        }
+        this._manualPreviews = [];
+        if (this._windowBackSprite) this._windowBackSprite.visible = false;
+        if (this._windowFrameSprite) this._windowFrameSprite.visible = false;
         this._initRowSprites();
         this.refresh();
     };
@@ -1513,7 +2162,7 @@
         for (var i = 0; i < members.length && i < PARTY_MAX_MEMBERS; i++) {
             var a = members[i];
             var st = a.states().map(function(s) { return s.id; }).join(',');
-            parts.push(a._actorId + ':' + a.hp + '/' + a.mhp + ':' + st);
+            parts.push(a._actorId + ':' + a.hp + '/' + a.mhp + ':' + a.mp + '/' + a.mmp + ':' + st);
         }
         return parts.join('|');
     };
@@ -1523,75 +2172,269 @@
             this.removeChild(this._rowSprites[i].container);
         }
         this._rowSprites = [];
-
         var members = $gameParty.battleMembers();
-        var n = Math.max(1, Math.min(PARTY_MAX_MEMBERS, members.length));
-        this._rowHeight = Math.floor(this.contents.height / n);
-
-        var portraitLeft = this.padding + PORTRAIT_OFFSET_X;
-        var barX = portraitLeft + Math.ceil(PORTRAIT_SIZE * PORTRAIT_SCALE_X) - GAUGE_OVERLAP_PX;
+        this._rowHeight = 56;
 
         for (var idx = 0; idx < members.length && idx < PARTY_MAX_MEMBERS; idx++) {
             var actor = members[idx];
             var rowTop = this.padding + idx * this._rowHeight;
-
             var container = new Sprite();
+            container.x = 0;
+            container.y = rowTop;
             container.z = 2;
             this.addChild(container);
 
             var portrait = new Sprite_AllyPortrait(actor);
-            portrait.x = portraitLeft;
-            portrait.y = rowTop + PORTRAIT_OFFSET_Y;
+            portrait.x = 2;
+            portrait.y = 2;
             container.addChild(portrait);
 
+            var slot = ($gameParty.formationSlotFor)
+                ? $gameParty.formationSlotFor(actor) : idx + 1;
+            var nameSprite = new Sprite(makeHudTextBitmap(
+                152, 14, actor.name() + '  #' + slot, 12, '#ffffff', 'left'));
+            nameSprite.x = 54;
+            nameSprite.y = 0;
+            container.addChild(nameSprite);
+
             var hpBar = new Sprite_AllyBar(actor, 'hp');
-            hpBar.x = barX;
-            hpBar.y = rowTop + BAR_HP_OFFSET_Y;
+            hpBar.x = 54;
+            hpBar.y = 14;
             container.addChild(hpBar);
 
             var mpBar = new Sprite_AllyBar(actor, 'mp');
-            mpBar.x = barX;
-            mpBar.y = hpBar.y + BAR_HP_H + BAR_GAP_Y;
+            mpBar.x = 54;
+            mpBar.y = 28;
             container.addChild(mpBar);
 
             var actionBar = new Sprite_AllyBar(actor, 'action');
-            actionBar.x = barX;
-            actionBar.y = mpBar.y + BAR_MP_H + BAR_GAP_Y;
+            actionBar.x = 54;
+            actionBar.y = 40;
             container.addChild(actionBar);
 
-            var statusYInRow = (actionBar.y - this.padding) + BAR_ACT_H + STATUS_OFFSET_Y - idx * this._rowHeight;
+            var queueSprite = new Sprite(new Bitmap(18, 18));
+            queueSprite.x = 212;
+            queueSprite.y = 34;
+            container.addChild(queueSprite);
+
+            var statusSprite = new Sprite(new Bitmap(56, 14));
+            statusSprite.x = 206;
+            statusSprite.y = 14;
+            container.addChild(statusSprite);
 
             this._rowSprites.push({
                 actor: actor,
                 index: idx,
                 container: container,
                 portrait: portrait,
+                nameSprite: nameSprite,
                 hpBar: hpBar,
                 mpBar: mpBar,
                 actionBar: actionBar,
-                barX: barX,
-                statusYInRow: statusYInRow
+                queueSprite: queueSprite,
+                statusSprite: statusSprite,
+                baseX: 0,
+                slideX: 0,
+                lastQueueRank: -1,
+                lastStatusKey: ''
             });
         }
     };
 
+    Window_PartyStatus.prototype.previewGauge = function(actor, kind, delta, frames) {
+        this._manualPreviews.push({
+            actor: actor, kind: kind, delta: delta, frames: frames || 30
+        });
+    };
+
+    Window_PartyStatus.prototype._estimateActionDelta = function(action, attacker, target) {
+        var result = { hp: 0, mp: 0 };
+        if (!action || !target) return result;
+        var obj = action.type === 'item' ? $dataItems[action.itemId] :
+            (action.type === 'skill' ? $dataSkills[action.skillId] :
+            $dataSkills[attacker && attacker.attackSkillId ? attacker.attackSkillId() : 1]);
+        if (!obj) return result;
+        if (obj.damage && obj.damage.type > 0) {
+            var formula = String(obj.damage.formula || '0');
+            var value = 0;
+            try {
+                var a = attacker;
+                var b = target;
+                var v = $gameVariables ? $gameVariables._data : [];
+                value = Number(eval(formula)) || 0;
+            } catch (e) { value = 0; }
+            if (obj.damage.type === 1) result.hp -= Math.max(0, value);
+            else if (obj.damage.type === 2) result.mp -= Math.max(0, value);
+            else if (obj.damage.type === 3) result.hp += Math.max(0, value);
+            else if (obj.damage.type === 4) result.mp += Math.max(0, value);
+        }
+        (obj.effects || []).forEach(function(effect) {
+            if (effect.code === 11) {
+                result.hp += Math.round(target.mhp * (effect.value1 || 0) + (effect.value2 || 0));
+            } else if (effect.code === 12) {
+                result.mp += Math.round(target.mmp * (effect.value1 || 0) + (effect.value2 || 0));
+            }
+        });
+        return result;
+    };
+
+    Window_PartyStatus.prototype._applyPreviews = function(scene) {
+        var self = this;
+        function preview(actor, kind, delta) {
+            if (!actor || !delta) return;
+            self._rowSprites.forEach(function(row) {
+                if (row.actor !== actor) return;
+                var bar = kind === 'hp' ? row.hpBar : kind === 'mp' ? row.mpBar : row.actionBar;
+                var max = kind === 'hp' ? actor.mhp : kind === 'mp' ? actor.mmp : 1;
+                if (bar && max > 0) bar.setPreview(delta / max, 8);
+            });
+        }
+
+        this._manualPreviews = this._manualPreviews.filter(function(item) {
+            preview(item.actor, item.kind, item.delta);
+            item.frames--;
+            return item.frames > 0;
+        });
+
+        if (!scene) return;
+        var actor = scene._currentBattler;
+        if (scene._subMenuWindow && scene._subMenuWindow.visible &&
+                scene._subMenuWindow._getSelectedEntry && actor) {
+            var entry = scene._subMenuWindow._getSelectedEntry();
+            if (entry && entry.type === 'skill') {
+                var skill = $dataSkills[entry.id];
+                if (skill && skill.mpCost) preview(actor, 'mp', -skill.mpCost);
+            }
+        }
+
+        var pending = scene._pendingTargetAction;
+        if (pending && scene._targetPool && scene._targetPool.length > 0) {
+            var targets = scene._targetAllMode ? scene._targetPool :
+                [scene._targetPool[scene._targetIndex]].filter(Boolean);
+            if (pending.mpCost && actor) preview(actor, 'mp', -pending.mpCost);
+            targets.forEach(function(target) {
+                if (!target || !target.isActor || !target.isActor()) return;
+                var delta = self._estimateActionDelta(pending, actor, target);
+                preview(target, 'hp', delta.hp);
+                preview(target, 'mp', delta.mp);
+            });
+        }
+    };
+
+    Window_PartyStatus.prototype._drawQueuePip = function(row, rank) {
+        if (row.lastQueueRank === rank) return;
+        row.lastQueueRank = rank;
+        var bmp = row.queueSprite.bitmap;
+        bmp.clear();
+        if (rank > 0) {
+            var ctx = bmp._context;
+            ctx.save();
+            ctx.beginPath();
+            ctx.moveTo(9, 1);
+            ctx.lineTo(17, 9);
+            ctx.lineTo(9, 17);
+            ctx.lineTo(1, 9);
+            ctx.closePath();
+            ctx.fillStyle = rank === 1 ? '#eed84c' : '#100e0e';
+            ctx.fill();
+            ctx.strokeStyle = '#eed84c';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+            ctx.restore();
+            bmp.fontSize = 11;
+            bmp.textColor = rank === 1 ? '#100e0e' : '#eed84c';
+            bmp.outlineWidth = 0;
+            bmp.drawText(String(rank), 0, 2, 18, 14, 'center');
+        }
+        bmp._setDirty();
+    };
+
+    Window_PartyStatus.prototype._drawStatusIcons = function(row) {
+        var states = row.actor.states ? row.actor.states() : [];
+        var iconStates = [];
+        states.forEach(function(state) {
+            if (state && state.iconIndex > 0 && state.id !== 1 &&
+                    iconStates.length < STATUS_MAX_ICONS) {
+                iconStates.push(state.iconIndex);
+            }
+        });
+        var key = iconStates.join(',') + '|' + Math.max(0, states.length - iconStates.length);
+        if (key === row.lastStatusKey) return;
+        row.lastStatusKey = key;
+        var bmp = row.statusSprite.bitmap;
+        bmp.clear();
+        var iconBmp = ImageManager.loadSystem('IconSet');
+        if (iconBmp && iconBmp.isReady()) {
+            iconStates.forEach(function(iconIndex, i) {
+                bmp.blt(iconBmp, (iconIndex % 16) * 32,
+                    Math.floor(iconIndex / 16) * 32, 32, 32,
+                    i * (STATUS_ICON_SIZE + STATUS_ICON_GAP), 1,
+                    STATUS_ICON_SIZE, STATUS_ICON_SIZE);
+            });
+        }
+        bmp._setDirty();
+    };
+
     Window_PartyStatus.prototype.update = function() {
         Window_Base.prototype.update.call(this);
+        this.opacity = 0;
+        this.backOpacity = 0;
+        if (this._windowBackSprite) this._windowBackSprite.visible = false;
+        if (this._windowFrameSprite) this._windowFrameSprite.visible = false;
+
         var members = $gameParty.battleMembers();
         var sig = this._computeStatusSignature(members);
-        var bgReady = !this._bgBitmap || this._bgBitmap.isReady();
-        if (sig !== this._lastStateSig || (bgReady && !this._bgDrawn)) {
+        if (sig !== this._lastStateSig) {
             this._lastStateSig = sig;
-            if (bgReady) this._bgDrawn = true;
             this.refresh();
         }
-        this._updateRowDimming();
+
+        var scene = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
+        var current = scene ? scene._currentBattler : null;
+        var activeActor = this._highlightedActor ||
+            (current && current.isActor && current.isActor() && current.isAlive() ? current : null);
+        var targetActors = [];
+        if (scene && scene._targetPool && scene._targetPool.length > 0) {
+            targetActors = scene._targetAllMode ? scene._targetPool :
+                [scene._targetPool[scene._targetIndex]].filter(Boolean);
+        }
+
+        var self = this;
+        this._rowSprites.forEach(function(row) {
+            var active = row.actor === activeActor;
+            var targeted = targetActors.indexOf(row.actor) >= 0;
+            var targetSlide = active ? 6 : 0;
+            row.slideX += (targetSlide - row.slideX) * 0.35;
+            if (Math.abs(targetSlide - row.slideX) < 0.1) row.slideX = targetSlide;
+            row.container.x = Math.round(row.baseX + row.slideX);
+            row.portrait.setHudState(active, targeted);
+            self._drawQueuePip(row, hudQueueRank(row.actor));
+            self._drawStatusIcons(row);
+
+            self._ensureRowFilter(row);
+            var dimmed = !!(activeActor && !active && row.actor.isAlive());
+            var targetAlpha = dimmed ? ALLY_DIM_OPACITY : 255;
+            row.container.opacity += (targetAlpha - row.container.opacity) * ALLY_DIM_LERP_SPEED;
+            if (Math.abs(targetAlpha - row.container.opacity) < 0.5) {
+                row.container.opacity = targetAlpha;
+            }
+            applyFilterSaturation(row._satFilter, row._satCache,
+                dimmed ? ALLY_DIM_DESAT : 0);
+        });
+
+        this._applyPreviews(scene);
+
         for (var j = 0; j < members.length; j++) {
             var a = members[j];
             var isFull = (a._charge || 0) >= 1.0;
             var wasFull = !!this._lastFull[a._actorId];
-            if (isFull && !wasFull && ALLY_READY_SE) {
-                AudioManager.playSe({ name: ALLY_READY_SE, volume: 90, pitch: 100, pan: 0 });
+            if (isFull && !wasFull) {
+                AudioManager.playSe({
+                    name: ALLY_READY_SE || 'Cursor2',
+                    volume: ALLY_READY_SE ? 90 : 45,
+                    pitch: 100,
+                    pan: 0
+                });
             }
             this._lastFull[a._actorId] = isFull;
         }
@@ -1599,52 +2442,10 @@
 
     Window_PartyStatus.prototype.refresh = function() {
         this.contents.clear();
-        if (this._bgBitmap && this._bgBitmap.isReady()) {
-            this.contents.blt(this._bgBitmap, 0, 0, this._bgBitmap.width, this._bgBitmap.height,
-                              0, 0, this.contents.width, this.contents.height);
-        }
-        var members = $gameParty.battleMembers();
-        var n = Math.max(1, Math.min(PARTY_MAX_MEMBERS, members.length));
-        this._rowHeight = Math.floor(this.contents.height / n);
-        for (var i = 0; i < members.length && i < PARTY_MAX_MEMBERS; i++) {
-            this._drawRowStatusIcons(members[i], i);
-        }
-    };
-
-    Window_PartyStatus.prototype._drawRowStatusIcons = function(actor, index) {
-        var rowInfo = this._rowSprites[index];
-        if (!rowInfo) return;
-
-        var rowY = index * this._rowHeight;
-        var iconY = rowY + rowInfo.statusYInRow;
-        var iconXStart = (rowInfo.barX - this.padding) + STATUS_OFFSET_X;
-
-        var states = actor.states();
-        var shown = 0;
-        var iconBmp = ImageManager.loadSystem('IconSet');
-        for (var i = 0; i < states.length && shown < STATUS_MAX_ICONS; i++) {
-            var state = states[i];
-            if (!state || state.iconIndex <= 0) continue;
-            var ix = iconXStart + shown * (STATUS_ICON_SIZE + STATUS_ICON_GAP);
-            if (iconBmp && iconBmp.isReady()) {
-                var ix0 = (state.iconIndex % 16) * 32;
-                var iy0 = Math.floor(state.iconIndex / 16) * 32;
-                this.contents.blt(iconBmp, ix0, iy0, 32, 32, ix, iconY, STATUS_ICON_SIZE, STATUS_ICON_SIZE);
-            }
-            shown++;
-        }
-        if (states.length > STATUS_MAX_ICONS) {
-            this.contents.textColor = '#ffffff';
-            this.contents.fontSize = 10;
-            this.contents.drawText(
-                '+' + (states.length - STATUS_MAX_ICONS),
-                iconXStart + STATUS_MAX_ICONS * (STATUS_ICON_SIZE + STATUS_ICON_GAP),
-                iconY,
-                20,
-                STATUS_ICON_SIZE,
-                'left'
-            );
-        }
+        this._rowSprites.forEach(function(row) {
+            row.lastStatusKey = '';
+            row.lastQueueRank = -1;
+        });
     };
 
     Window_PartyStatus.prototype.setHighlightedActor = function(actor) {
@@ -1657,28 +2458,6 @@
         rowInfo._filterChecked = true;
         rowInfo._satCache = { lastSat: null };
         rowInfo._satFilter = createDesaturateFilter(rowInfo.container);
-    };
-
-    Window_PartyStatus.prototype._updateRowDimming = function() {
-        var activeAlly = this._highlightedActor;
-        var hasHighlight = !!(activeAlly && activeAlly.isActor && activeAlly.isActor() && activeAlly.isAlive());
-
-        for (var i = 0; i < this._rowSprites.length; i++) {
-            var rowInfo = this._rowSprites[i];
-            if (!rowInfo || !rowInfo.container) continue;
-
-            this._ensureRowFilter(rowInfo);
-
-            var isDimmed = hasHighlight && rowInfo.actor !== activeAlly && rowInfo.actor.isAlive();
-            var targetAlpha = isDimmed ? ALLY_DIM_OPACITY : 255;
-            var targetDesat = isDimmed ? ALLY_DIM_DESAT : 0;
-
-            rowInfo.container.opacity += (targetAlpha - rowInfo.container.opacity) * ALLY_DIM_LERP_SPEED;
-            if (Math.abs(targetAlpha - rowInfo.container.opacity) < 0.5) {
-                rowInfo.container.opacity = targetAlpha;
-            }
-            applyFilterSaturation(rowInfo._satFilter, rowInfo._satCache, targetDesat);
-        }
     };
 
     // ================================================================
@@ -2753,6 +3532,7 @@
     Scene_Battle.prototype.create = function() {
         _BUI_Scene_Battle_create.call(this);
         this.addChild(this._tpGaugeWindow      = new Window_TPGauge());
+        this.addChild(this._bossHpGauge        = new Sprite_BossHpGauge());
         this.addChild(this._announcementBanner = new Sprite_AnnouncementBanner());
         this.addChild(this._comboFloating      = new Sprite_ComboFloating());
         this.addChild(this._partyStatusWindow  = new Window_PartyStatus());
@@ -2922,29 +3702,14 @@
         this._updateAllyTurnHighlightAndDimming();
     };
 
-    // N9: enemy action-bar tip highlight trails behind the fill.
-    // BattleEngine Sprite_ChargeGauge applies the 0.8 scale twice to
-    // the tip position (NATIVE_W = 97*0.8, then barWidth = NATIVE_W*0.8
-    // = 62) while the fill sprite renders at 97*0.8 = 77.6px wide, so
-    // the tip lags the fill front by up to ~16px at full charge.
-    // Reposition the tip from the fill sprite's actual rendered width.
-    if (window.Sprite_ChargeGauge) {
-        var _BUI_ChargeGauge_update = window.Sprite_ChargeGauge.prototype.update;
-        window.Sprite_ChargeGauge.prototype.update = function() {
-            _BUI_ChargeGauge_update.call(this);
-            if (this._tipSprite && this._tipSprite.visible &&
-                this._fillSprite && this._fillSprite.visible) {
-                // Sprite.width is the unscaled frame width in MV;
-                // multiply by scale for rendered width.
-                var fillW = (this._fillSprite.width || 0) * (this._fillSprite.scale.x || 1);
-                var tipW = (this._tipSprite.width || 0) * (this._tipSprite.scale.x || 1);
-                this._tipSprite.x = Math.round(this._fillSprite.x +
-                    Math.max(0, fillW - tipW));
-            }
-        };
-    }
-
     window.Window_TPGauge           = Window_TPGauge;
+    window.Sprite_BossHpGauge       = Sprite_BossHpGauge;
+    window.BattleHUDPreview = function(actor, kind, delta, frames) {
+        var scene = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
+        if (scene && scene._partyStatusWindow) {
+            scene._partyStatusWindow.previewGauge(actor, kind, delta, frames);
+        }
+    };
     window.Sprite_AnnouncementBanner  = Sprite_AnnouncementBanner;
     window.Sprite_ComboFloating     = Sprite_ComboFloating;
     window.Sprite_AllyBar           = Sprite_AllyBar;

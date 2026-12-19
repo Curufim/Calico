@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.1 Enemy HP hearts & status icon strip. Requires BattleEngine.
+ * @plugindesc v1.2 Enemy HP hearts, layer pips, exact target HP & status icon strip. Requires BattleEngine.
  * @author
  *
  * @param Heart Directory
@@ -241,6 +241,22 @@
         this._activeHeartCount = 0;
         this._heartBasePositions = [];
 
+        this._lastRoundedHP = this._roundedHPFromRatio(initRatio);
+        this._heartAnimTimers = [];
+        this._heartAnimKinds = [];
+        for (var ai = 0; ai < MAX_HEARTS; ai++) {
+            this._heartAnimTimers.push(0);
+            this._heartAnimKinds.push('');
+        }
+        this._lastLayerKey = '';
+        this._lastExactKey = '';
+
+        this._shadowSprite = new Sprite(new Bitmap(SLOT_SPAN, HEART_SIZE));
+        this._shadowSprite.x = 2;
+        this._shadowSprite.y = 2;
+        this._shadowSprite.opacity = 165;
+        this.addChild(this._shadowSprite);
+
         this._trailSprite = new Sprite(new Bitmap(SLOT_SPAN, HEART_SIZE));
         this._trailSprite.opacity = HP_TRAIL_OPACITY;
         this._trailSprite.visible = false;
@@ -252,6 +268,12 @@
             hSpr.anchor.x = 0.5;
             hSpr.anchor.y = 0.5;
             hSpr.visible = false;
+            var crack = new Sprite(new Bitmap(HEART_SIZE, HEART_SIZE));
+            crack.anchor.x = 0.5;
+            crack.anchor.y = 0.5;
+            crack.visible = false;
+            hSpr.addChild(crack);
+            hSpr._crackSprite = crack;
             this._heartSprites.push(hSpr);
             this.addChild(hSpr);
         }
@@ -261,6 +283,24 @@
         this._statusSprite.y = -(ENEMY_STATUS_ICON_SIZE + ENEMY_STATUS_OFFSET_Y);
         this.addChild(this._statusSprite);
         this._lastStatusKey = '';
+
+        this._layerSprite = new Sprite(new Bitmap(54, 14));
+        this._layerSprite.x = 0;
+        this._layerSprite.y = -14;
+        this.addChild(this._layerSprite);
+
+        this._exactSprite = new Sprite(new Bitmap(64, 14));
+        this._exactSprite.x = SLOT_SPAN - 64;
+        this._exactSprite.y = -14;
+        this._exactSprite.visible = false;
+        this.addChild(this._exactSprite);
+
+        this._targetTicks = new Sprite(new Bitmap(SLOT_SPAN + 8, HEART_SIZE + 8));
+        this._targetTicks.x = -4;
+        this._targetTicks.y = -4;
+        this._targetTicks.visible = false;
+        this._drawTargetTicks();
+        this.addChild(this._targetTicks);
 
         this._redraw();
     };
@@ -324,7 +364,7 @@
     Sprite_EnemyHearts.prototype._layers = function() {
         var maxHP = this._battler.mhp;
         var out = [];
-        for (var L = 0; L < 3; L++) {
+        for (var L = 0; L < LAYER_COLORS.length; L++) {
             var cap = Math.min(MAX_HEARTS, Math.max(0, Math.ceil((maxHP - L * HP_PER_LAYER) / HP_PER_HEART)));
             if (cap > 0) out.push({ layerIndex: L, maxHearts: cap, color: LAYER_COLORS[L] });
         }
@@ -368,7 +408,8 @@
             var iconIndex = iconStates[j];
             var sx = (iconIndex % 16) * 32;
             var sy = Math.floor(iconIndex / 16) * 32;
-            var dx = j * (ENEMY_STATUS_ICON_SIZE + ENEMY_STATUS_ICON_GAP);
+            var totalW = iconStates.length * ENEMY_STATUS_ICON_SIZE + Math.max(0, iconStates.length - 1) * ENEMY_STATUS_ICON_GAP;
+            var dx = Math.round((SLOT_SPAN - totalW) / 2) + j * (ENEMY_STATUS_ICON_SIZE + ENEMY_STATUS_ICON_GAP);
             bmp.blt(iconSet, sx, sy, 32, 32, dx, 0, ENEMY_STATUS_ICON_SIZE, ENEMY_STATUS_ICON_SIZE);
         }
 
@@ -379,10 +420,10 @@
         if (!this._battler || this._battler.isDead() || ratio <= 0) return 0;
         var approxHP = ratio * this._battler.mhp;
         var r = Math.round(approxHP / 5) * 5;
-        return Math.max(5, Math.min(240, r));
+        return Math.max(5, Math.min(HP_PER_LAYER * LAYER_COLORS.length, r));
     };
 
-    Sprite_EnemyHearts.prototype._renderHeartsToBitmap = function(targetBmp, roundedHP, layers) {
+    Sprite_EnemyHearts.prototype._renderHeartsToBitmap = function(targetBmp, roundedHP, layers, silhouette) {
         var ctx = targetBmp._context;
         targetBmp.clear();
         if (roundedHP <= 0 || layers.length === 0) {
@@ -410,9 +451,174 @@
             if (heartBmp && heartBmp.isReady()) {
                 var hx = startX + h * (HEART_SIZE + HEART_GAP);
                 ctx.drawImage(heartBmp._canvas, 0, 0, HEART_SIZE, HEART_SIZE, hx, 0, HEART_SIZE, HEART_SIZE);
+                if (silhouette) {
+                    ctx.save();
+                    ctx.globalCompositeOperation = 'source-in';
+                    ctx.fillStyle = '#000000';
+                    ctx.fillRect(hx, 0, HEART_SIZE, HEART_SIZE);
+                    ctx.restore();
+                }
             }
         }
         targetBmp._setDirty();
+    };
+
+
+    Sprite_EnemyHearts.prototype._drawTargetTicks = function() {
+        var bmp = this._targetTicks.bitmap;
+        var ctx = bmp._context;
+        bmp.clear();
+        ctx.save();
+        ctx.strokeStyle = '#ff6060';
+        ctx.lineWidth = 2;
+        function corner(x, y, dx, dy) {
+            ctx.beginPath();
+            ctx.moveTo(x + dx * 10, y);
+            ctx.lineTo(x, y);
+            ctx.lineTo(x, y + dy * 6);
+            ctx.stroke();
+        }
+        corner(1, 1, 1, 1);
+        corner(SLOT_SPAN + 7, 1, -1, 1);
+        corner(1, HEART_SIZE + 7, 1, -1);
+        corner(SLOT_SPAN + 7, HEART_SIZE + 7, -1, -1);
+        ctx.restore();
+        bmp._setDirty();
+    };
+
+    Sprite_EnemyHearts.prototype._visibleLayer = function(roundedHP, layers) {
+        var visIdx = 0;
+        for (var i = layers.length - 1; i >= 0; i--) {
+            if (roundedHP - layers[i].layerIndex * HP_PER_LAYER > 0) {
+                visIdx = i;
+                break;
+            }
+        }
+        return layers[visIdx] || null;
+    };
+
+    Sprite_EnemyHearts.prototype._refreshLayerLabel = function(roundedHP, layers) {
+        var layer = this._visibleLayer(roundedHP, layers);
+        var totalLayers = layers.length;
+        var current = layer ? layer.layerIndex + 1 : 0;
+        var key = current + '/' + totalLayers;
+        if (key === this._lastLayerKey) return;
+        this._lastLayerKey = key;
+        var bmp = this._layerSprite.bitmap;
+        var ctx = bmp._context;
+        bmp.clear();
+        if (totalLayers > 1 && current > 0) {
+            var roman = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX'][current - 1] || String(current);
+            bmp.fontSize = 10;
+            bmp.textColor = '#ffffff';
+            bmp.outlineColor = 'rgba(0,0,0,0.95)';
+            bmp.outlineWidth = 3;
+            bmp.drawText(roman, 0, 0, 28, 14, 'left');
+            for (var i = 0; i < totalLayers; i++) {
+                var x = 30 + i * 7;
+                var y = 7;
+                ctx.save();
+                ctx.beginPath();
+                ctx.moveTo(x, y - 3);
+                ctx.lineTo(x + 3, y);
+                ctx.lineTo(x, y + 3);
+                ctx.lineTo(x - 3, y);
+                ctx.closePath();
+                if (i < current) {
+                    ctx.fillStyle = LAYER_COLORS[i];
+                    ctx.fill();
+                }
+                ctx.strokeStyle = '#100e0e';
+                ctx.lineWidth = 1;
+                ctx.stroke();
+                ctx.restore();
+            }
+        }
+        bmp._setDirty();
+    };
+
+    Sprite_EnemyHearts.prototype._isTargetedOrHovered = function(scene) {
+        if (scene && scene._targetPool && scene._targetPool.length > 0) {
+            var targets = scene._targetAllMode ? scene._targetPool :
+                [scene._targetPool[scene._targetIndex]].filter(Boolean);
+            if (targets.indexOf(this._battler) >= 0) return true;
+        }
+        if (this._battlerSprite && typeof TouchInput !== 'undefined') {
+            var tx = TouchInput.x;
+            var ty = TouchInput.y;
+            var sp = this._battlerSprite;
+            var fw = (sp._frame && sp._frame.width) ? sp._frame.width * Math.abs(sp.scale.x || 1) : 64;
+            var fh = (sp._frame && sp._frame.height) ? sp._frame.height * Math.abs(sp.scale.y || 1) : 64;
+            return tx >= sp.x - fw / 2 - 8 && tx <= sp.x + fw / 2 + 8 &&
+                ty >= sp.y - fh - 8 && ty <= sp.y + 24;
+        }
+        return false;
+    };
+
+    Sprite_EnemyHearts.prototype._refreshExactHp = function(show) {
+        var key = show ? this._battler.hp + '/' + this._battler.mhp : '';
+        this._exactSprite.visible = !!show;
+        if (key === this._lastExactKey) return;
+        this._lastExactKey = key;
+        var bmp = this._exactSprite.bitmap;
+        bmp.clear();
+        if (show) {
+            bmp.fontSize = 10;
+            bmp.textColor = '#ffffff';
+            bmp.outlineColor = 'rgba(0,0,0,0.95)';
+            bmp.outlineWidth = 3;
+            bmp.drawText(key, 0, 0, 64, 14, 'right');
+        }
+        bmp._setDirty();
+    };
+
+    Sprite_EnemyHearts.prototype._triggerHeartAnimations = function(oldHp, newHp, layers) {
+        if (oldHp === newHp) return;
+        var kind = newHp < oldHp ? 'damage' : 'heal';
+        var layer = this._visibleLayer(Math.max(oldHp, newHp), layers);
+        if (!layer) return;
+        var oldLayerHp = Math.max(0, oldHp - layer.layerIndex * HP_PER_LAYER);
+        var newLayerHp = Math.max(0, newHp - layer.layerIndex * HP_PER_LAYER);
+        var order = [];
+        for (var h = 0; h < layer.maxHearts; h++) {
+            var oldHeart = Math.max(0, Math.min(HP_PER_HEART, oldLayerHp - h * HP_PER_HEART));
+            var newHeart = Math.max(0, Math.min(HP_PER_HEART, newLayerHp - h * HP_PER_HEART));
+            if (oldHeart !== newHeart) order.push(h);
+        }
+        if (kind === 'damage') order.reverse();
+        var self = this;
+        order.forEach(function(h, i) {
+            self._heartAnimKinds[h] = kind;
+            self._heartAnimTimers[h] = 18 + i * 3;
+            var crack = self._heartSprites[h]._crackSprite;
+            if (crack) {
+                var bmp = crack.bitmap;
+                var ctx = bmp._context;
+                bmp.clear();
+                if (kind === 'damage') {
+                    ctx.save();
+                    ctx.strokeStyle = '#ffffff';
+                    ctx.lineWidth = 2;
+                    ctx.beginPath();
+                    ctx.moveTo(6, 1);
+                    ctx.lineTo(5, 5);
+                    ctx.lineTo(8, 7);
+                    ctx.lineTo(6, 11);
+                    ctx.stroke();
+                    ctx.strokeStyle = '#100e0e';
+                    ctx.lineWidth = 1;
+                    ctx.beginPath();
+                    ctx.moveTo(7, 1);
+                    ctx.lineTo(6, 5);
+                    ctx.lineTo(9, 7);
+                    ctx.lineTo(7, 11);
+                    ctx.stroke();
+                    ctx.restore();
+                }
+                bmp._setDirty();
+                crack.visible = kind === 'damage';
+            }
+        });
     };
 
     Sprite_EnemyHearts.prototype._redraw = function() {
@@ -424,6 +630,7 @@
                 this._heartSprites[i].visible = false;
             }
             this._trailSprite.visible = false;
+            if (this._shadowSprite) this._shadowSprite.visible = false;
             return;
         }
 
@@ -435,7 +642,12 @@
         if (key === this._lastRenderedKey) return;
         this._lastRenderedKey = key;
 
+        this._triggerHeartAnimations(this._lastRoundedHP, dispRounded, layers);
+        this._lastRoundedHP = dispRounded;
         this._renderHeartsToSprites(dispRounded, layers);
+        this._renderHeartsToBitmap(this._shadowSprite.bitmap, dispRounded, layers, true);
+        this._shadowSprite.visible = true;
+        this._refreshLayerLabel(dispRounded, layers);
 
         if (trailRounded > dispRounded) {
             this._renderHeartsToBitmap(this._trailSprite.bitmap, trailRounded, layers);
@@ -479,7 +691,7 @@
                 activeEnv = Math.sin((dist / HEART_WAVE_WINDOW) * Math.PI);
             }
 
-            if (isLowHp) {
+            if (isLowHp && i >= Math.max(0, count - 2)) {
                 var shakeMag = activeEnv;
                 var jx = shakeMag > 0 ? Math.sin(this._wavePhase * 3.4 + i * 1.7) * HEART_LOW_SHAKE_AMP_X * shakeMag : 0;
                 var jy = shakeMag > 0 ? Math.cos(this._wavePhase * 4.1 + i * 2.1) * HEART_LOW_SHAKE_AMP_Y * shakeMag : 0;
@@ -501,6 +713,33 @@
                 hSpr.scale.x = s;
                 hSpr.scale.y = s;
             }
+
+            if (this._heartAnimTimers[i] > 0) {
+                var animT = this._heartAnimTimers[i] / 18;
+                var animWave = Math.sin(Math.max(0, Math.min(1, animT)) * Math.PI);
+                if (this._heartAnimKinds[i] === 'damage') {
+                    hSpr.tint = animWave > 0.45 ? 0xffffff : 0xffb0b0;
+                    hSpr.scale.x *= 1 - animWave * 0.18;
+                    hSpr.scale.y *= 1 - animWave * 0.18;
+                    if (hSpr._crackSprite) {
+                        hSpr._crackSprite.visible = true;
+                        hSpr._crackSprite.opacity = Math.round(255 * animT);
+                    }
+                } else if (this._heartAnimKinds[i] === 'heal') {
+                    hSpr.tint = 0xc8ffd2;
+                    hSpr.scale.x *= 1 + animWave * 0.22;
+                    hSpr.scale.y *= 1 + animWave * 0.22;
+                    hSpr.y -= animWave * 2;
+                }
+                this._heartAnimTimers[i]--;
+                if (this._heartAnimTimers[i] <= 0) {
+                    hSpr.tint = 0xffffff;
+                    if (hSpr._crackSprite) hSpr._crackSprite.visible = false;
+                }
+            } else {
+                hSpr.tint = 0xffffff;
+                if (hSpr._crackSprite) hSpr._crackSprite.visible = false;
+            }
         }
     };
 
@@ -516,6 +755,9 @@
         if (this._statusSprite && this._statusSprite.bitmap) {
             if (this._statusSprite.bitmap.dispose) this._statusSprite.bitmap.dispose();
         }
+        [this._shadowSprite, this._layerSprite, this._exactSprite, this._targetTicks].forEach(function(sprite) {
+            if (sprite && sprite.bitmap && sprite.bitmap.dispose) sprite.bitmap.dispose();
+        });
         if (this.parent) {
             this.parent.removeChild(this);
         }
@@ -575,24 +817,25 @@
         }
 
         var isLowHp = introComplete && targetRatio > 0 && targetRatio <= LOW_HP_THRESHOLD;
-        if (isLowHp) {
-            this._pulseFrame++;
-            var wave = (Math.sin(this._pulseFrame * LOW_HP_PULSE_SPEED) + 1) * 0.5;
-            this.opacity = Math.max(60, Math.min(255, Math.round(255 - wave * LOW_HP_OPACITY_DELTA)));
-        } else {
-            this._pulseFrame = 0;
-            if (introComplete && this.opacity !== 255) {
-                this.opacity = 255;
-            }
-        }
-
+        this._pulseFrame = isLowHp ? this._pulseFrame + 1 : 0;
         this._redraw();
         this._updateHeartCascade(isLowHp);
+
+        var scene = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
+        var targeted = this._isTargetedOrHovered(scene);
+        var current = scene ? scene._currentBattler : null;
+        var isBoss = window.BattleHUDIsBoss && window.BattleHUDIsBoss(this._battler);
+        var dimmed = !!(current && current !== this._battler && !targeted);
+        var targetOpacity = Math.round(this._introHudAlpha * (dimmed ? 0.62 : 1));
+        this.opacity += (targetOpacity - this.opacity) * 0.25;
+        if (Math.abs(targetOpacity - this.opacity) < 1) this.opacity = targetOpacity;
+        this._targetTicks.visible = targeted && !isBoss;
+        this._refreshExactHp(targeted && !isBoss);
 
         if (this._battlerSprite) {
             this.x = Math.round(this._battlerSprite.x - SLOT_SPAN / 2);
             this.y = Math.round(this._battlerSprite.y + HEARTS_Y_OFFSET);
-            this.visible = this._battlerSprite.visible && this._battler.isAlive();
+            this.visible = !isBoss && this._battlerSprite.visible && this._battler.isAlive();
         }
 
         this._refreshStatusIcons();
