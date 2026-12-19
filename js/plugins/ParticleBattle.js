@@ -1,9 +1,9 @@
 /*:
- * @plugindesc v1.0.0 Battle particle integration: cast charge, projectiles, impacts, status auras, counter flash, death dissolution, boss ambience.
+ * @plugindesc v2.0.0 Battle particles: cast, projectiles, impacts, lingering residue, auras, counter, death, boss ambience.
  * @author
  *
  * @help
- * ParticleBattle.js v1.0.0
+ * ParticleBattle.js v2.0.0
  * ===================================
  * Load order:
  *   ParticleCore.js -> ParticleBeams.js -> ParticleDecals.js ->
@@ -33,8 +33,9 @@
  *                       stronger for enemies). Never repeats per death.
  *   Boss ambience       $boss enemies only: ember/mote aura plus an
  *                       occasional expanding ring, following the boss.
- * No lingering residue is produced: no ground pools and no post-impact
- * emitters remain after an impact dissipates.
+ * Lingering residue: elemental/status/heal/death ground pools, rings,
+ * smoke, embers, frost and bubbles fade over seconds. Caps: 3 residue
+ * handles per battler, 12 globally. Battle end/terminate clears residue.
  *
  * Skill / item note tags:
  *   $element:fire|water|earth|air|holy|shadow|poison|heal|physical
@@ -45,6 +46,8 @@
  *   $castfx:preset      Override cast-charge preset.
  *   $projectilefx:preset Override projectile head preset.
  *   $impactfx:preset    Override impact burst preset.
+ *   $noresidue          Disable lingering residue for this action.
+ *   $residuefx:preset   Override residue preset.
  *   $noparticles        Disable all automatic ParticleBattle effects.
  *   $particlebattle:off Same as $noparticles.
  *   $particlebattle:on  Force ParticleBattle projectile/impact even when a
@@ -73,6 +76,7 @@
  *   reconcileAuras(scene)  startAura(scene, battler, tag)
  *   stopAura(scene, battler, tag)  stopAuras(scene, battler)
  *   counterFlash(scene, battler, phase)       phase: 'queue'|'execute'
+ *   residue(scene, target, element, kind, action)  stopResidue(scene,battler)
  *   deathDissolution(scene, battler)
  *   reconcileBossAmbience(scene)  stopBossAmbience(scene)
  *   clear(scene)  getStats(scene)  elementForAction(action, attacker)
@@ -224,7 +228,9 @@
 
     var _presetsRegistered = false;
     var _warnedPresets = {};
-    var _counters = { cast: 0, projectile: 0, impact: 0, heal: 0, counter: 0, death: 0 };
+    var _counters = { cast: 0, projectile: 0, impact: 0, heal: 0, counter: 0, death: 0, residue: 0 };
+    var MAX_RESIDUE_PER_BATTLER = 3;
+    var MAX_RESIDUE_GLOBAL = 12;
 
     // ================================================================
     // Small helpers
@@ -334,6 +340,7 @@
                 cast: {},          // uid -> handle
                 auras: {},         // uid -> { tag -> handle }
                 boss: {},          // uid -> handle
+                residue: {},       // uid -> [handles]
                 deathSeen: {},     // uid -> true
                 tags: {},          // tag -> true (cleanup registry)
                 activeProjectiles: 0,
@@ -341,6 +348,7 @@
                 lastProjectileFrame: -999
             };
         }
+        if (!scene._particleBattleState.residue) scene._particleBattleState.residue = {};
         return scene._particleBattleState;
     }
 
@@ -623,6 +631,26 @@
                 colorStart: sd.colors[0], colorMid: sd.colors[1],
                 colorEnd: sd.colors[2], colorMidPoint: 0.4
             });
+        }
+
+        for (var rName in ELEMENTS) {
+            if (!Object.prototype.hasOwnProperty.call(ELEMENTS, rName)) continue;
+            var rDef = ELEMENTS[rName];
+            pc.registerPreset('particlebattle_' + rName + '_residue', mergeInto({
+                images: rDef.impact.slice(), imageMode: 'random',
+                layer: 'ground', space: 'world', blend: rDef.blend,
+                interval: 8, burstCount: 2, duration: 300, maxParticles: 42,
+                shape: 'ring', radius: 56, innerRadius: 8,
+                lifeMin: 75, lifeMax: 155, speedMin: 0.08, speedMax: 0.42,
+                angleMin: -115, angleMax: -65, gravityY: rDef.gravityY * 0.35,
+                scaleStart: 0.52, scaleEnd: 1.18, opacityStart: 118, opacityEnd: 0,
+                depthSort: true, depthScale: [0.75, 1.05], depthOpacity: [0.65, 1],
+                fields: [{type:'damping', radius:95, strength:0.032, life:300}],
+                subEmitters: [{trigger:'death',count:1,probability:0.18,inheritColor:true,
+                    config:{images:['ring_a','ring_b'],blend:rDef.blend,life:34,
+                        scaleXStart:0.25,scaleXEnd:1.05,scaleYStart:0.1,scaleYEnd:0.38,
+                        opacityStart:105,opacityEnd:0}}]
+            }, ramp(rDef)));
         }
 
         pc.registerPreset('particlebattle_heal_impact', mergeInto({
@@ -1000,6 +1028,73 @@
         return fired;
     }
 
+    function residueOptedOut(action, attacker) {
+        var note = noteOf(actionDbObject(action, attacker));
+        return isOptedOut(action, attacker) || /\$noresidue\b/i.test(note);
+    }
+    function pruneResidue(scene) {
+        var st = sceneState(scene), total = 0;
+        for (var uid in st.residue) {
+            if (!Object.prototype.hasOwnProperty.call(st.residue, uid)) continue;
+            st.residue[uid] = st.residue[uid].filter(function(h) {
+                return h && h.emitter && h.emitter.active;
+            });
+            if (!st.residue[uid].length) delete st.residue[uid];
+            else total += st.residue[uid].length;
+        }
+        return total;
+    }
+    function residue(scene, target, element, kind, action, attacker) {
+        scene = resolveScene(scene);
+        var pc = core();
+        if (!scene || !target || !pc) return null;
+        if (action && residueOptedOut(action, attacker)) return null;
+        registerPresets();
+        var st = sceneState(scene);
+        var uid = battlerUid(scene, target);
+        if (pruneResidue(scene) >= MAX_RESIDUE_GLOBAL) return null;
+        if (!st.residue[uid]) st.residue[uid] = [];
+        if (st.residue[uid].length >= MAX_RESIDUE_PER_BATTLER) return null;
+        var el = ELEMENTS[element] ? element : 'physical';
+        var def = ELEMENTS[el];
+        var feet = anchorPos(scene, target, 'feet', false);
+        var duration = kind === 'death' ? 420 : (kind === 'status' ? 360 : 300);
+        var preset = overridePreset(action, attacker, 'residuefx') ||
+            ('particlebattle_' + el + '_residue');
+        var tag = registerTag(scene, 'particlebattle:residue:' + el);
+        var emitter = pc.createEmitter(preset, {
+            x: feet.x, y: feet.y + 3, layer: 'ground', space: 'world', tag: tag,
+            duration: duration, interval: kind === 'death' ? 6 : 8,
+            burstCount: kind === 'death' ? 3 : 2,
+            maxParticles: kind === 'death' ? 52 : 42
+        });
+        if (!emitter) return null;
+        // Ground pool/ring language under the fading emitter.
+        pc.spawn(mergeInto({
+            images:['ring_a','ring_b'], x:feet.x, y:feet.y + 4,
+            layer:'ground', space:'world', blend:def.blend, tag:tag,
+            life:duration, scaleXStart:0.45, scaleXEnd:1.55,
+            scaleYStart:0.18, scaleYEnd:0.58,
+            opacityStart:105, opacityEnd:0, easing:'easeOut', depthSort:true
+        }, ramp(def)));
+        var handle = {emitter:emitter, battler:target, element:el, kind:kind || 'impact', tag:tag};
+        st.residue[uid].push(handle);
+        _counters.residue++;
+        return handle;
+    }
+    function stopResidue(scene, battler) {
+        scene = resolveScene(scene);
+        if (!scene) return;
+        var st = sceneState(scene);
+        var uid = battler ? battlerUid(scene, battler) : null;
+        for (var u in st.residue) {
+            if (!Object.prototype.hasOwnProperty.call(st.residue, u)) continue;
+            if (uid && u !== uid) continue;
+            for (var i = 0; i < st.residue[u].length; i++) stopHandle(st.residue[u][i], true);
+            delete st.residue[u];
+        }
+    }
+
     // ================================================================
     // Impact / heal
     // ================================================================
@@ -1042,6 +1137,9 @@
                     (Math.random() * 36 - 18)
             }, ramp(def)));
         }
+        if (kind === 'status' || total === 1 || idx >= total - 1 || style === 'crit') {
+            residue(scene, target, element, kind === 'status' ? 'status' : 'impact', action, attacker);
+        }
         _counters.impact++;
         return emitter;
     }
@@ -1062,6 +1160,7 @@
         if (revive) {
             flipbookAccent(scene, 'holy', pos.x, pos.y, 'particlebattle:heal', 1.15);
         }
+        residue(scene, target, revive ? 'holy' : 'heal', revive ? 'revive' : 'heal', action, attacker);
         _counters.heal++;
         return emitter;
     }
@@ -1125,6 +1224,8 @@
             tag: tag, anchorName: def.anchor
         };
         st.auras[uid][tag] = handle;
+        var statusElement = {poison:'poison',regen:'heal',fury:'fire',haste:'air',slow:'water',blind:'shadow',silence:'shadow'}[tag];
+        if (statusElement) residue(scene, battler, statusElement, 'status', null, null);
         return handle;
     }
 
@@ -1234,6 +1335,7 @@
             ally ? ['#ffffff', '#cfdcff', '#5a6ea6'] : ['#ffffff', '#b8a6e8', '#2a1a4d'],
             ally ? 1.15 : 1.6, 28, false);
         if (!ally) flipbookAccent(scene, 'shadow', pos.x, pos.y, 'particlebattle:death', 1.2);
+        residue(scene, battler, ally ? 'holy' : 'shadow', 'death', null, null);
         playSe('Collapse1', ally ? 36 : 48, ally ? 92 : 100);
         _counters.death++;
         return emitter;
@@ -1336,6 +1438,7 @@
         st.cast = {};
         stopAuras(scene, null);
         stopBossAmbience(scene);
+        stopResidue(scene, null);
         if (pc && typeof pc.killByTag === 'function') {
             for (tag in st.tags) {
                 if (Object.prototype.hasOwnProperty.call(st.tags, tag)) pc.killByTag(tag);
@@ -1353,10 +1456,12 @@
         var auraCount = 0;
         var castCount = 0;
         var bossCount = 0;
+        var residueCount = 0;
         var uid, tag;
         if (st) {
             for (uid in st.cast) if (Object.prototype.hasOwnProperty.call(st.cast, uid)) castCount++;
             for (uid in st.boss) if (Object.prototype.hasOwnProperty.call(st.boss, uid)) bossCount++;
+            for (uid in st.residue) if (Object.prototype.hasOwnProperty.call(st.residue, uid)) residueCount += st.residue[uid].length;
             for (uid in st.auras) {
                 if (!Object.prototype.hasOwnProperty.call(st.auras, uid)) continue;
                 for (tag in st.auras[uid]) {
@@ -1369,12 +1474,13 @@
             castCharges: castCount,
             auras: auraCount,
             bossAmbience: bossCount,
+            residue: residueCount,
             activeProjectiles: st ? st.activeProjectiles : 0,
             frame: st ? st.frame : 0,
             totals: {
                 cast: _counters.cast, projectile: _counters.projectile,
                 impact: _counters.impact, heal: _counters.heal,
-                counter: _counters.counter, death: _counters.death
+                counter: _counters.counter, death: _counters.death, residue: _counters.residue
             },
             core: (core() && typeof core().getStats === 'function') ? core().getStats() : null
         };
@@ -1543,6 +1649,7 @@
                 if (this._phase === 'end') {
                     stopBossAmbience(this);
                     stopAuras(this, null);
+                    stopResidue(this, null);
                 }
                 return result;
             };
@@ -1576,6 +1683,8 @@
         stopAuras: stopAuras,
         counterFlash: counterFlash,
         deathDissolution: deathDissolution,
+        residue: residue,
+        stopResidue: stopResidue,
         reconcileBossAmbience: reconcileBossAmbience,
         stopBossAmbience: stopBossAmbience,
         clear: clear,

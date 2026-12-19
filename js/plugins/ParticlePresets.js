@@ -1,0 +1,241 @@
+/*:
+ * @plugindesc v1.0.0 General particle preset library: weather, ambience, residue, fields, collision and depth.
+ * @help
+ * ParticlePresets registers reusable ParticleCore presets and provides
+ * start/stop handles for continuous effects.
+ *
+ * API:
+ *   ParticlePresets.list()
+ *   ParticlePresets.spawn(name,x,y,opts)  One burst / configured emitter.
+ *   ParticlePresets.start(name,x,y,opts)  Continuous handle {emitters,fields,tag,stop()}.
+ *   ParticlePresets.stop(handleOrTag)
+ *   ParticlePresets.registerAll()
+ *
+ * Presets: rain, snow, waterfall_mist, torch, chimney_smoke, pollen,
+ * fireflies, dust_shaft, magic_ambience, leaf_drift, ember_rise,
+ * frost_mist, poison_bubbles, holy_motes, shadow_smoke, heal_sparkle,
+ * buff_rise, debuff_sink, ground_splash, impact_sparks, residue_fire,
+ * residue_water, residue_earth, residue_air, residue_holy,
+ * residue_shadow, residue_poison, residue_heal, residue_physical.
+ */
+(function() {
+    'use strict';
+    if (window.ParticlePresets && window.ParticlePresets._installed) return;
+
+    var TEXTURES = ['ray','shaft','vignette','leaf','footprint','beam','mote','glow','ring',
+        'smoke_a','smoke_b','smoke_c','ember_a','ember_b','spark_a','spark_b','spark_c',
+        'shard_a','shard_b','shard_c','leaf_a','leaf_b','leaf_c','mote_a','mote_b',
+        'ring_a','ring_b','star_a','star_b','droplet_a','droplet_b','splash_a','splash_b',
+        'snow_a','snow_b','petal_a','petal_b','rune_a','rune_b','rune_c','orb_a','orb_b',
+        'flare_a','flare_b','slash_a','slash_b','wave_a','wave_b','bubble_a','bubble_b',
+        'dust_a','dust_b','flame_a','flame_b','frost_a','frost_b','bolt_a','bolt_b',
+        'halo_a','halo_b','diamond_a','diamond_b','smoke_flip','flame_flip','spark_flip',
+        'ring_flip','splash_flip','rune_flip'];
+    var _registered = false;
+    var _handles = [];
+
+    function core() { return window.ParticleCore || null; }
+    function merge(base, extra) {
+        var out = {}, k;
+        for (k in base) if (Object.prototype.hasOwnProperty.call(base, k)) out[k] = base[k];
+        if (extra) for (k in extra) if (Object.prototype.hasOwnProperty.call(extra, k)) out[k] = extra[k];
+        return out;
+    }
+    function residue(images, colors, extra) {
+        return merge({
+            images: images, imageMode: 'random', layer: 'ground', space: 'screen',
+            blend: 'add', interval: 9, burstCount: 2, duration: 300, maxParticles: 42,
+            shape: 'ring', radius: 54, innerRadius: 8, lifeMin: 70, lifeMax: 150,
+            speedMin: 0.08, speedMax: 0.45, angleMin: -115, angleMax: -65,
+            scaleStart: 0.55, scaleEnd: 1.15, opacityStart: 120, opacityEnd: 0,
+            colorStart: colors[0], colorMid: colors[1], colorEnd: colors[2],
+            depthSort: true, depthScale: [0.75, 1.05], depthOpacity: [0.65, 1],
+            fields: [{type:'damping', radius:90, strength:0.035, life:300}]
+        }, extra || {});
+    }
+
+    function definitions() {
+        return {
+            rain: {images:['droplet_a','droplet_b'],layer:'overlay',space:'screen',blend:'screen',
+                interval:1,burstCount:5,duration:-1,maxParticles:180,shape:'rect',width:1000,height:20,
+                lifeMin:34,lifeMax:48,vxMin:1.2,vxMax:2.2,vyMin:11,vyMax:15,scaleStart:0.32,scaleEnd:0.32,
+                opacityStart:150,opacityEnd:120,colorStart:0xbdd8ff,colorEnd:0x6f9fd8,
+                collide:{screenBounds:true,response:'splash',cooldown:4},
+                subEmitters:[{trigger:'collision',count:1,config:{images:['splash_a','splash_b'],life:16,scaleStart:0.25,scaleEnd:0.55,opacityStart:120,opacityEnd:0,blend:'screen'}}]},
+            snow: {images:['snow_a','snow_b'],layer:'overlay',space:'screen',interval:3,burstCount:2,
+                duration:-1,maxParticles:130,shape:'rect',width:1000,height:20,lifeMin:260,lifeMax:420,
+                vxMin:-0.25,vxMax:0.45,vyMin:0.55,vyMax:1.15,waveAmp:14,waveFreq:0.018,
+                scaleStart:0.35,scaleEnd:0.5,opacityStart:190,opacityEnd:150,depthScale:[0.55,1.15],depthOpacity:[0.45,1]},
+            waterfall_mist: {images:['smoke_a','smoke_b','smoke_c','droplet_a'],layer:'world',space:'world',
+                blend:'screen',interval:4,burstCount:3,duration:-1,maxParticles:90,shape:'rect',width:150,height:28,
+                lifeMin:80,lifeMax:160,vxMin:-0.35,vxMax:0.35,vyMin:-0.65,vyMax:-0.15,
+                scaleStart:0.7,scaleEnd:1.8,opacityStart:95,opacityEnd:0,colorStart:0xe8f6ff,colorEnd:0x7fb6d8,
+                fields:[{type:'turbulence',radius:150,strength:0.025}]},
+            torch: {images:['flame_a','flame_b','ember_a','ember_b'],layer:'world',space:'world',blend:'add',
+                interval:2,burstCount:3,duration:-1,maxParticles:80,shape:'circle',radius:12,
+                lifeMin:28,lifeMax:62,vxMin:-0.25,vxMax:0.25,vyMin:-1.25,vyMax:-0.55,
+                scaleStart:0.55,scaleEnd:0.12,opacityStart:210,opacityEnd:0,
+                colorStart:0xfff2b0,colorMid:0xff8a2a,colorEnd:0x7a1600,
+                trail:{interval:3,life:16,images:['smoke_a','smoke_b'],opacityStart:55,opacityEnd:0,scaleStart:0.35,scaleEnd:0.8},
+                shadow:{image:'glow',offsetY:20,scaleX:1.4,scaleY:0.32,opacity:70,tint:0x000000}},
+            chimney_smoke: {images:['smoke_a','smoke_b','smoke_c'],imageMode:'cycle',layer:'world',space:'world',
+                interval:7,burstCount:2,duration:-1,maxParticles:70,shape:'circle',radius:10,
+                lifeMin:150,lifeMax:260,vxMin:0.18,vxMax:0.55,vyMin:-0.85,vyMax:-0.45,
+                scaleStart:0.55,scaleEnd:2.1,opacityStart:105,opacityEnd:0,
+                colorStart:0xd8d8dc,colorMid:0x8a8f98,colorEnd:0x3c414a,depthSort:true},
+            pollen: {images:['mote','mote_a','mote_b'],layer:'world',space:'world',blend:'add',
+                interval:6,burstCount:2,duration:-1,maxParticles:75,shape:'rect',width:420,height:240,
+                lifeMin:180,lifeMax:340,vxMin:-0.18,vxMax:0.3,vyMin:-0.12,vyMax:0.18,waveAmp:9,waveFreq:0.02,
+                scaleStart:0.28,scaleEnd:0.42,opacityStart:130,opacityEnd:80,colorStart:0xfff6b8,colorEnd:0xc9a94e,
+                depthSort:true,depthScale:[0.6,1.15],depthOpacity:[0.5,1]},
+            fireflies: {images:['mote','glow','orb_a'],layer:'world',space:'world',blend:'add',
+                interval:10,burstCount:1,duration:-1,maxParticles:42,shape:'rect',width:520,height:300,
+                lifeMin:220,lifeMax:420,vxMin:-0.28,vxMax:0.28,vyMin:-0.2,vyMax:0.2,waveAmp:18,waveFreq:0.025,
+                scaleStart:0.32,scaleEnd:0.45,opacityStart:40,opacityEnd:40,opacityPulseAmp:150,opacityPulseFreq:0.055,
+                colorStart:0xeaff9a,colorEnd:0x7fbf3a,depthSort:true},
+            dust_shaft: {images:['mote','mote_a','dust_a','dust_b'],layer:'overlay',space:'screen',blend:'screen',
+                interval:5,burstCount:2,duration:-1,maxParticles:80,shape:'rect',width:260,height:420,
+                lifeMin:200,lifeMax:380,vxMin:0.05,vxMax:0.28,vyMin:0.08,vyMax:0.3,
+                scaleStart:0.25,scaleEnd:0.5,opacityStart:95,opacityEnd:45,colorStart:0xfff0c0,colorEnd:0xb99a62},
+            magic_ambience: {images:['mote','rune_a','rune_b','star_a','orb_b'],layer:'world',space:'world',blend:'add',
+                interval:8,burstCount:2,duration:-1,maxParticles:65,shape:'ring',radius:120,innerRadius:25,
+                lifeMin:130,lifeMax:260,orbitSpeed:0.45,orbitRadiusRate:-0.03,
+                scaleStart:0.35,scaleEnd:0.7,opacityStart:150,opacityEnd:0,
+                colorStart:0xffffff,colorMid:0x9fd8ff,colorEnd:0x5a3aff,
+                fields:[{type:'vortex',radius:170,strength:0.028}]},
+            leaf_drift: {images:['leaf','leaf_a','leaf_b','leaf_c'],layer:'world',space:'world',
+                interval:9,burstCount:2,duration:-1,maxParticles:70,shape:'rect',width:560,height:80,
+                lifeMin:220,lifeMax:380,vxMin:0.45,vxMax:1.05,vyMin:0.18,vyMax:0.55,waveAmp:16,waveFreq:0.03,
+                rotation:0,rotMin:-180,rotMax:180,vRotMin:-2.4,vRotMax:2.4,
+                scaleStart:0.55,scaleEnd:0.65,opacityStart:210,opacityEnd:170,
+                colorStart:0xd8e88a,colorMid:0x7fae4a,colorEnd:0x476b2a,depthSort:true,
+                shadow:{image:'glow',offsetY:26,scaleX:0.8,scaleY:0.25,opacity:65}},
+            ember_rise: {images:['ember_a','ember_b','spark_a'],layer:'world',space:'world',blend:'add',
+                interval:3,burstCount:2,duration:-1,maxParticles:85,shape:'rect',width:180,height:24,
+                lifeMin:90,lifeMax:190,vxMin:-0.3,vxMax:0.3,vyMin:-1.15,vyMax:-0.55,waveAmp:10,waveFreq:0.04,
+                scaleStart:0.4,scaleEnd:0.12,opacityStart:220,opacityEnd:0,
+                colorStart:0xfff0a0,colorMid:0xff7020,colorEnd:0x5a0d00},
+            frost_mist: {images:['smoke_a','frost_a','frost_b','snow_a'],layer:'world',space:'world',blend:'screen',
+                interval:6,burstCount:2,duration:-1,maxParticles:70,shape:'rect',width:300,height:90,
+                lifeMin:150,lifeMax:280,vxMin:-0.22,vxMax:0.22,vyMin:-0.08,vyMax:0.18,
+                scaleStart:0.7,scaleEnd:1.7,opacityStart:105,opacityEnd:0,
+                colorStart:0xffffff,colorMid:0xbfeaff,colorEnd:0x5f8fc9,depthSort:true},
+            poison_bubbles: {images:['bubble_a','bubble_b','droplet_a'],layer:'world',space:'world',blend:'screen',
+                interval:5,burstCount:2,duration:-1,maxParticles:65,shape:'rect',width:180,height:30,
+                lifeMin:70,lifeMax:150,vxMin:-0.2,vxMax:0.2,vyMin:-0.75,vyMax:-0.3,
+                scaleStart:0.35,scaleEnd:0.75,opacityStart:165,opacityEnd:0,
+                colorStart:0xd8ff9a,colorMid:0x69c93a,colorEnd:0x1d5a16,
+                subEmitters:[{trigger:'death',count:3,probability:0.55,config:{images:['splash_a','splash_b'],life:20,scaleStart:0.3,scaleEnd:0.65,opacityStart:130,opacityEnd:0}}]},
+            holy_motes: {images:['mote','star_a','star_b','halo_a'],layer:'world',space:'world',blend:'add',
+                interval:6,burstCount:2,duration:-1,maxParticles:60,shape:'circle',radius:90,
+                lifeMin:120,lifeMax:240,vxMin:-0.18,vxMax:0.18,vyMin:-0.65,vyMax:-0.25,
+                scaleStart:0.35,scaleEnd:0.65,opacityStart:180,opacityEnd:0,
+                colorStart:0xffffff,colorMid:0xffe9a0,colorEnd:0xd79a2e},
+            shadow_smoke: {images:['smoke_a','smoke_b','smoke_c','mote_b'],layer:'world',space:'world',blend:'multiply',
+                interval:6,burstCount:2,duration:-1,maxParticles:65,shape:'circle',radius:95,
+                lifeMin:140,lifeMax:260,vxMin:-0.28,vxMax:0.28,vyMin:-0.35,vyMax:0.05,
+                scaleStart:0.8,scaleEnd:1.9,opacityStart:120,opacityEnd:0,
+                colorStart:0x6a5a8a,colorMid:0x2c213f,colorEnd:0x09060f,depthSort:true},
+            heal_sparkle: {images:['star_a','star_b','petal_a','petal_b','mote'],layer:'world',space:'world',blend:'add',
+                interval:4,burstCount:3,duration:150,maxParticles:70,shape:'circle',radius:55,
+                lifeMin:55,lifeMax:110,vxMin:-0.35,vxMax:0.35,vyMin:-0.95,vyMax:-0.4,
+                scaleStart:0.45,scaleEnd:0.85,opacityStart:210,opacityEnd:0,
+                colorStart:0xffffff,colorMid:0xaef2c0,colorEnd:0x2e9a62},
+            buff_rise: {images:['diamond_a','diamond_b','spark_b','mote'],layer:'world',space:'world',blend:'add',
+                interval:5,burstCount:2,duration:180,maxParticles:55,shape:'rect',width:90,height:18,
+                lifeMin:70,lifeMax:130,vxMin:-0.2,vxMax:0.2,vyMin:-1.05,vyMax:-0.55,
+                scaleStart:0.42,scaleEnd:0.7,opacityStart:200,opacityEnd:0,
+                colorStart:0xffffff,colorMid:0xffd76a,colorEnd:0xb86a12},
+            debuff_sink: {images:['diamond_a','smoke_b','mote_b'],layer:'world',space:'world',blend:'screen',
+                interval:6,burstCount:2,duration:180,maxParticles:55,shape:'rect',width:90,height:18,
+                lifeMin:80,lifeMax:150,vxMin:-0.2,vxMax:0.2,vyMin:0.35,vyMax:0.8,
+                scaleStart:0.45,scaleEnd:0.8,opacityStart:180,opacityEnd:0,
+                colorStart:0xd8c8ff,colorMid:0x7a4ac9,colorEnd:0x24103f},
+            ground_splash: {images:['droplet_a','droplet_b','splash_a','splash_b'],layer:'world',space:'world',blend:'screen',
+                interval:999,burstCount:26,duration:2,maxParticles:40,lifeMin:24,lifeMax:48,
+                speedMin:1.2,speedMax:3.4,angleMin:-155,angleMax:-25,gravityY:0.14,
+                scaleStart:0.45,scaleEnd:0.7,opacityStart:210,opacityEnd:0,
+                colorStart:0xe8f8ff,colorEnd:0x4a90c9,depthSort:true,
+                collide:{response:'splash',cooldown:5},
+                subEmitters:[{trigger:'collision',count:1,config:{image:'ring_a',life:22,scaleXStart:0.3,scaleXEnd:1.1,scaleYStart:0.12,scaleYEnd:0.4,opacityStart:150,opacityEnd:0,blend:'screen'}}]},
+            impact_sparks: {images:['spark_a','spark_b','spark_c','shard_a'],layer:'world',space:'world',blend:'add',
+                interval:999,burstCount:30,duration:2,maxParticles:48,lifeMin:20,lifeMax:46,
+                speedMin:1.6,speedMax:4.6,angleMin:0,angleMax:360,gravityY:0.09,damping:0.985,
+                scaleStart:0.5,scaleEnd:0.12,opacityStart:255,opacityEnd:0,
+                colorStart:0xffffff,colorMid:0xffc94a,colorEnd:0xb83a08,
+                trail:{interval:2,life:12,opacityStart:130,opacityEnd:0,scaleStart:0.35,scaleEnd:0.05}},
+            residue_fire: residue(['ember_a','ember_b','flame_a','smoke_b'],[0xffd76a,0xff6a1a,0x3a0d00],{blend:'add'}),
+            residue_water: residue(['droplet_a','bubble_a','splash_a','ring_a'],[0xe8f8ff,0x55aee8,0x174a7a],{blend:'screen'}),
+            residue_earth: residue(['dust_a','dust_b','shard_b','smoke_c'],[0xe8d0a0,0xa67c46,0x3f2c18],{blend:'normal',gravityY:0.025}),
+            residue_air: residue(['leaf_a','wave_a','mote_a','spark_c'],[0xffffff,0xbfe8d8,0x4a8a7a],{blend:'screen',
+                fields:[{type:'vortex',radius:110,strength:0.035,life:300}]}),
+            residue_holy: residue(['star_a','halo_a','mote','petal_b'],[0xffffff,0xffe9a0,0xa8761e],{blend:'add'}),
+            residue_shadow: residue(['smoke_a','smoke_b','mote_b','shard_c'],[0x8a76b8,0x35234f,0x09060f],{blend:'multiply'}),
+            residue_poison: residue(['bubble_a','bubble_b','droplet_b','splash_b'],[0xe4ff9a,0x69c93a,0x173f10],{blend:'screen'}),
+            residue_heal: residue(['petal_a','petal_b','star_b','mote'],[0xffffff,0xaef2c0,0x237a4c],{blend:'add'}),
+            residue_physical: residue(['dust_a','dust_b','shard_a','spark_c'],[0xffffff,0xc9bda8,0x5a4c3a],{blend:'normal',gravityY:0.035})
+        };
+    }
+
+    function registerAll(force) {
+        var pc = core();
+        if (!pc || (_registered && !force)) return false;
+        var defs = definitions();
+        for (var name in defs) {
+            if (Object.prototype.hasOwnProperty.call(defs, name)) pc.registerPreset('particlepreset_' + name, defs[name]);
+        }
+        if (pc.preloadImages) pc.preloadImages(TEXTURES);
+        _registered = true;
+        return true;
+    }
+    function list() {
+        var out = [], defs = definitions();
+        for (var name in defs) if (Object.prototype.hasOwnProperty.call(defs, name)) out.push(name);
+        out.sort();
+        return out;
+    }
+    function normalize(name) { return String(name || '').replace(/^particlepreset_/, ''); }
+    function spawn(name, x, y, opts) {
+        var pc = core(); if (!pc) return null;
+        registerAll();
+        var key = normalize(name);
+        if (!definitions()[key]) { console.warn('[ParticlePresets] Unknown preset "' + name + '".'); return null; }
+        var cfg = merge({x:Number(x || 0), y:Number(y || 0), tag:'particlepreset:' + key}, opts || {});
+        return pc.createEmitter('particlepreset_' + key, cfg);
+    }
+    function start(name, x, y, opts) {
+        var key = normalize(name);
+        var tag = (opts && opts.tag) || ('particlepreset:' + key + ':' + Math.floor(Math.random() * 1000000000));
+        var emitter = spawn(name, x, y, merge(opts || {}, {tag:tag}));
+        if (!emitter) return null;
+        var handle = {name:key, tag:tag, emitters:[emitter], fields:emitter.fields || [],
+            stop:function() { return stop(handle); }};
+        _handles.push(handle);
+        return handle;
+    }
+    function stop(handleOrTag) {
+        var pc = core(); if (!pc) return false;
+        var stopped = false;
+        for (var i = _handles.length - 1; i >= 0; i--) {
+            var h = _handles[i];
+            if (h === handleOrTag || h.tag === handleOrTag || h.name === handleOrTag) {
+                for (var e = 0; e < h.emitters.length; e++) pc.stopEmitter(h.emitters[e], true);
+                pc.killByTag(h.tag);
+                _handles.splice(i, 1);
+                stopped = true;
+            }
+        }
+        if (!stopped && typeof handleOrTag === 'string') {
+            pc.killByTag(handleOrTag);
+            pc.killByTag('particlepreset:' + normalize(handleOrTag));
+            stopped = true;
+        }
+        return stopped;
+    }
+
+    registerAll();
+    window.ParticlePresets = {
+        _installed:true, registerAll:registerAll, list:list, spawn:spawn,
+        start:start, stop:stop, textures:TEXTURES.slice()
+    };
+})();

@@ -1,17 +1,17 @@
 /*:
- * @plugindesc v1.0.0 Map005 Phase 1 particle testing-ground stations.
+ * @plugindesc v2.0.0 Map005 particle testing ground: Phase 1 + fields, collision, depth, presets, residue.
  * @author
  *
  * @help
  * ParticleTestGround.js
  * ===================================
- * Load after ParticleCore, ParticleBeams, ParticleDecals,
- * ParticleAtmosphere, ParticleEffects, and ParticleBattle.
+ * Load after ParticleCore, ParticleDecals, ParticleAtmosphere,
+ * ParticleEffects, ParticleBattle, and ParticlePresets.
  *
  * Public API (window.ParticleTestGround):
  *   station(name)       Run one named Map005 test station.
  *   cleanup(clearDecalsToo)
- *                       Stop test emitters/beams and every toggled
+ *                       Stop test emitters/fields/presets and every toggled
  *                       atmosphere/effects feature. Footprint decals are
  *                       preserved unless clearDecalsToo is true.
  *   clearDecals()       Explicitly clear footprint/ring/glow decals.
@@ -23,14 +23,17 @@
  *
  * Stations:
  *   help, cleanup, stats, variants, flipbooks, trails, subemitters,
- *   gallery, beams, atmosphere, godrays, effects, footprints, stress,
- *   legacy.
+ *   gallery, fields, atmosphere, godrays, effects, footprints, stress,
+ *   collision, depth, presets, residue.
+ * Region fields: 240 E wind, 241 W wind, 242 vortex, 243 attractor,
+ * 244 repulsor, 245 turbulence, 246 updraft, 247 downdraft, 248 calm,
+ * 249 N wind, 250 S wind, 251 clockwise vortex.
  *
  * Atmosphere, godrays, and effects stations advance through staged
  * combinations and then switch off, so every preserved feature can be
  * inspected alone and combined. All test particles use testground:*
- * tags and bounded counts/durations. No lingering-residue effect is
- * produced. Battle stations are authored as map Battle Processing
+ * tags and bounded counts/durations. Residue station demonstrates
+ * fading lingering residue. Battle stations are authored as map Battle Processing
  * commands so escape/lose handling remains native MV behaviour.
  */
 (function() {
@@ -40,9 +43,9 @@
 
     var TAG_PREFIX = 'testground:';
     var _emitters = [];
-    var _beamHandles = [];
+    var _presetHandles = [];
+    var _presetIndex = 0;
     var _tags = Object.create(null);
-    var _legacyRegistered = false;
     var _toggles = {
         mist: false, cloud: false, ripples: false,
         godrays: false, spotlight: false,
@@ -153,7 +156,7 @@
         var pc = core();
         if (!pc || typeof pc.getStats !== 'function') return 'ParticleCore stats unavailable.';
         var s = pc.getStats() || {};
-        return 'Particles ' + (s.activeParticles || 0) + '/' + (s.poolSize || 0) +
+        return 'Particles ' + (s.activeParticles || 0) + ' | Fields ' + (s.activeFields || 0) + ' | Collisions ' + (s.collisions || 0) + ' | ' + + '/' + (s.poolSize || 0) +
             ' | Emitters ' + (s.activeEmitters || 0) +
             ' | Queued ' + (s.queuedSpawns || 0) +
             ' | Spawned ' + (s.spawned || 0) +
@@ -216,16 +219,16 @@
             if (pc && typeof pc.stopEmitter === 'function') pc.stopEmitter(_emitters[i], true);
         }
         _emitters.length = 0;
-        if (window.ParticleBeams && typeof window.ParticleBeams.stopBeamEmitter === 'function') {
-            for (i = 0; i < _beamHandles.length; i++) window.ParticleBeams.stopBeamEmitter(_beamHandles[i]);
+        if (window.ParticlePresets && window.ParticlePresets.stop) {
+            for (i = 0; i < _presetHandles.length; i++) window.ParticlePresets.stop(_presetHandles[i]);
         }
-        _beamHandles.length = 0;
+        _presetHandles.length = 0;
+        if (pc && typeof pc.clearFields === 'function') pc.clearFields();
         if (pc && typeof pc.killByTag === 'function') {
             var key;
             for (key in _tags) {
                 if (Object.prototype.hasOwnProperty.call(_tags, key)) pc.killByTag(key);
             }
-            pc.killByTag('beam');
             pc.killByTag('mist');
             pc.killByTag('ripple');
         }
@@ -252,6 +255,7 @@
         notify([
             'Particle Testing Ground: west stations test core features.',
             'Dummy target stands east of the station grid.',
+            'Region fields 240-251 are painted in separated zones.',
             'Region 255 footprints, 254 ring/ripples, 253 glow are east.',
             'Cleanup preserves decals; Footprints station can clear them.',
             'Battle stations use cliffstream; escape and defeat are allowed.'
@@ -485,60 +489,114 @@
                 });
             })(i);
         }
-        notify('Elemental gallery: cast, projectile, impact at dummy.');
+        delayed(430, function() {
+            emitter('particlebattle_fire_residue', {x:d.x,y:d.y+24,tag:tag('gallery-residue'),duration:300});
+        });
+        notify('Elemental gallery: cast, projectile, impact, residue at dummy.');
     }
 
-    function stationBeams() {
-        var beams = window.ParticleBeams;
+    function stationFields() {
+        var pc = core();
         var p = playerPoint();
         var d = dummyPoint();
-        var dummy = dummyEvent();
-        if (!beams) { notify('ParticleBeams unavailable.'); return; }
-        if (beams.registerScript) {
-            beams.registerScript('testground_anchor', function(ctx) {
-                if (!window.ParticleBeams) return;
-                var from = ctx.startPt || p;
-                var to = ctx.endPt || d;
-                window.ParticleBeams.fireBeam(from, to, {
-                    image: 'spark', blend: 'add', layer: 'world', space: 'world',
-                    count: 28, life: 22, waveAmp: 7, waveFreq: 0.3,
-                    ribbon: true, scaleStart: 0.9, scaleEnd: 0.25,
-                    opacityStart: 240, opacityEnd: 0
-                }, 0);
-                window.ParticleBeams.fireBeam(
-                    { x: from.x, y: from.y - 42 }, { x: to.x, y: to.y - 42 }, {
-                        image: 'beam', blend: 'add', layer: 'world', space: 'world',
-                        count: 22, life: 18, waveAmp: 0, taper: false,
-                        faceVelocity: true, scaleStart: 0.75, scaleEnd: 0.45,
-                        opacityStart: 235, opacityEnd: 0
-                    }, 12);
-            });
+        if (!pc || !pc.createField) { notify('ParticleCore fields unavailable.'); return; }
+        pc.createField({id:'testground:vortex',type:'vortex',x:d.x,y:d.y-36,radius:150,
+            strength:0.075,space:'world',tags:[tag('fields')],life:420});
+        pc.createField({id:'testground:wind',type:'wind',x:p.x,y:p.y-30,width:360,height:220,
+            angle:-12,strength:0.035,space:'world',tags:[tag('fields')],life:420});
+        emitter({tag:tag('fields'),images:['leaf','leaf_a','leaf_b','mote','mote_a'],
+            layer:'world',space:'world',blend:'screen',shape:'rect',width:420,height:180,
+            lifeMin:180,lifeMax:320,vxMin:-0.2,vxMax:0.5,vyMin:-0.25,vyMax:0.25,
+            waveAmp:12,waveFreq:0.035,vRotMin:-3,vRotMax:3,scaleStart:0.5,scaleEnd:0.75,
+            opacityStart:215,opacityEnd:90,depthSort:true,
+            shadow:{image:'glow',offsetY:28,scaleX:0.8,scaleY:0.25,opacity:55}},
+            {x:(p.x+d.x)/2,y:p.y-42,interval:5,burstCount:3,initialBurst:24,duration:420,maxParticles:90});
+        // Region-zone samplers: particles inherit painted region forces.
+        var zones=[[3,5],[3,9],[3,13],[7,15],[11,15],[15,15],[27,5],[31,5],[31,15],[27,16],[19,18],[23,17]];
+        var ts=tileSize();
+        for(var i=0;i<zones.length;i++){
+            emitter({tag:tag('region-fields'),images:['mote','leaf_a','spark_b'],
+                layer:'world',space:'world',blend:'add',shape:'rect',width:110,height:110,
+                lifeMin:150,lifeMax:260,speedMin:0.08,speedMax:0.35,angleMin:0,angleMax:360,
+                scaleStart:0.42,scaleEnd:0.65,opacityStart:210,opacityEnd:70,depthSort:true},
+                {x:(zones[i][0]+0.5)*ts.w,y:(zones[i][1]+0.5)*ts.h,interval:10,burstCount:2,initialBurst:8,duration:480,maxParticles:24});
         }
-        var handle = beams.startBeamEmitter('player', dummy ? dummy.eventId() : d, {
-            image: 'spark', blend: 'add', layer: 'world', space: 'world',
-            count: 26, life: 20, waveAmp: 8, waveFreq: 0.3,
-            ribbon: true, duration: 72, interval: 3,
-            scaleStart: 0.95, scaleEnd: 0.2, opacityStart: 245, opacityEnd: 0
-        });
-        if (handle) _beamHandles.push(handle);
-        delayed(84, function() {
-            beams.fireBeam({ x: p.x, y: p.y - 24 }, { x: d.x, y: d.y - 24 }, {
-                image: 'beam', blend: 'add', layer: 'world', space: 'world',
-                count: 24, life: 20, waveAmp: 0, taper: false, faceVelocity: true,
-                scaleStart: 0.85, scaleEnd: 0.5, opacityStart: 250, opacityEnd: 0
-            }, 0);
-        });
-        delayed(120, function() {
-            // Script-shaped anchor beam: registered above, fired through the
-            // same fireBeam path a js/beams script uses.
-            beams.fireBeam({ x: p.x, y: p.y - 58 }, { x: d.x, y: d.y - 58 }, {
-                image: 'spark', blend: 'add', layer: 'world', space: 'world',
-                count: 30, life: 24, waveAmp: 10, waveFreq: 0.35,
-                ribbon: true, scaleStart: 1, scaleEnd: 0.2,
-                opacityStart: 250, opacityEnd: 0
-            }, 24);
-        });
-        playSe('Thunder1', 28, 110);
+        notify(['Force fields: explicit vortex/wind plus region samplers.','Walk zones 240-251; leaves/motes respond by tile region.']);
+        playSe('Wind1',30,105);
+    }
+
+    function stationCollision() {
+        var p=playerPoint(), d=dummyPoint(), groundY=p.y+82;
+        emitter({tag:tag('collision'),images:['droplet_a','droplet_b','bubble_a'],
+            layer:'world',space:'world',blend:'screen',shape:'rect',width:300,height:16,
+            lifeMin:130,lifeMax:220,vxMin:-1.1,vxMax:1.1,vyMin:0.4,vyMax:1.6,gravityY:0.11,
+            scaleStart:0.5,scaleEnd:0.65,opacityStart:225,opacityEnd:120,depthSort:true,
+            collide:{groundY:groundY,response:'splash',radius:3,cooldown:8},
+            subEmitters:[{trigger:'collision',count:2,config:{images:['splash_a','splash_b','ring_a'],
+                layer:'ground',space:'world',blend:'screen',life:24,scaleXStart:0.3,scaleXEnd:1,
+                scaleYStart:0.14,scaleYEnd:0.38,opacityStart:180,opacityEnd:0}}]},
+            {x:p.x,y:p.y-150,interval:4,burstCount:3,initialBurst:18,duration:360,maxParticles:90});
+        emitter({tag:tag('collision'),images:['spark_a','spark_b','shard_a'],
+            layer:'world',space:'world',blend:'add',lifeMin:150,lifeMax:240,
+            speedMin:2.2,speedMax:4.2,angleMin:-35,angleMax:35,gravityY:0.12,damping:0.992,
+            scaleStart:0.5,scaleEnd:0.22,opacityStart:255,opacityEnd:80,
+            collide:{groundY:groundY,rects:[{x:d.x-42,y:groundY-96,width:84,height:96}],
+                response:'bounce',restitution:0.58,friction:0.82,radius:3,cooldown:5},
+            trail:{interval:3,life:12,opacityStart:110,opacityEnd:0,scaleStart:0.32,scaleEnd:0.05}},
+            {x:p.x-120,y:p.y-70,interval:7,burstCount:3,initialBurst:12,duration:360,maxParticles:70});
+        spawn({tag:tag('collision'),image:'ring_a',layer:'ground',space:'world',blend:'screen',
+            x:p.x,y:groundY,life:360,scaleXStart:3.2,scaleXEnd:3.2,scaleYStart:0.28,scaleYEnd:0.28,
+            opacityStart:120,opacityEnd:120,tint:0x7fd8ff});
+        notify('Collision: droplet splash sub-emitters + spark bounce/blocker.');
+        playSe('Water1',30,110);
+    }
+
+    function stationDepth() {
+        var p=playerPoint();
+        for(var row=0;row<5;row++){
+            emitter({tag:tag('depth'),images:['mote','orb_a','leaf_a','star_a'],
+                layer:'world',space:'world',blend:'add',shape:'rect',width:460,height:8,
+                lifeMin:220,lifeMax:360,vxMin:0.25,vxMax:0.75,vyMin:-0.05,vyMax:0.08,
+                waveAmp:8,waveFreq:0.03,scaleStart:0.62,scaleEnd:0.72,opacityStart:225,opacityEnd:130,
+                depthSort:true,depthFarY:p.y-130,depthNearY:p.y+130,
+                depthScale:[0.42,1.25],depthOpacity:[0.35,1],
+                shadow:{image:'glow',offsetY:30,scaleX:0.95,scaleY:0.28,opacity:85}},
+                {x:p.x-220,y:p.y-120+row*60,interval:9,burstCount:2,initialBurst:10,duration:420,maxParticles:36});
+        }
+        notify('Depth: Y-sort, depth scale/opacity, ground shadows by row.');
+        playSe('Bell1',28,112);
+    }
+
+    function stationPresets() {
+        var presets=window.ParticlePresets;
+        var p=playerPoint(), d=dummyPoint();
+        if(!presets||!presets.list){notify('ParticlePresets unavailable.');return;}
+        var names=presets.list();
+        var name=names[_presetIndex%names.length];_presetIndex++;
+        var handle=presets.start(name,(p.x+d.x)/2,p.y-24,{tag:tag('presets'),duration:420});
+        if(handle)_presetHandles.push(handle);
+        notify('Preset ' + _presetIndex + '/' + names.length + ': ' + name + '. Activate again for next.');
+        playSe('Magic1',28,108);
+    }
+
+    function stationResidue() {
+        var p=playerPoint(), d=dummyPoint();
+        var elements=['fire','water','earth','air','holy','shadow','poison','heal','physical'];
+        for(var i=0;i<elements.length;i++){
+            (function(index){
+                delayed(index*48,function(){
+                    emitter('particlebattle_'+elements[index]+'_residue',{
+                        x:d.x+(index%3-1)*72,y:d.y+34+Math.floor(index/3)*34,
+                        tag:tag('residue'),duration:360,interval:7,burstCount:2,maxParticles:42});
+                });
+            })(i);
+        }
+        if(window.ParticlePresets){
+            var h=window.ParticlePresets.start('residue_poison',p.x,p.y+42,{tag:tag('residue'),duration:360});
+            if(h)_presetHandles.push(h);
+        }
+        notify('Lingering residue: nine elements at dummy, fading over seconds.');
+        playSe('Poison',28,96);
     }
 
     function stationAtmosphere() {
@@ -656,95 +714,6 @@
         playSe('Magic3', 30, 95);
     }
 
-    function registerLegacyPresets() {
-        var pc = core();
-        if (!pc || _legacyRegistered) return;
-        _legacyRegistered = true;
-        pc.registerPreset('testground_legacy_glow', {
-            image: 'glow', frames: 1, layer: 'overlay', space: 'screen',
-            blend: 'add', follow: 'camera', life: 90,
-            scaleStart: 1.1, scaleEnd: 1.5, scalePulseAmp: 0.12,
-            scalePulseFreq: 0.1, opacityStart: 70, opacityEnd: 0,
-            opacityPulseAmp: 25, opacityPulseFreq: 0.12, easing: 'easeInOut'
-        });
-        pc.registerPreset('testground_legacy_spark', {
-            image: 'spark', frames: 1, layer: 'world', space: 'world',
-            blend: 'add', shape: 'arc', radius: 10, arcStart: -120, arcEnd: -60,
-            angle: -90, angleSpread: 35, speedMin: 2, speedMax: 4.5,
-            gravityY: 0.14, damping: 0.985, faceVelocity: true,
-            lifeMin: 25, lifeMax: 45, scaleStart: 1, scaleEnd: 0.2,
-            opacityStart: 255, opacityEnd: 0, easing: 'easeOut'
-        });
-        pc.registerPreset('testground_legacy_ring', {
-            image: 'ring', frames: 1, layer: 'ground', space: 'world',
-            blend: 'add', speed: 0, life: 45, scaleStart: 0.15,
-            scaleEnd: 2.2, opacityStart: 210, opacityEnd: 0, easing: 'easeOut'
-        });
-    }
-
-    function stationLegacy() {
-        var p = playerPoint();
-        registerLegacyPresets();
-        emitter('testground_legacy_glow', {
-            tag: tag('legacy'), interval: 25, burstCount: 2,
-            maxParticles: 6, duration: 300
-        });
-        emitter('testground_legacy_spark', {
-            tag: tag('legacy'), follow: 'player', followOffsetY: -24,
-            interval: 6, burstMin: 2, burstMax: 5, initialBurst: 10,
-            duration: 180, maxParticles: 36
-        });
-        emitter('testground_legacy_ring', {
-            tag: tag('legacy'), x: p.x, y: p.y + 18, interval: 22,
-            intervalJitter: 0.25, burstCount: 1, duration: 240, maxParticles: 12
-        });
-        // Remaining legacy shapes and physics in one bounded pass.
-        var shapes = [
-            { shape: 'point', image: 'star' },
-            { shape: 'line', image: 'mote', width: 120, height: 0 },
-            { shape: 'rect', image: 'leaf', width: 140, height: 36 },
-            { shape: 'circle', image: 'smoke', radius: 52 },
-            { shape: 'ring', image: 'shards', radius: 64, innerRadius: 48 }
-        ];
-        var i;
-        for (i = 0; i < shapes.length; i++) {
-            (function(index) {
-                delayed(index * 30, function() {
-                    var cfg = {
-                        tag: tag('legacy'), layer: 'world', space: 'world',
-                        blend: shapes[index].image === 'leaf' || shapes[index].image === 'smoke' ? 'normal' : 'add',
-                        angleMin: 0, angleMax: 360, speedMin: 0.3, speedMax: 1.4,
-                        gravityY: 0.025, damping: 0.99, tangentialAccel: 0.012,
-                        waveAmp: 0.7, waveFreq: 0.08, lifeMin: 55, lifeMax: 90,
-                        scaleStart: 0.55, scaleEnd: 1, opacityStart: 205,
-                        opacityEnd: 0, vRotMin: -3, vRotMax: 3,
-                        skewX: 0, skewY: 0, skewXEnd: 0.08, skewYEnd: -0.05
-                    };
-                    var key;
-                    for (key in shapes[index]) {
-                        if (Object.prototype.hasOwnProperty.call(shapes[index], key)) cfg[key] = shapes[index][key];
-                    }
-                    emitter(cfg, {
-                        x: p.x + (index - 2) * 72, y: p.y - 54,
-                        interval: 9, burstCount: 3, initialBurst: 8,
-                        duration: 120, maxParticles: 28
-                    });
-                });
-            })(i);
-        }
-        delayed(165, function() {
-            emitter({
-                tag: tag('legacy'), image: 'star', layer: 'world', space: 'world',
-                blend: 'add', orbitCenterX: p.x, orbitCenterY: p.y - 54,
-                orbitRadius: 64, orbitSpeed: 5, orbitRadiusRate: -0.3,
-                vRot: 8, life: 80, scaleStart: 0.4, scaleEnd: 1.05,
-                opacityStart: 235, opacityEnd: 0, easing: 'easeInOut'
-            }, { x: p.x, y: p.y - 54, interval: 8, burstCount: 2,
-                duration: 160, maxParticles: 24 });
-        });
-        playSe('Decision1', 30, 100);
-    }
-
     var STATIONS = {
         help: stationHelp,
         cleanup: function() { cleanup(false); notify('Test particles and toggles cleared. Decals preserved.'); },
@@ -754,13 +723,16 @@
         trails: stationTrails,
         subemitters: stationSubEmitters,
         gallery: stationGallery,
-        beams: stationBeams,
+        fields: stationFields,
         atmosphere: stationAtmosphere,
         godrays: stationGodRays,
         effects: stationEffects,
         footprints: stationFootprints,
         stress: stationStress,
-        legacy: stationLegacy
+        collision: stationCollision,
+        depth: stationDepth,
+        presets: stationPresets,
+        residue: stationResidue
     };
 
     function station(name) {

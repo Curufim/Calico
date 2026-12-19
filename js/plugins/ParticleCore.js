@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.0.0 Core particle engine: variants, color ramps, flipbooks, trails, sub-emitters, physics, beams support & scene layers.
+ * @plugindesc v3.0.0 Core particle engine: force fields, region fields, collision, depth/shadows, variants, trails & sub-emitters.
  * @author
  *
  * @param Pool Size
@@ -19,7 +19,7 @@
  * @default true
  *
  * @help
- * ParticleCore.js v2.0.0
+ * ParticleCore.js v3.0.0
  * ===================================
  * Backward-compatible foundation for the RPG Maker MV particle system.
  * Existing image/texture, frames:1|3, emitter, tag, protected-particle,
@@ -155,6 +155,29 @@
  *     ]
  *   });
  *
+ * Phase 2 fields, collision & depth:
+ *   createField({type:'wind'|'vortex'|'attractor'|'repulsor'|'turbulence'|
+ *     'updraft'|'downdraft'|'damping'|'path', x,y,radius OR width,height,
+ *     angle,strength,falloff:'none'|'linear'|'smooth',life,space,tags,id,
+ *     follow:object|function,path:[{x,y},...]})
+ *   Particle fieldResponse defaults 1; protected particles and tag
+ *   'godrays' default 0 unless fieldResponse is explicitly supplied.
+ *   Embedded fields:[...] in spawn/preset create fields with that spawn;
+ *   in createEmitter they are created once and follow the emitter by default.
+ *   Map region fields (world-space particles): 240 wind east, 241 wind west,
+ *   242 vortex, 243 attractor, 244 repulsor, 245 turbulence, 246 updraft,
+ *   247 downdraft, 248 damping/calm, 249 wind north, 250 wind south,
+ *   251 clockwise vortex. 253-255 remain footprint regions.
+ *   Map note: <ParticleField:240 strength=0.08> (also angle=, tags=a|b,
+ *   enabled=false). API: setRegionField(id,configOrNull), getRegionFields().
+ *   collide:{groundY|floorY,bounds:{x,y,width,height},screenBounds:true,
+ *     rects:[{x,y,width,height}],mapTiles:true,
+ *     response:'bounce'|'slide'|'stick'|'kill'|'splash',restitution,friction,
+ *     radius,once,cooldown,onCollide(p,info)}; sub-emitter trigger:'collision'.
+ *   depthSort:true, depthOffset, depthBase, depthNearY, depthFarY,
+ *   depthScale:[far,near], depthOpacity:[far,near],
+ *   shadow:{image:'glow',offsetY:18,scaleX:1,scaleY:0.35,opacity:90}.
+ *
  * Public API (window.ParticleCore):
  *   registerPreset(name, config)  Stores a nested clone.
  *   getPreset(name)               Returns a nested clone, or null.
@@ -167,7 +190,9 @@
  *   clearSceneParticles(), killByTag(tag), getLayerContainer(layerName)
  *   loadBitmap(filename)
  *   preloadImages(nameOrArray)    Returns number of names submitted.
- *   getStats() -> {activeParticles,activeEmitters,poolSize,queuedSpawns,
+ *   createField/removeField/setFieldPos/setFieldStrength/clearFields/getFields
+ *   setRegionField(id,cfg), getRegionFields(), refreshRegionFields()
+ *   getStats() -> {activeParticles,activeEmitters,activeFields,collisions,...
  *                  spawned,dropped}
  */
 (function() {
@@ -191,6 +216,19 @@
     var _variantStateCount = 0;
     var _statsSpawned = 0;
     var _statsDropped = 0;
+    var _fields = [];
+    var _fieldSeq = 0;
+    var _statsCollisions = 0;
+    var _regionFieldOverrides = Object.create(null);
+    var _regionCache = null;
+    var REGION_FIELD_DEFAULTS = {
+        240:{type:'wind',angle:0,strength:0.045},241:{type:'wind',angle:180,strength:0.045},
+        242:{type:'vortex',strength:0.055},243:{type:'attractor',strength:0.045},
+        244:{type:'repulsor',strength:0.065},245:{type:'turbulence',strength:0.05},
+        246:{type:'updraft',strength:0.055},247:{type:'downdraft',strength:0.055},
+        248:{type:'damping',strength:0.12},249:{type:'wind',angle:-90,strength:0.045},
+        250:{type:'wind',angle:90,strength:0.045},251:{type:'vortex',strength:-0.055}
+    };
     var MAX_PARTICLE_LIFE = 36000;
     var MAX_BURST_COUNT = 512;
     var MAX_DESCENDANT_DEPTH = 6;
@@ -628,7 +666,21 @@
             trailToken: null,
             subEmitters: null,
             onUpdate: null,
-            data: null
+            data: null,
+            fieldResponse: 1,
+            collide: null,
+            _collideCooldown: 0,
+            _collidedOnce: false,
+            depthSort: false,
+            depthOffset: 0,
+            depthBase: 0,
+            depthNearY: 540,
+            depthFarY: 0,
+            depthScale: null,
+            depthOpacity: null,
+            baseZIndex: 0,
+            shadow: null,
+            shadowSprite: null
         };
     }
 
@@ -703,6 +755,19 @@
         p._subEmitterConfig = null;
         p.onUpdate = null;
         p.data = null;
+        p.fieldResponse = 1;
+        p.collide = null;
+        p._collideCooldown = 0;
+        p._collidedOnce = false;
+        p.depthSort = false;
+        p.depthScale = null;
+        p.depthOpacity = null;
+        p.shadow = null;
+        if (p.shadowSprite) {
+            p.shadowSprite.visible = false;
+            p.shadowSprite.bitmap = null;
+            if (p.shadowSprite.parent) p.shadowSprite.parent.removeChild(p.shadowSprite);
+        }
         resetParticleSprite(p);
         if (removeFromActiveList !== false) {
             var idx = _activeParticles.indexOf(p);
@@ -944,7 +1009,10 @@
             poolSize: _pool.length,
             queuedSpawns: _spawnQueue.length,
             spawned: _statsSpawned,
-            dropped: _statsDropped
+            dropped: _statsDropped,
+            activeFields: _fields.length,
+            collisions: _statsCollisions,
+            regionFieldIds: Object.keys(REGION_FIELD_DEFAULTS).map(function(k){return Number(k);})
         };
     }
 
@@ -955,7 +1023,8 @@
         var out = {};
         var nested = {
             images: true, imageWeights: true, palette: true,
-            trail: true, subEmitters: true, data: true
+            trail: true, subEmitters: true, data: true, fields: true,
+            collide: true, shadow: true, depthScale: true, depthOpacity: true
         };
         for (var k in base) {
             if (Object.prototype.hasOwnProperty.call(base, k)) {
@@ -1048,6 +1117,12 @@
             rotation: trail.inheritRotation === false ? 0 : state.rotation * 180 / Math.PI,
             zIndex: trail.zIndex != null ? Number(trail.zIndex) : state.zIndex - 0.001,
             easing: trail.easing || 'easeOut',
+            fieldResponse: trail.fieldResponse != null ? trail.fieldResponse : p.fieldResponse,
+            depthSort: trail.depthSort != null ? trail.depthSort : p.depthSort,
+            depthOffset: p.depthOffset, depthBase: p.depthBase,
+            depthNearY: p.depthNearY, depthFarY: p.depthFarY,
+            depthScale: p.depthScale ? cloneNested(p.depthScale) : null,
+            depthOpacity: p.depthOpacity ? cloneNested(p.depthOpacity) : null,
             frames: trail.frames,
             frameCols: trail.frameCols,
             frameRows: trail.frameRows,
@@ -1123,6 +1198,7 @@
             }
             if (entry.inheritColor && !hasExplicitColor) child.tint = state.tint;
             if (!entry.allowProtected) child.protected = false;
+            if (child.fieldResponse == null) child.fieldResponse = p.fieldResponse;
             queueDescendant(child, {}, null, entry.delay || 0, p.depth + 1, null);
         }
     }
@@ -1172,6 +1248,297 @@
                 item.trailToken.alive = Math.max(0, item.trailToken.alive - 1);
             }
         }
+    }
+
+
+    function normalizeTags(tags) {
+        if (!tags) return null;
+        var list = Object.prototype.toString.call(tags) === '[object Array]' ? tags : String(tags).split(/[|,]/);
+        var out=[];
+        for(var i=0;i<list.length;i++){var t=String(list[i]).replace(/^\s+|\s+$/g,'');if(t)out.push(t);}
+        return out.length?out:null;
+    }
+    function createField(config) {
+        if (!config || typeof config !== 'object') return null;
+        ensureSceneLayers(SceneManager._scene);
+        var f = cloneNested(config);
+        f.id = config.id != null ? String(config.id) : ('field_' + (++_fieldSeq));
+        f.type = String(config.type || 'wind').toLowerCase();
+        f.x = Number(config.x || 0); f.y = Number(config.y || 0);
+        f.radius = config.radius != null ? Math.max(0,Number(config.radius)) : null;
+        f.width = config.width != null ? Math.max(0,Number(config.width)) : null;
+        f.height = config.height != null ? Math.max(0,Number(config.height)) : null;
+        f.angle = Number(config.angle || 0);
+        f.strength = config.strength != null ? Number(config.strength) : 0.04;
+        if (!isFinite(f.strength)) f.strength=0.04;
+        f.falloff = String(config.falloff || 'smooth').toLowerCase();
+        f.life = config.life != null ? Math.max(1,Math.floor(Number(config.life))) : -1;
+        f.age = 0;
+        f.space = config.space || 'screen';
+        f.tags = normalizeTags(config.tags || config.tag);
+        f.follow = config.follow || null;
+        f.followOffsetX = Number(config.followOffsetX || 0);
+        f.followOffsetY = Number(config.followOffsetY || 0);
+        f.scale = Number(config.scale || 0.012);
+        f.speed = Number(config.speed || 0.025);
+        f.path = config.path ? cloneNested(config.path) : null;
+        f.ownerEmitter = config.ownerEmitter || null;
+        f.ownerParticle = config.ownerParticle || null;
+        f.enabled = config.enabled !== false;
+        // Replace same explicit id rather than stacking duplicates.
+        if (config.id != null) removeField(f.id);
+        _fields.push(f);
+        return f;
+    }
+    function findField(ref) {
+        if (!ref) return null;
+        for(var i=0;i<_fields.length;i++) if(_fields[i]===ref || _fields[i].id===String(ref)) return _fields[i];
+        return null;
+    }
+    function removeField(ref) {
+        var f=findField(ref); if(!f)return false;
+        _fields.splice(_fields.indexOf(f),1); return true;
+    }
+    function setFieldPos(ref,x,y){var f=findField(ref);if(!f)return false;f.x=Number(x);f.y=Number(y);f.follow=null;return true;}
+    function setFieldStrength(ref,strength){var f=findField(ref);if(!f)return false;f.strength=Number(strength);return true;}
+    function clearFields(tag) {
+        if(!tag){var n=_fields.length;_fields=[];return n;}
+        var removed=0;
+        for(var i=_fields.length-1;i>=0;i--) if(_fields[i].tags && _fields[i].tags.indexOf(tag)>=0){_fields.splice(i,1);removed++;}
+        return removed;
+    }
+    function getFields(){return _fields.slice();}
+    function fieldFollowPos(f) {
+        var t=f.follow;
+        if(!t)return null;
+        if(typeof t==='function'){var r=t(f);return r&&isFinite(r.x)&&isFinite(r.y)?r:null;}
+        if(typeof t==='string')return resolveFollowTarget(t,'overlay');
+        if(isFinite(t.x)&&isFinite(t.y))return {x:Number(t.x),y:Number(t.y)};
+        if(typeof t.screenX==='function'&&typeof t.screenY==='function')return {x:t.screenX(),y:t.screenY()};
+        return null;
+    }
+    function updateFields() {
+        for(var i=_fields.length-1;i>=0;i--){
+            var f=_fields[i];
+            if((f.ownerEmitter&&!f.ownerEmitter.active)||(f.ownerParticle&&!f.ownerParticle.active)){_fields.splice(i,1);continue;}
+            var pos=fieldFollowPos(f);
+            if(pos){f.x=pos.x+f.followOffsetX;f.y=pos.y+f.followOffsetY;}
+            f.age++;
+            if(f.life>0&&f.age>=f.life)_fields.splice(i,1);
+        }
+    }
+    function fieldWeight(f,p) {
+        if(f.space!==p.space)return 0;
+        if(f.tags&&f.tags.indexOf(p.tag)<0)return 0;
+        var dx=p.x-f.x,dy=p.y-f.y,w=1;
+        if(f.width!=null||f.height!=null){
+            var hw=(f.width||0)/2,hh=(f.height||0)/2;
+            if(Math.abs(dx)>hw||Math.abs(dy)>hh)return 0;
+            if(f.falloff!=='none'&&hw>0&&hh>0)w=Math.max(0,1-Math.max(Math.abs(dx)/hw,Math.abs(dy)/hh));
+        }else if(f.radius!=null){
+            var d=Math.sqrt(dx*dx+dy*dy);
+            if(d>f.radius)return 0;
+            if(f.falloff!=='none')w=Math.max(0,1-d/Math.max(1,f.radius));
+        }
+        if(f.falloff==='smooth')w=w*w*(3-2*w);
+        return w;
+    }
+    function applyFieldForce(p,type,x,y,angle,strength,weight,field) {
+        var s=strength*weight*p.fieldResponse;
+        if(!s)return;
+        var dx=p.x-x,dy=p.y-y,d=Math.sqrt(dx*dx+dy*dy)||1,rad;
+        switch(type){
+            case 'wind': rad=degToRad(angle);p.vx+=Math.cos(rad)*s;p.vy+=Math.sin(rad)*s;break;
+            case 'updraft': p.vy-=Math.abs(s);break;
+            case 'downdraft': p.vy+=Math.abs(s);break;
+            case 'attractor': p.vx-=dx/d*s;p.vy-=dy/d*s;break;
+            case 'repulsor': p.vx+=dx/d*s;p.vy+=dy/d*s;break;
+            case 'vortex': p.vx+=(-dy/d)*s;p.vy+=(dx/d)*s;p.vx-=dx/d*Math.abs(s)*0.12;p.vy-=dy/d*Math.abs(s)*0.12;break;
+            case 'turbulence':
+                var sc=field&&field.scale?field.scale:0.012,sp=field&&field.speed?field.speed:0.025,ph=(field?field.age:0)*sp;
+                p.vx+=Math.sin(p.y*sc+ph)*s;p.vy+=Math.cos(p.x*sc-ph)*s;break;
+            case 'damping':
+                var keep=Math.max(0,Math.min(1,1-Math.abs(s)));p.vx*=keep;p.vy*=keep;break;
+            case 'path':
+                if(field&&field.path&&field.path.length>1){
+                    var best=null,bd=1e18;
+                    for(var i=0;i<field.path.length-1;i++){
+                        var a=field.path[i],b=field.path[i+1],abx=b.x-a.x,aby=b.y-a.y,len2=abx*abx+aby*aby||1;
+                        var tt=Math.max(0,Math.min(1,((p.x-a.x)*abx+(p.y-a.y)*aby)/len2));
+                        var qx=a.x+abx*tt,qy=a.y+aby*tt,dd=(p.x-qx)*(p.x-qx)+(p.y-qy)*(p.y-qy);
+                        if(dd<bd){bd=dd;best={x:qx,y:qy,tx:abx/Math.sqrt(len2),ty:aby/Math.sqrt(len2)};}
+                    }
+                    if(best){p.vx+=best.tx*s+(best.x-p.x)*Math.abs(s)*0.002;p.vy+=best.ty*s+(best.y-p.y)*Math.abs(s)*0.002;}
+                }break;
+        }
+    }
+    function parseMapFieldNotes() {
+        var out=Object.create(null);
+        var note=(typeof $dataMap!=='undefined'&&$dataMap&&$dataMap.note)||'';
+        var re=/<ParticleField:(\d+)([^>]*)>/gi,m;
+        while((m=re.exec(note))){
+            var cfg={},body=m[2]||'',kv=/(\w+)=([^\s>]+)/g,k;
+            while((k=kv.exec(body))){
+                var key=k[1],val=k[2];
+                if(key==='enabled')cfg.enabled=val.toLowerCase()!=='false';
+                else if(key==='tags')cfg.tags=val;
+                else if(key==='type'||key==='falloff')cfg[key]=val;
+                else cfg[key]=Number(val);
+            }
+            out[Number(m[1])]=cfg;
+        }
+        return out;
+    }
+    function refreshRegionFields() {
+        _regionCache=null;
+        if(typeof $gameMap==='undefined'||!$gameMap||typeof $gameMap.regionId!=='function')return null;
+        var mapId=$gameMap.mapId?$gameMap.mapId():0;
+        var w=$gameMap.width?$gameMap.width():0,h=$gameMap.height?$gameMap.height():0;
+        var tw=$gameMap.tileWidth?$gameMap.tileWidth():48,th=$gameMap.tileHeight?$gameMap.tileHeight():48;
+        var sums=Object.create(null);
+        for(var y=0;y<h;y++)for(var x=0;x<w;x++){
+            var id=$gameMap.regionId(x,y);
+            if(!REGION_FIELD_DEFAULTS[id])continue;
+            if(!sums[id])sums[id]={count:0,sx:0,sy:0,minX:x,maxX:x,minY:y,maxY:y};
+            var a=sums[id];a.count++;a.sx+=x;a.sy+=y;
+            a.minX=Math.min(a.minX,x);a.maxX=Math.max(a.maxX,x);a.minY=Math.min(a.minY,y);a.maxY=Math.max(a.maxY,y);
+        }
+        var centers=Object.create(null);
+        for(var rid in sums){var q=sums[rid];centers[rid]={x:(q.sx/q.count+0.5)*tw,y:(q.sy/q.count+0.5)*th,
+            width:(q.maxX-q.minX+1)*tw,height:(q.maxY-q.minY+1)*th,count:q.count};}
+        _regionCache={mapId:mapId,note:(typeof $dataMap!=='undefined'&&$dataMap)?$dataMap.note:'',centers:centers,notes:parseMapFieldNotes()};
+        return _regionCache;
+    }
+    function regionCache() {
+        if(typeof $gameMap==='undefined'||!$gameMap)return null;
+        var mapId=$gameMap.mapId?$gameMap.mapId():0;
+        var note=(typeof $dataMap!=='undefined'&&$dataMap)?$dataMap.note:'';
+        if(!_regionCache||_regionCache.mapId!==mapId||_regionCache.note!==note)refreshRegionFields();
+        return _regionCache;
+    }
+    function setRegionField(id,config) {
+        id=Number(id);
+        if(config==null){delete _regionFieldOverrides[id];return true;}
+        _regionFieldOverrides[id]=cloneNested(config);return true;
+    }
+    function getRegionFields() {
+        var out={},cache=regionCache();
+        for(var id in REGION_FIELD_DEFAULTS){
+            var cfg={};var src=REGION_FIELD_DEFAULTS[id],k;
+            for(k in src)cfg[k]=src[k];
+            if(cache&&cache.notes[id])for(k in cache.notes[id])cfg[k]=cache.notes[id][k];
+            if(_regionFieldOverrides[id])for(k in _regionFieldOverrides[id])cfg[k]=_regionFieldOverrides[id][k];
+            cfg.regionId=Number(id);cfg.center=cache?cache.centers[id]||null:null;out[id]=cfg;
+        }
+        return out;
+    }
+    function isBattleSceneNow() {
+        var scene=SceneManager._scene;
+        return !!(scene&&(scene._battleField||(scene._spriteset&&scene._spriteset._battleField)||
+            (typeof Scene_Battle==='function'&&scene instanceof Scene_Battle)));
+    }
+    function applyRegionField(p) {
+        if(p.space!=='world'||isBattleSceneNow())return;
+        if(typeof $gameMap==='undefined'||!$gameMap||typeof $gameMap.regionId!=='function')return;
+        var tw=$gameMap.tileWidth?$gameMap.tileWidth():48,th=$gameMap.tileHeight?$gameMap.tileHeight():48;
+        var id=$gameMap.regionId(Math.floor(p.x/tw),Math.floor(p.y/th));
+        if(!REGION_FIELD_DEFAULTS[id])return;
+        var all=getRegionFields(),cfg=all[id];
+        if(!cfg||cfg.enabled===false)return;
+        var tags=normalizeTags(cfg.tags);
+        if(tags&&tags.indexOf(p.tag)<0)return;
+        var center=cfg.center||{x:p.x,y:p.y};
+        var pseudo={age:Graphics.frameCount||0,scale:cfg.scale||0.012,speed:cfg.speed||0.025,path:cfg.path};
+        applyFieldForce(p,cfg.type,center.x,center.y,cfg.angle||0,cfg.strength,1,pseudo);
+    }
+    function applyFields(p) {
+        if(!p.fieldResponse)return;
+        for(var i=0;i<_fields.length;i++){
+            var f=_fields[i];if(!f.enabled)continue;
+            var w=fieldWeight(f,p);if(w>0)applyFieldForce(p,f.type,f.x,f.y,f.angle,f.strength,w,f);
+        }
+        applyRegionField(p);
+    }
+    function createEmbeddedFields(cfg,ownerEmitter,ownerParticle) {
+        if(!cfg||!cfg.fields)return [];
+        var list=Object.prototype.toString.call(cfg.fields)==='[object Array]'?cfg.fields:[cfg.fields],out=[];
+        for(var i=0;i<list.length;i++){
+            var fc=cloneNested(list[i]||{});
+            if(fc.x==null)fc.x=ownerParticle?ownerParticle.x:(ownerEmitter?ownerEmitter.x:cfg.x||0);
+            if(fc.y==null)fc.y=ownerParticle?ownerParticle.y:(ownerEmitter?ownerEmitter.y:cfg.y||0);
+            if(!fc.space)fc.space=cfg.space||(cfg.layer==='overlay'?'screen':'world');
+            if(fc.followEmitter!==false&&ownerEmitter&&!fc.follow)fc.follow=ownerEmitter;
+            if(fc.followParticle&&ownerParticle&&!fc.follow)fc.follow=ownerParticle;
+            if(ownerEmitter)fc.ownerEmitter=ownerEmitter;
+            if(ownerParticle&&fc.life==null)fc.ownerParticle=ownerParticle;
+            var f=createField(fc);if(f)out.push(f);
+        }
+        return out;
+    }
+    function collisionHit(p,info) {
+        var c=p.collide;
+        _statsCollisions++;
+        p._collideCooldown=Math.max(0,Math.floor(Number(c.cooldown||0)));
+        if(c.once)p._collidedOnce=true;
+        if(typeof c.onCollide==='function')c.onCollide(p,info);
+        fireSubEmitters(p,'collision');
+        var response=String(c.response||'bounce').toLowerCase();
+        var rest=clampNumber(c.restitution,0,2,0.45),friction=clampNumber(c.friction,0,1,0.82);
+        if(response==='kill'||response==='splash'){releaseParticle(p,true);return false;}
+        if(response==='stick'){p.vx=0;p.vy=0;p.ax=0;p.ay=0;}
+        else if(response==='slide'){
+            if(info.normalX)p.vx=0;if(info.normalY)p.vy=0;
+            p.vx*=friction;p.vy*=friction;
+        }else{
+            if(info.normalX)p.vx=-p.vx*rest;
+            if(info.normalY)p.vy=-p.vy*rest;
+            if(info.normalY)p.vx*=friction;
+            if(info.normalX)p.vy*=friction;
+        }
+        return p.active;
+    }
+    function applyCollision(p) {
+        var c=p.collide;
+        if(!c||c.enabled===false)return true;
+        if(p._collideCooldown>0){p._collideCooldown--;return true;}
+        if(c.once&&p._collidedOnce)return true;
+        var r=Math.max(0,Number(c.radius||0));
+        var groundY=c.groundY!=null?Number(c.groundY):(c.floorY!=null?Number(c.floorY):null);
+        if(groundY!=null&&p.y+r>=groundY&&p.vy>=0){p.y=groundY-r;return collisionHit(p,{surface:'ground',x:p.x,y:p.y,normalX:0,normalY:-1});}
+        var bounds=c.bounds||(c.screenBounds?{x:0,y:0,width:Graphics.width||960,height:Graphics.height||540}:null);
+        if(bounds){
+            if(p.x-r<bounds.x){p.x=bounds.x+r;return collisionHit(p,{surface:'bounds-left',x:p.x,y:p.y,normalX:1,normalY:0});}
+            if(p.x+r>bounds.x+bounds.width){p.x=bounds.x+bounds.width-r;return collisionHit(p,{surface:'bounds-right',x:p.x,y:p.y,normalX:-1,normalY:0});}
+            if(p.y-r<bounds.y){p.y=bounds.y+r;return collisionHit(p,{surface:'bounds-top',x:p.x,y:p.y,normalX:0,normalY:1});}
+            if(p.y+r>bounds.y+bounds.height){p.y=bounds.y+bounds.height-r;return collisionHit(p,{surface:'bounds-bottom',x:p.x,y:p.y,normalX:0,normalY:-1});}
+        }
+        var rects=c.rects||c.blockers||[];
+        for(var i=0;i<rects.length;i++){
+            var q=rects[i];if(!q)continue;
+            if(p.x+r>q.x&&p.x-r<q.x+q.width&&p.y+r>q.y&&p.y-r<q.y+q.height){
+                var left=Math.abs(p.x+r-q.x),right=Math.abs(q.x+q.width-(p.x-r));
+                var top=Math.abs(p.y+r-q.y),bottom=Math.abs(q.y+q.height-(p.y-r));
+                var m=Math.min(left,right,top,bottom);
+                if(m===top){p.y=q.y-r;return collisionHit(p,{surface:'rect-top',x:p.x,y:p.y,normalX:0,normalY:-1,rect:q});}
+                if(m===bottom){p.y=q.y+q.height+r;return collisionHit(p,{surface:'rect-bottom',x:p.x,y:p.y,normalX:0,normalY:1,rect:q});}
+                if(m===left){p.x=q.x-r;return collisionHit(p,{surface:'rect-left',x:p.x,y:p.y,normalX:1,normalY:0,rect:q});}
+                p.x=q.x+q.width+r;return collisionHit(p,{surface:'rect-right',x:p.x,y:p.y,normalX:-1,normalY:0,rect:q});
+            }
+        }
+        if(c.mapTiles&&p.space==='world'&&!isBattleSceneNow()&&typeof $gameMap!=='undefined'&&$gameMap&&$gameMap.isPassable){
+            var tw=$gameMap.tileWidth?$gameMap.tileWidth():48,th=$gameMap.tileHeight?$gameMap.tileHeight():48;
+            var tx=Math.floor(p.x/tw),ty=Math.floor(p.y/th);
+            var solid=!$gameMap.isPassable(tx,ty,2)&&!$gameMap.isPassable(tx,ty,4)&&!$gameMap.isPassable(tx,ty,6)&&!$gameMap.isPassable(tx,ty,8);
+            if(solid){
+                if(Math.abs(p.vy)>=Math.abs(p.vx)){p.y=p.vy>0?ty*th-r:(ty+1)*th+r;return collisionHit(p,{surface:'map-tile',x:p.x,y:p.y,normalX:0,normalY:p.vy>0?-1:1,tileX:tx,tileY:ty});}
+                p.x=p.vx>0?tx*tw-r:(tx+1)*tw+r;return collisionHit(p,{surface:'map-tile',x:p.x,y:p.y,normalX:p.vx>0?-1:1,normalY:0,tileX:tx,tileY:ty});
+            }
+        }
+        return true;
+    }
+    function depthFactor(p) {
+        var span=(p.depthNearY-p.depthFarY)||1;
+        return Math.max(0,Math.min(1,(p.y-p.depthFarY)/span));
     }
 
     function spawn(presetOrConfig, opts, ownerEmitter, internalContext) {
@@ -1340,6 +1707,21 @@
         if (!isFinite(p.animSpeed)) p.animSpeed = 0.15;
         p.onUpdate   = typeof cfg.onUpdate === 'function' ? cfg.onUpdate : null;
         p.data = cfg.data ? shallowCopyObj(cfg.data) : {};
+        p.fieldResponse = cfg.fieldResponse != null ? clampNumber(cfg.fieldResponse,-4,4,1) :
+            ((p.protected || p.tag === 'godrays') ? 0 : 1);
+        p.collide = cfg.collide && typeof cfg.collide === 'object' ? cloneNested(cfg.collide) : null;
+        if (p.collide && typeof cfg.collide.onCollide === 'function') p.collide.onCollide = cfg.collide.onCollide;
+        p._collideCooldown = 0;
+        p._collidedOnce = false;
+        p.depthSort = !!(cfg.depthSort || cfg.depthY != null);
+        p.depthOffset = Number(cfg.depthOffset || 0);
+        p.depthBase = Number(cfg.depthBase || 0);
+        p.depthNearY = cfg.depthNearY != null ? Number(cfg.depthNearY) : (Graphics.height || 540);
+        p.depthFarY = cfg.depthFarY != null ? Number(cfg.depthFarY) : 0;
+        p.depthScale = cfg.depthScale ? cloneNested(cfg.depthScale) : null;
+        p.depthOpacity = cfg.depthOpacity ? cloneNested(cfg.depthOpacity) : null;
+        p.shadow = cfg.shadow && typeof cfg.shadow === 'object' ? cloneNested(cfg.shadow) : null;
+        p.baseZIndex = cfg.zIndex != null ? Number(cfg.zIndex) : 0;
 
         p.active = true;
         spr.visible = true;
@@ -1361,8 +1743,24 @@
         spr.y = pos.y;
         spr.applyFrame(p);
 
+        if (container.sortableChildren !== undefined) container.sortableChildren = true;
         container.addChild(spr);
+        if (p.shadow) {
+            if (!p.shadowSprite) p.shadowSprite = new Sprite();
+            var shadowLayer = p.shadow.layer || (p.layer === 'overlay' ? 'overlay' : 'ground');
+            var shadowContainer = getLayerContainer(shadowLayer);
+            p.shadowSprite.bitmap = loadParticleBitmap(p.shadow.image || 'glow');
+            p.shadowSprite.anchor.x = 0.5; p.shadowSprite.anchor.y = 0.5;
+            p.shadowSprite.tint = parseColor(p.shadow.tint) != null ? parseColor(p.shadow.tint) : 0x000000;
+            p.shadowSprite.blendMode = normalizeBlendMode(p.shadow.blend || 'normal');
+            p.shadowSprite.visible = true;
+            if (shadowContainer) {
+                if (shadowContainer.sortableChildren !== undefined) shadowContainer.sortableChildren = true;
+                shadowContainer.addChild(p.shadowSprite);
+            }
+        }
         _activeParticles.push(p);
+        if (!ownerEmitter) createEmbeddedFields(cfg, null, p);
         _statsSpawned++;
 
         if (typeof cfg.onSpawn === 'function') {
@@ -1380,6 +1778,8 @@
         }
         var cfg = mergeConfig(presetOrConfig, opts);
         ensureSceneLayers(SceneManager._scene);
+        var embeddedFields = cfg.fields ? cloneNested(cfg.fields) : null;
+        delete cfg.fields;
 
         var startX = Number(cfg.x != null ? cfg.x : 0);
         var startY = Number(cfg.y != null ? cfg.y : 0);
@@ -1424,6 +1824,7 @@
         emitter._pendingInitialBurst = (cfg.initialBurst && Number(cfg.initialBurst) > 0)
             ? Math.min(MAX_BURST_COUNT, Math.floor(Number(cfg.initialBurst))) : 0;
         _activeEmitters.push(emitter);
+        emitter.fields = embeddedFields ? createEmbeddedFields({fields:embeddedFields,space:cfg.space,layer:cfg.layer,x:startX,y:startY}, emitter, null) : [];
 
         if (emitter.delay <= 0) {
             if (cfg.immediate !== false) {
@@ -1523,6 +1924,9 @@
     function stopEmitter(emitter, killOwnedParticles) {
         if (!emitter) return;
         emitter.active = false;
+        for (var fi = _fields.length - 1; fi >= 0; fi--) {
+            if (_fields[fi].ownerEmitter === emitter) _fields.splice(fi, 1);
+        }
         var idx = _activeEmitters.indexOf(emitter);
         if (idx >= 0) _activeEmitters.splice(idx, 1);
 
@@ -1554,6 +1958,8 @@
         _activeParticles = [];
         _activeEmitters = [];
         _spawnQueue = [];
+        _fields = [];
+        _regionCache = null;
         _variantState = Object.create(null);
         _variantStateCount = 0;
         _layers = null;
@@ -1585,6 +1991,7 @@
         ensureSceneLayers(scene);
         if (isBattleHitStopBlocking(scene)) return;
 
+        updateFields();
         for (var eIdx = _activeEmitters.length - 1; eIdx >= 0; eIdx--) {
             var em = _activeEmitters[eIdx];
             if (!em || !em.active) {
@@ -1646,10 +2053,12 @@
                         p.vy += (p.vx / spd) * p.swirl;
                     }
                 }
+                applyFields(p);
                 p.vx = (p.vx + p.ax) * p.damping;
                 p.vy = (p.vy + p.ay) * p.damping;
                 p.x += p.vx;
                 p.y += p.vy;
+                if (!applyCollision(p)) continue;
             }
 
             var drawX = p.x;
@@ -1676,6 +2085,11 @@
 
             var sx = p.startScaleX + (p.endScaleX - p.startScaleX) * t;
             var sy = p.startScaleY + (p.endScaleY - p.startScaleY) * t;
+            var dFactor = depthFactor(p);
+            if (p.depthScale && p.depthScale.length >= 2) {
+                var dScale = Number(p.depthScale[0]) + (Number(p.depthScale[1]) - Number(p.depthScale[0])) * dFactor;
+                sx *= dScale; sy *= dScale;
+            }
             if (p.scalePulseAmp !== 0) {
                 var sPulse = 1 + Math.sin(p.age * p.scalePulseFreq) * p.scalePulseAmp;
                 sx *= sPulse;
@@ -1689,6 +2103,26 @@
             // M19: onUpdate may set p.opacity as an explicit override
             // (god rays / foliage bell curves); honor it.
             if (p.opacity != null) op = p.opacity;
+            if (p.depthOpacity && p.depthOpacity.length >= 2) {
+                op *= Number(p.depthOpacity[0]) + (Number(p.depthOpacity[1]) - Number(p.depthOpacity[0])) * dFactor;
+            }
+            if (spr.zIndex !== undefined) {
+                spr.zIndex = p.depthSort ? p.depthBase + p.baseZIndex + (p.y + p.depthOffset) * 0.001 : p.baseZIndex;
+            }
+            if (p.shadow && p.shadowSprite) {
+                var sh = p.shadow;
+                var shadowPos = p.space === 'world' ?
+                    worldToLayerPixels(p.x + Number(sh.offsetX || 0), p.y + Number(sh.offsetY != null ? sh.offsetY : 18), sh.layer || 'ground') :
+                    {x:p.x + Number(sh.offsetX || 0), y:p.y + Number(sh.offsetY != null ? sh.offsetY : 18)};
+                p.shadowSprite.x = shadowPos.x;
+                p.shadowSprite.y = shadowPos.y;
+                p.shadowSprite.scale.x = Math.abs(sx) * Number(sh.scaleX != null ? sh.scaleX : 1);
+                p.shadowSprite.scale.y = Math.abs(sy) * Number(sh.scaleY != null ? sh.scaleY : 0.35);
+                p.shadowSprite.opacity = Math.max(0, Math.min(255, Math.round(
+                    (sh.opacity != null ? Number(sh.opacity) : 90) * (spr.opacity / 255))));
+                if (p.shadowSprite.zIndex !== undefined) p.shadowSprite.zIndex = spr.zIndex - 0.0005;
+                p.shadowSprite.visible = true;
+            }
 
             var tintOverride = p.tint != null ? parseColor(p.tint) : null;
             p.currentTint = tintOverride != null ? tintOverride :
@@ -1765,6 +2199,15 @@
         getLayerContainer:    getLayerContainer,
         loadBitmap:           loadParticleBitmap,
         preloadImages:        preloadImages,
+        createField:          createField,
+        removeField:          removeField,
+        setFieldPos:          setFieldPos,
+        setFieldStrength:     setFieldStrength,
+        clearFields:          clearFields,
+        getFields:            getFields,
+        setRegionField:       setRegionField,
+        getRegionFields:      getRegionFields,
+        refreshRegionFields:  refreshRegionFields,
         getStats:             getStats
     };
 })();
