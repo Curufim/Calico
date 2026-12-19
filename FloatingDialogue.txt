@@ -1,0 +1,540 @@
+Floating Dialogue for Calico
+============================
+
+Plugin file: js/plugins/TopMessageStrip.js
+Plugin name in Plugin Manager: TopMessageStrip
+Version: 3.0
+
+The plugin intercepts normal RPG Maker MV Show Text commands and renders
+floating dialogue bubbles anchored to the speaking sprite. The bubble is
+placed once for each message and does not follow the speaker while the
+message is open. When the speaker changes, the existing bubble travels or
+fades to the next speaker.
+
+No portrait is used.
+No nameplate is shown by default.
+
+
+1. Basic use
+------------
+
+Use a normal Show Text event command:
+
+    The stream is louder here.
+
+By default, the speaker is the event that issued Show Text. Player, follower,
+actor, ally, enemy, and registered speakers can be selected explicitly:
+
+    \Speaker[player]I should cross here.
+    \Speaker[follower:1]Wait for me.
+    \Speaker[event:12]The gate is closed.
+    \Speaker[actor:1]I remember this place.
+    \Speaker[ally:1]Hold formation.
+    \Speaker[enemy:1]You came too far.
+    \Speaker[none]The wind moves through the grass.
+
+Speaker values:
+
+    player          Player sprite
+    leader          Player sprite
+    follower:1      First follower
+    event:12        Map event 12
+    actor:1         Actor 1 on the map or in battle
+    ally:1          First party battler in battle
+    enemy:1         First troop battler in battle
+    none            Docked narration/system card
+    haroldo         Registered speaker ID
+    teresa          Registered speaker ID
+    max             Registered speaker ID
+
+If the speaker sprite is missing, transparent, or off-screen, the dialogue
+falls back to a docked card.
+
+
+2. Nameplates
+-------------
+
+Nameplates are opt-in. Knowing the speaker name is not enough to display a
+nameplate.
+
+Show the known speaker name:
+
+    \Speaker[haroldo]\Nameplate[on]We move at dawn.
+
+Show a custom name:
+
+    \Speaker[event:12]\Nameplate[Gatekeeper]The gate is closed.
+
+The older explicit name tag also specifies a nameplate:
+
+    \n<Gatekeeper>The gate is closed.
+
+Hide a nameplate explicitly:
+
+    \Speaker[haroldo]\Nameplate[off]We move at dawn.
+
+Plugin command for the next message:
+
+    FloatingDialogue Nameplate on
+    FloatingDialogue Nameplate off
+    FloatingDialogue Nameplate Gatekeeper
+
+Script API for the next message:
+
+    FloatingDialogue.setNextNameplate(true);
+    FloatingDialogue.setNextNameplate(false);
+    FloatingDialogue.setNextNameplate('Gatekeeper');
+
+A registered speaker can enable its nameplate permanently:
+
+    FloatingDialogue.registerSpeaker('gatekeeper', {
+        speaker: 'event:12',
+        name: 'Gatekeeper',
+        nameplate: true
+    });
+
+A registered speaker can also use a custom permanent nameplate:
+
+    nameplate: 'Keeper of the Gate'
+
+The Force Nameplate accessibility setting overrides the default and always
+shows the known speaker name. It is off by default and has no in-game UI.
+
+
+3. Bubble style, kind, and mode
+-------------------------------
+
+Style tags:
+
+    \Style[normal]Normal speech.
+    \Style[thought]I should not say this aloud.
+    \Style[shout]Get down!
+    \Style[whisper]Stay close.
+    \Style[narration]Night falls over the stream.
+    \Style[system]Item obtained.
+    \Style[action]Haroldo strikes the gate.
+
+Kind tags:
+
+    \Kind[dialogue]Blocking dialogue.
+    \Kind[action]Action/shout presentation.
+
+Mode tags:
+
+    \Mode[floating]Anchored floating bubble.
+    \Mode[docked]Docked card without a tail.
+
+Accent color:
+
+    \Accent[#000000]Black accent.
+    \Accent[#2456c8]Blue accent.
+
+Plugin commands for the next message:
+
+    FloatingDialogue Speaker player
+    FloatingDialogue Style thought
+    FloatingDialogue Kind action
+    FloatingDialogue Mode docked
+    FloatingDialogue Accent #000000
+
+TopMessageStrip can be used instead of FloatingDialogue as the command name.
+
+
+4. Speaker registry
+-------------------
+
+Built-in registered speakers:
+
+    haroldo
+    teresa
+    max
+
+Use one directly:
+
+    \Speaker[haroldo]We move at dawn.
+
+Register a speaker from a script call:
+
+    FloatingDialogue.registerSpeaker('sage', {
+        speaker: 'player',
+        name: 'Sage',
+        nameplate: false,
+        style: 'thought',
+        kind: 'dialogue',
+        mode: 'floating',
+        accent: '#000000',
+        voice: 'Cursor1',
+        pitch: 70,
+        volume: 20
+    });
+
+Register a speaker from an event plugin command:
+
+    FloatingDialogue RegisterSpeaker sage speaker=player name=Sage style=thought voice=Cursor1 pitch=70 volume=20 nameplate=false
+
+Plugin-command values cannot contain spaces. Use the script API when a name
+or nameplate contains spaces.
+
+Registry fields:
+
+    speaker     Speaker target, such as player, actor:1, or event:12
+    name        Known speaker name for backlog and opt-in nameplate
+    nameplate   true, false, or custom nameplate text
+    style       normal, thought, shout, whisper, narration, or action
+    kind        dialogue or action
+    mode        floating or docked
+    accent      Accent color
+    voice       Voice-blip SE filename; empty string disables voice
+    pitch       Voice pitch
+    volume      Voice volume
+
+Inspect the registry:
+
+    FloatingDialogue.speaker('sage');
+    FloatingDialogue.speakers();
+
+
+5. Rich text
+------------
+
+Supported codes:
+
+    \C[2]Red text
+    \Color[#2456c8]Blue text
+    \I[1]Icon
+    \{Larger text\} back to normal size
+    \.Short wait
+    \|Long wait
+    \!Pause until confirm
+    \>Instant text\< normal speed
+    \^Auto-advance after the page
+    \Speed[0.5]Slow text
+    \Speed[1]Normal text
+    \Speed[2]Fast text
+    \Speed[instant]Instant text
+    \Wait[30]Wait thirty frames
+    \Auto[45]Auto-advance after forty-five frames
+    \SE[Cursor2]Play a sound effect
+    \SE[Cursor2,80,110]SE with volume and pitch
+    \Shake[24]Shaking text
+    \Wave[60]Waving text
+    \Emphasis[60]Emphasized text
+    \BoldBold text\Bold
+    \ItalicItalic text\Italic
+
+Stock substitutions also work:
+
+    \V[1]       Variable 1
+    \N[1]       Actor 1 name
+    \P[1]       Party member 1 name
+    \G          Currency unit
+    \\          Literal backslash
+
+Long messages paginate automatically at three lines per page. Confirm
+completes the current page while typing and advances after typing finishes.
+Cancel, Escape, or right-click opens the backlog instead of advancing.
+
+
+6. Choices and inputs
+---------------------
+
+Normal Show Choices commands are attached to the dialogue bubble.
+
+Disable a choice by prefixing it with [disabled]:
+
+    [disabled]Locked gate
+
+Add an icon to a choice:
+
+    \I[1] Open the gate
+
+Number Input and Item Choice use matching white/black panels attached to the
+dialogue. Name Input uses the same white/black presentation without a
+portrait.
+
+
+7. AUTO, SKIP, READ, backlog, and read flags
+--------------------------------------------
+
+The top-right dialogue button cycles through three modes:
+
+    AUTO  ->  SKIP  ->  READ  ->  AUTO
+
+AUTO:
+    Normal manual dialogue.
+
+SKIP:
+    Fast-forward typing and auto-advance every message page. Choices and
+    number/item inputs still require player input.
+
+READ:
+    Fast-forward and auto-advance only messages already marked as read.
+    Unread dialogue plays normally.
+
+Holding Shift also fast-forwards read dialogue only.
+
+Plugin commands:
+
+    FloatingDialogue AutoSkip toggle
+    FloatingDialogue AutoSkip on
+    FloatingDialogue AutoSkip off
+    FloatingDialogue SkipRead toggle
+    FloatingDialogue SkipRead on
+    FloatingDialogue SkipRead off
+
+Script API:
+
+    FloatingDialogue.setAutoMode('off');
+    FloatingDialogue.setAutoMode('auto');
+    FloatingDialogue.setAutoMode('skip-read');
+    FloatingDialogue.autoMode();
+
+Backlog:
+    Press Cancel, Escape, or right-click during dialogue.
+    Use Up/Down, PageUp/PageDown, or the mouse wheel to scroll.
+    Press Escape, Cancel, Confirm, or click to close.
+
+    FloatingDialogue Backlog
+
+The backlog stores up to 200 entries in the current save file. Selected
+choices are marked with a diamond.
+
+Read flags are also stored in the current save file. A message is marked read
+after it is completed, or after its text is completed before a choice or
+input.
+
+Give important or reusable messages a stable ID:
+
+    \MessageId[intro_gate_01]The gate is closed.
+
+Plugin command for the next message:
+
+    FloatingDialogue MessageId intro_gate_01
+
+Script API:
+
+    FloatingDialogue.setNextMessageId('intro_gate_01');
+    FloatingDialogue.isRead('intro_gate_01');
+    FloatingDialogue.markRead('intro_gate_01');
+    FloatingDialogue.readFlags();
+    FloatingDialogue.clearReadFlags();
+
+Without MessageId, the read-flag ID is generated from map, event, speaker,
+style, and text. Editing the text or moving it to another event can make it
+count as unread again. Use MessageId when identity must remain stable.
+
+
+8. Ambient barks
+----------------
+
+Barks are small non-blocking bubbles. They do not pause the map, battle, or
+blocking dialogue. Up to three barks can be visible at once. The queue holds
+up to twenty barks, ordered by priority.
+
+Plugin commands:
+
+    FloatingDialogue Bark player Hello there.
+    FloatingDialogue Bark follower:1 Wait for me.
+    FloatingDialogue Bark event:12 The gate is closed.
+    FloatingDialogue BarkEnemy 1 You came too far.
+    FloatingDialogue BarkAlly 1 Hold formation.
+    FloatingDialogue BarkEvent 12 The gate is closed.
+    FloatingDialogue BarkFollower 1 Wait for me.
+
+Script API:
+
+    FloatingDialogue.bark('Hold formation.', {
+        speaker: 'ally:1',
+        style: 'normal',
+        duration: 180,
+        priority: 1,
+        accent: '#000000',
+        nameplate: false
+    });
+
+Bark options:
+
+    speaker     Speaker target or registered speaker ID
+    style       normal, thought, shout, whisper, or action
+    kind        dialogue or action
+    duration    Visible time in frames; default 180
+    priority    Higher priority leaves the queue first
+    accent      Bubble accent color
+    nameplate   true, false, or custom nameplate text
+
+Clear queued and visible barks:
+
+    FloatingDialogue.clearBarks();
+
+
+9. Toasts
+---------
+
+Toasts are docked system messages without a tail:
+
+    FloatingDialogue Toast Item obtained
+
+Script API:
+
+    FloatingDialogue.toast('Item obtained');
+
+
+10. Cutscene staging
+--------------------
+
+Enable cutscene mode with optional staged speakers:
+
+    FloatingDialogue Cutscene on player event:12
+
+Stage speakers without changing the current focus first:
+
+    FloatingDialogue Cutscene stage player event:12
+
+Change focus:
+
+    FloatingDialogue Cutscene focus event:12
+
+Disable cutscene mode:
+
+    FloatingDialogue Cutscene off
+
+Script API:
+
+    FloatingDialogue.setCutscene(true, ['player', 'event:12'], 'player');
+    FloatingDialogue.stageCutscene(['player', 'event:12'], 'event:12');
+    FloatingDialogue.setCutscene(false);
+
+Cutscene mode provides:
+    Letterbox bars
+    Speaker/player facing
+    Smooth camera focus on the speaking character
+    Active staged speaker at full opacity
+    Inactive staged speakers dimmed
+    Camera return toward the player when cutscene mode ends
+
+Nameplates remain opt-in during cutscenes.
+
+
+11. Settings and accessibility
+------------------------------
+
+There is intentionally no player-accessible settings UI right now:
+    No PartyMenu settings button
+    No title-screen dialogue options
+    No gear button beside AUTO/SKIP
+    No settings button in the backlog
+
+Default values are set in Plugin Manager parameters:
+
+    Text Speed
+    Auto Delay
+    Voice Volume
+    Bubble Opacity
+    Dialogue Mode
+    Reduce Motion
+    Disable Shake Wave
+    Strong Outline
+    Force Nameplate
+
+There is no larger-text accessibility option.
+
+Settings persist globally through ConfigManager, shared across save slots.
+Backlog entries and read flags persist per save file.
+
+Script access for development or event scripting:
+
+    FloatingDialogue.settings();
+
+    FloatingDialogue.setSettings({
+        textSpeed: 1,
+        autoDelay: 45,
+        voiceVolume: 100,
+        bubbleOpacity: 255,
+        dialogueMode: 'floating',
+        reduceMotion: false,
+        disableShakeWave: false,
+        strongOutline: false,
+        forceNameplate: false
+    });
+
+    FloatingDialogue.resetSettings();
+
+Setting meanings:
+
+    textSpeed         Typewriter speed multiplier
+    autoDelay         SKIP wait after a completed page, in frames
+    voiceVolume       Voice-blip volume multiplier, 0-100
+    bubbleOpacity     Bubble background opacity, 0-255
+    dialogueMode      floating or docked; docked forces docked cards
+    reduceMotion      Shortens transitions and removes prompt/thought motion
+    disableShakeWave  Ignores shake and wave text motion
+    strongOutline     Thicker bubble, nameplate, backlog, and button outlines
+    forceNameplate    Always show the known speaker name
+
+
+12. Validation
+--------------
+
+Validate a message before using it:
+
+    FloatingDialogue.validate('\\Speaker[haroldo]Hello.');
+    FloatingDialogue.warnings();
+
+Validation reports unknown speakers, styles, kinds, and modes; invalid
+accents, colors, and SE cues; malformed tags; unknown rich-text codes;
+excessive page counts; and choice overflow.
+
+
+13. Assets
+----------
+
+Optional dialogue assets live under img/battle/:
+
+    dialogue_frame_normal.png
+    dialogue_frame_thought.png
+    dialogue_frame_shout.png
+    dialogue_frame_whisper.png
+    dialogue_frame_narration.png
+    dialogue_frame_action.png
+    dialogue_icon_prompt.png
+    dialogue_icon_auto.png
+    dialogue_icon_skip.png
+    dialogue_paper.png
+
+Normal, whisper, and action bubbles are drawn as unified procedural
+silhouettes so the tail and window share one continuous outline. Thought and
+shout use their frame assets when present. Procedural fallback rendering is
+used when assets are absent.
+
+The asset package must be extracted into the project root so the files land
+under img/battle/. Repository pushes do not transfer git-ignored image
+assets.
+
+
+14. Troubleshooting
+-------------------
+
+No nameplate appears:
+    This is the default. Add \Nameplate[on], \Nameplate[Custom Name],
+    \n<Custom Name>, a Nameplate plugin command, or enable nameplate on the
+    registered speaker.
+
+Dialogue is docked instead of floating:
+    Check the speaker target, sprite visibility, screen position, narration
+    style, Mode[docked], and the Dialogue Mode setting.
+
+READ mode does not skip a message:
+    The message has not been marked read in the current save, or its generated
+    read-flag ID changed. Add a stable \MessageId[...] tag.
+
+Settings cannot be opened in game:
+    This is intentional for now. Change Plugin Manager defaults or use the
+    script API during development.
+
+A bark does not appear:
+    Check that the speaker sprite exists and is visible. Barks are queued
+    behind higher-priority barks and only three are visible at once.
+
+Thought or shout border thickness changes with bubble size:
+    Those styles use scaled frame assets. Normal, whisper, and action use
+    unified procedural outlines.

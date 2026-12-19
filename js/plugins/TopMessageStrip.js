@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.1 Floating dialogue with comic bubbles, rich text, speaker registry, voice blips, choices, matching inputs, backlog, auto-skip, toasts, and docked fallback.
+ * @plugindesc v3.0 Floating dialogue with comic bubbles, rich text, registry, persistent backlog/read flags, skip-read, barks, cutscenes, and docked fallback.
  * @author
  *
  * @param Open SE
@@ -25,15 +25,61 @@
  * @option bottom
  * @default bottom
  *
+ * @param Text Speed
+ * @desc Default typewriter speed multiplier. No in-game settings UI is provided.
+ * @default 1
+ *
+ * @param Auto Delay
+ * @desc Default AUTO wait in frames after a page completes.
+ * @default 45
+ *
+ * @param Voice Volume
+ * @desc Voice blip volume multiplier, 0-100.
+ * @default 100
+ *
+ * @param Bubble Opacity
+ * @desc Dialogue bubble background opacity, 0-255.
+ * @default 255
+ *
+ * @param Dialogue Mode
+ * @desc Default presentation mode. Docked forces docked dialogue.
+ * @type select
+ * @option floating
+ * @option docked
+ * @default floating
+ *
+ * @param Reduce Motion
+ * @desc Reduce dialogue transition and prompt motion.
+ * @type boolean
+ * @default false
+ *
+ * @param Disable Shake Wave
+ * @desc Ignore shake and wave rich-text motion.
+ * @type boolean
+ * @default false
+ *
+ * @param Strong Outline
+ * @desc Use thicker dialogue outlines.
+ * @type boolean
+ * @default false
+ *
+ * @param Force Nameplate
+ * @desc Accessibility override: always show the known speaker name.
+ * @type boolean
+ * @default false
+ *
  * @help
- * TopMessageStrip.js (v2.1) — Floating Dialogue
+ * TopMessageStrip.js (v3.0) — Floating Dialogue
  * ==============================================
  * Intercepts MV Show Text and renders a floating dialogue card anchored to
  * the speaking player, follower, event, actor, or battler sprite. The card
  * is placed once and does not move during that message. Speaker changes
  * travel/morph the existing card to the next speaker.
  *
- * No portrait is used. A nameplate is shown when a speaker name is known.
+ * No portrait is used. No nameplate is shown by default; specify one with
+ * \n<Name>, \Nameplate[on], \Nameplate[Custom Name], a plugin command,
+ * or a registered speaker with nameplate enabled. Full instructions are in
+ * FloatingDialogue.txt at the project root.
  *
  * Text tags:
  *   \n<Character Name>       Nameplate text.
@@ -49,6 +95,10 @@
  *   \Kind[dialogue]          dialogue (blocking) or action (shout/action).
  *   \Mode[floating]          floating or docked.
  *   \Accent[#000000]         Nameplate/prompt accent color.
+ *   \Nameplate[on]           Show known speaker nameplate.
+ *   \Nameplate[Custom Name]  Show custom nameplate.
+ *   \Nameplate[off]          Hide nameplate.
+ *   \MessageId[intro_01]     Stable read-flag ID.
  *   \Speaker[haroldo]        Registered speaker ID.
  *
  * Rich text:
@@ -61,9 +111,13 @@
  *   FloatingDialogue Style thought
  *   FloatingDialogue Kind action
  *   FloatingDialogue Mode docked
+ *   FloatingDialogue Nameplate on
  *   FloatingDialogue AutoSkip toggle
+ *   FloatingDialogue SkipRead toggle
  *   FloatingDialogue Toast Item obtained
- *   FloatingDialogue Cutscene on
+ *   FloatingDialogue Bark player Hello there.
+ *   FloatingDialogue Cutscene on player event:12
+ *   FloatingDialogue Cutscene off
  *   FloatingDialogue Backlog
  *   FloatingDialogue RegisterSpeaker id speaker=actor:1 voice=Cursor2 pitch=100
  *
@@ -95,6 +149,27 @@
     var VOICE_BLIP_SE = String(params['Voice Blip SE'] || '');
     var VOICE_BLIP_VOLUME = Number(params['Voice Blip Volume'] || 32);
 
+    function paramBool(name, fallback) {
+        var value = params[name];
+        if (value == null || value === '') return !!fallback;
+        return String(value).toLowerCase() === 'true' || String(value) === '1';
+    }
+    function paramNumber(name, fallback) {
+        var value = Number(params[name]);
+        return isNaN(value) ? fallback : value;
+    }
+    var DEFAULT_SETTINGS = {
+        textSpeed: paramNumber('Text Speed', 1),
+        autoDelay: paramNumber('Auto Delay', 45),
+        voiceVolume: paramNumber('Voice Volume', 100),
+        bubbleOpacity: paramNumber('Bubble Opacity', 255),
+        dialogueMode: String(params['Dialogue Mode'] || 'floating').toLowerCase(),
+        reduceMotion: paramBool('Reduce Motion', false),
+        disableShakeWave: paramBool('Disable Shake Wave', false),
+        strongOutline: paramBool('Strong Outline', false),
+        forceNameplate: paramBool('Force Nameplate', false)
+    };
+
     var SCREEN_W = Graphics.width || 960;
     var SCREEN_H = Graphics.height || 540;
     var CARD_MIN_W = 240;
@@ -121,12 +196,19 @@
 
     var FD = {
         autoSkip: false,
+        autoMode: 'off',
         backlog: [],
+        readFlags: {},
+        settings: {},
         next: {},
         pendingContext: null,
         messageGen: 0,
         toastQueue: [],
+        barkQueue: [],
         cutscene: false,
+        cutsceneStage: [],
+        cutsceneFocus: '',
+        wheelDelta: 0,
         warnings: [],
         mouseX: -1,
         mouseY: -1,
@@ -155,12 +237,70 @@
         '#000000', '#000000'
     ];
 
+    function normalizeSettings(source) {
+        var input = source || {};
+        function num(key, fallback, min, max) {
+            var value = Number(input[key]);
+            return isNaN(value) ? fallback : clamp(value, min, max);
+        }
+        function bool(key, fallback) {
+            return input[key] == null ? !!fallback : !!input[key];
+        }
+        var mode = String(input.dialogueMode || DEFAULT_SETTINGS.dialogueMode).toLowerCase();
+        return {
+            textSpeed: num('textSpeed', DEFAULT_SETTINGS.textSpeed, 0.1, 10),
+            autoDelay: Math.round(num('autoDelay', DEFAULT_SETTINGS.autoDelay, 0, 3600)),
+            voiceVolume: num('voiceVolume', DEFAULT_SETTINGS.voiceVolume, 0, 100),
+            bubbleOpacity: Math.round(num('bubbleOpacity', DEFAULT_SETTINGS.bubbleOpacity, 0, 255)),
+            dialogueMode: mode === 'docked' ? 'docked' : 'floating',
+            reduceMotion: bool('reduceMotion', DEFAULT_SETTINGS.reduceMotion),
+            disableShakeWave: bool('disableShakeWave', DEFAULT_SETTINGS.disableShakeWave),
+            strongOutline: bool('strongOutline', DEFAULT_SETTINGS.strongOutline),
+            forceNameplate: bool('forceNameplate', DEFAULT_SETTINGS.forceNameplate)
+        };
+    }
+    FD.settings = normalizeSettings(DEFAULT_SETTINGS);
+    function setting(key) {
+        return FD.settings[key];
+    }
+    function setSettings(values, save) {
+        var merged = {};
+        Object.keys(FD.settings).forEach(function(key) { merged[key] = FD.settings[key]; });
+        Object.keys(values || {}).forEach(function(key) { merged[key] = values[key]; });
+        FD.settings = normalizeSettings(merged);
+        if (save !== false && window.ConfigManager && ConfigManager.save) {
+            ConfigManager.floatingDialogue = JSON.parse(JSON.stringify(FD.settings));
+            ConfigManager.save();
+        }
+        return JSON.parse(JSON.stringify(FD.settings));
+    }
+    if (window.ConfigManager) {
+        ConfigManager.floatingDialogue = JSON.parse(JSON.stringify(FD.settings));
+        var _FD_ConfigManager_makeData = ConfigManager.makeData;
+        ConfigManager.makeData = function() {
+            var config = _FD_ConfigManager_makeData.call(this);
+            config.floatingDialogue = JSON.parse(JSON.stringify(FD.settings));
+            return config;
+        };
+        var _FD_ConfigManager_applyData = ConfigManager.applyData;
+        ConfigManager.applyData = function(config) {
+            _FD_ConfigManager_applyData.call(this, config || {});
+            if (config && config.floatingDialogue) {
+                FD.settings = normalizeSettings(config.floatingDialogue);
+                ConfigManager.floatingDialogue = JSON.parse(JSON.stringify(FD.settings));
+            }
+        };
+    }
+
     if (document && document.addEventListener) {
         document.addEventListener('mousemove', function(event) {
             if (window.Graphics && Graphics.pageToCanvasX) {
                 FD.mouseX = Graphics.pageToCanvasX(event.pageX);
                 FD.mouseY = Graphics.pageToCanvasY(event.pageY);
             }
+        });
+        document.addEventListener('wheel', function(event) {
+            FD.wheelDelta += event.deltaY || 0;
         });
     }
 
@@ -195,6 +335,11 @@
         if (entry.style) entry.style = String(entry.style).toLowerCase();
         if (entry.kind) entry.kind = String(entry.kind).toLowerCase();
         if (entry.mode) entry.mode = String(entry.mode).toLowerCase();
+        if (typeof entry.nameplate === 'string') {
+            var plate = entry.nameplate.trim().toLowerCase();
+            if (['true', 'on', 'yes', 'show'].indexOf(plate) >= 0) entry.nameplate = true;
+            else if (['false', 'off', 'no', 'hide', ''].indexOf(plate) >= 0) entry.nameplate = false;
+        }
         if (entry.accent && !isValidColor(entry.accent)) {
             warnDialogue('Speaker "' + key + '" has invalid accent "' + entry.accent + '"; black fallback used.');
             entry.accent = '#000000';
@@ -284,7 +429,7 @@
     function plainTextFromRich(text) {
         var s = convertEscapeCodes(text);
         s = s.replace(/\uE000/g, '\\');
-        s = s.replace(/\\(?:Speaker|Style|Kind|Mode|Accent|Color|Speed|Wait|Auto|SE|Shake|Wave|Emphasis)\[[^\]]*\]/gi, '');
+        s = s.replace(/\\(?:Speaker|Style|Kind|Mode|Accent|Nameplate|MessageId|Color|Speed|Wait|Auto|SE|Shake|Wave|Emphasis)\[[^\]]*\]/gi, '');
         s = s.replace(/\\[CI]\[\d+\]/gi, '');
         s = s.replace(/\\(?:Bold|Italic)(?![A-Za-z])/gi, '');
         s = s.replace(/\\[{}.|!^><$]/g, '');
@@ -307,18 +452,39 @@
             kind: extractTag(text, 'Kind').toLowerCase(),
             mode: extractTag(text, 'Mode').toLowerCase(),
             accent: extractTag(text, 'Accent'),
+            nameplate: null,
+            nameplateText: '',
+            messageId: extractTag(text, 'MessageId'),
             warnings: []
         };
         var nameMatch = text.match(/\\n<([^>]+)>/i);
-        if (nameMatch) parsed.name = nameMatch[1].trim();
-        ['Speaker', 'Style', 'Kind', 'Mode', 'Accent'].forEach(function(tag) {
+        if (nameMatch) {
+            parsed.name = nameMatch[1].trim();
+            parsed.nameplate = true;
+            parsed.nameplateText = parsed.name;
+        }
+        var plateValue = extractTag(text, 'Nameplate');
+        if (plateValue) {
+            var plateKey = plateValue.toLowerCase();
+            if (['on', 'true', 'yes', 'show'].indexOf(plateKey) >= 0) {
+                parsed.nameplate = true;
+            } else if (['off', 'false', 'no', 'hide'].indexOf(plateKey) >= 0) {
+                parsed.nameplate = false;
+                parsed.nameplateText = '';
+            } else {
+                parsed.nameplate = true;
+                parsed.nameplateText = plateValue;
+                if (!parsed.name) parsed.name = plateValue;
+            }
+        }
+        ['Speaker', 'Style', 'Kind', 'Mode', 'Accent', 'Nameplate', 'MessageId'].forEach(function(tag) {
             var malformed = new RegExp('\\\\' + tag + '(?!\\[)', 'i');
             if (malformed.test(text)) {
                 parsed.warnings.push('Malformed \\' + tag + ' tag; expected \\' + tag + '[value].');
             }
         });
         text = text.replace(/\\n<[^>]+>/gi, '');
-        text = text.replace(/\\(?:Speaker|Style|Kind|Mode|Accent)\[[^\]]+\]/gi, '');
+        text = text.replace(/\\(?:Speaker|Style|Kind|Mode|Accent|Nameplate|MessageId)\[[^\]]+\]/gi, '');
         parsed.richText = convertEscapeCodes(text).replace(/^\r?\n/, '');
         parsed.text = plainTextFromRich(parsed.richText);
         return parsed;
@@ -491,7 +657,7 @@
                     state.emphasis = emphasisFrames > 0;
                     state.emphasisChars = emphasisFrames > 0 ? Math.max(1, Math.ceil(emphasisFrames / 2)) : 0;
                 } else if (code === 'speaker' || code === 'style' || code === 'kind' ||
-                        code === 'mode' || code === 'accent') {
+                        code === 'mode' || code === 'accent' || code === 'nameplate' || code === 'messageid') {
                     // Message-level tags are removed before tokenization.
                 } else {
                     warnDialogue('Unknown rich-text code \\' + bracket[1] + '[...]; code ignored.');
@@ -922,6 +1088,123 @@
         return false;
     }
 
+    function ensureDialogueSaveData() {
+        if (!window.$gameSystem) return null;
+        if (!$gameSystem._floatingDialogue) {
+            $gameSystem._floatingDialogue = {
+                backlog: FD.backlog,
+                readFlags: FD.readFlags
+            };
+        } else {
+            if (!Array.isArray($gameSystem._floatingDialogue.backlog)) {
+                $gameSystem._floatingDialogue.backlog = [];
+            }
+            if (!$gameSystem._floatingDialogue.readFlags ||
+                    typeof $gameSystem._floatingDialogue.readFlags !== 'object') {
+                $gameSystem._floatingDialogue.readFlags = {};
+            }
+            FD.backlog = $gameSystem._floatingDialogue.backlog;
+            FD.readFlags = $gameSystem._floatingDialogue.readFlags;
+        }
+        return $gameSystem._floatingDialogue;
+    }
+    function addBacklog(entry) {
+        ensureDialogueSaveData();
+        FD.backlog.push(entry);
+        while (FD.backlog.length > 200) FD.backlog.shift();
+        ensureDialogueSaveData();
+    }
+    function hashMessageId(text) {
+        var hash = 0x811c9dc5;
+        var value = String(text || '');
+        for (var i = 0; i < value.length; i++) {
+            hash ^= value.charCodeAt(i);
+            hash = Math.imul(hash, 0x01000193) >>> 0;
+        }
+        return 'msg_' + ('00000000' + hash.toString(16)).slice(-8);
+    }
+    function isMessageRead(id) {
+        ensureDialogueSaveData();
+        return !!(id && FD.readFlags[id]);
+    }
+    function markMessageRead(id) {
+        if (!id) return;
+        ensureDialogueSaveData();
+        FD.readFlags[id] = true;
+        ensureDialogueSaveData();
+    }
+    function setAutoMode(mode) {
+        var value = String(mode || 'off').toLowerCase();
+        if (['off', 'auto', 'skip-read', 'skipread', 'read'].indexOf(value) < 0) value = 'off';
+        if (value === 'skipread' || value === 'read') value = 'skip-read';
+        FD.autoMode = value;
+        FD.autoSkip = value === 'auto';
+        return FD.autoMode;
+    }
+    if (window.DataManager) {
+        var _FD_DataManager_createGameObjects = DataManager.createGameObjects;
+        DataManager.createGameObjects = function() {
+            _FD_DataManager_createGameObjects.call(this);
+            FD.backlog = [];
+            FD.readFlags = {};
+            setAutoMode('off');
+            ensureDialogueSaveData();
+        };
+        var _FD_DataManager_makeSaveContents = DataManager.makeSaveContents;
+        DataManager.makeSaveContents = function() {
+            ensureDialogueSaveData();
+            return _FD_DataManager_makeSaveContents.call(this);
+        };
+        var _FD_DataManager_extractSaveContents = DataManager.extractSaveContents;
+        DataManager.extractSaveContents = function(contents) {
+            _FD_DataManager_extractSaveContents.call(this, contents);
+            if ($gameSystem && $gameSystem._floatingDialogue) {
+                FD.backlog = $gameSystem._floatingDialogue.backlog || [];
+                FD.readFlags = $gameSystem._floatingDialogue.readFlags || {};
+            } else {
+                FD.backlog = [];
+                FD.readFlags = {};
+            }
+            ensureDialogueSaveData();
+        };
+    }
+
+    FD.barkSeq = 0;
+    function queueBark(text, options) {
+        var source = options || {};
+        var item = {
+            text: plainTextFromRich(String(text || '')).replace(/\s+/g, ' ').trim(),
+            speaker: String(source.speaker || 'player'),
+            style: normalizeStyle(source.style || 'normal', source.kind || 'dialogue'),
+            kind: source.kind || 'dialogue',
+            accent: isValidColor(source.accent) ? source.accent : '#000000',
+            nameplate: source.nameplate == null ? null : source.nameplate,
+            nameplateText: source.nameplateText || '',
+            priority: Number(source.priority || 0),
+            duration: clamp(Math.round(Number(source.duration || 180)), 30, 3600),
+            seq: ++FD.barkSeq
+        };
+        if (!item.text) return null;
+        FD.barkQueue.push(item);
+        FD.barkQueue.sort(function(a, b) {
+            return b.priority - a.priority || a.seq - b.seq;
+        });
+        while (FD.barkQueue.length > 20) FD.barkQueue.pop();
+        return item;
+    }
+    function applyCutsceneState(value, stage, focus) {
+        FD.cutscene = !!value;
+        if (Array.isArray(stage)) FD.cutsceneStage = stage.slice();
+        if (focus != null) FD.cutsceneFocus = String(focus || '');
+        var scene = window.SceneManager ? SceneManager._scene : null;
+        var dialogue = scene ? scene._floatingDialogue : null;
+        if (dialogue) {
+            if (FD.cutscene) dialogue._stageCutscene(null);
+            else dialogue._clearCutsceneStaging(true);
+        }
+        return FD.cutscene;
+    }
+
     function Sprite_FloatingDialogue() {
         this.initialize.apply(this, arguments);
     }
@@ -955,6 +1238,11 @@
         this._waveUntilFrame = 0;
         this._voiceCounter = 0;
         this._backlogOpen = false;
+        this._backlogScroll = 0;
+        this._barks = [];
+        this._barkSprites = [];
+        this._cutsceneCameraTarget = null;
+        this._stagedSprites = [];
         this._toastTimer = 0;
         this._letterboxProgress = FD.cutscene ? 1 : 0;
 
@@ -1045,8 +1333,9 @@
         return this._state !== 'hidden' && this._state !== 'closing';
     };
 
-    Sprite_FloatingDialogue.prototype._cardHeight = function(lineCount) {
-        return Math.round(CARD_PAD_Y * 2 + NAMEPLATE_H + lineCount * LINE_HEIGHT);
+    Sprite_FloatingDialogue.prototype._cardHeight = function(lineCount, showNameplate) {
+        return Math.round(CARD_PAD_Y * 2 + (showNameplate ? NAMEPLATE_H : 0) +
+            lineCount * LINE_HEIGHT);
     };
 
     Sprite_FloatingDialogue.prototype.startMessage = function() {
@@ -1086,7 +1375,16 @@
         var speaker = resolveSpeaker(this._scene, parsed, FD.pendingContext);
         speaker.registryId = registryId;
         speaker.registry = registry;
-        if (style === 'narration') mode = 'docked';
+        var nameplateSpec = parsed.nameplate != null ? parsed.nameplate : FD.next.nameplate;
+        if (nameplateSpec == null && registry && registry.nameplate != null) {
+            nameplateSpec = registry.nameplate;
+        }
+        speaker.showNameplate = !!setting('forceNameplate') || nameplateSpec === true ||
+            (typeof nameplateSpec === 'string' && nameplateSpec.trim().length > 0);
+        speaker.nameplateText = parsed.nameplateText || FD.next.nameplateText ||
+            (typeof nameplateSpec === 'string' ? nameplateSpec : '') || speaker.name || '';
+        if (nameplateSpec === false && !setting('forceNameplate')) speaker.showNameplate = false;
+        if (style === 'narration' || setting('dialogueMode') === 'docked') mode = 'docked';
         var layout = layoutPages(parsed.richText, style);
         if (layout.pages.length > 6) {
             warnDialogue('Dialogue has ' + layout.pages.length + ' pages; consider splitting the event text.');
@@ -1096,7 +1394,7 @@
             maxLines = Math.max(maxLines, layout.pages[i].lines.length);
         }
         var width = layout.width;
-        var height = this._cardHeight(maxLines) + ((style === 'thought' || style === 'shout') ? 24 : 0);
+        var height = this._cardHeight(maxLines, speaker.showNameplate) + ((style === 'thought' || style === 'shout') ? 24 : 0);
         var placement = choosePlacement(this._scene, width, height, speaker.anchor, mode, style, speaker.sprite);
         var previous = this._placement;
         var sameSpeaker = previous && this._speaker && this._speaker.key === speaker.key;
@@ -1130,15 +1428,28 @@
         this._placement = placement;
         this._cardW = width;
         this._cardH = height;
+        this._showNameplate = !!speaker.showNameplate;
+        var context = FD.pendingContext || {};
+        this._messageId = parsed.messageId || FD.next.messageId || hashMessageId([
+            context.mapId || ($gameMap ? $gameMap.mapId() : 0),
+            context.eventId || 0,
+            speaker.key || '',
+            style,
+            parsed.text
+        ].join('|'));
+        this._messageWasRead = isMessageRead(this._messageId);
         this._hideGraceTimer = 0;
         this._waitFrames = 4;
 
-        FD.backlog.push({
+        addBacklog({
             name: speaker.name || '',
             text: parsed.text.replace(/\s+/g, ' ').trim(),
-            style: style
+            style: style,
+            speaker: speaker.key || '',
+            messageId: this._messageId,
+            choice: false
         });
-        if (FD.backlog.length > 80) FD.backlog.shift();
+        this._backlogScroll = 0;
 
         if (FD.cutscene) this._applyCutsceneFacing(speaker);
 
@@ -1149,7 +1460,7 @@
             this._transition = {
                 type: distance > 520 ? 'fade' : 'travel',
                 frame: 0,
-                frames: TRAVEL_FRAMES,
+                frames: setting('reduceMotion') ? 1 : TRAVEL_FRAMES,
                 fromX: previous.x + previous.w / 2,
                 fromY: previous.y + previous.h / 2,
                 fromW: previous.w,
@@ -1164,7 +1475,7 @@
             this._transition = {
                 type: 'open',
                 frame: 0,
-                frames: OPEN_FRAMES,
+                frames: setting('reduceMotion') ? 1 : OPEN_FRAMES,
                 fromX: placement.x + placement.w / 2,
                 fromY: placement.y + placement.h / 2 + 8,
                 fromW: placement.w,
@@ -1194,21 +1505,103 @@
         this._redrawAll();
     };
 
+    Sprite_FloatingDialogue.prototype._clearCutsceneStaging = function(returnCamera) {
+        (this._stagedSprites || []).forEach(function(entry) {
+            if (entry.sprite) {
+                entry.sprite.opacity = entry.opacity;
+                if (entry.tint != null) entry.sprite.tint = entry.tint;
+            }
+        });
+        this._stagedSprites = [];
+        if (returnCamera && $gamePlayer && $gameMap) {
+            this._cutsceneCameraTarget = {
+                x: $gamePlayer.x - SCREEN_W / ($gameMap.tileWidth ? $gameMap.tileWidth() : 48) / 2 + 0.5,
+                y: $gamePlayer.y - SCREEN_H / ($gameMap.tileHeight ? $gameMap.tileHeight() : 48) / 2 + 0.5
+            };
+        }
+    };
+
+    Sprite_FloatingDialogue.prototype._stageCutscene = function(activeSpeaker) {
+        this._clearCutsceneStaging(false);
+        if (!FD.cutscene) return;
+        var specs = FD.cutsceneStage.slice();
+        if (activeSpeaker && activeSpeaker.key && specs.indexOf(activeSpeaker.key) < 0) {
+            specs.push(activeSpeaker.key);
+        }
+        var activeKey = activeSpeaker ? activeSpeaker.key : FD.cutsceneFocus;
+        var self = this;
+        specs.forEach(function(spec) {
+            var resolved = resolveSpeaker(self._scene, { speaker: spec, name: '' }, null);
+            var sprite = resolved.sprite;
+            if (!sprite) return;
+            var active = !activeKey || spec === activeKey || resolved.key === activeKey;
+            self._stagedSprites.push({
+                sprite: sprite,
+                opacity: sprite.opacity,
+                tint: sprite.tint,
+                active: active
+            });
+            sprite.opacity = active ? 255 : 165;
+            if (sprite.tint != null) sprite.tint = active ? 0xffffff : 0x999999;
+            if (active && resolved.character && $gameMap && resolved.character.x != null) {
+                var tileW = $gameMap.tileWidth ? $gameMap.tileWidth() : 48;
+                var tileH = $gameMap.tileHeight ? $gameMap.tileHeight() : 48;
+                self._cutsceneCameraTarget = {
+                    x: resolved.character.x - SCREEN_W / tileW / 2 + 0.5,
+                    y: resolved.character.y - SCREEN_H / tileH / 2 + 0.5
+                };
+            }
+        });
+    };
+
+    Sprite_FloatingDialogue.prototype._updateCutsceneStaging = function() {
+        if (!FD.cutscene) return;
+        (this._stagedSprites || []).forEach(function(entry) {
+            if (!entry.sprite) return;
+            entry.sprite.opacity = entry.active ? 255 : 165;
+            if (entry.sprite.tint != null) {
+                entry.sprite.tint = entry.active ? 0xffffff : 0x999999;
+            }
+        });
+    };
+
     Sprite_FloatingDialogue.prototype._applyCutsceneFacing = function(speaker) {
-        if (!speaker || !speaker.character || !$gamePlayer) return;
+        if (!speaker) return;
+        this._stageCutscene(speaker);
+        if (!speaker.character || !$gamePlayer) return;
         if (speaker.character !== $gamePlayer && speaker.character.turnTowardCharacter) {
             speaker.character.turnTowardCharacter($gamePlayer);
         }
         if ($gamePlayer.turnTowardCharacter && speaker.character !== $gamePlayer) {
             $gamePlayer.turnTowardCharacter(speaker.character);
         }
-        if ($gameMap && $gameMap.setDisplayPos && speaker.character.x != null) {
+        if ($gameMap && speaker.character.x != null) {
             var tileW = $gameMap.tileWidth ? $gameMap.tileWidth() : 48;
             var tileH = $gameMap.tileHeight ? $gameMap.tileHeight() : 48;
-            $gameMap.setDisplayPos(
-                speaker.character.x - SCREEN_W / tileW / 2 + 0.5,
-                speaker.character.y - SCREEN_H / tileH / 2 + 0.5
-            );
+            this._cutsceneCameraTarget = {
+                x: speaker.character.x - SCREEN_W / tileW / 2 + 0.5,
+                y: speaker.character.y - SCREEN_H / tileH / 2 + 0.5
+            };
+            if (setting('reduceMotion') && $gameMap.setDisplayPos) {
+                $gameMap.setDisplayPos(this._cutsceneCameraTarget.x,
+                    this._cutsceneCameraTarget.y);
+            }
+        }
+    };
+
+    Sprite_FloatingDialogue.prototype._updateCutsceneCamera = function() {
+        var target = this._cutsceneCameraTarget;
+        if (!target || !$gameMap || !$gameMap.setDisplayPos) return;
+        var currentX = $gameMap.displayX ? $gameMap.displayX() : target.x;
+        var currentY = $gameMap.displayY ? $gameMap.displayY() : target.y;
+        var rate = setting('reduceMotion') ? 1 : 0.08;
+        var nextX = currentX + (target.x - currentX) * rate;
+        var nextY = currentY + (target.y - currentY) * rate;
+        if (Math.abs(target.x - nextX) < 0.01) nextX = target.x;
+        if (Math.abs(target.y - nextY) < 0.01) nextY = target.y;
+        $gameMap.setDisplayPos(nextX, nextY);
+        if (nextX === target.x && nextY === target.y && !FD.cutscene) {
+            this._cutsceneCameraTarget = null;
         }
     };
 
@@ -1251,9 +1644,11 @@
                 playSe(item.value.name, item.value.volume, item.value.pitch);
             }
         } else if (item.action === 'shake') {
-            this._shakeUntilFrame = frame + (item.value || 0);
+            this._shakeUntilFrame = setting('disableShakeWave') || setting('reduceMotion') ?
+                0 : frame + (item.value || 0);
         } else if (item.action === 'wave') {
-            this._waveUntilFrame = frame + (item.value || 0);
+            this._waveUntilFrame = setting('disableShakeWave') || setting('reduceMotion') ?
+                0 : frame + (item.value || 0);
         } else if (item.action === 'gold') {
             var scene = this._scene;
             if (scene && scene._messageWindow && scene._messageWindow._goldWindow) {
@@ -1291,8 +1686,15 @@
         this._autoTimer = 0;
     };
 
+    Sprite_FloatingDialogue.prototype._isFastForwarding = function() {
+        if (FD.autoMode === 'auto') return true;
+        var skipReadHeld = FD.autoMode === 'skip-read' ||
+            (window.Input && Input.isPressed && Input.isPressed('shift'));
+        return !!(skipReadHeld && this._messageWasRead);
+    };
+
     Sprite_FloatingDialogue.prototype._playVoiceBlip = function(item) {
-        if (FD.autoSkip || !item || item.type !== 'char' || !/[A-Za-z0-9]/.test(item.text)) return;
+        if (this._isFastForwarding() || !item || item.type !== 'char' || !/[A-Za-z0-9]/.test(item.text)) return;
         this._voiceCounter = (this._voiceCounter || 0) + 1;
         if (this._voiceCounter % 2 !== 0) return;
         var registry = this._speaker && this._speaker.registry ? this._speaker.registry : {};
@@ -1303,7 +1705,7 @@
             (VOICE_BLIP_SE ? VOICE_BLIP_VOLUME : styleVoice.volume);
         var pitch = registry.pitch != null ? Number(registry.pitch) : styleVoice.pitch;
         pitch += (item.text.charCodeAt(0) % 13) - 6;
-        playSe(voice, clamp(volume, 0, 100), clamp(pitch, 50, 150));
+        playSe(voice, clamp(volume * setting('voiceVolume') / 100, 0, 100), clamp(pitch, 50, 150));
     };
 
     Sprite_FloatingDialogue.prototype._drawPaper = function(ctx, x, y, w, h, dark) {
@@ -1347,7 +1749,7 @@
         var placement = this._placement;
         var hasTail = placement && placement.side !== 'docked' &&
             placement.side !== 'docked-top' && placement.side !== 'docked-bottom';
-        var border = this._style === 'whisper' ? 3 : 4;
+        var border = (this._style === 'whisper' ? 3 : 4) + (setting('strongOutline') ? 2 : 0);
         var radius = this._style === 'whisper' ? 22 : 18;
         var chamfer = 14;
         var corner = this._style === 'action' ? chamfer : radius;
@@ -1495,13 +1897,13 @@
             this._cardBg.setFrame(0, 0, unifiedBg.width, unifiedBg.height);
             this._cardBg.scale.x = 1;
             this._cardBg.scale.y = 1;
-            this._cardBg.opacity = this._style === 'whisper' ? 225 : 255;
+            this._cardBg.opacity = Math.round(setting('bubbleOpacity') * (this._style === 'whisper' ? 225 : 255) / 255);
         } else if (bitmapReady(frameBmp)) {
             this._cardBg.bitmap = frameBmp;
             this._cardBg.setFrame(0, 0, frameBmp.width, frameBmp.height);
             this._cardBg.scale.x = w / frameBmp.width;
             this._cardBg.scale.y = h / frameBmp.height;
-            this._cardBg.opacity = this._style === 'whisper' ? 225 : 255;
+            this._cardBg.opacity = Math.round(setting('bubbleOpacity') * (this._style === 'whisper' ? 225 : 255) / 255);
         } else {
             var bg = new Bitmap(w + 80, h + 80);
             this._drawProceduralCard(bg);
@@ -1510,7 +1912,7 @@
             this._cardBg.setFrame(0, 0, bg.width, bg.height);
             this._cardBg.scale.x = 1;
             this._cardBg.scale.y = 1;
-            this._cardBg.opacity = this._style === 'whisper' ? 225 : 255;
+            this._cardBg.opacity = Math.round(setting('bubbleOpacity') * (this._style === 'whisper' ? 225 : 255) / 255);
         }
 
         var bmp = this._cardOverlay.bitmap;
@@ -1536,7 +1938,7 @@
                 h / 160 : w / 440;
             ctx.fillStyle = '#ffffff';
             ctx.strokeStyle = this._accent || '#000000';
-            ctx.lineWidth = clamp(6 * edgeScale, 3, 6);
+            ctx.lineWidth = clamp(6 * edgeScale, 3, 6) + (setting('strongOutline') ? 2 : 0);
             ctx.lineJoin = 'round';
             ctx.lineCap = 'round';
             if (this._style === 'thought') {
@@ -1601,8 +2003,8 @@
             }
         }
 
-        if (this._speaker && this._speaker.name) {
-            var name = this._speaker.name;
+        if (this._showNameplate && this._speaker && this._speaker.nameplateText) {
+            var name = this._speaker.nameplateText;
             var nameW = Math.min(w - 24, dogicaTextWidth(name, 15) + 34);
             var plateX = 12;
             var plateY = -12;
@@ -1622,7 +2024,7 @@
             ctx.fillStyle = '#ffffff';
             ctx.fill();
             ctx.strokeStyle = this._accent || '#000000';
-            ctx.lineWidth = 2;
+            ctx.lineWidth = setting('strongOutline') ? 3 : 2;
             ctx.stroke();
             ctx.fillStyle = this._accent || '#000000';
             ctx.beginPath();
@@ -1640,11 +2042,11 @@
         }
 
         var centered = this._style === 'thought' || this._style === 'shout';
-        var textY = CARD_PAD_Y + NAMEPLATE_H;
+        var textY = CARD_PAD_Y + (this._showNameplate ? NAMEPLATE_H : 0);
         var frame = Graphics.frameCount || 0;
-        var shakeActive = frame < (this._shakeUntilFrame || 0);
-        var waveActive = frame < (this._waveUntilFrame || 0);
-        var styleOffsetY = this._style === 'thought' ? Math.round(Math.sin(frame * 0.08)) : 0;
+        var shakeActive = !setting('disableShakeWave') && !setting('reduceMotion') && frame < (this._shakeUntilFrame || 0);
+        var waveActive = !setting('disableShakeWave') && !setting('reduceMotion') && frame < (this._waveUntilFrame || 0);
+        var styleOffsetY = this._style === 'thought' && !setting('reduceMotion') ? Math.round(Math.sin(frame * 0.08)) : 0;
         var visibleIndex = 0;
         var iconSet = ImageManager.loadSystem('IconSet');
         var self = this;
@@ -1657,10 +2059,10 @@
                 if (revealed) {
                     var offsetX = 0;
                     var offsetY = 0;
-                    if (item.wave || waveActive) {
+                    if (!setting('disableShakeWave') && !setting('reduceMotion') && (item.wave || waveActive)) {
                         offsetY += Math.round(Math.sin(frame * 0.25 + visibleIndex * 0.7) * 2);
                     }
-                    if (item.shake || shakeActive) {
+                    if (!setting('disableShakeWave') && !setting('reduceMotion') && (item.shake || shakeActive)) {
                         offsetX += ((frame * 7 + visibleIndex * 11) % 5) - 2;
                         offsetY += ((frame * 5 + visibleIndex * 7) % 3) - 1;
                     }
@@ -1702,8 +2104,8 @@
             this._pauseForInput;
         this._promptSprite.visible = promptVisible;
         if (promptVisible) {
-            var pulse = 0.5 + 0.5 * Math.sin(frame * 0.16);
-            var bob = Math.round(Math.sin(frame * 0.16) * 2);
+            var pulse = setting('reduceMotion') ? 1 : 0.5 + 0.5 * Math.sin(frame * 0.16);
+            var bob = setting('reduceMotion') ? 0 : Math.round(Math.sin(frame * 0.16) * 2);
             this._promptSprite.x = w / 2 - 14;
             this._promptSprite.y = h / 2 - 12 + bob;
             this._promptSprite.opacity = Math.round(190 + pulse * 65);
@@ -1815,7 +2217,7 @@
     };
 
     Sprite_FloatingDialogue.prototype._redrawAutoButton = function(hover, pressed) {
-        var cacheKey = (hover ? '1' : '0') + (pressed ? '1' : '0') + (FD.autoSkip ? '1' : '0');
+        var cacheKey = (hover ? '1' : '0') + (pressed ? '1' : '0') + FD.autoMode + (setting('strongOutline') ? 's' : '');
         if (this._autoButtonCacheKey === cacheKey) return;
         this._autoButtonCacheKey = cacheKey;
         var bmp = this._autoButton.bitmap;
@@ -1825,9 +2227,9 @@
         ctx.translate(0, pressed ? 3 : (hover ? -2 : 0));
         this._drawPaper(ctx, 0, 0, 76, 34, false);
         ctx.strokeStyle = '#000000';
-        ctx.lineWidth = FD.autoSkip ? 3 : 2;
+        ctx.lineWidth = (FD.autoMode !== 'off' ? 3 : 2) + (setting('strongOutline') ? 1 : 0);
         ctx.strokeRect(1, 1, 74, 32);
-        var icon = FD.autoSkip ? this._skipBitmap : this._autoBitmap;
+        var icon = FD.autoMode === 'off' ? this._autoBitmap : this._skipBitmap;
         if (bitmapReady(icon)) {
             bmp.blt(icon, 0, 0, icon.width, icon.height, 3, 8, 18, 18);
         }
@@ -1835,39 +2237,69 @@
         ctx.fillStyle = '#000000';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(FD.autoSkip ? 'SKIP' : 'AUTO', 50, 17);
+        ctx.fillText(FD.autoMode === 'auto' ? 'SKIP' : (FD.autoMode === 'skip-read' ? 'READ' : 'AUTO'), 50, 17);
         ctx.restore();
         bmp._setDirty();
-        this._autoButton.opacity = hover || FD.autoSkip ? 255 : 225;
+        this._autoButton.opacity = hover || FD.autoMode !== 'off' ? 255 : 225;
+    };
+
+    Sprite_FloatingDialogue.prototype._backlogLines = function() {
+        var lines = [];
+        FD.backlog.forEach(function(entry) {
+            var prefix = entry.choice ? '◆ ' : '';
+            var label = entry.name ? entry.name + ': ' : '';
+            var wrapped = wrapLine(prefix + label + entry.text, 42);
+            wrapped.forEach(function(line, index) {
+                lines.push({ text: line, choice: !!entry.choice, first: index === 0 });
+            });
+            lines.push({ text: '', choice: false, first: false });
+        });
+        if (lines.length > 0 && lines[lines.length - 1].text === '') lines.pop();
+        return lines;
     };
 
     Sprite_FloatingDialogue.prototype._redrawBacklog = function() {
+        ensureDialogueSaveData();
         var bmp = this._backlogSprite.bitmap;
         var ctx = bmp._context;
         bmp.clear();
         ctx.save();
         this._drawPaper(ctx, 0, 0, bmp.width, bmp.height, false);
         ctx.strokeStyle = '#000000';
-        ctx.lineWidth = 3;
+        ctx.lineWidth = setting('strongOutline') ? 5 : 3;
         ctx.strokeRect(2, 2, bmp.width - 4, bmp.height - 4);
         ctx.font = '20px GameFont, sans-serif';
         ctx.fillStyle = '#000000';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'top';
-        ctx.fillText('Backlog', bmp.width / 2, 18);
+        ctx.fillText('Backlog', bmp.width / 2, 16);
+        ctx.font = '13px GameFont, sans-serif';
+        ctx.fillText('Up/Down or wheel: scroll    Esc: close', bmp.width / 2, 42);
         ctx.textAlign = 'left';
         ctx.font = '16px GameFont, sans-serif';
-        var entries = FD.backlog.slice(-11);
-        var y = 58;
-        for (var i = 0; i < entries.length; i++) {
-            var label = entries[i].name ? entries[i].name + ': ' : '';
-            var lines = wrapLine(label + entries[i].text, 42).slice(0, 2);
-            for (var j = 0; j < lines.length; j++) {
-                ctx.fillText(lines[j], 28, y);
-                y += 22;
-            }
-            y += 8;
-            if (y > bmp.height - 36) break;
+        var lines = this._backlogLines();
+        var visibleCount = 15;
+        var maxScroll = Math.max(0, lines.length - visibleCount);
+        this._backlogScroll = clamp(this._backlogScroll || 0, 0, maxScroll);
+        var start = Math.max(0, lines.length - visibleCount - this._backlogScroll);
+        var y = 70;
+        for (var i = start; i < Math.min(lines.length, start + visibleCount); i++) {
+            ctx.fillStyle = lines[i].choice ? '#000000' : 'rgba(0,0,0,0.88)';
+            ctx.fillText(lines[i].text, 28, y);
+            y += 22;
+        }
+        if (maxScroll > 0) {
+            var trackX = bmp.width - 22;
+            var trackY = 70;
+            var trackH = visibleCount * 22;
+            var thumbH = Math.max(28, Math.round(trackH * visibleCount / lines.length));
+            var thumbY = trackY + Math.round((trackH - thumbH) *
+                (1 - this._backlogScroll / maxScroll));
+            ctx.strokeStyle = '#000000';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(trackX, trackY, 8, trackH);
+            ctx.fillStyle = '#000000';
+            ctx.fillRect(trackX + 2, thumbY, 4, thumbH);
         }
         ctx.restore();
         bmp._setDirty();
@@ -1928,6 +2360,7 @@
             return;
         }
         if ($gameMessage.isChoice()) {
+            markMessageRead(this._messageId);
             this._state = 'choice';
             this._choiceWarned = false;
             this._choiceHoverIndex = -1;
@@ -1946,10 +2379,12 @@
             return;
         }
         if ($gameMessage.isNumberInput() || $gameMessage.isItemChoice()) {
+            markMessageRead(this._messageId);
             this._state = 'input';
             this._startStockInput();
             return;
         }
+        markMessageRead(this._messageId);
         SoundManager.playOk();
         this._terminateMessage();
     };
@@ -2233,7 +2668,7 @@
             SoundManager.playBuzzer();
             return;
         }
-        FD.backlog.push({ name: 'Choice', text: choices[index].text, style: 'choice' });
+        addBacklog({ name: 'Choice', text: choices[index].text, style: 'choice', speaker: '', messageId: this._messageId, choice: true });
         SoundManager.playOk();
         $gameMessage.onChoice(index);
         this._choiceSprite.visible = false;
@@ -2331,7 +2766,7 @@
         this._transition = {
             type: 'close',
             frame: 0,
-            frames: CLOSE_FRAMES,
+            frames: setting('reduceMotion') ? 1 : CLOSE_FRAMES,
             fromX: this._card.x,
             fromY: this._card.y,
             fromW: placement ? placement.w : this._cardW,
@@ -2362,11 +2797,11 @@
             this._redrawCard();
             return;
         }
-        if (this._waitTimer > 0 && !FD.autoSkip) {
+        if (this._waitTimer > 0 && !this._isFastForwarding()) {
             this._waitTimer--;
             return;
         }
-        if (FD.autoSkip) {
+        if (this._isFastForwarding()) {
             this._revealedChars = Math.min(this._currentPageVisibleCount(),
                 this._revealedChars + 10);
             this._processControlsAtReveal(true);
@@ -2383,7 +2818,7 @@
                 this._playVoiceBlip(item);
                 this._processControlsAtReveal(false);
                 var delay = item.instant ? 0 :
-                    Math.max(1, Math.round(CHAR_DELAY_FRAMES / (item.speed || 1)));
+                    Math.max(1, Math.round(CHAR_DELAY_FRAMES / ((item.speed || 1) * setting('textSpeed'))));
                 if (item.type === 'char') {
                     if (item.text === '.') delay += PERIOD_PAUSE_FRAMES;
                     else if (item.text === ',') delay += COMMA_PAUSE_FRAMES;
@@ -2418,7 +2853,8 @@
         var autoHover = this._autoButton.visible && this._pointInRect(mouseX, mouseY, autoRect);
         this._redrawAutoButton(autoHover, autoHover && TouchInput.isPressed());
         if (autoHover && TouchInput.isTriggered()) {
-            FD.autoSkip = !FD.autoSkip;
+            setAutoMode(FD.autoMode === 'off' ? 'auto' :
+                (FD.autoMode === 'auto' ? 'skip-read' : 'off'));
             this._autoTimer = 0;
             SoundManager.playCursor();
             this._redrawAutoButton(true, true);
@@ -2427,6 +2863,21 @@
         }
 
         if (this._backlogOpen) {
+            var scrollDelta = 0;
+            if (Input.isRepeated('up')) scrollDelta += 1;
+            if (Input.isRepeated('down')) scrollDelta -= 1;
+            if (Input.isTriggered('pageup')) scrollDelta += 10;
+            if (Input.isTriggered('pagedown')) scrollDelta -= 10;
+            if (FD.wheelDelta) {
+                scrollDelta += FD.wheelDelta < 0 ? 3 : -3;
+                FD.wheelDelta = 0;
+            }
+            if (scrollDelta !== 0) {
+                this._backlogScroll = Math.max(0, (this._backlogScroll || 0) + scrollDelta);
+                SoundManager.playCursor();
+                this._redrawBacklog();
+                return;
+            }
             if (Input.isTriggered('cancel') || Input.isTriggered('escape') || Input.isTriggered('ok') || TouchInput.isTriggered()) {
                 this._backlogOpen = false;
                 this._backlogSprite.visible = false;
@@ -2494,6 +2945,7 @@
         }
         if (Input.isTriggered('cancel') || Input.isTriggered('escape') || TouchInput.isCancelled()) {
             this._backlogOpen = true;
+            this._backlogScroll = 0;
             SoundManager.playCursor();
             this._redrawBacklog();
             this._redrawCard();
@@ -2514,12 +2966,160 @@
             return;
         }
         var autoFrames = this._autoAdvanceFrames != null ? this._autoAdvanceFrames :
-            (FD.autoSkip ? AUTO_WAIT_FRAMES : null);
+            (FD.autoMode === 'auto' ? setting('autoDelay') :
+            (this._isFastForwarding() ? 6 : null));
         if (autoFrames != null && this._state === 'waiting') {
             this._autoTimer++;
             if (this._autoTimer > autoFrames) {
                 this._autoTimer = 0;
                 this._advance();
+            }
+        }
+    };
+
+    Sprite_FloatingDialogue.prototype._drawBark = function(item, lines, width, height, side, tailX) {
+        var bmp = new Bitmap(width + 40, height + 40);
+        var ctx = bmp._context;
+        var border = (item.style === 'whisper' ? 3 : 4) +
+            (setting('strongOutline') ? 2 : 0);
+        var radius = item.style === 'action' ? 4 : 14;
+        var x0 = border / 2;
+        var y0 = border / 2;
+        var x1 = width - border / 2;
+        var y1 = height - border / 2;
+        var half = 9;
+        var tipX = clamp(tailX, radius + half + 2, width - radius - half - 2);
+        var tipY = side === 'above' ? height + 16 : -16;
+        ctx.save();
+        ctx.translate(20, 20);
+        ctx.beginPath();
+        ctx.moveTo(x0 + radius, y0);
+        if (side === 'below') {
+            ctx.lineTo(tipX - half, y0);
+            ctx.lineTo(tipX, tipY);
+            ctx.lineTo(tipX + half, y0);
+        }
+        ctx.lineTo(x1 - radius, y0);
+        ctx.quadraticCurveTo(x1, y0, x1, y0 + radius);
+        ctx.lineTo(x1, y1 - radius);
+        ctx.quadraticCurveTo(x1, y1, x1 - radius, y1);
+        if (side === 'above') {
+            ctx.lineTo(tipX + half, y1);
+            ctx.lineTo(tipX, tipY);
+            ctx.lineTo(tipX - half, y1);
+        }
+        ctx.lineTo(x0 + radius, y1);
+        ctx.quadraticCurveTo(x0, y1, x0, y1 - radius);
+        ctx.lineTo(x0, y0 + radius);
+        ctx.quadraticCurveTo(x0, y0, x0 + radius, y0);
+        ctx.closePath();
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+        ctx.strokeStyle = item.accent || '#000000';
+        ctx.lineWidth = border;
+        ctx.lineJoin = 'round';
+        ctx.stroke();
+        var textY = 8;
+        if (item.showNameplate && item.nameplateText) {
+            ctx.font = '13px GameFont, sans-serif';
+            ctx.fillStyle = '#000000';
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'top';
+            ctx.fillText(item.nameplateText, 12, textY);
+            textY += 18;
+        }
+        ctx.font = '15px GameFont, sans-serif';
+        ctx.fillStyle = '#000000';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        lines.forEach(function(line, index) {
+            ctx.fillText(line, 12, textY + index * 20);
+        });
+        ctx.restore();
+        bmp._setDirty();
+        return bmp;
+    };
+
+    Sprite_FloatingDialogue.prototype._spawnBark = function(item) {
+        var resolved = resolveSpeaker(this._scene, { speaker: item.speaker, name: '' }, null);
+        if (!resolved.anchor) return false;
+        item.showNameplate = !!setting('forceNameplate') || item.nameplate === true ||
+            (typeof item.nameplate === 'string' && item.nameplate.trim().length > 0);
+        item.nameplateText = item.nameplateText ||
+            (typeof item.nameplate === 'string' ? item.nameplate : '') || resolved.name || '';
+        if (item.nameplate === false && !setting('forceNameplate')) item.showNameplate = false;
+        var lines = wrapLine(item.text, 24).slice(0, 3);
+        var longest = 0;
+        lines.forEach(function(line) { longest = Math.max(longest, line.length); });
+        if (item.showNameplate) longest = Math.max(longest, item.nameplateText.length);
+        var width = Math.round(clamp(longest * 15 + 28, 150, 330));
+        var height = lines.length * 20 + 18 + (item.showNameplate ? 18 : 0);
+        var anchor = resolved.anchor;
+        var candidates = [
+            { side: 'above', x: anchor.x - width / 2, y: anchor.headY - height - 22 },
+            { side: 'below', x: anchor.x - width / 2, y: anchor.feetY + 22 },
+            { side: 'above', x: anchor.x - width / 2, y: anchor.headY - height - 82 },
+            { side: 'below', x: anchor.x - width / 2, y: anchor.feetY + 82 }
+        ];
+        var obstacles = [{ x: SCREEN_W - 92, y: 42, w: 86, h: 48 }];
+        if (this._placement && this._card.visible) obstacles.push(this._placement);
+        this._barks.forEach(function(bark) { obstacles.push(bark.rect); });
+        var best = null;
+        var bestScore = Infinity;
+        candidates.forEach(function(candidate, index) {
+            var rect = {
+                x: Math.round(clamp(candidate.x, SCREEN_MARGIN, SCREEN_W - SCREEN_MARGIN - width)),
+                y: Math.round(clamp(candidate.y, SCREEN_MARGIN, SCREEN_H - SCREEN_MARGIN - height)),
+                w: width,
+                h: height,
+                side: candidate.side
+            };
+            var score = index * 100;
+            obstacles.forEach(function(obstacle) {
+                score += rectOverlapArea(rect, obstacle) / 20;
+            });
+            if (score < bestScore) {
+                bestScore = score;
+                best = rect;
+            }
+        });
+        var tailX = clamp(anchor.x - best.x, 24, width - 24);
+        var sprite = new Sprite(this._drawBark(item, lines, width, height, best.side, tailX));
+        sprite.x = best.x - 20;
+        sprite.y = best.y - 20;
+        sprite.opacity = setting('reduceMotion') ? 255 : 0;
+        this.addChild(sprite);
+        this._barks.push({
+            item: item,
+            sprite: sprite,
+            rect: best,
+            timer: item.duration,
+            age: 0
+        });
+        return true;
+    };
+
+    Sprite_FloatingDialogue.prototype._updateBarks = function() {
+        while (this._barks.length < 3 && FD.barkQueue.length > 0) {
+            var item = FD.barkQueue.shift();
+            if (!this._spawnBark(item)) continue;
+        }
+        for (var i = this._barks.length - 1; i >= 0; i--) {
+            var bark = this._barks[i];
+            bark.age++;
+            bark.timer--;
+            if (setting('reduceMotion')) {
+                bark.sprite.opacity = 255;
+            } else if (bark.age < 12) {
+                bark.sprite.opacity = Math.round(255 * bark.age / 12);
+            } else if (bark.timer < 12) {
+                bark.sprite.opacity = Math.round(255 * Math.max(0, bark.timer) / 12);
+            } else {
+                bark.sprite.opacity = 255;
+            }
+            if (bark.timer <= 0) {
+                this.removeChild(bark.sprite);
+                this._barks.splice(i, 1);
             }
         }
     };
@@ -2544,9 +3144,9 @@
     Sprite_FloatingDialogue.prototype._updateLetterbox = function() {
         var target = FD.cutscene ? 1 : 0;
         if (this._letterboxProgress < target) {
-            this._letterboxProgress = Math.min(target, this._letterboxProgress + 1 / 12);
+            this._letterboxProgress = setting('reduceMotion') ? target : Math.min(target, this._letterboxProgress + 1 / 12);
         } else if (this._letterboxProgress > target) {
-            this._letterboxProgress = Math.max(target, this._letterboxProgress - 1 / 12);
+            this._letterboxProgress = setting('reduceMotion') ? target : Math.max(target, this._letterboxProgress - 1 / 12);
         }
         var eased = easeOutCubic(this._letterboxProgress);
         this._letterboxTop.y = Math.round(-54 + 54 * eased);
@@ -2559,6 +3159,9 @@
         Sprite.prototype.update.call(this);
         this._updateLetterbox();
         this._updateToast();
+        this._updateBarks();
+        this._updateCutsceneStaging();
+        this._updateCutsceneCamera();
         if (this._state === 'hidden') return;
         this._updateTransition();
         if (this._state === 'opening' || this._state === 'closing') return;
@@ -2566,7 +3169,7 @@
         this._updateTypewriter();
         this._updateInput();
         if ((this._state === 'typing' || this._state === 'waiting') &&
-                (this._style === 'thought' || (Graphics.frameCount || 0) < (this._shakeUntilFrame || 0) ||
+                ((this._style === 'thought' && !setting('reduceMotion')) || (Graphics.frameCount || 0) < (this._shakeUntilFrame || 0) ||
                 (Graphics.frameCount || 0) < (this._waveUntilFrame || 0) || this._pauseForInput)) {
             this._redrawCard();
         }
@@ -2800,14 +3403,60 @@
         else if (action === 'kind') FD.next.kind = value.toLowerCase();
         else if (action === 'mode') FD.next.mode = value.toLowerCase();
         else if (action === 'accent') FD.next.accent = value;
-        else if (action === 'autoskip') {
+        else if (action === 'nameplate') {
+            var plateKey = value.trim().toLowerCase();
+            if (['on', 'true', 'yes', 'show'].indexOf(plateKey) >= 0) {
+                FD.next.nameplate = true;
+                FD.next.nameplateText = '';
+            } else if (['off', 'false', 'no', 'hide'].indexOf(plateKey) >= 0) {
+                FD.next.nameplate = false;
+                FD.next.nameplateText = '';
+            } else {
+                FD.next.nameplate = true;
+                FD.next.nameplateText = value.trim();
+            }
+        } else if (action === 'messageid') {
+            FD.next.messageId = value.trim();
+        } else if (action === 'autoskip') {
             var v = value.toLowerCase();
-            FD.autoSkip = v === 'toggle' ? !FD.autoSkip : (v === 'on' || v === 'true');
+            if (v === 'toggle') {
+                setAutoMode(FD.autoMode === 'off' ? 'auto' :
+                    (FD.autoMode === 'auto' ? 'skip-read' : 'off'));
+            } else {
+                setAutoMode((v === 'on' || v === 'true') ? 'auto' : 'off');
+            }
+        } else if (action === 'skipread') {
+            var sv = value.toLowerCase();
+            if (sv === 'toggle') setAutoMode(FD.autoMode === 'skip-read' ? 'off' : 'skip-read');
+            else setAutoMode((sv === 'on' || sv === 'true') ? 'skip-read' : 'off');
         } else if (action === 'toast') {
             FD.toastQueue.push(value);
+        } else if (action === 'bark' || action === 'barkenemy' || action === 'barkally' ||
+                action === 'barkevent' || action === 'barkfollower') {
+            var barkParts = value.split(/\s+/);
+            var barkSpeaker = 'player';
+            if (action === 'bark') barkSpeaker = barkParts.shift() || 'player';
+            else if (action === 'barkenemy') barkSpeaker = 'enemy:' + (barkParts.shift() || '1');
+            else if (action === 'barkally') barkSpeaker = 'ally:' + (barkParts.shift() || '1');
+            else if (action === 'barkevent') barkSpeaker = 'event:' + (barkParts.shift() || '1');
+            else if (action === 'barkfollower') barkSpeaker = 'follower:' + (barkParts.shift() || '1');
+            queueBark(barkParts.join(' '), { speaker: barkSpeaker });
         } else if (action === 'cutscene') {
-            var cv = value.toLowerCase();
-            FD.cutscene = cv === 'toggle' ? !FD.cutscene : (cv === 'on' || cv === 'true');
+            var cutParts = value.split(/\s+/).filter(function(part) { return !!part; });
+            var cv = String(cutParts.shift() || 'toggle').toLowerCase();
+            if (cv === 'focus') {
+                FD.cutsceneFocus = cutParts[0] || '';
+                applyCutsceneState(true, FD.cutsceneStage, FD.cutsceneFocus);
+            } else if (cv === 'stage') {
+                applyCutsceneState(true, cutParts, cutParts[0] || '');
+            } else if (cv === 'toggle') {
+                applyCutsceneState(!FD.cutscene, cutParts.length ? cutParts : FD.cutsceneStage,
+                    cutParts[0] || FD.cutsceneFocus);
+            } else {
+                var enabled = cv === 'on' || cv === 'true';
+                applyCutsceneState(enabled, cutParts.length ? cutParts : FD.cutsceneStage,
+                    cutParts[0] || FD.cutsceneFocus);
+            }
         } else if (action === 'registerspeaker') {
             var parts = value.split(/\s+/);
             var speakerId = parts.shift();
@@ -2824,6 +3473,7 @@
             var scene = SceneManager._scene;
             if (scene && scene._floatingDialogue) {
                 scene._floatingDialogue._backlogOpen = true;
+                scene._floatingDialogue._backlogScroll = 0;
                 scene._floatingDialogue._redrawBacklog();
             }
         }
@@ -2834,12 +3484,58 @@
         setNextStyle: function(style) { FD.next.style = String(style || '').toLowerCase(); },
         setNextKind: function(kind) { FD.next.kind = String(kind || '').toLowerCase(); },
         setNextMode: function(mode) { FD.next.mode = String(mode || '').toLowerCase(); },
-        toggleAutoSkip: function() { FD.autoSkip = !FD.autoSkip; return FD.autoSkip; },
-        isAutoSkip: function() { return FD.autoSkip; },
-        setAutoSkip: function(value) { FD.autoSkip = !!value; },
+        setNextNameplate: function(value) {
+            if (value === true || value === false) {
+                FD.next.nameplate = value;
+                FD.next.nameplateText = '';
+            } else {
+                FD.next.nameplate = true;
+                FD.next.nameplateText = String(value || '');
+            }
+        },
+        setNextMessageId: function(id) { FD.next.messageId = String(id || ''); },
+        toggleAutoSkip: function() {
+            setAutoMode(FD.autoMode === 'off' ? 'auto' :
+                (FD.autoMode === 'auto' ? 'skip-read' : 'off'));
+            return FD.autoMode;
+        },
+        isAutoSkip: function() { return FD.autoMode === 'auto'; },
+        setAutoSkip: function(value) { setAutoMode(value ? 'auto' : 'off'); },
+        setAutoMode: setAutoMode,
+        autoMode: function() { return FD.autoMode; },
+        setSkipRead: function(value) { setAutoMode(value ? 'skip-read' : 'off'); },
         toast: function(text) { FD.toastQueue.push(String(text || '')); },
-        setCutscene: function(value) { FD.cutscene = !!value; },
-        backlog: function() { return FD.backlog.slice(); },
+        bark: function(text, options) { return queueBark(text, options || {}); },
+        clearBarks: function() {
+            FD.barkQueue = [];
+            var scene = SceneManager._scene;
+            var dialogue = scene ? scene._floatingDialogue : null;
+            if (dialogue) {
+                dialogue._barks.forEach(function(bark) { dialogue.removeChild(bark.sprite); });
+                dialogue._barks = [];
+            }
+        },
+        setCutscene: function(value, stage, focus) {
+            return applyCutsceneState(value, stage, focus);
+        },
+        stageCutscene: function(stage, focus) {
+            return applyCutsceneState(true, stage || [], focus || (stage && stage[0]) || '');
+        },
+        settings: function() { return JSON.parse(JSON.stringify(FD.settings)); },
+        setSettings: function(values) { return setSettings(values || {}, true); },
+        resetSettings: function() { return setSettings(DEFAULT_SETTINGS, true); },
+        backlog: function() { ensureDialogueSaveData(); return FD.backlog.slice(); },
+        clearBacklog: function() { ensureDialogueSaveData(); FD.backlog.length = 0; },
+        readFlags: function() {
+            ensureDialogueSaveData();
+            return JSON.parse(JSON.stringify(FD.readFlags));
+        },
+        isRead: isMessageRead,
+        markRead: markMessageRead,
+        clearReadFlags: function() {
+            ensureDialogueSaveData();
+            Object.keys(FD.readFlags).forEach(function(key) { delete FD.readFlags[key]; });
+        },
         registerSpeaker: registerSpeaker,
         speaker: function(id) {
             var entry = FD.speakers[normalizeSpeakerId(id)];
