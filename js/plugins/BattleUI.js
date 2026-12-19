@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.5 Battle UI: TP gauge, integrated actor plates, boss HP gauge, announcement banner, combo counter, diamond action menu, hover tooltips, and ally highlight/dimming.
+ * @plugindesc v1.7.1 Battle UI: TP gauge, integrated actor plates, boss HP gauge, announcement banner, combo counter, diamond action menu, hover tooltips, and ally highlight/dimming.
  * @author
  *
  * @param Party Panel Background
@@ -118,7 +118,7 @@
     // Bottom HUD layout
     var PARTY_X = 12;
     var PARTY_W = 268;
-    var PARTY_H = 176;
+    var PARTY_H = 212;
     var PARTY_Y = SCREEN_H - PARTY_H - 6;
     var PARTY_MAX_MEMBERS = 3;
 
@@ -196,11 +196,11 @@
     var RATIO_EPSILON         = 0.001;
 
     // Status icons below action gauge
-    var STATUS_ICON_SIZE = 12;
+    var STATUS_ICON_SIZE = 16;
     var STATUS_ICON_GAP  = 2;
     var STATUS_OFFSET_X  = 0;
     var STATUS_OFFSET_Y  = 2;
-    var STATUS_MAX_ICONS = 4;
+    var STATUS_MAX_ICONS = 6;
 
     var HUD_REVEAL_FADE_SPEED = 12;
     var _hudRevealAlpha = 0;
@@ -587,7 +587,7 @@
         if (_hudGaugeBitmapCache[key]) return _hudGaugeBitmapCache[key];
         var bmp = new Bitmap(size.w, size.h);
         var ctx = bmp._context;
-        var ratios = kind === 'action' ? [0.5, 0.75, 0.9] : [0.25, 0.5, 0.75];
+        var ratios = kind === 'action' ? [0.5, 0.75, 0.9] : [];
         ctx.save();
         ctx.fillStyle = 'rgba(0,0,0,0.72)';
         ratios.forEach(function(r) {
@@ -1918,13 +1918,6 @@
         this._overlaySprite.y = -4;
         this.addChild(this._overlaySprite);
 
-        this._statusBadge = new Sprite();
-        this._statusBadge.x = 34;
-        this._statusBadge.y = 34;
-        this._statusBadge.scale.x = 0.5;
-        this._statusBadge.scale.y = 0.5;
-        this._statusBadge.visible = false;
-        this.addChild(this._statusBadge);
 
         this._guardBadge = new Sprite(new Bitmap(16, 16));
         this._guardBadge.x = -3;
@@ -1936,7 +1929,7 @@
         this._readyDiamond = new Sprite(hudDiamondBitmap(12, '#eed84c', true));
         this._readyDiamond.anchor.x = 0.5;
         this._readyDiamond.anchor.y = 0.5;
-        this._readyDiamond.x = 48;
+        this._readyDiamond.x = 0;
         this._readyDiamond.y = 0;
         this._readyDiamond.visible = false;
         this.addChild(this._readyDiamond);
@@ -1982,9 +1975,6 @@
         }
         if (active) {
             corner(3, 3, 1, 1, '#eed84c');
-            corner(53, 3, -1, 1, '#eed84c');
-            corner(3, 53, 1, -1, '#eed84c');
-            corner(53, 53, -1, -1, '#eed84c');
         }
         if (targeted) {
             corner(6, 6, 1, 1, '#60ff80');
@@ -2102,24 +2092,6 @@
         var guarding = !!(actor._guarding || (actor.isGuard && actor.isGuard()));
         this._guardBadge.visible = guarding && !dead;
 
-        var states = actor.states ? actor.states() : [];
-        var badgeState = null;
-        for (var i = 0; i < states.length; i++) {
-            if (states[i] && states[i].iconIndex > 0 && states[i].id !== 1) {
-                badgeState = states[i];
-                break;
-            }
-        }
-        if (badgeState) {
-            var iconBmp = ImageManager.loadSystem('IconSet');
-            if (iconBmp && iconBmp.isReady()) {
-                this._statusBadge.bitmap = iconBmp;
-                this._statusBadge.setFrame(
-                    (badgeState.iconIndex % 16) * 32,
-                    Math.floor(badgeState.iconIndex / 16) * 32, 32, 32);
-                this._statusBadge.visible = true;
-            }
-        } else this._statusBadge.visible = false;
 
         var key = [this._hudActive, this._hudTargeted, lowHp, dead, ready,
             Math.floor(Graphics.frameCount / 4)].join('|');
@@ -2144,7 +2116,7 @@
         this.opacity = 0;
         this.backOpacity = 0;
         this._lastFull = {};
-        this._rowHeight = 56;
+        this._rowHeight = 68;
         this._rowSprites = [];
         this._lastStateSig = '';
         this._highlightedActor = null;
@@ -2173,7 +2145,7 @@
         }
         this._rowSprites = [];
         var members = $gameParty.battleMembers();
-        this._rowHeight = 56;
+        this._rowHeight = 68;
 
         for (var idx = 0; idx < members.length && idx < PARTY_MAX_MEMBERS; idx++) {
             var actor = members[idx];
@@ -2189,10 +2161,8 @@
             portrait.y = 2;
             container.addChild(portrait);
 
-            var slot = ($gameParty.formationSlotFor)
-                ? $gameParty.formationSlotFor(actor) : idx + 1;
             var nameSprite = new Sprite(makeHudTextBitmap(
-                152, 14, actor.name() + '  #' + slot, 12, '#ffffff', 'left'));
+                152, 14, actor.name(), 12, '#ffffff', 'left'));
             nameSprite.x = 54;
             nameSprite.y = 0;
             container.addChild(nameSprite);
@@ -2213,13 +2183,13 @@
             container.addChild(actionBar);
 
             var queueSprite = new Sprite(new Bitmap(18, 18));
-            queueSprite.x = 212;
-            queueSprite.y = 34;
+            queueSprite.x = -7;
+            queueSprite.y = -7;
             container.addChild(queueSprite);
 
-            var statusSprite = new Sprite(new Bitmap(56, 14));
-            statusSprite.x = 206;
-            statusSprite.y = 14;
+            var statusSprite = new Sprite(new Bitmap(112, 16));
+            statusSprite.x = 54;
+            statusSprite.y = 50;
             container.addChild(statusSprite);
 
             this._rowSprites.push({
@@ -2368,7 +2338,7 @@
             iconStates.forEach(function(iconIndex, i) {
                 bmp.blt(iconBmp, (iconIndex % 16) * 32,
                     Math.floor(iconIndex / 16) * 32, 32, 32,
-                    i * (STATUS_ICON_SIZE + STATUS_ICON_GAP), 1,
+                    i * (STATUS_ICON_SIZE + STATUS_ICON_GAP), 0,
                     STATUS_ICON_SIZE, STATUS_ICON_SIZE);
             });
         }
@@ -3669,6 +3639,55 @@
         this._updateTurnEdgeSnake(turnBattler);
     };
 
+
+    Scene_Battle.prototype._ensureEnemyTargetDimState = function(sprite) {
+        if (!sprite) return null;
+        if (!sprite._enemyTargetDimState) {
+            sprite._enemyTargetDimState = {
+                wasDimmed: false,
+                satCache: { lastSat: null },
+                satFilter: createDesaturateFilter(sprite)
+            };
+        }
+        return sprite._enemyTargetDimState;
+    };
+
+    Scene_Battle.prototype._updateEnemyTargetDimming = function() {
+        var pool = this._targetPool || [];
+        var selectingEnemy = pool.some(function(t) {
+            return t && t.isEnemy && t.isEnemy();
+        });
+        var selected = [];
+        if (selectingEnemy) {
+            selected = this._targetAllMode ? pool :
+                [pool[this._targetIndex]].filter(Boolean);
+        }
+        var enemies = ($gameTroop && $gameTroop.members) ? $gameTroop.members() : [];
+        for (var i = 0; i < enemies.length; i++) {
+            var enemy = enemies[i];
+            var sp = (enemy && this._spriteFor) ? this._spriteFor(enemy) : null;
+            if (!sp || sp._deathStarted) continue;
+            var state = this._ensureEnemyTargetDimState(sp);
+            var shouldDim = !!(selectingEnemy && enemy.isAlive() &&
+                selected.indexOf(enemy) < 0);
+            applyFilterSaturation(state.satFilter, state.satCache,
+                shouldDim ? 0.72 : 0);
+            if (shouldDim) {
+                sp.tint = 0x8a8a8a;
+                if (!state.wasDimmed && sp._scanlinePhase !== 'hidden' && sp.opacity > 0) {
+                    sp.opacity = Math.max(0, Math.min(255, Math.round(sp.opacity * 0.55)));
+                }
+                state.wasDimmed = true;
+            } else {
+                if (sp.tint === 0x8a8a8a) sp.tint = 0xFFFFFF;
+                if (state.wasDimmed && sp._scanlinePhase !== 'hidden' && sp.opacity > 0) {
+                    sp.opacity = Math.max(0, Math.min(255, Math.round(sp.opacity / 0.55)));
+                }
+                state.wasDimmed = false;
+            }
+        }
+    };
+
     Scene_Battle.prototype._updateTurnEdgeSnake = function(turnBattler) {
         if (!this._turnEdgeSnake) return;
 
@@ -3700,6 +3719,7 @@
     Scene_Battle.prototype.update = function() {
         _BUI_Scene_Battle_update.call(this);
         this._updateAllyTurnHighlightAndDimming();
+        this._updateEnemyTargetDimming();
     };
 
     window.Window_TPGauge           = Window_TPGauge;

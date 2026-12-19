@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.9.0 Core battle engine: CTB turn flow, action/turn queue mini-phases, damage/heal/multi-hit execution, counter stance, non-turn-consuming items, hit-stop, $magical cast hold, Flee/Escape & DB animation FX bridge.
+ * @plugindesc v2.9.1 Core battle engine: CTB turn flow, action/turn queue mini-phases, damage/heal/multi-hit execution, counter stance, non-turn-consuming items, hit-stop, $magical cast hold, Flee/Escape & DB animation FX bridge.
  * @author
  *
  * @param Idle Frame Frames
@@ -1585,16 +1585,21 @@
 
         var scene = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
         var targeted = false;
+        var selectingEnemy = false;
         if (scene && scene._targetPool && scene._targetPool.length > 0) {
             var targets = scene._targetAllMode ? scene._targetPool :
                 [scene._targetPool[scene._targetIndex]].filter(Boolean);
             targeted = targets.indexOf(this._battler) >= 0;
+            selectingEnemy = scene._targetPool.some(function(t) {
+                return t && t.isEnemy && t.isEnemy();
+            });
         }
-        this._targetTicks.visible = targeted;
+        this._targetTicks.visible = false;
         this._drawCastIcon(this._castCategory(scene));
 
         var current = scene ? scene._currentBattler : null;
-        var targetOpacity = (!current || current === this._battler || targeted) ? 255 : 150;
+        var targetOpacity = selectingEnemy && !targeted ? 105 :
+            ((!current || current === this._battler || targeted) ? 255 : 150);
         this.opacity += (targetOpacity - this.opacity) * 0.25;
         if (Math.abs(targetOpacity - this.opacity) < 1) this.opacity = targetOpacity;
 

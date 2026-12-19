@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.2 Enemy HP hearts, layer pips, exact target HP & status icon strip. Requires BattleEngine.
+ * @plugindesc v1.2.1 Enemy HP hearts, layer pips, exact target HP & status icon strip. Requires BattleEngine.
  * @author
  *
  * @param Heart Directory
@@ -825,11 +825,15 @@
         var targeted = this._isTargetedOrHovered(scene);
         var current = scene ? scene._currentBattler : null;
         var isBoss = window.BattleHUDIsBoss && window.BattleHUDIsBoss(this._battler);
-        var dimmed = !!(current && current !== this._battler && !targeted);
-        var targetOpacity = Math.round(this._introHudAlpha * (dimmed ? 0.62 : 1));
+        var selectingEnemy = !!(scene && scene._targetPool && scene._targetPool.length > 0 &&
+            scene._targetPool.some(function(t) { return t && t.isEnemy && t.isEnemy(); }));
+        var selectionDimmed = selectingEnemy && !targeted;
+        var dimmed = selectionDimmed || !!(current && current !== this._battler && !targeted);
+        var targetOpacity = Math.round(this._introHudAlpha *
+            (selectionDimmed ? 0.42 : dimmed ? 0.62 : 1));
         this.opacity += (targetOpacity - this.opacity) * 0.25;
         if (Math.abs(targetOpacity - this.opacity) < 1) this.opacity = targetOpacity;
-        this._targetTicks.visible = targeted && !isBoss;
+        this._targetTicks.visible = false;
         this._refreshExactHp(targeted && !isBoss);
 
         if (this._battlerSprite) {
