@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.0 Floating dialogue cards anchored to actor/event/battler sprites, with comic style variants, nameplate, pagination, choices, backlog, auto-skip, toasts, and docked fallback.
+ * @plugindesc v2.1 Floating dialogue with comic bubbles, rich text, speaker registry, voice blips, choices, matching inputs, backlog, auto-skip, toasts, and docked fallback.
  * @author
  *
  * @param Open SE
@@ -10,6 +10,14 @@
  * @desc SE filename (audio/se/) played when dialogue disappears. Leave empty for none.
  * @default
  *
+ * @param Voice Blip SE
+ * @desc Default typewriter voice SE filename (audio/se/). Leave empty for style defaults.
+ * @default
+ *
+ * @param Voice Blip Volume
+ * @desc Default voice blip volume, 0-100.
+ * @default 32
+ *
  * @param Fallback Position
  * @desc Docked fallback position when no visible speaker sprite is available (top or bottom).
  * @type select
@@ -18,7 +26,7 @@
  * @default bottom
  *
  * @help
- * TopMessageStrip.js (v2.0) — Floating Dialogue
+ * TopMessageStrip.js (v2.1) — Floating Dialogue
  * ==============================================
  * Intercepts MV Show Text and renders a floating dialogue card anchored to
  * the speaking player, follower, event, actor, or battler sprite. The card
@@ -40,7 +48,13 @@
  *                            system, or action.
  *   \Kind[dialogue]          dialogue (blocking) or action (shout/action).
  *   \Mode[floating]          floating or docked.
- *   \Accent[#ffd83b]         Nameplate/prompt accent color.
+ *   \Accent[#000000]         Nameplate/prompt accent color.
+ *   \Speaker[haroldo]        Registered speaker ID.
+ *
+ * Rich text:
+ *   \C[n] \Color[#rrggbb] \I[n] \{ \} \. \| \! \> \< \^
+ *   \Speed[2] \Wait[30] \Auto[45] \SE[Cursor2] \Shake[24]
+ *   \Wave[60] \Emphasis[60] \Bold \Italic
  *
  * Plugin commands:
  *   FloatingDialogue Speaker player
@@ -51,6 +65,7 @@
  *   FloatingDialogue Toast Item obtained
  *   FloatingDialogue Cutscene on
  *   FloatingDialogue Backlog
+ *   FloatingDialogue RegisterSpeaker id speaker=actor:1 voice=Cursor2 pitch=100
  *
  * Assets (optional, procedural fallback included):
  *   img/battle/dialogue_frame_normal.png
@@ -77,6 +92,8 @@
     var OPEN_SE_VOLUME = Number(params['Open SE Volume'] || params['Appear SE Volume'] || 85);
     var CLOSE_SE_VOLUME = Number(params['Close SE Volume'] || params['Disappear SE Volume'] || 85);
     var FALLBACK_POSITION = String(params['Fallback Position'] || params['Strip Position'] || 'bottom').toLowerCase();
+    var VOICE_BLIP_SE = String(params['Voice Blip SE'] || '');
+    var VOICE_BLIP_VOLUME = Number(params['Voice Blip Volume'] || 32);
 
     var SCREEN_W = Graphics.width || 960;
     var SCREEN_H = Graphics.height || 540;
@@ -109,8 +126,86 @@
         pendingContext: null,
         messageGen: 0,
         toastQueue: [],
-        cutscene: false
+        cutscene: false,
+        warnings: [],
+        mouseX: -1,
+        mouseY: -1,
+        speakers: {
+            haroldo: { speaker: 'actor:1', name: 'Haroldo', style: 'normal', kind: 'dialogue', mode: 'floating', accent: '#000000', voice: 'Cursor2', pitch: 92, volume: 32 },
+            teresa: { speaker: 'actor:2', name: 'Teresa', style: 'normal', kind: 'dialogue', mode: 'floating', accent: '#000000', voice: 'Cursor2', pitch: 112, volume: 30 },
+            max: { speaker: 'actor:3', name: 'Max', style: 'normal', kind: 'dialogue', mode: 'floating', accent: '#000000', voice: 'Cursor2', pitch: 82, volume: 34 }
+        }
     };
+
+    var STYLE_VOICES = {
+        normal: { voice: 'Cursor2', pitch: 100, volume: 32 },
+        thought: { voice: 'Cursor1', pitch: 86, volume: 22 },
+        shout: { voice: 'Cursor2', pitch: 126, volume: 42 },
+        whisper: { voice: 'Cursor1', pitch: 72, volume: 16 },
+        narration: { voice: '', pitch: 100, volume: 0 },
+        action: { voice: 'Decision2', pitch: 92, volume: 38 }
+    };
+
+    var TEXT_COLORS = [
+        '#000000', '#2456c8', '#c82424', '#16803c', '#0088aa', '#a028a8',
+        '#9a6a00', '#555555', '#888888', '#4d7dff', '#ff5555', '#35b85f',
+        '#35b8d8', '#d85fd8', '#d8a820', '#222222', '#000000', '#c82424',
+        '#7a1020', '#333333', '#16803c', '#2456c8', '#2456c8', '#2456c8',
+        '#16803c', '#c82424', '#555555', '#555555', '#2456c8', '#c82424',
+        '#000000', '#000000'
+    ];
+
+    if (document && document.addEventListener) {
+        document.addEventListener('mousemove', function(event) {
+            if (window.Graphics && Graphics.pageToCanvasX) {
+                FD.mouseX = Graphics.pageToCanvasX(event.pageX);
+                FD.mouseY = Graphics.pageToCanvasY(event.pageY);
+            }
+        });
+    }
+
+    function warnDialogue(message) {
+        var text = '[FloatingDialogue] ' + message;
+        FD.warnings.push(text);
+        if (FD.warnings.length > 80) FD.warnings.shift();
+        if (window.console && console.warn) console.warn(text);
+        return text;
+    }
+
+    function isValidColor(value) {
+        var named = ['black', 'white', 'red', 'green', 'blue', 'yellow', 'cyan',
+            'magenta', 'gray', 'grey', 'orange', 'purple', 'pink', 'brown'];
+        return /^#[0-9a-f]{6}$/i.test(String(value || '')) ||
+            named.indexOf(String(value || '').toLowerCase()) >= 0;
+    }
+
+    function normalizeSpeakerId(id) {
+        return String(id || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+    }
+
+    function registerSpeaker(id, config) {
+        var key = normalizeSpeakerId(id);
+        if (!key) {
+            warnDialogue('Speaker registration ignored: empty speaker ID.');
+            return null;
+        }
+        var source = config || {};
+        var entry = {};
+        Object.keys(source).forEach(function(name) { entry[name] = source[name]; });
+        if (entry.style) entry.style = String(entry.style).toLowerCase();
+        if (entry.kind) entry.kind = String(entry.kind).toLowerCase();
+        if (entry.mode) entry.mode = String(entry.mode).toLowerCase();
+        if (entry.accent && !isValidColor(entry.accent)) {
+            warnDialogue('Speaker "' + key + '" has invalid accent "' + entry.accent + '"; black fallback used.');
+            entry.accent = '#000000';
+        }
+        if (entry.voice && !/^[A-Za-z0-9_ -]+$/.test(String(entry.voice))) {
+            warnDialogue('Speaker "' + key + '" has invalid voice SE "' + entry.voice + '"; voice disabled.');
+            entry.voice = '';
+        }
+        FD.speakers[key] = entry;
+        return entry;
+    }
 
     function clamp(value, min, max) {
         return Math.max(min, Math.min(max, value));
@@ -126,12 +221,12 @@
         return t * t * t;
     }
 
-    function playSe(name, volume) {
+    function playSe(name, volume, pitch) {
         if (!name) return;
         AudioManager.playSe({
             name: name,
             volume: (typeof volume === 'number' && !isNaN(volume)) ? volume : 85,
-            pitch: 100,
+            pitch: (typeof pitch === 'number' && !isNaN(pitch)) ? pitch : 100,
             pan: 0
         });
     }
@@ -168,6 +263,7 @@
 
     function convertEscapeCodes(text) {
         var s = String(text || '');
+        s = s.replace(/\\\\/g, '\uE000');
         s = s.replace(/\\V\[(\d+)\]/gi, function(m, n) {
             return $gameVariables ? String($gameVariables.value(Number(n))) : '0';
         });
@@ -179,12 +275,20 @@
             var member = $gameParty ? $gameParty.members()[Number(n) - 1] : null;
             return member ? member.name() : '';
         });
-        s = s.replace(/\\G/gi, function() {
+        s = s.replace(/\\G(?![A-Za-z])/gi, function() {
             return $dataSystem ? String($dataSystem.currencyUnit || '') : '';
         });
+        return s;
+    }
+
+    function plainTextFromRich(text) {
+        var s = convertEscapeCodes(text);
+        s = s.replace(/\uE000/g, '\\');
+        s = s.replace(/\\(?:Speaker|Style|Kind|Mode|Accent|Color|Speed|Wait|Auto|SE|Shake|Wave|Emphasis)\[[^\]]*\]/gi, '');
         s = s.replace(/\\[CI]\[\d+\]/gi, '');
+        s = s.replace(/\\(?:Bold|Italic)(?![A-Za-z])/gi, '');
         s = s.replace(/\\[{}.|!^><$]/g, '');
-        s = s.replace(/\\\\/g, '\\');
+        s = s.replace(/\\[A-Za-z]+(?:\[[^\]]*\])?/g, '');
         return s;
     }
 
@@ -202,13 +306,21 @@
             style: extractTag(text, 'Style').toLowerCase(),
             kind: extractTag(text, 'Kind').toLowerCase(),
             mode: extractTag(text, 'Mode').toLowerCase(),
-            accent: extractTag(text, 'Accent')
+            accent: extractTag(text, 'Accent'),
+            warnings: []
         };
         var nameMatch = text.match(/\\n<([^>]+)>/i);
         if (nameMatch) parsed.name = nameMatch[1].trim();
+        ['Speaker', 'Style', 'Kind', 'Mode', 'Accent'].forEach(function(tag) {
+            var malformed = new RegExp('\\\\' + tag + '(?!\\[)', 'i');
+            if (malformed.test(text)) {
+                parsed.warnings.push('Malformed \\' + tag + ' tag; expected \\' + tag + '[value].');
+            }
+        });
         text = text.replace(/\\n<[^>]+>/gi, '');
         text = text.replace(/\\(?:Speaker|Style|Kind|Mode|Accent)\[[^\]]+\]/gi, '');
-        parsed.text = convertEscapeCodes(text).replace(/^\r?\n/, '');
+        parsed.richText = convertEscapeCodes(text).replace(/^\r?\n/, '');
+        parsed.text = plainTextFromRich(parsed.richText);
         return parsed;
     }
 
@@ -253,32 +365,285 @@
         return out;
     }
 
+    function tokenizeRichText(text, baseFontSize) {
+        var units = [];
+        var state = {
+            color: '#000000',
+            fontSize: baseFontSize,
+            speed: 1,
+            instant: false,
+            bold: false,
+            italic: false,
+            emphasis: false,
+            emphasisChars: 0,
+            shake: false,
+            wave: false
+        };
+        var s = String(text || '');
+        var i = 0;
+
+        function pushControl(action, value) {
+            units.push({ type: 'control', action: action, value: value, width: 0 });
+        }
+        function pushChar(ch) {
+            units.push({
+                type: 'char',
+                text: ch,
+                color: state.color,
+                fontSize: state.fontSize,
+                speed: state.speed,
+                instant: state.instant,
+                bold: state.bold || state.emphasis,
+                italic: state.italic,
+                emphasis: state.emphasis,
+                shake: state.shake,
+                wave: state.wave,
+                width: state.fontSize
+            });
+            if (state.emphasisChars > 0) {
+                state.emphasisChars--;
+                if (state.emphasisChars === 0) state.emphasis = false;
+            }
+        }
+        function parseNumber(value, fallback) {
+            var n = Number(value);
+            return isNaN(n) ? fallback : n;
+        }
+
+        while (i < s.length) {
+            var ch = s.charAt(i);
+            if (ch === '\uE000') {
+                pushChar('\\');
+                i++;
+                continue;
+            }
+            if (ch === '\f') {
+                pushControl('pagebreak', 0);
+                i++;
+                continue;
+            }
+            if (ch === '\n' || ch === '\r') {
+                if (ch === '\r' && s.charAt(i + 1) === '\n') i++;
+                pushControl('newline', 0);
+                i++;
+                continue;
+            }
+            if (ch !== '\\') {
+                pushChar(ch);
+                i++;
+                continue;
+            }
+
+            var rest = s.slice(i + 1);
+            var bracket = rest.match(/^([A-Za-z]+)\[([^\]]*)\]/);
+            if (bracket) {
+                var code = bracket[1].toLowerCase();
+                var value = bracket[2].trim();
+                i += bracket[0].length + 1;
+                if (code === 'c') {
+                    var colorIndex = clamp(Math.floor(parseNumber(value, 0)), 0, TEXT_COLORS.length - 1);
+                    state.color = TEXT_COLORS[colorIndex];
+                } else if (code === 'color') {
+                    if (isValidColor(value)) state.color = value;
+                    else warnDialogue('Invalid rich-text color "' + value + '"; previous color retained.');
+                } else if (code === 'i') {
+                    units.push({
+                        type: 'icon',
+                        iconIndex: Math.max(0, Math.floor(parseNumber(value, 0))),
+                        color: state.color,
+                        fontSize: state.fontSize,
+                        speed: state.speed,
+                        instant: state.instant,
+                        shake: state.shake,
+                        wave: state.wave,
+                        width: baseFontSize * 2
+                    });
+                } else if (code === 'speed') {
+                    var speedWords = { slow: 0.5, normal: 1, fast: 2, instant: 99 };
+                    state.speed = speedWords[value.toLowerCase()] || clamp(parseNumber(value, 1), 0.1, 99);
+                    state.instant = state.speed >= 99;
+                } else if (code === 'wait') {
+                    pushControl('wait', clamp(Math.floor(parseNumber(value, 30)), 0, 600));
+                } else if (code === 'auto') {
+                    pushControl('auto', clamp(Math.floor(parseNumber(value, AUTO_WAIT_FRAMES)), 0, 3600));
+                } else if (code === 'se') {
+                    var seParts = value.split(',');
+                    var seName = String(seParts[0] || '').trim();
+                    if (/^[A-Za-z0-9_ -]+$/.test(seName)) {
+                        pushControl('se', {
+                            name: seName,
+                            volume: clamp(parseNumber(seParts[1], 85), 0, 100),
+                            pitch: clamp(parseNumber(seParts[2], 100), 50, 150)
+                        });
+                    } else {
+                        warnDialogue('Invalid SE cue "' + value + '"; cue ignored.');
+                    }
+                } else if (code === 'shake') {
+                    var shakeFrames = clamp(Math.floor(parseNumber(value, 24)), 0, 600);
+                    state.shake = shakeFrames > 0;
+                    pushControl('shake', shakeFrames);
+                } else if (code === 'wave') {
+                    var waveFrames = clamp(Math.floor(parseNumber(value, 60)), 0, 3600);
+                    state.wave = waveFrames > 0;
+                    pushControl('wave', waveFrames);
+                } else if (code === 'emphasis') {
+                    var emphasisFrames = clamp(Math.floor(parseNumber(value, 60)), 0, 3600);
+                    state.emphasis = emphasisFrames > 0;
+                    state.emphasisChars = emphasisFrames > 0 ? Math.max(1, Math.ceil(emphasisFrames / 2)) : 0;
+                } else if (code === 'speaker' || code === 'style' || code === 'kind' ||
+                        code === 'mode' || code === 'accent') {
+                    // Message-level tags are removed before tokenization.
+                } else {
+                    warnDialogue('Unknown rich-text code \\' + bracket[1] + '[...]; code ignored.');
+                }
+                continue;
+            }
+
+            var word = rest.match(/^(Bold|Italic)(?![A-Za-z])/i);
+            if (word) {
+                if (word[1].toLowerCase() === 'bold') state.bold = !state.bold;
+                else state.italic = !state.italic;
+                i += word[0].length + 1;
+                continue;
+            }
+
+            var symbol = rest.charAt(0);
+            i += 2;
+            if (symbol === '{') {
+                state.fontSize = clamp(state.fontSize + 2, 12, 24);
+            } else if (symbol === '}') {
+                state.fontSize = clamp(state.fontSize - 2, 12, 24);
+            } else if (symbol === '.') {
+                pushControl('wait', 15);
+            } else if (symbol === '|') {
+                pushControl('wait', 60);
+            } else if (symbol === '!') {
+                pushControl('pause', 0);
+            } else if (symbol === '>') {
+                state.instant = true;
+            } else if (symbol === '<') {
+                state.instant = false;
+            } else if (symbol === '^') {
+                pushControl('auto', 0);
+            } else if (symbol === '$') {
+                pushControl('gold', 0);
+            } else if (symbol) {
+                warnDialogue('Unknown rich-text code \\' + symbol + '; code ignored.');
+            }
+        }
+        return units;
+    }
+
+    function richLine(items) {
+        var width = 0;
+        var plain = '';
+        var visible = 0;
+        items.forEach(function(item) {
+            width += item.width || 0;
+            if (item.type === 'char') {
+                plain += item.text;
+                visible++;
+            } else if (item.type === 'icon') {
+                visible++;
+            }
+        });
+        return { items: items, width: width, text: plain, visibleCount: visible };
+    }
+
     function layoutPages(text, style) {
         var fontSize = fontSizeForStyle(style);
-        var extraPad = (style === 'thought' || style === 'shout') ? 96 : 0;
+        var extraPad = (style === 'thought' || style === 'shout') ? 128 : 0;
         var maxTextW = CARD_MAX_W - CARD_PAD_X * 2 - extraPad;
-        var maxChars = Math.max(8, Math.floor(maxTextW / fontSize));
+        var units = tokenizeRichText(text, fontSize);
         var lines = [];
-        var rawPages = String(text || '').split('\f');
-        for (var p = 0; p < rawPages.length; p++) {
-            var rawLines = rawPages[p].split(/\r?\n/);
-            for (var i = 0; i < rawLines.length; i++) {
-                var wrapped = wrapLine(rawLines[i], maxChars);
-                for (var j = 0; j < wrapped.length; j++) lines.push(wrapped[j]);
+        var current = [];
+        var currentWidth = 0;
+        var pendingControls = [];
+
+        function flushLine() {
+            while (current.length > 0 && current[current.length - 1].type === 'char' &&
+                    current[current.length - 1].text === ' ') {
+                currentWidth -= current[current.length - 1].width;
+                current.pop();
             }
-            if (p < rawPages.length - 1) {
-                while (lines.length % MAX_LINES !== 0) lines.push('');
-            }
+            lines.push(richLine(current.concat(pendingControls)));
+            current = [];
+            currentWidth = 0;
+            pendingControls = [];
         }
-        if (lines.length === 0) lines.push('');
+        function addItem(item) {
+            if (item.type === 'control') {
+                if (item.action === 'newline') flushLine();
+                else if (item.action === 'pagebreak') {
+                    flushLine();
+                    while (lines.length % MAX_LINES !== 0) lines.push(richLine([]));
+                } else pendingControls.push(item);
+                return;
+            }
+            if (item.type === 'char' && item.text === ' ' && current.length === 0) return;
+            if (currentWidth + item.width > maxTextW && current.length > 0) {
+                flushLine();
+                if (item.type === 'char' && item.text === ' ') return;
+            }
+            current = current.concat(pendingControls);
+            pendingControls = [];
+            current.push(item);
+            currentWidth += item.width;
+        }
+
+        // Wrap by words where possible, while retaining control order.
+        var word = [];
+        var wordWidth = 0;
+        function flushWord() {
+            if (word.length === 0) return;
+            if (wordWidth > maxTextW) {
+                word.forEach(addItem);
+            } else {
+                if (currentWidth > 0 && currentWidth + fontSize + wordWidth > maxTextW) flushLine();
+                if (currentWidth > 0) {
+                    addItem({
+                        type: 'char', text: ' ', color: '#000000', fontSize: fontSize,
+                        speed: 1, instant: false, bold: false, italic: false,
+                        emphasis: false, shake: false, wave: false, width: fontSize
+                    });
+                }
+                word.forEach(addItem);
+            }
+            word = [];
+            wordWidth = 0;
+        }
+        units.forEach(function(unit) {
+            if (unit.type === 'char' && unit.text === ' ') {
+                flushWord();
+            } else if (unit.type === 'control' &&
+                    (unit.action === 'newline' || unit.action === 'pagebreak')) {
+                flushWord();
+                addItem(unit);
+            } else {
+                word.push(unit);
+                wordWidth += unit.width || 0;
+            }
+        });
+        flushWord();
+        if (current.length > 0 || pendingControls.length > 0 || lines.length === 0) flushLine();
+
         var pages = [];
         for (var k = 0; k < lines.length; k += MAX_LINES) {
-            pages.push(lines.slice(k, k + MAX_LINES));
+            var pageLines = lines.slice(k, k + MAX_LINES);
+            var visible = 0;
+            var plainLines = [];
+            pageLines.forEach(function(line) {
+                visible += line.visibleCount;
+                plainLines.push(line.text);
+            });
+            pages.push({
+                lines: pageLines,
+                visibleCount: visible,
+                text: plainLines.join('\n')
+            });
         }
         var longest = 0;
-        for (var m = 0; m < lines.length; m++) {
-            longest = Math.max(longest, dogicaTextWidth(lines[m], fontSize));
-        }
+        lines.forEach(function(line) { longest = Math.max(longest, line.width); });
         var width = clamp(longest + CARD_PAD_X * 2 + extraPad, CARD_MIN_W, CARD_MAX_W);
         return { pages: pages, width: Math.round(width), fontSize: fontSize };
     }
@@ -575,6 +940,20 @@
         this._inputConsumed = false;
         this._choiceIndex = 0;
         this._choiceRects = [];
+        this._choiceHoverIndex = -1;
+        this._choicePressedIndex = -1;
+        this._pendingChoice = null;
+        this._inputRects = [];
+        this._inputHoverIndex = -1;
+        this._inputPressedIndex = -1;
+        this._inputAnimFrame = 0;
+        this._effectFrame = 0;
+        this._waitTimer = 0;
+        this._pauseForInput = false;
+        this._autoAdvanceFrames = null;
+        this._shakeUntilFrame = 0;
+        this._waveUntilFrame = 0;
+        this._voiceCounter = 0;
         this._backlogOpen = false;
         this._toastTimer = 0;
         this._letterboxProgress = FD.cutscene ? 1 : 0;
@@ -628,6 +1007,10 @@
         this._choiceSprite.visible = false;
         this.addChild(this._choiceSprite);
 
+        this._inputSprite = new Sprite();
+        this._inputSprite.visible = false;
+        this.addChild(this._inputSprite);
+
         this._autoButton = new Sprite(new Bitmap(76, 38));
         this._autoButton.x = SCREEN_W - 88;
         this._autoButton.y = 48;
@@ -648,6 +1031,12 @@
             if (self._frameBitmaps[key].addLoadListener) self._frameBitmaps[key].addLoadListener(redraw);
         });
         if (this._paperBitmap.addLoadListener) this._paperBitmap.addLoadListener(redraw);
+        [this._promptBitmap, this._autoBitmap, this._skipBitmap].forEach(function(bitmap) {
+            if (bitmap.addLoadListener) bitmap.addLoadListener(function() {
+                self._autoButtonCacheKey = '';
+                redraw();
+            });
+        });
         if (this._promptBitmap.addLoadListener) this._promptBitmap.addLoadListener(redraw);
         this._redrawAutoButton(false, false);
     };
@@ -663,15 +1052,48 @@
     Sprite_FloatingDialogue.prototype.startMessage = function() {
         var rawText = safeAllText();
         var parsed = parseMessage(rawText);
+        parsed.warnings.forEach(function(message) { warnDialogue(message); });
+        var requestedSpeaker = String(parsed.speaker || FD.next.speaker || '').trim();
+        var registryId = normalizeSpeakerId(requestedSpeaker);
+        var registry = FD.speakers[registryId] || null;
+        if (registry) {
+            parsed.registryId = registryId;
+            parsed.speaker = registry.speaker || requestedSpeaker;
+            if (!parsed.name && registry.name) parsed.name = registry.name;
+            if (!parsed.style && !FD.next.style && registry.style) parsed.style = registry.style;
+            if (!parsed.kind && !FD.next.kind && registry.kind) parsed.kind = registry.kind;
+            if (!parsed.mode && !FD.next.mode && registry.mode) parsed.mode = registry.mode;
+            if (!parsed.accent && !FD.next.accent && registry.accent) parsed.accent = registry.accent;
+        } else if (requestedSpeaker &&
+                !/^(player|leader|none|narration|system|follower[: ]?\d+|event[: ]?\d+|actor[: ]?\d+|ally[: ]?\d+|enemy[: ]?\d+)$/i.test(requestedSpeaker)) {
+            warnDialogue('Unknown speaker "' + requestedSpeaker + '"; event/default speaker fallback used.');
+        }
         var kind = parsed.kind || FD.next.kind || 'dialogue';
-        var style = normalizeStyle(parsed.style || FD.next.style, kind);
+        if (['dialogue', 'action'].indexOf(kind) < 0) {
+            warnDialogue('Unknown dialogue kind "' + kind + '"; dialogue fallback used.');
+            kind = 'dialogue';
+        }
+        var rawStyle = parsed.style || FD.next.style || '';
+        var style = normalizeStyle(rawStyle, kind);
+        if (rawStyle && ['normal', 'thought', 'shout', 'whisper', 'narration', 'system', 'action'].indexOf(rawStyle) < 0) {
+            warnDialogue('Unknown dialogue style "' + rawStyle + '"; normal fallback used.');
+        }
         var mode = parsed.mode || FD.next.mode || 'floating';
+        if (['floating', 'docked'].indexOf(mode) < 0) {
+            warnDialogue('Unknown dialogue mode "' + mode + '"; floating fallback used.');
+            mode = 'floating';
+        }
         var speaker = resolveSpeaker(this._scene, parsed, FD.pendingContext);
+        speaker.registryId = registryId;
+        speaker.registry = registry;
         if (style === 'narration') mode = 'docked';
-        var layout = layoutPages(parsed.text, style);
+        var layout = layoutPages(parsed.richText, style);
+        if (layout.pages.length > 6) {
+            warnDialogue('Dialogue has ' + layout.pages.length + ' pages; consider splitting the event text.');
+        }
         var maxLines = 1;
         for (var i = 0; i < layout.pages.length; i++) {
-            maxLines = Math.max(maxLines, layout.pages[i].length);
+            maxLines = Math.max(maxLines, layout.pages[i].lines.length);
         }
         var width = layout.width;
         var height = this._cardHeight(maxLines) + ((style === 'thought' || style === 'shout') ? 24 : 0);
@@ -685,12 +1107,23 @@
         this._style = style;
         this._mode = mode;
         this._speaker = speaker;
-        this._accent = parsed.accent || FD.next.accent || '#b07c20';
+        this._accent = parsed.accent || FD.next.accent || '#000000';
+        if (!isValidColor(this._accent)) {
+            warnDialogue('Invalid dialogue accent "' + this._accent + '"; black fallback used.');
+            this._accent = '#000000';
+        }
         this._pages = layout.pages;
         this._fontSize = layout.fontSize;
         this._pageIndex = 0;
-        this._revealedChars = FD.autoSkip ? this._currentPageText().length : 1;
-        this._typeTimer = CHAR_DELAY_FRAMES;
+        this._revealedChars = 0;
+        this._processedControls = {};
+        this._waitTimer = 0;
+        this._pauseForInput = false;
+        this._autoAdvanceFrames = null;
+        this._shakeUntilFrame = 0;
+        this._waveUntilFrame = 0;
+        this._voiceCounter = 0;
+        this._typeTimer = 0;
         this._autoTimer = 0;
         this._choiceIndex = 0;
         this._inputStarted = false;
@@ -755,6 +1188,7 @@
         this._card.visible = true;
         this._autoButton.visible = true;
         this._choiceSprite.visible = false;
+        this._inputSprite.visible = false;
         FD.next = {};
         FD.pendingContext = null;
         this._redrawAll();
@@ -779,33 +1213,97 @@
     };
 
     Sprite_FloatingDialogue.prototype._currentPage = function() {
-        return this._pages ? (this._pages[this._pageIndex] || ['']) : [''];
+        return this._pages ? (this._pages[this._pageIndex] || { lines: [], visibleCount: 0, text: '' }) :
+            { lines: [], visibleCount: 0, text: '' };
     };
 
     Sprite_FloatingDialogue.prototype._currentPageText = function() {
-        return this._currentPage().join('\n');
+        return this._currentPage().text || '';
+    };
+
+    Sprite_FloatingDialogue.prototype._currentPageVisibleCount = function() {
+        return this._currentPage().visibleCount || 0;
     };
 
     Sprite_FloatingDialogue.prototype._typingDone = function() {
-        return this._revealedChars >= this._currentPageText().length;
+        return this._revealedChars >= this._currentPageVisibleCount();
     };
 
-    Sprite_FloatingDialogue.prototype._visiblePageLines = function() {
-        var lines = this._currentPage();
-        var remaining = this._revealedChars;
-        var out = [];
-        for (var i = 0; i < lines.length; i++) {
-            if (remaining <= 0) out.push('');
-            else if (remaining >= lines[i].length) {
-                out.push(lines[i]);
-                remaining -= lines[i].length;
-            } else {
-                out.push(lines[i].slice(0, remaining));
-                remaining = 0;
+    Sprite_FloatingDialogue.prototype._pageItems = function() {
+        var items = [];
+        this._currentPage().lines.forEach(function(line) {
+            line.items.forEach(function(item) { items.push(item); });
+        });
+        return items;
+    };
+
+    Sprite_FloatingDialogue.prototype._processControl = function(item, suppressSound) {
+        var frame = Graphics.frameCount || 0;
+        if (item.action === 'wait') {
+            this._waitTimer = Math.max(this._waitTimer || 0, item.value || 0);
+        } else if (item.action === 'pause') {
+            this._pauseForInput = true;
+        } else if (item.action === 'auto') {
+            this._autoAdvanceFrames = item.value;
+            this._autoTimer = 0;
+        } else if (item.action === 'se') {
+            if (!suppressSound && item.value) {
+                playSe(item.value.name, item.value.volume, item.value.pitch);
             }
-            if (i < lines.length - 1 && remaining > 0) remaining--;
+        } else if (item.action === 'shake') {
+            this._shakeUntilFrame = frame + (item.value || 0);
+        } else if (item.action === 'wave') {
+            this._waveUntilFrame = frame + (item.value || 0);
+        } else if (item.action === 'gold') {
+            var scene = this._scene;
+            if (scene && scene._messageWindow && scene._messageWindow._goldWindow) {
+                scene._messageWindow._goldWindow.open();
+            }
         }
-        return out;
+    };
+
+    Sprite_FloatingDialogue.prototype._processControlsAtReveal = function(suppressSound) {
+        var items = this._pageItems();
+        var visible = 0;
+        for (var i = 0; i < items.length; i++) {
+            var item = items[i];
+            if (item.type === 'control') {
+                if (visible <= this._revealedChars && !this._processedControls[i]) {
+                    this._processedControls[i] = true;
+                    this._processControl(item, suppressSound);
+                    if (this._waitTimer > 0 || this._pauseForInput) break;
+                }
+            } else {
+                visible++;
+                if (visible > this._revealedChars) break;
+            }
+        }
+    };
+
+    Sprite_FloatingDialogue.prototype._completePage = function() {
+        this._revealedChars = this._currentPageVisibleCount();
+        this._waitTimer = 0;
+        this._pauseForInput = false;
+        this._processControlsAtReveal(true);
+        this._waitTimer = 0;
+        this._pauseForInput = false;
+        this._state = 'waiting';
+        this._autoTimer = 0;
+    };
+
+    Sprite_FloatingDialogue.prototype._playVoiceBlip = function(item) {
+        if (FD.autoSkip || !item || item.type !== 'char' || !/[A-Za-z0-9]/.test(item.text)) return;
+        this._voiceCounter = (this._voiceCounter || 0) + 1;
+        if (this._voiceCounter % 2 !== 0) return;
+        var registry = this._speaker && this._speaker.registry ? this._speaker.registry : {};
+        var styleVoice = STYLE_VOICES[this._style] || STYLE_VOICES.normal;
+        var voice = registry.voice != null ? registry.voice : (VOICE_BLIP_SE || styleVoice.voice);
+        if (!voice) return;
+        var volume = registry.volume != null ? Number(registry.volume) :
+            (VOICE_BLIP_SE ? VOICE_BLIP_VOLUME : styleVoice.volume);
+        var pitch = registry.pitch != null ? Number(registry.pitch) : styleVoice.pitch;
+        pitch += (item.text.charCodeAt(0) % 13) - 6;
+        playSe(voice, clamp(volume, 0, 100), clamp(pitch, 50, 150));
     };
 
     Sprite_FloatingDialogue.prototype._drawPaper = function(ctx, x, y, w, h, dark) {
@@ -813,9 +1311,129 @@
             var pattern = ctx.createPattern(this._paperBitmap._canvas, 'repeat');
             ctx.fillStyle = pattern;
         } else {
-            ctx.fillStyle = dark ? 'rgba(18,20,28,0.92)' : '#f3e2bd';
+            ctx.fillStyle = '#ffffff';
         }
         ctx.fillRect(x, y, w, h);
+    };
+
+
+    Sprite_FloatingDialogue.prototype._usesUnifiedCard = function() {
+        return this._style === 'normal' || this._style === 'whisper' ||
+            this._style === 'action';
+    };
+
+    Sprite_FloatingDialogue.prototype._tailGeometry = function() {
+        var placement = this._placement;
+        var w = this._cardW;
+        var h = this._cardH;
+        return {
+            side: placement.side,
+            centerX: clamp(placement.tailX - placement.x, 24, w - 24),
+            centerY: clamp(placement.tailY - placement.y, 20, h - 20),
+            tipX: placement.anchorX - placement.x,
+            tipY: placement.anchorY - placement.y,
+            half: 13
+        };
+    };
+
+    // Normal, whisper, and action cards are drawn as one silhouette.
+    // The tail is a detour in the card outline, so fill and border remain
+    // continuous at the join instead of layering a separate triangle over
+    // a scaled frame asset.
+    Sprite_FloatingDialogue.prototype._drawUnifiedCard = function(bmp) {
+        var ctx = bmp._context;
+        var w = this._cardW;
+        var h = this._cardH;
+        var placement = this._placement;
+        var hasTail = placement && placement.side !== 'docked' &&
+            placement.side !== 'docked-top' && placement.side !== 'docked-bottom';
+        var border = this._style === 'whisper' ? 3 : 4;
+        var radius = this._style === 'whisper' ? 22 : 18;
+        var chamfer = 14;
+        var corner = this._style === 'action' ? chamfer : radius;
+        var x0 = border / 2;
+        var y0 = border / 2;
+        var x1 = w - border / 2;
+        var y1 = h - border / 2;
+        var tail = hasTail ? this._tailGeometry() : null;
+        if (tail) {
+            var reserve = corner + tail.half + 2;
+            tail.centerX = clamp(tail.centerX, reserve, w - reserve);
+            tail.centerY = clamp(tail.centerY, reserve, h - reserve);
+        }
+
+        ctx.save();
+        ctx.translate(40, 40);
+        ctx.beginPath();
+        if (this._style === 'action') {
+            ctx.moveTo(x0 + chamfer, y0);
+            if (tail && tail.side === 'below') {
+                ctx.lineTo(tail.centerX - tail.half, y0);
+                ctx.lineTo(tail.tipX, tail.tipY);
+                ctx.lineTo(tail.centerX + tail.half, y0);
+            }
+            ctx.lineTo(x1 - chamfer, y0);
+            ctx.lineTo(x1, y0 + chamfer);
+            if (tail && tail.side === 'left') {
+                ctx.lineTo(x1, tail.centerY - tail.half);
+                ctx.lineTo(tail.tipX, tail.tipY);
+                ctx.lineTo(x1, tail.centerY + tail.half);
+            }
+            ctx.lineTo(x1, y1 - chamfer);
+            ctx.lineTo(x1 - chamfer, y1);
+            if (tail && tail.side === 'above') {
+                ctx.lineTo(tail.centerX + tail.half, y1);
+                ctx.lineTo(tail.tipX, tail.tipY);
+                ctx.lineTo(tail.centerX - tail.half, y1);
+            }
+            ctx.lineTo(x0 + chamfer, y1);
+            ctx.lineTo(x0, y1 - chamfer);
+            if (tail && tail.side === 'right') {
+                ctx.lineTo(x0, tail.centerY + tail.half);
+                ctx.lineTo(tail.tipX, tail.tipY);
+                ctx.lineTo(x0, tail.centerY - tail.half);
+            }
+            ctx.lineTo(x0, y0 + chamfer);
+        } else {
+            ctx.moveTo(x0 + radius, y0);
+            if (tail && tail.side === 'below') {
+                ctx.lineTo(tail.centerX - tail.half, y0);
+                ctx.lineTo(tail.tipX, tail.tipY);
+                ctx.lineTo(tail.centerX + tail.half, y0);
+            }
+            ctx.lineTo(x1 - radius, y0);
+            ctx.quadraticCurveTo(x1, y0, x1, y0 + radius);
+            if (tail && tail.side === 'left') {
+                ctx.lineTo(x1, tail.centerY - tail.half);
+                ctx.lineTo(tail.tipX, tail.tipY);
+                ctx.lineTo(x1, tail.centerY + tail.half);
+            }
+            ctx.lineTo(x1, y1 - radius);
+            ctx.quadraticCurveTo(x1, y1, x1 - radius, y1);
+            if (tail && tail.side === 'above') {
+                ctx.lineTo(tail.centerX + tail.half, y1);
+                ctx.lineTo(tail.tipX, tail.tipY);
+                ctx.lineTo(tail.centerX - tail.half, y1);
+            }
+            ctx.lineTo(x0 + radius, y1);
+            ctx.quadraticCurveTo(x0, y1, x0, y1 - radius);
+            if (tail && tail.side === 'right') {
+                ctx.lineTo(x0, tail.centerY + tail.half);
+                ctx.lineTo(tail.tipX, tail.tipY);
+                ctx.lineTo(x0, tail.centerY - tail.half);
+            }
+            ctx.lineTo(x0, y0 + radius);
+            ctx.quadraticCurveTo(x0, y0, x0 + radius, y0);
+        }
+        ctx.closePath();
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+        ctx.strokeStyle = this._accent || '#000000';
+        ctx.lineWidth = border;
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.stroke();
+        ctx.restore();
     };
 
     Sprite_FloatingDialogue.prototype._drawProceduralCard = function(bmp) {
@@ -825,13 +1443,13 @@
         var dark = this._style === 'narration';
         ctx.save();
         ctx.translate(40, 40);
-        ctx.shadowColor = 'rgba(0,0,0,0.35)';
+        ctx.shadowColor = 'rgba(0,0,0,0.18)';
         ctx.shadowBlur = 0;
         ctx.shadowOffsetX = 3;
         ctx.shadowOffsetY = 4;
         this._drawPaper(ctx, 0, 0, w, h, dark);
         ctx.shadowColor = 'transparent';
-        ctx.strokeStyle = this._accent || '#b07c20';
+        ctx.strokeStyle = this._accent || '#000000';
         ctx.lineWidth = this._style === 'shout' || this._style === 'action' ? 4 : 2;
         if (this._style === 'thought') {
             ctx.setLineDash([2, 6]);
@@ -854,9 +1472,6 @@
             ctx.stroke();
         } else {
             ctx.strokeRect(1, 1, w - 2, h - 2);
-            ctx.strokeStyle = 'rgba(176,124,32,0.55)';
-            ctx.lineWidth = 1;
-            ctx.strokeRect(5, 5, w - 10, h - 10);
         }
         ctx.restore();
     };
@@ -866,7 +1481,22 @@
         var w = this._cardW;
         var h = this._cardH;
         var frameBmp = this._frameBitmaps[this._style];
-        if (bitmapReady(frameBmp)) {
+        if (this._usesUnifiedCard()) {
+            var unifiedBg = this._unifiedCardBitmap;
+            if (!unifiedBg || unifiedBg.width !== w + 80 || unifiedBg.height !== h + 80) {
+                unifiedBg = new Bitmap(w + 80, h + 80);
+                this._unifiedCardBitmap = unifiedBg;
+            } else {
+                unifiedBg.clear();
+            }
+            this._drawUnifiedCard(unifiedBg);
+            unifiedBg._setDirty();
+            this._cardBg.bitmap = unifiedBg;
+            this._cardBg.setFrame(0, 0, unifiedBg.width, unifiedBg.height);
+            this._cardBg.scale.x = 1;
+            this._cardBg.scale.y = 1;
+            this._cardBg.opacity = this._style === 'whisper' ? 225 : 255;
+        } else if (bitmapReady(frameBmp)) {
             this._cardBg.bitmap = frameBmp;
             this._cardBg.setFrame(0, 0, frameBmp.width, frameBmp.height);
             this._cardBg.scale.x = w / frameBmp.width;
@@ -883,104 +1513,207 @@
             this._cardBg.opacity = this._style === 'whisper' ? 225 : 255;
         }
 
-        var bmp = new Bitmap(w + 80, h + 80);
+        var bmp = this._cardOverlay.bitmap;
+        if (!bmp || bmp.width !== w + 80 || bmp.height !== h + 80) {
+            bmp = new Bitmap(w + 80, h + 80);
+        } else {
+            bmp.clear();
+        }
         var ctx = bmp._context;
-        var ox = 40;
-        var oy = 40;
         var placement = this._placement;
-        var dark = this._style === 'narration';
         ctx.save();
-        ctx.translate(ox, oy);
+        ctx.translate(40, 40);
 
-        if (placement.side !== 'docked' && placement.side !== 'docked-top' &&
+        if (!this._usesUnifiedCard() && placement.side !== 'docked' &&
+                placement.side !== 'docked-top' &&
                 placement.side !== 'docked-bottom' && this._style !== 'narration') {
-            var tailLocalX = clamp(placement.tailX - placement.x, 24, w - 24);
-            var tailLocalY = clamp(placement.tailY - placement.y, 20, h - 20);
-            var anchorLocalX = placement.anchorX - placement.x;
-            var anchorLocalY = placement.anchorY - placement.y;
-            ctx.fillStyle = this._accent || '#b07c20';
-            ctx.strokeStyle = '#6d4a12';
-            ctx.lineWidth = 2;
+            var tail = this._tailGeometry();
+            var tailLocalX = tail.centerX;
+            var tailLocalY = tail.centerY;
+            var anchorLocalX = tail.tipX;
+            var anchorLocalY = tail.tipY;
+            var edgeScale = placement.side === 'above' || placement.side === 'below' ?
+                h / 160 : w / 440;
+            ctx.fillStyle = '#ffffff';
+            ctx.strokeStyle = this._accent || '#000000';
+            ctx.lineWidth = clamp(6 * edgeScale, 3, 6);
+            ctx.lineJoin = 'round';
+            ctx.lineCap = 'round';
             if (this._style === 'thought') {
-                for (var d = 1; d <= 3; d++) {
-                    var t = d / 4;
-                    var cx = tailLocalX + (anchorLocalX - tailLocalX) * t;
-                    var cy = (placement.side === 'above' ? h : 0) +
-                        (anchorLocalY - (placement.side === 'above' ? h : 0)) * t;
+                var startX = tailLocalX;
+                var startY = tailLocalY;
+                if (placement.side === 'above') startY = h * 0.94;
+                else if (placement.side === 'below') startY = h * 0.06;
+                else if (placement.side === 'left') startX = w * 0.94;
+                else if (placement.side === 'right') startX = w * 0.06;
+                for (var d = 1; d <= 2; d++) {
+                    var t = d === 1 ? 0.22 : 0.55;
+                    var cx = startX + (anchorLocalX - startX) * t;
+                    var cy = startY + (anchorLocalY - startY) * t;
                     ctx.beginPath();
-                    ctx.arc(cx, cy, 7 - d, 0, Math.PI * 2);
+                    ctx.arc(cx, cy, d === 1 ? 9 : 6, 0, Math.PI * 2);
                     ctx.fill();
                     ctx.stroke();
                 }
             } else {
-                ctx.beginPath();
+                // Shout keeps its burst frame. The tail fill extends well
+                // inside the burst and its outline uses the frame border
+                // width, so no erase stroke crosses the finished join.
+                var half = 14;
+                var outerA;
+                var outerB;
+                var innerA;
+                var innerB;
                 if (placement.side === 'above') {
-                    ctx.moveTo(tailLocalX - 10, h - 2);
-                    ctx.lineTo(tailLocalX + 10, h - 2);
-                    ctx.lineTo(anchorLocalX, anchorLocalY);
+                    outerA = { x: tailLocalX - half, y: h * 0.94 };
+                    outerB = { x: tailLocalX + half, y: h * 0.94 };
+                    innerA = { x: tailLocalX - half, y: h * 0.78 };
+                    innerB = { x: tailLocalX + half, y: h * 0.78 };
                 } else if (placement.side === 'below') {
-                    ctx.moveTo(tailLocalX - 10, 2);
-                    ctx.lineTo(tailLocalX + 10, 2);
-                    ctx.lineTo(anchorLocalX, anchorLocalY);
+                    outerA = { x: tailLocalX - half, y: h * 0.06 };
+                    outerB = { x: tailLocalX + half, y: h * 0.06 };
+                    innerA = { x: tailLocalX - half, y: h * 0.22 };
+                    innerB = { x: tailLocalX + half, y: h * 0.22 };
                 } else if (placement.side === 'left') {
-                    ctx.moveTo(w - 2, tailLocalY - 10);
-                    ctx.lineTo(w - 2, tailLocalY + 10);
-                    ctx.lineTo(anchorLocalX, anchorLocalY);
-                } else if (placement.side === 'right') {
-                    ctx.moveTo(2, tailLocalY - 10);
-                    ctx.lineTo(2, tailLocalY + 10);
-                    ctx.lineTo(anchorLocalX, anchorLocalY);
+                    outerA = { x: w * 0.94, y: tailLocalY - half };
+                    outerB = { x: w * 0.94, y: tailLocalY + half };
+                    innerA = { x: w * 0.86, y: tailLocalY - half };
+                    innerB = { x: w * 0.86, y: tailLocalY + half };
+                } else {
+                    outerA = { x: w * 0.06, y: tailLocalY - half };
+                    outerB = { x: w * 0.06, y: tailLocalY + half };
+                    innerA = { x: w * 0.14, y: tailLocalY - half };
+                    innerB = { x: w * 0.14, y: tailLocalY + half };
                 }
+                ctx.beginPath();
+                ctx.moveTo(innerA.x, innerA.y);
+                ctx.lineTo(outerA.x, outerA.y);
+                ctx.lineTo(anchorLocalX, anchorLocalY);
+                ctx.lineTo(outerB.x, outerB.y);
+                ctx.lineTo(innerB.x, innerB.y);
                 ctx.closePath();
                 ctx.fill();
+                ctx.beginPath();
+                ctx.moveTo(outerA.x, outerA.y);
+                ctx.lineTo(anchorLocalX, anchorLocalY);
+                ctx.lineTo(outerB.x, outerB.y);
                 ctx.stroke();
             }
         }
 
         if (this._speaker && this._speaker.name) {
             var name = this._speaker.name;
-            var nameW = Math.min(w - 24, dogicaTextWidth(name, 15) + 24);
-            ctx.fillStyle = dark ? 'rgba(28,30,40,0.96)' : '#fff0c8';
-            ctx.strokeStyle = this._accent || '#b07c20';
+            var nameW = Math.min(w - 24, dogicaTextWidth(name, 15) + 34);
+            var plateX = 12;
+            var plateY = -12;
+            var radius = 6;
+            ctx.beginPath();
+            ctx.moveTo(plateX + radius, plateY);
+            ctx.lineTo(plateX + nameW - radius, plateY);
+            ctx.quadraticCurveTo(plateX + nameW, plateY, plateX + nameW, plateY + radius);
+            ctx.lineTo(plateX + nameW, plateY + NAMEPLATE_H - radius);
+            ctx.quadraticCurveTo(plateX + nameW, plateY + NAMEPLATE_H,
+                plateX + nameW - radius, plateY + NAMEPLATE_H);
+            ctx.lineTo(plateX + radius, plateY + NAMEPLATE_H);
+            ctx.quadraticCurveTo(plateX, plateY + NAMEPLATE_H, plateX, plateY + NAMEPLATE_H - radius);
+            ctx.lineTo(plateX, plateY + radius);
+            ctx.quadraticCurveTo(plateX, plateY, plateX + radius, plateY);
+            ctx.closePath();
+            ctx.fillStyle = '#ffffff';
+            ctx.fill();
+            ctx.strokeStyle = this._accent || '#000000';
             ctx.lineWidth = 2;
-            ctx.fillRect(12, -12, nameW, NAMEPLATE_H);
-            ctx.strokeRect(12, -12, nameW, NAMEPLATE_H);
+            ctx.stroke();
+            ctx.fillStyle = this._accent || '#000000';
+            ctx.beginPath();
+            ctx.moveTo(plateX + 10, plateY + NAMEPLATE_H / 2 - 4);
+            ctx.lineTo(plateX + 14, plateY + NAMEPLATE_H / 2);
+            ctx.lineTo(plateX + 10, plateY + NAMEPLATE_H / 2 + 4);
+            ctx.lineTo(plateX + 6, plateY + NAMEPLATE_H / 2);
+            ctx.closePath();
+            ctx.fill();
             ctx.font = '15px GameFont, sans-serif';
-            ctx.fillStyle = dark ? '#ffd83b' : '#4a2f10';
+            ctx.fillStyle = '#000000';
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
-            ctx.fillText(name, 12 + nameW / 2, 0);
+            ctx.fillText(name, plateX + 10 + (nameW - 10) / 2, plateY + NAMEPLATE_H / 2);
         }
 
-        var extraPad = (this._style === 'thought' || this._style === 'shout') ? 38 : 0;
-        var textX = CARD_PAD_X + extraPad;
-        var textY = CARD_PAD_Y + NAMEPLATE_H;
-        var lines = this._visiblePageLines();
-        ctx.font = this._fontSize + 'px GameFont, sans-serif';
-        ctx.fillStyle = dark ? '#f5f0df' : '#3d2812';
         var centered = this._style === 'thought' || this._style === 'shout';
-        ctx.textAlign = centered ? 'center' : 'left';
-        ctx.textBaseline = 'top';
-        for (var i = 0; i < lines.length; i++) {
-            ctx.fillText(lines[i], centered ? w / 2 : textX, textY + i * LINE_HEIGHT);
-        }
+        var textY = CARD_PAD_Y + NAMEPLATE_H;
+        var frame = Graphics.frameCount || 0;
+        var shakeActive = frame < (this._shakeUntilFrame || 0);
+        var waveActive = frame < (this._waveUntilFrame || 0);
+        var styleOffsetY = this._style === 'thought' ? Math.round(Math.sin(frame * 0.08)) : 0;
+        var visibleIndex = 0;
+        var iconSet = ImageManager.loadSystem('IconSet');
+        var self = this;
+        this._currentPage().lines.forEach(function(line, lineIndex) {
+            var x = centered ? (w - line.width) / 2 : CARD_PAD_X + (self._style === 'thought' || self._style === 'shout' ? 38 : 0);
+            var y = textY + lineIndex * LINE_HEIGHT + styleOffsetY;
+            line.items.forEach(function(item) {
+                if (item.type === 'control') return;
+                var revealed = visibleIndex < self._revealedChars;
+                if (revealed) {
+                    var offsetX = 0;
+                    var offsetY = 0;
+                    if (item.wave || waveActive) {
+                        offsetY += Math.round(Math.sin(frame * 0.25 + visibleIndex * 0.7) * 2);
+                    }
+                    if (item.shake || shakeActive) {
+                        offsetX += ((frame * 7 + visibleIndex * 11) % 5) - 2;
+                        offsetY += ((frame * 5 + visibleIndex * 7) % 3) - 1;
+                    }
+                    if (item.type === 'icon') {
+                        if (bitmapReady(iconSet)) {
+                            var sx = (item.iconIndex % 16) * 32;
+                            var sy = Math.floor(item.iconIndex / 16) * 32;
+                            bmp.blt(iconSet, sx, sy, 32, 32,
+                                x + offsetX + (item.width - 24) / 2,
+                                y + offsetY, 24, 24);
+                        }
+                    } else {
+                        ctx.font = (item.italic ? 'italic ' : '') + (item.bold ? 'bold ' : '') +
+                            item.fontSize + 'px GameFont, sans-serif';
+                        ctx.fillStyle = item.color || '#000000';
+                        ctx.textAlign = 'left';
+                        ctx.textBaseline = 'top';
+                        ctx.fillText(item.text, x + offsetX, y + offsetY);
+                        if (item.emphasis) {
+                            ctx.strokeStyle = item.color || '#000000';
+                            ctx.lineWidth = 2;
+                            ctx.beginPath();
+                            ctx.moveTo(x + offsetX, y + offsetY + item.fontSize + 2);
+                            ctx.lineTo(x + offsetX + item.width, y + offsetY + item.fontSize + 2);
+                            ctx.stroke();
+                        }
+                    }
+                }
+                x += item.width;
+                visibleIndex++;
+            });
+        });
         ctx.restore();
         bmp._setDirty();
         this._cardOverlay.bitmap = bmp;
         this._cardOverlay.setFrame(0, 0, bmp.width, bmp.height);
 
-        var promptVisible = this._state === 'waiting' && this._typingDone() && !this._backlogOpen;
+        var promptVisible = (this._state === 'waiting' && this._typingDone() && !this._backlogOpen) ||
+            this._pauseForInput;
         this._promptSprite.visible = promptVisible;
         if (promptVisible) {
-            var bob = Math.sin((Graphics.frameCount || 0) * 0.12) * 2;
-            this._promptSprite.x = w / 2 - 24;
-            this._promptSprite.y = h / 2 - 16 + bob;
+            var pulse = 0.5 + 0.5 * Math.sin(frame * 0.16);
+            var bob = Math.round(Math.sin(frame * 0.16) * 2);
+            this._promptSprite.x = w / 2 - 14;
+            this._promptSprite.y = h / 2 - 12 + bob;
+            this._promptSprite.opacity = Math.round(190 + pulse * 65);
             var promptBmp = bitmapReady(this._promptBitmap) ? this._promptBitmap : null;
             if (promptBmp) {
+                var promptSize = 16 + pulse * 3;
                 this._promptSprite.bitmap = promptBmp;
                 this._promptSprite.setFrame(0, 0, promptBmp.width, promptBmp.height);
-                this._promptSprite.scale.x = 18 / promptBmp.width;
-                this._promptSprite.scale.y = 18 / promptBmp.height;
+                this._promptSprite.scale.x = promptSize / promptBmp.width;
+                this._promptSprite.scale.y = promptSize / promptBmp.height;
             }
         }
     };
@@ -988,7 +1721,7 @@
     Sprite_FloatingDialogue.prototype._choiceData = function() {
         var choices = $gameMessage.choices ? $gameMessage.choices() : [];
         return choices.map(function(choice) {
-            var text = convertEscapeCodes(String(choice || ''));
+            var text = plainTextFromRich(String(choice || ''));
             var disabled = /^\[disabled\]/i.test(text);
             text = text.replace(/^\[disabled\]\s*/i, '');
             var iconMatch = String(choice || '').match(/\\I\[(\d+)\]/i);
@@ -1006,6 +1739,15 @@
             return;
         }
         var choices = this._choiceData();
+        if (!this._choiceWarned) {
+            this._choiceWarned = true;
+            if (choices.length > 6) warnDialogue('Choice list has ' + choices.length + ' entries; panel may overflow the screen.');
+            choices.forEach(function(choice) {
+                if (dogicaTextWidth(choice.text, 17) > 376) {
+                    warnDialogue('Choice text may overflow the panel: "' + choice.text + '".');
+                }
+            });
+        }
         var rowH = 34;
         var width = 280;
         for (var i = 0; i < choices.length; i++) {
@@ -1024,7 +1766,7 @@
         var ctx = bmp._context;
         ctx.save();
         this._drawPaper(ctx, 0, 0, width, height, false);
-        ctx.strokeStyle = this._accent || '#b07c20';
+        ctx.strokeStyle = this._accent || '#000000';
         ctx.lineWidth = 2;
         ctx.strokeRect(1, 1, width - 2, height - 2);
         ctx.font = '17px GameFont, sans-serif';
@@ -1034,27 +1776,33 @@
         for (var j = 0; j < choices.length; j++) {
             var rowY = 10 + j * rowH;
             var selected = j === this._choiceIndex;
-            if (selected) {
-                ctx.fillStyle = 'rgba(255,216,59,0.28)';
-                ctx.fillRect(6, rowY, width - 12, rowH - 4);
-                ctx.strokeStyle = this._accent || '#b07c20';
-                ctx.strokeRect(6, rowY, width - 12, rowH - 4);
-                ctx.fillStyle = this._accent || '#b07c20';
-                ctx.beginPath();
-                ctx.moveTo(16, rowY + rowH / 2 - 7);
-                ctx.lineTo(23, rowY + rowH / 2);
-                ctx.lineTo(16, rowY + rowH / 2 + 7);
-                ctx.lineTo(9, rowY + rowH / 2);
-                ctx.closePath();
-                ctx.fill();
+            var hover = j === this._choiceHoverIndex;
+            var pressed = j === this._choicePressedIndex;
+            var drawY = rowY + (pressed ? 2 : (hover && !choices[j].disabled ? -1 : 0));
+            if (selected || hover) {
+                ctx.fillStyle = selected ? 'rgba(0,0,0,0.10)' : 'rgba(0,0,0,0.05)';
+                ctx.fillRect(6, drawY, width - 12, rowH - 4);
+                ctx.strokeStyle = this._accent || '#000000';
+                ctx.lineWidth = selected ? 2 : 1;
+                ctx.strokeRect(6, drawY, width - 12, rowH - 4);
+                if (selected) {
+                    ctx.fillStyle = this._accent || '#000000';
+                    ctx.beginPath();
+                    ctx.moveTo(16, drawY + rowH / 2 - 7);
+                    ctx.lineTo(23, drawY + rowH / 2);
+                    ctx.lineTo(16, drawY + rowH / 2 + 7);
+                    ctx.lineTo(9, drawY + rowH / 2);
+                    ctx.closePath();
+                    ctx.fill();
+                }
             }
             if (choices[j].iconIndex > 0 && bitmapReady(iconSet)) {
                 var sx = (choices[j].iconIndex % 16) * 32;
                 var sy = Math.floor(choices[j].iconIndex / 16) * 32;
-                bmp.blt(iconSet, sx, sy, 32, 32, 28, rowY + 1, 28, 28);
+                bmp.blt(iconSet, sx, sy, 32, 32, 28, drawY + 1, 28, 28);
             }
-            ctx.fillStyle = choices[j].disabled ? 'rgba(80,70,55,0.55)' : '#3d2812';
-            ctx.fillText(choices[j].text, choices[j].iconIndex > 0 ? 62 : 32, rowY + rowH / 2 - 2);
+            ctx.fillStyle = choices[j].disabled ? 'rgba(0,0,0,0.45)' : '#000000';
+            ctx.fillText(choices[j].text, choices[j].iconIndex > 0 ? 62 : 32, drawY + rowH / 2 - 2);
             this._choiceRects.push({ x: x, y: y + rowY, w: width, h: rowH, index: j });
         }
         ctx.restore();
@@ -1076,18 +1824,18 @@
         ctx.save();
         ctx.translate(0, pressed ? 3 : (hover ? -2 : 0));
         this._drawPaper(ctx, 0, 0, 76, 34, false);
-        ctx.strokeStyle = FD.autoSkip ? '#ffd83b' : '#b07c20';
+        ctx.strokeStyle = '#000000';
         ctx.lineWidth = FD.autoSkip ? 3 : 2;
         ctx.strokeRect(1, 1, 74, 32);
         var icon = FD.autoSkip ? this._skipBitmap : this._autoBitmap;
         if (bitmapReady(icon)) {
-            bmp.blt(icon, 0, 0, icon.width, icon.height, 4, 7, 20, 20);
+            bmp.blt(icon, 0, 0, icon.width, icon.height, 3, 8, 18, 18);
         }
-        ctx.font = '13px GameFont, sans-serif';
-        ctx.fillStyle = '#3d2812';
+        ctx.font = '12px GameFont, sans-serif';
+        ctx.fillStyle = '#000000';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(FD.autoSkip ? 'SKIP' : 'AUTO', 52, 17);
+        ctx.fillText(FD.autoSkip ? 'SKIP' : 'AUTO', 50, 17);
         ctx.restore();
         bmp._setDirty();
         this._autoButton.opacity = hover || FD.autoSkip ? 255 : 225;
@@ -1099,11 +1847,11 @@
         bmp.clear();
         ctx.save();
         this._drawPaper(ctx, 0, 0, bmp.width, bmp.height, false);
-        ctx.strokeStyle = '#b07c20';
+        ctx.strokeStyle = '#000000';
         ctx.lineWidth = 3;
         ctx.strokeRect(2, 2, bmp.width - 4, bmp.height - 4);
         ctx.font = '20px GameFont, sans-serif';
-        ctx.fillStyle = '#4a2f10';
+        ctx.fillStyle = '#000000';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'top';
         ctx.fillText('Backlog', bmp.width / 2, 18);
@@ -1131,13 +1879,13 @@
         var ctx = bmp._context;
         bmp.clear();
         ctx.save();
-        ctx.fillStyle = 'rgba(18,20,28,0.92)';
+        ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, bmp.width, bmp.height);
-        ctx.strokeStyle = '#b07c20';
+        ctx.strokeStyle = '#000000';
         ctx.lineWidth = 2;
         ctx.strokeRect(1, 1, bmp.width - 2, bmp.height - 2);
         ctx.font = '17px GameFont, sans-serif';
-        ctx.fillStyle = '#f5f0df';
+        ctx.fillStyle = '#000000';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(String(text || ''), bmp.width / 2, bmp.height / 2);
@@ -1149,6 +1897,7 @@
         if (this._placement) {
             this._redrawCard();
             this._redrawChoices();
+            this._redrawInputPanel();
         }
         this._redrawAutoButton(false, false);
         if (this._backlogOpen) this._redrawBacklog();
@@ -1166,8 +1915,12 @@
     Sprite_FloatingDialogue.prototype._advance = function() {
         if (this._pageIndex < this._pages.length - 1) {
             this._pageIndex++;
-            this._revealedChars = FD.autoSkip ? this._currentPageText().length : 1;
-            this._typeTimer = CHAR_DELAY_FRAMES;
+            this._revealedChars = 0;
+            this._processedControls = {};
+            this._waitTimer = 0;
+            this._pauseForInput = false;
+            this._autoAdvanceFrames = null;
+            this._typeTimer = 0;
             this._autoTimer = 0;
             this._state = this._typingDone() ? 'waiting' : 'typing';
             SoundManager.playCursor();
@@ -1176,6 +1929,9 @@
         }
         if ($gameMessage.isChoice()) {
             this._state = 'choice';
+            this._choiceWarned = false;
+            this._choiceHoverIndex = -1;
+            this._choicePressedIndex = -1;
             this._choiceIndex = clamp($gameMessage.choiceDefaultType(), 0,
                 Math.max(0, $gameMessage.choices().length - 1));
             var choices = this._choiceData();
@@ -1198,6 +1954,244 @@
         this._terminateMessage();
     };
 
+    Sprite_FloatingDialogue.prototype._inputPanelRect = function(width, height) {
+        var x = clamp(this._placement.x + this._placement.w - width,
+            SCREEN_MARGIN, SCREEN_W - SCREEN_MARGIN - width);
+        var y = this._placement.y + this._placement.h + 10;
+        if (y + height > SCREEN_H - SCREEN_MARGIN) y = this._placement.y - height - 10;
+        y = clamp(y, SCREEN_MARGIN, SCREEN_H - SCREEN_MARGIN - height);
+        return { x: Math.round(x), y: Math.round(y), w: width, h: height };
+    };
+
+    Sprite_FloatingDialogue.prototype._redrawInputPanel = function() {
+        if (this._state !== 'input' || !this._scene || !this._scene._messageWindow) {
+            this._inputSprite.visible = false;
+            return;
+        }
+        var messageWindow = this._scene._messageWindow;
+        var isNumber = $gameMessage.isNumberInput();
+        var numberWindow = messageWindow._numberWindow;
+        var itemWindow = messageWindow._itemWindow;
+        var width;
+        var height;
+        var rect;
+        var bmp;
+        var ctx;
+        this._inputRects = [];
+
+        if (isNumber && numberWindow) {
+            var digits = numberWindow._maxDigits || 1;
+            width = Math.max(220, digits * 44 + 116);
+            height = 92;
+            rect = this._inputPanelRect(width, height);
+            bmp = new Bitmap(width, height);
+            ctx = bmp._context;
+            ctx.save();
+            var lift = Math.round(Math.sin(Math.min(1, this._inputAnimFrame / 12) * Math.PI / 2) * 2);
+            ctx.translate(0, -lift);
+            this._drawPaper(ctx, 0, 0, width, height, false);
+            ctx.strokeStyle = '#000000';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(1, 1, width - 2, height - 2);
+            ctx.font = '15px GameFont, sans-serif';
+            ctx.fillStyle = '#000000';
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('Number', 14, 18);
+            var value = String(numberWindow._number || 0);
+            while (value.length < digits) value = '0' + value;
+            for (var i = 0; i < digits; i++) {
+                var dx = 14 + i * 44;
+                var selected = numberWindow.index() === i;
+                var hover = this._inputHoverIndex === i;
+                var pressed = this._inputPressedIndex === i;
+                var dy = 34 + (pressed ? 2 : (hover ? -1 : 0));
+                ctx.fillStyle = selected ? 'rgba(0,0,0,0.10)' : '#ffffff';
+                ctx.fillRect(dx, dy, 38, 42);
+                ctx.strokeStyle = '#000000';
+                ctx.lineWidth = selected ? 3 : 2;
+                ctx.strokeRect(dx, dy, 38, 42);
+                ctx.font = '24px GameFont, sans-serif';
+                ctx.fillStyle = '#000000';
+                ctx.textAlign = 'center';
+                ctx.fillText(value.charAt(i), dx + 19, dy + 22);
+                if (selected) {
+                    ctx.beginPath();
+                    ctx.moveTo(dx + 13, dy - 7);
+                    ctx.lineTo(dx + 25, dy - 7);
+                    ctx.lineTo(dx + 19, dy - 1);
+                    ctx.closePath();
+                    ctx.fill();
+                    ctx.beginPath();
+                    ctx.moveTo(dx + 13, dy + 49);
+                    ctx.lineTo(dx + 25, dy + 49);
+                    ctx.lineTo(dx + 19, dy + 43);
+                    ctx.closePath();
+                    ctx.fill();
+                }
+                this._inputRects.push({ x: rect.x + dx, y: rect.y + dy, w: 38, h: 42, index: i, action: 'digit' });
+            }
+            var buttonX = width - 88;
+            var buttons = [
+                { label: '-', action: 'down', y: 30 },
+                { label: '+', action: 'up', y: 58 },
+                { label: 'OK', action: 'ok', y: 30 }
+            ];
+            // Minus/plus stack at left of OK; OK occupies the right column.
+            buttons[2].y = 30;
+            for (var b = 0; b < buttons.length; b++) {
+                var bx = b === 2 ? width - 54 : width - 92;
+                var by = buttons[b].y;
+                var bw = b === 2 ? 40 : 32;
+                var bh = b === 2 ? 56 : 26;
+                var bIndex = 100 + b;
+                var bHover = this._inputHoverIndex === bIndex;
+                var bPressed = this._inputPressedIndex === bIndex;
+                by += bPressed ? 2 : (bHover ? -1 : 0);
+                ctx.fillStyle = bHover ? 'rgba(0,0,0,0.08)' : '#ffffff';
+                ctx.fillRect(bx, by, bw, bh);
+                ctx.strokeStyle = '#000000';
+                ctx.lineWidth = 2;
+                ctx.strokeRect(bx, by, bw, bh);
+                ctx.font = b === 2 ? '16px GameFont, sans-serif' : '20px GameFont, sans-serif';
+                ctx.fillStyle = '#000000';
+                ctx.textAlign = 'center';
+                ctx.fillText(buttons[b].label, bx + bw / 2, by + bh / 2);
+                this._inputRects.push({
+                    x: rect.x + bx, y: rect.y + by, w: bw, h: bh,
+                    index: bIndex, action: buttons[b].action
+                });
+            }
+            ctx.restore();
+        } else if (itemWindow) {
+            var data = itemWindow._data || [];
+            var rows = Math.max(1, Math.min(6, data.length || 1));
+            width = 380;
+            height = rows * 38 + 44;
+            rect = this._inputPanelRect(width, height);
+            bmp = new Bitmap(width, height);
+            ctx = bmp._context;
+            ctx.save();
+            this._drawPaper(ctx, 0, 0, width, height, false);
+            ctx.strokeStyle = '#000000';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(1, 1, width - 2, height - 2);
+            ctx.font = '15px GameFont, sans-serif';
+            ctx.fillStyle = '#000000';
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('Select item', 14, 18);
+            ctx.textAlign = 'right';
+            ctx.fillText('Esc: none', width - 14, 18);
+            var iconSet = ImageManager.loadSystem('IconSet');
+            var topIndex = itemWindow.topRow ? itemWindow.topRow() * (itemWindow.maxCols ? itemWindow.maxCols() : 1) : 0;
+            for (var r = 0; r < rows; r++) {
+                var dataIndex = topIndex + r;
+                var item = data[dataIndex];
+                var rowY = 34 + r * 38;
+                var isSelected = itemWindow.index() === dataIndex;
+                var isHover = this._inputHoverIndex === dataIndex;
+                var isPressed = this._inputPressedIndex === dataIndex;
+                var drawY = rowY + (isPressed ? 2 : (isHover ? -1 : 0));
+                if (isSelected || isHover) {
+                    ctx.fillStyle = isSelected ? 'rgba(0,0,0,0.10)' : 'rgba(0,0,0,0.05)';
+                    ctx.fillRect(8, drawY, width - 16, 34);
+                    ctx.strokeStyle = '#000000';
+                    ctx.lineWidth = isSelected ? 2 : 1;
+                    ctx.strokeRect(8, drawY, width - 16, 34);
+                }
+                if (item) {
+                    if (item.iconIndex > 0 && bitmapReady(iconSet)) {
+                        var sx = (item.iconIndex % 16) * 32;
+                        var sy = Math.floor(item.iconIndex / 16) * 32;
+                        bmp.blt(iconSet, sx, sy, 32, 32, 16, drawY + 3, 28, 28);
+                    }
+                    ctx.font = '17px GameFont, sans-serif';
+                    ctx.fillStyle = '#000000';
+                    ctx.textAlign = 'left';
+                    var itemName = item.name || '';
+                    while (itemName.length > 0 && dogicaTextWidth(itemName, 17) > width - 110) {
+                        itemName = itemName.slice(0, -1);
+                    }
+                    if (itemName !== (item.name || '')) itemName += '…';
+                    ctx.fillText(itemName, 54, drawY + 18);
+                    ctx.textAlign = 'right';
+                    var count = $gameParty && $gameParty.numItems ? $gameParty.numItems(item) : '';
+                    ctx.fillText(String(count), width - 18, drawY + 18);
+                } else if (r === 0) {
+                    ctx.font = '17px GameFont, sans-serif';
+                    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+                    ctx.textAlign = 'left';
+                    ctx.fillText('No items', 16, drawY + 18);
+                }
+                this._inputRects.push({
+                    x: rect.x + 8, y: rect.y + rowY, w: width - 16, h: 34,
+                    index: dataIndex, action: 'item'
+                });
+            }
+            ctx.restore();
+        } else {
+            this._inputSprite.visible = false;
+            return;
+        }
+
+        bmp._setDirty();
+        this._inputSprite.bitmap = bmp;
+        this._inputSprite.setFrame(0, 0, width, height);
+        this._inputSprite.x = rect.x;
+        this._inputSprite.y = rect.y;
+        this._inputSprite.visible = true;
+    };
+
+    Sprite_FloatingDialogue.prototype._updateInputPanelMouse = function(mouseX, mouseY) {
+        var hover = -1;
+        for (var i = 0; i < this._inputRects.length; i++) {
+            if (this._pointInRect(mouseX, mouseY, this._inputRects[i])) {
+                hover = this._inputRects[i].index;
+                break;
+            }
+        }
+        if (hover !== this._inputHoverIndex) {
+            this._inputHoverIndex = hover;
+            this._redrawInputPanel();
+        }
+        if (!TouchInput.isTriggered() || hover < 0) return;
+        var rect = null;
+        for (var j = 0; j < this._inputRects.length; j++) {
+            if (this._inputRects[j].index === hover) rect = this._inputRects[j];
+        }
+        if (!rect || !this._scene._messageWindow) return;
+        this._inputPressedIndex = hover;
+        this._redrawInputPanel();
+        var self = this;
+        setTimeout(function() {
+            self._inputPressedIndex = -1;
+            if (self._state === 'input') self._redrawInputPanel();
+        }, 90);
+        var numberWindow = this._scene._messageWindow._numberWindow;
+        var itemWindow = this._scene._messageWindow._itemWindow;
+        if (rect.action === 'digit' && numberWindow) {
+            numberWindow.select(rect.index);
+            SoundManager.playCursor();
+        } else if (rect.action === 'up' && numberWindow) {
+            numberWindow.changeDigit(true);
+        } else if (rect.action === 'down' && numberWindow) {
+            numberWindow.changeDigit(false);
+        } else if (rect.action === 'ok' && numberWindow) {
+            numberWindow.processOk();
+            this._inputSprite.visible = false;
+        } else if (rect.action === 'item' && itemWindow) {
+            if (itemWindow.index() === rect.index) {
+                itemWindow.processOk();
+                this._inputSprite.visible = false;
+            } else {
+                itemWindow.select(rect.index);
+                SoundManager.playCursor();
+            }
+        }
+        if (this._state === 'input') this._redrawInputPanel();
+    };
+
     Sprite_FloatingDialogue.prototype._startStockInput = function() {
         if (this._inputStarted) return;
         this._inputStarted = true;
@@ -1216,6 +2210,21 @@
         scene._messageWindow.visible = false;
         scene._messageWindow.openness = 255;
         scene._messageWindow.startInput();
+        if (scene._messageWindow._numberWindow) {
+            scene._messageWindow._numberWindow.visible = false;
+            if (scene._messageWindow._numberWindow._buttons) {
+                scene._messageWindow._numberWindow._buttons.forEach(function(button) {
+                    button.visible = false;
+                });
+            }
+        }
+        if (scene._messageWindow._itemWindow) {
+            scene._messageWindow._itemWindow.visible = false;
+        }
+        this._inputAnimFrame = 0;
+        this._inputHoverIndex = -1;
+        this._inputPressedIndex = -1;
+        this._redrawInputPanel();
     };
 
     Sprite_FloatingDialogue.prototype._selectChoice = function(index) {
@@ -1267,7 +2276,7 @@
         this._card.x = Math.round(tr.fromX + (tr.toX - tr.fromX) * eased);
         this._card.y = Math.round(tr.fromY + (tr.toY - tr.fromY) * eased);
         if (tr.type === 'open') {
-            var scale = OPEN_SCALE_FROM + (1 - OPEN_SCALE_FROM) * eased;
+            var scale = OPEN_SCALE_FROM + (1 - OPEN_SCALE_FROM) * eased + Math.sin(t * Math.PI) * 0.025 * eased;
             this._card.scale.x = scale;
             this._card.scale.y = scale;
             this._card.opacity = Math.round(255 * eased);
@@ -1297,6 +2306,7 @@
                 this._card.visible = false;
                 this._autoButton.visible = false;
                 this._choiceSprite.visible = false;
+                this._inputSprite.visible = false;
                 this._placement = null;
                 this._signature = '';
             } else {
@@ -1317,6 +2327,7 @@
         var placement = this._placement;
         this._state = 'closing';
         this._choiceSprite.visible = false;
+        this._inputSprite.visible = false;
         this._transition = {
             type: 'close',
             frame: 0,
@@ -1333,25 +2344,62 @@
         playSe(CLOSE_SE, CLOSE_SE_VOLUME);
     };
 
+    Sprite_FloatingDialogue.prototype._nextVisibleItem = function() {
+        var items = this._pageItems();
+        var visible = 0;
+        for (var i = 0; i < items.length; i++) {
+            if (items[i].type === 'control') continue;
+            if (visible === this._revealedChars) return items[i];
+            visible++;
+        }
+        return null;
+    };
+
     Sprite_FloatingDialogue.prototype._updateTypewriter = function() {
         if (this._state !== 'typing') return;
+        this._processControlsAtReveal(false);
+        if (this._pauseForInput) {
+            this._redrawCard();
+            return;
+        }
+        if (this._waitTimer > 0 && !FD.autoSkip) {
+            this._waitTimer--;
+            return;
+        }
         if (FD.autoSkip) {
-            this._revealedChars = Math.min(this._currentPageText().length,
+            this._revealedChars = Math.min(this._currentPageVisibleCount(),
                 this._revealedChars + 10);
+            this._processControlsAtReveal(true);
+            this._waitTimer = 0;
+            this._pauseForInput = false;
         } else {
             if (this._typeTimer > 0) {
                 this._typeTimer--;
                 return;
             }
-            var text = this._currentPageText();
-            if (this._revealedChars < text.length) {
-                var ch = text.charAt(this._revealedChars);
+            var item = this._nextVisibleItem();
+            if (item) {
                 this._revealedChars++;
-                this._typeTimer = CHAR_DELAY_FRAMES +
-                    (ch === '.' ? PERIOD_PAUSE_FRAMES : (ch === ',' ? COMMA_PAUSE_FRAMES : 0));
+                this._playVoiceBlip(item);
+                this._processControlsAtReveal(false);
+                var delay = item.instant ? 0 :
+                    Math.max(1, Math.round(CHAR_DELAY_FRAMES / (item.speed || 1)));
+                if (item.type === 'char') {
+                    if (item.text === '.') delay += PERIOD_PAUSE_FRAMES;
+                    else if (item.text === ',') delay += COMMA_PAUSE_FRAMES;
+                }
+                this._typeTimer = delay;
+                if (item.instant) {
+                    var next = this._nextVisibleItem();
+                    while (next && next.instant && !this._pauseForInput && this._waitTimer <= 0) {
+                        this._revealedChars++;
+                        this._processControlsAtReveal(false);
+                        next = this._nextVisibleItem();
+                    }
+                }
             }
         }
-        if (this._typingDone()) {
+        if (this._typingDone() && !this._pauseForInput) {
             this._state = 'waiting';
             this._autoTimer = 0;
         }
@@ -1364,8 +2412,8 @@
 
     Sprite_FloatingDialogue.prototype._updateInput = function() {
         this._inputConsumed = false;
-        var mouseX = TouchInput.x || 0;
-        var mouseY = TouchInput.y || 0;
+        var mouseX = FD.mouseX >= 0 ? FD.mouseX : (TouchInput.x || 0);
+        var mouseY = FD.mouseY >= 0 ? FD.mouseY : (TouchInput.y || 0);
         var autoRect = { x: this._autoButton.x, y: this._autoButton.y, w: 76, h: 38 };
         var autoHover = this._autoButton.visible && this._pointInRect(mouseX, mouseY, autoRect);
         this._redrawAutoButton(autoHover, autoHover && TouchInput.isPressed());
@@ -1388,24 +2436,54 @@
             return;
         }
 
+        if (this._pendingChoice) {
+            this._pendingChoice.frames--;
+            if (this._pendingChoice.frames <= 0) {
+                var pendingIndex = this._pendingChoice.index;
+                this._pendingChoice = null;
+                this._choicePressedIndex = -1;
+                this._selectChoice(pendingIndex);
+            }
+            return;
+        }
+
         if (this._state === 'choice') {
             if (Input.isRepeated('up')) this._moveChoice(-1);
             else if (Input.isRepeated('down')) this._moveChoice(1);
+            var hoverIndex = -1;
             for (var i = 0; i < this._choiceRects.length; i++) {
-                if (this._pointInRect(mouseX, mouseY, this._choiceRects[i])) {
-                    if (this._choiceIndex !== i && !this._choiceData()[i].disabled) {
-                        this._choiceIndex = i;
-                        SoundManager.playCursor();
+                if (this._pointInRect(mouseX, mouseY, this._choiceRects[i])) hoverIndex = i;
+            }
+            if (hoverIndex !== this._choiceHoverIndex) {
+                this._choiceHoverIndex = hoverIndex;
+                this._redrawChoices();
+            }
+            if (hoverIndex >= 0) {
+                if (this._choiceIndex !== hoverIndex && !this._choiceData()[hoverIndex].disabled) {
+                    this._choiceIndex = hoverIndex;
+                    SoundManager.playCursor();
+                    this._redrawChoices();
+                }
+                if (TouchInput.isTriggered()) {
+                    if (this._choiceData()[hoverIndex].disabled) {
+                        SoundManager.playBuzzer();
+                    } else {
+                        this._choicePressedIndex = hoverIndex;
+                        this._pendingChoice = { index: hoverIndex, frames: 5 };
                         this._redrawChoices();
                     }
-                    if (TouchInput.isTriggered()) {
-                        this._selectChoice(i);
-                        return;
-                    }
+                    return;
                 }
             }
             if (Input.isTriggered('ok')) this._selectChoice(this._choiceIndex);
             else if (Input.isTriggered('cancel') || Input.isTriggered('escape') || TouchInput.isCancelled()) this._cancelChoice();
+            return;
+        }
+
+        if (this._state === 'input') {
+            this._inputAnimFrame = Math.min(12, (this._inputAnimFrame || 0) + 1);
+            this._updateInputPanelMouse(mouseX, mouseY);
+            if (this._state === 'input') this._redrawInputPanel();
             return;
         }
 
@@ -1422,19 +2500,24 @@
             return;
         }
         if (Input.isTriggered('ok') || TouchInput.isTriggered()) {
-            if (this._state === 'typing') {
-                this._revealedChars = this._currentPageText().length;
-                this._state = 'waiting';
-                this._autoTimer = 0;
+            if (this._pauseForInput) {
+                this._pauseForInput = false;
+                this._typeTimer = 0;
+                SoundManager.playCursor();
+                this._redrawCard();
+            } else if (this._state === 'typing') {
+                this._completePage();
                 this._redrawCard();
             } else {
                 this._advance();
             }
             return;
         }
-        if (FD.autoSkip && this._state === 'waiting') {
+        var autoFrames = this._autoAdvanceFrames != null ? this._autoAdvanceFrames :
+            (FD.autoSkip ? AUTO_WAIT_FRAMES : null);
+        if (autoFrames != null && this._state === 'waiting') {
             this._autoTimer++;
-            if (this._autoTimer >= AUTO_WAIT_FRAMES) {
+            if (this._autoTimer > autoFrames) {
                 this._autoTimer = 0;
                 this._advance();
             }
@@ -1479,12 +2562,93 @@
         if (this._state === 'hidden') return;
         this._updateTransition();
         if (this._state === 'opening' || this._state === 'closing') return;
+        this._effectFrame = (this._effectFrame || 0) + 1;
         this._updateTypewriter();
         this._updateInput();
-        if (this._state === 'waiting' && this._promptSprite.visible) {
-            this._promptSprite.y = this._cardH / 2 - 16 + Math.sin((Graphics.frameCount || 0) * 0.12) * 2;
+        if ((this._state === 'typing' || this._state === 'waiting') &&
+                (this._style === 'thought' || (Graphics.frameCount || 0) < (this._shakeUntilFrame || 0) ||
+                (Graphics.frameCount || 0) < (this._waveUntilFrame || 0) || this._pauseForInput)) {
+            this._redrawCard();
+        }
+        if (this._state === 'input' && !$gameMessage.isNumberInput() && !$gameMessage.isItemChoice()) {
+            this._inputSprite.visible = false;
         }
     };
+
+    var dialogueWindowskin = null;
+    function makeDialogueWindowskin() {
+        if (dialogueWindowskin) return dialogueWindowskin;
+        var bmp = new Bitmap(192, 192);
+        var ctx = bmp._context;
+        ctx.clearRect(0, 0, 192, 192);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, 96, 192);
+        // Frame region.
+        ctx.strokeStyle = '#000000';
+        ctx.lineWidth = 3;
+        ctx.strokeRect(97.5, 1.5, 93, 93);
+        // Cursor region.
+        ctx.fillStyle = 'rgba(0,0,0,0.10)';
+        ctx.fillRect(96, 96, 48, 48);
+        ctx.strokeStyle = '#000000';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(97, 97, 46, 46);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(99, 3, 90, 90);
+        ctx.strokeStyle = '#000000';
+        ctx.lineWidth = 3;
+        ctx.strokeRect(97.5, 1.5, 93, 93);
+        // Text palette: normal/system colors black, semantic colors retained.
+        for (var i = 0; i < 32; i++) {
+            ctx.fillStyle = TEXT_COLORS[i] || '#000000';
+            ctx.fillRect(96 + (i % 8) * 12, 144 + Math.floor(i / 8) * 12, 12, 12);
+        }
+        bmp._setDirty();
+        dialogueWindowskin = bmp;
+        return bmp;
+    }
+
+    function applyDialogueWindowStyle(window) {
+        if (!window) return;
+        window.windowskin = makeDialogueWindowskin();
+        window.opacity = 255;
+        window.backOpacity = 255;
+        window.contentsOpacity = 255;
+        if (window._downArrowSprite) window._downArrowSprite.visible = false;
+        if (window._upArrowSprite) window._upArrowSprite.visible = false;
+        if (window._windowPauseSignSprite) window._windowPauseSignSprite.visible = false;
+        if (window.refresh) window.refresh();
+    }
+
+    if (window.Scene_Name) {
+        var _FD_Scene_Name_create = Scene_Name.prototype.create;
+        Scene_Name.prototype.create = function() {
+            _FD_Scene_Name_create.call(this);
+            applyDialogueWindowStyle(this._editWindow);
+            applyDialogueWindowStyle(this._inputWindow);
+        };
+    }
+    if (window.Window_NameEdit) {
+        Window_NameEdit.prototype.left = function() {
+            var nameWidth = (this._maxLength + 1) * this.charWidth();
+            return Math.max(0, (this.contentsWidth() - nameWidth) / 2);
+        };
+        Window_NameEdit.prototype.refresh = function() {
+            this.contents.clear();
+            this.resetTextColor();
+            this.contents.fontSize = 20;
+            this.drawText('Name', 0, 0, this.contentsWidth(), 'center');
+            this.contents.fontSize = 28;
+            for (var i = 0; i < this._maxLength; i++) {
+                this.drawUnderline(i);
+            }
+            for (var j = 0; j < this._name.length; j++) {
+                this.drawChar(j);
+            }
+            var rect = this.itemRect(this._index);
+            this.setCursorRect(rect.x, rect.y, rect.width, rect.height);
+        };
+    }
 
     function attachFloatingDialogue(scene) {
         if (!scene) return null;
@@ -1520,6 +2684,7 @@
             dialogue._advance();
             return;
         }
+        if (!inputPending && dialogue._inputSprite) dialogue._inputSprite.visible = false;
         if (!inputPending && scene._messageWindow) {
             var subWindows = scene._messageWindow.subWindows ? scene._messageWindow.subWindows() : [];
             for (var sw = 0; sw < subWindows.length; sw++) {
@@ -1643,6 +2808,18 @@
         } else if (action === 'cutscene') {
             var cv = value.toLowerCase();
             FD.cutscene = cv === 'toggle' ? !FD.cutscene : (cv === 'on' || cv === 'true');
+        } else if (action === 'registerspeaker') {
+            var parts = value.split(/\s+/);
+            var speakerId = parts.shift();
+            var config = {};
+            parts.forEach(function(part) {
+                var pair = part.split('=');
+                if (pair.length >= 2) config[pair[0]] = pair.slice(1).join('=');
+            });
+            ['pitch', 'volume'].forEach(function(key) {
+                if (config[key] != null) config[key] = Number(config[key]);
+            });
+            registerSpeaker(speakerId, config);
         } else if (action === 'backlog') {
             var scene = SceneManager._scene;
             if (scene && scene._floatingDialogue) {
@@ -1662,7 +2839,41 @@
         setAutoSkip: function(value) { FD.autoSkip = !!value; },
         toast: function(text) { FD.toastQueue.push(String(text || '')); },
         setCutscene: function(value) { FD.cutscene = !!value; },
-        backlog: function() { return FD.backlog.slice(); }
+        backlog: function() { return FD.backlog.slice(); },
+        registerSpeaker: registerSpeaker,
+        speaker: function(id) {
+            var entry = FD.speakers[normalizeSpeakerId(id)];
+            return entry ? JSON.parse(JSON.stringify(entry)) : null;
+        },
+        speakers: function() { return JSON.parse(JSON.stringify(FD.speakers)); },
+        warnings: function() { return FD.warnings.slice(); },
+        validate: function(text) {
+            var before = FD.warnings.length;
+            var parsed = parseMessage(text);
+            parsed.warnings.forEach(function(message) { warnDialogue(message); });
+            var requested = String(parsed.speaker || '').trim();
+            if (requested && !FD.speakers[normalizeSpeakerId(requested)] &&
+                    !/^(player|leader|none|narration|system|follower[: ]?\d+|event[: ]?\d+|actor[: ]?\d+|ally[: ]?\d+|enemy[: ]?\d+)$/i.test(requested)) {
+                warnDialogue('Unknown speaker "' + requested + '".');
+            }
+            if (parsed.style && ['normal', 'thought', 'shout', 'whisper', 'narration', 'system', 'action'].indexOf(parsed.style) < 0) {
+                warnDialogue('Unknown dialogue style "' + parsed.style + '".');
+            }
+            if (parsed.kind && ['dialogue', 'action'].indexOf(parsed.kind) < 0) {
+                warnDialogue('Unknown dialogue kind "' + parsed.kind + '".');
+            }
+            if (parsed.mode && ['floating', 'docked'].indexOf(parsed.mode) < 0) {
+                warnDialogue('Unknown dialogue mode "' + parsed.mode + '".');
+            }
+            if (parsed.accent && !isValidColor(parsed.accent)) {
+                warnDialogue('Invalid dialogue accent "' + parsed.accent + '".');
+            }
+            var layout = layoutPages(parsed.richText, normalizeStyle(parsed.style, parsed.kind));
+            if (layout.pages.length > 6) {
+                warnDialogue('Dialogue has ' + layout.pages.length + ' pages; consider splitting the event text.');
+            }
+            return FD.warnings.slice(before);
+        }
     };
     window.Sprite_FloatingDialogue = Sprite_FloatingDialogue;
     window.Sprite_TopMessageStrip = Sprite_FloatingDialogue;
