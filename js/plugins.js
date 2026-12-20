@@ -42,5 +42,6 @@ var $plugins =
 {"name":"ParticleMap","status":true,"description":"v1.0.0 Map/event/region/terrain/weather ambient particle integration.","parameters":{}},
 {"name":"ParticlePreview","status":true,"description":"v1.0.0 In-game particle preset authoring preview and config export.","parameters":{}},
 {"name":"ParticleTestGround","status":true,"description":"v3.0.0 Map005 testing ground: Phases 1-3 particles; god rays/footprints preserved.","parameters":{}},
-{"name":"TopMessageStrip","status":true,"description":"v1.0 Clean full-width top message strip for Show Text events with portrait, name below portrait, softened shadow, and appear/disappear SE.","parameters":{"Appear SE":"","Disappear SE":"","Appear SE Volume":"85","Disappear SE Volume":"85"}}
+{"name":"TopMessageStrip","status":true,"description":"v1.0 Clean full-width top message strip for Show Text events with portrait, name below portrait, softened shadow, and appear/disappear SE.","parameters":{"Appear SE":"","Disappear SE":"","Appear SE Volume":"85","Disappear SE Volume":"85"}},
+{"name":"BattleEndScreen","status":true,"description":"v1.0 Battle end screen: dim, result card, EXP slot phase, loot phase, game over sequence.","parameters":{"Victory ME":"Victory2","Defeat ME":"Defeat2","Gameover ME":"Gameover2","Level Up SE":"Up4","ME Volume":"90","Level Up SE Volume":"90"}}
 ];
