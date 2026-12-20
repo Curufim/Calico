@@ -951,8 +951,8 @@ filter.reset();
     };
 
     // ================================================================
-    // Window_TPGauge - fully rendered 880x16 gauge, wider than the
-    // 816px boss HP bar and roughly its height (15px), same
+    // Window_TPGauge - fully rendered 880x11 gauge, wider than the
+    // 816px boss HP bar and thinner than its height (15px), same
     // top-center position. Drawn in the shared gauge language
     // (skewed polygon, #100e0e track, banded fill, #493d34 outline)
     // with a premium gold palette, segment diamonds, specular line
@@ -960,7 +960,7 @@ filter.reset();
     // No tp_empty / tp_full / flowshader sprite dependency.
     // ================================================================
     var TP_BAR_W = 880;
-    var TP_BAR_H = 16;
+    var TP_BAR_H = 11;
     var TP_TOP_MARGIN = 4;
     var TP_PALETTE = ['#fff6b8', '#f2b01e', '#7a4806'];
     var TP_SHIMMER_SPEED = 1.6;
@@ -1238,7 +1238,7 @@ filter.reset();
 
     Window_TPGauge.prototype._drawSegmentDiamond = function(ctx, cx, filled) {
         var cy = TP_BAR_H / 2;
-        var r = 5.5;
+        var r = 4;
         ctx.beginPath();
         ctx.moveTo(cx, cy - r);
         ctx.lineTo(cx + r, cy);
@@ -1252,10 +1252,10 @@ filter.reset();
         ctx.stroke();
         if (filled) {
             ctx.beginPath();
-            ctx.moveTo(cx, cy - 2.5);
-            ctx.lineTo(cx + 2.5, cy);
-            ctx.lineTo(cx, cy + 2.5);
-            ctx.lineTo(cx - 2.5, cy);
+            ctx.moveTo(cx, cy - 1.8);
+            ctx.lineTo(cx + 1.8, cy);
+            ctx.lineTo(cx, cy + 1.8);
+            ctx.lineTo(cx - 1.8, cy);
             ctx.closePath();
             ctx.fillStyle = TP_PALETTE[1];
             ctx.fill();
@@ -1286,6 +1286,8 @@ filter.reset();
         this._lastName = '';
         this._lastNumeric = '';
         this._entrance = 0;
+        this._entranceFrame = 0;
+        this._entranceSePlayed = false;
 
         this._fallbackSprite = new Sprite(new Bitmap(816, 15));
         this._fallbackSprite.visible = false;
@@ -1312,6 +1314,23 @@ filter.reset();
         this._numericSprite.y = 0;
         this._numericSprite.visible = false;
         this.addChild(this._numericSprite);
+
+        // Dramatic-entrance overlay: center diamond flash, hairline,
+        // fill-sweep leading edge. Cleared when the entrance ends.
+        this._entranceFxSprite = new Sprite(new Bitmap(816, 15));
+        this._entranceFxSprite.visible = false;
+        this.addChild(this._entranceFxSprite);
+    };
+
+    Sprite_BossHpGauge.prototype._resetEntrance = function() {
+        this._entrance = 0;
+        this._entranceFrame = 0;
+        this._entranceSePlayed = false;
+        if (this._entranceFxSprite) {
+            this._entranceFxSprite.visible = false;
+            this._entranceFxSprite.bitmap.clear();
+            this._entranceFxSprite.bitmap._setDirty();
+        }
     };
 
     Sprite_BossHpGauge.prototype._refreshText = function(boss) {
@@ -1349,7 +1368,7 @@ filter.reset();
         if (!boss) {
             this.visible = false;
             this._boss = null;
-            this._entrance = 0;
+            this._resetEntrance();
             return;
         }
         if (this._boss !== boss) {
@@ -1358,7 +1377,7 @@ filter.reset();
             this._trailRatio = this._displayRatio;
             this._lastName = '';
             this._lastNumeric = '';
-            this._entrance = 0;
+            this._resetEntrance();
         }
         // Entrance waits until the battle has settled: HUD reveal
         // complete and start/transition phase finished. Starting the
@@ -1370,14 +1389,36 @@ filter.reset();
             (!scene0 || !scene0._phase || scene0._phase !== 'start');
         if (!settled) {
             this.visible = false;
-            this._entrance = 0;
+            this._resetEntrance();
             return;
         }
-        this._entrance = Math.min(1, this._entrance + 1 / 24);
-        var ease = 1 - Math.pow(1 - this._entrance, 3);
+        // Dramatic entrance, 54 frames staged (OP order: slower than
+        // the S19 emphasis scale): center diamond flash + hairline,
+        // frame draws outward from center, fill sweeps in behind a
+        // bright leading edge, name fades/slides in, gauge settles.
+        // Purely presentational: battle flow and input never wait on
+        // it, and boss death / battle end resets it with no residue.
+        var ENTRANCE_FRAMES = 54;
+        if (this._entranceFrame < ENTRANCE_FRAMES) this._entranceFrame++;
+        var ef = this._entranceFrame;
+        this._entrance = Math.min(1, ef / ENTRANCE_FRAMES);
+        if (!this._entranceSePlayed && ef >= 1) {
+            this._entranceSePlayed = true;
+            AudioManager.playSe({ name: 'Darkness1', volume: 65, pitch: 85, pan: 0 });
+        }
+        function stageT(start, len) {
+            var t = (ef - start) / len;
+            return t < 0 ? 0 : t > 1 ? 1 : t;
+        }
+        function easeOutCubic(t) { return 1 - Math.pow(1 - t, 3); }
+        var frameEase = easeOutCubic(stageT(6, 30));
+        var sweepEase = easeOutCubic(stageT(24, 24));
+        var nameEase = easeOutCubic(stageT(32, 20));
+        var settleY = ef >= 44 && ef < ENTRANCE_FRAMES
+            ? Math.sin((ef - 44) / 10 * Math.PI) * 1.5 : 0;
         this.visible = true;
         this.opacity = hudAlpha;
-        this.y = TP_TOP_MARGIN + TP_BAR_H + 2;
+        this.y = TP_TOP_MARGIN + TP_BAR_H + 2 + settleY;
 
         var target = boss.mhp > 0 ? Math.max(0, Math.min(1, boss.hp / boss.mhp)) : 0;
         var prev = this._displayRatio;
@@ -1393,22 +1434,24 @@ filter.reset();
             this._trailRatio -= (this._trailRatio - this._displayRatio) * 0.06;
         }
 
-        var clipW = Math.max(0, Math.min(816, Math.round(816 * ease)));
+        var clipW = Math.max(0, Math.min(816, Math.round(816 * frameEase)));
         var clipLeft = Math.floor((816 - clipW) / 2);
         var clipRight = clipLeft + clipW;
         this._emptySprite.x = clipLeft;
         this._emptySprite.setFrame(clipLeft, 0, clipW, 15);
         this._emptySprite.visible = clipW > 0;
         this._clipWidth = clipW;
+        var sweepW = Math.round(816 * sweepEase);
+        this._sweepWidth = sweepW;
         var fillW = Math.floor(816 * this._displayRatio);
-        var fillRight = Math.min(fillW, clipRight);
+        var fillRight = Math.min(fillW, clipRight, sweepW);
         if (fillRight > clipLeft) {
             this._fullSprite.x = clipLeft;
             this._fullSprite.setFrame(clipLeft, 0, fillRight - clipLeft, 15);
             this._fullSprite.visible = true;
         } else this._fullSprite.visible = false;
         var trailW = Math.floor(816 * this._trailRatio);
-        var trailRight = Math.min(trailW, clipRight);
+        var trailRight = Math.min(trailW, clipRight, sweepW);
         if (trailW > fillW && trailRight > clipLeft) {
             this._trailSprite.x = clipLeft;
             this._trailSprite.setFrame(clipLeft, 0, trailRight - clipLeft, 15);
@@ -1444,11 +1487,84 @@ filter.reset();
         var scene = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
         var bossSprite = (scene && scene._spriteFor) ? scene._spriteFor(boss) : null;
         if (bossSprite) {
-            this._nameSprite.visible = true;
-            this._nameSprite.opacity = Math.round(255 * ease);
+            this._nameSprite.visible = nameEase > 0;
+            this._nameSprite.opacity = Math.round(255 * nameEase);
             this._nameSprite.x = Math.round(bossSprite.x - this.x - 110);
-            this._nameSprite.y = Math.round(bossSprite.y + 3 - this.y);
+            this._nameSprite.y = Math.round(bossSprite.y + 3 - this.y +
+                (1 - nameEase) * 6);
         } else this._nameSprite.visible = false;
+        this._drawEntranceFx(ef, clipLeft, clipRight, sweepW);
+    };
+
+    Sprite_BossHpGauge.prototype._drawEntranceFx = function(ef, clipLeft, clipRight, sweepW) {
+        var spr = this._entranceFxSprite;
+        if (!spr) return;
+        if (ef >= 54) {
+            if (spr.visible) {
+                spr.visible = false;
+                spr.bitmap.clear();
+                spr.bitmap._setDirty();
+            }
+            return;
+        }
+        var bmp = spr.bitmap;
+        var ctx = bmp._context;
+        bmp.clear();
+        ctx.save();
+        var cx = 408;
+        var cy = 7.5;
+        // Hairline shoots out from center ahead of the frame.
+        var lineT = Math.min(1, ef / 18);
+        var lineEase = 1 - Math.pow(1 - lineT, 3);
+        var lineHalf = 408 * lineEase;
+        var lineAlpha = ef < 30 ? 0.85 : Math.max(0, 0.85 * (1 - (ef - 30) / 14));
+        if (lineAlpha > 0) {
+            ctx.fillStyle = 'rgba(255,246,220,' + lineAlpha.toFixed(3) + ')';
+            ctx.fillRect(cx - lineHalf, 7, lineHalf * 2, 1);
+        }
+        // Center diamond flash: grows and fades as the frame opens.
+        var diaT = Math.min(1, ef / 22);
+        var diaR = 3 + 7 * (1 - Math.pow(1 - diaT, 3));
+        var diaAlpha = Math.max(0, 1 - diaT);
+        if (diaAlpha > 0) {
+            ctx.beginPath();
+            ctx.moveTo(cx, cy - diaR);
+            ctx.lineTo(cx + diaR, cy);
+            ctx.lineTo(cx, cy + diaR);
+            ctx.lineTo(cx - diaR, cy);
+            ctx.closePath();
+            ctx.fillStyle = 'rgba(255,240,200,' + (0.9 * diaAlpha).toFixed(3) + ')';
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(196,32,72,' + diaAlpha.toFixed(3) + ')';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+        }
+        // Edge diamonds ride the expanding frame ends.
+        if (ef >= 6 && ef < 40 && clipRight > clipLeft) {
+            var edgeAlpha = ef < 34 ? 0.9 : 0.9 * (1 - (ef - 34) / 6);
+            ctx.fillStyle = 'rgba(255,240,200,' + edgeAlpha.toFixed(3) + ')';
+            var ends = [clipLeft + 2, clipRight - 2];
+            for (var i = 0; i < ends.length; i++) {
+                ctx.beginPath();
+                ctx.moveTo(ends[i], cy - 4);
+                ctx.lineTo(ends[i] + 4, cy);
+                ctx.lineTo(ends[i], cy + 4);
+                ctx.lineTo(ends[i] - 4, cy);
+                ctx.closePath();
+                ctx.fill();
+            }
+        }
+        // Bright leading edge on the fill sweep.
+        if (ef >= 24 && ef < 50 && sweepW > 0 && sweepW < 816) {
+            var sweepAlpha = ef < 44 ? 0.95 : 0.95 * (1 - (ef - 44) / 6);
+            ctx.fillStyle = 'rgba(255,250,230,' + sweepAlpha.toFixed(3) + ')';
+            ctx.fillRect(sweepW - 1, 1, 2, 13);
+            ctx.fillStyle = 'rgba(255,180,190,' + (0.45 * sweepAlpha).toFixed(3) + ')';
+            ctx.fillRect(sweepW - 4, 1, 3, 13);
+        }
+        ctx.restore();
+        bmp._setDirty();
+        spr.visible = true;
     };
 
     // ================================================================

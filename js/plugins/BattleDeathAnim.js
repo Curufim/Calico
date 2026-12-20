@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.1 Smooth pixel-authentic battler death animations, gauge fade on KO, and battle intro slide-in. Requires BattleEngine.
+ * @plugindesc v2.0 Polished battler death animations, gauge fade on KO, and battle intro slide-in. Requires BattleEngine.
  * @author
  *
  * @param Death Style
@@ -39,15 +39,23 @@
  * @default 16
  *
  * @help
- * BattleDeathAnim.js (v1.1)
+ * BattleDeathAnim.js (v2.0)
  * =========================
  * Handles battler battle-start slide-in and KO/death visual animations
  * while leaving CRT transitions to BattleCamera.js.
  *
+ * v2.0 is a from-scratch rewrite of the effect layer, matched to the
+ * current battle visuals: anticipation flash and desaturation, colored
+ * diamond/triangle shards sampled from the battler sprite with spin,
+ * ground bounce and fade, a feet ring pulse, and a soul diamond that
+ * rises in the side color (red enemy, green ally, gold boss). Timing,
+ * parameters, note tags and every integration point are unchanged
+ * from v1.1.
+ *
  * Note tags for enemies/actors:
  *   $deathanim:style      (flash, sink, dissolve, glitch, shatter, implode, vaporize)
- *   $deathduration:N     (override duration in frames)
- *   $nodeathanim         (skip custom death animation)
+ *   $deathduration:N      (override duration in frames)
+ *   $nodeathanim          (skip custom death animation)
  */
 (function() {
     'use strict';
@@ -65,11 +73,27 @@
 
     var VALID_STYLES = ['flash', 'sink', 'dissolve', 'glitch', 'shatter', 'implode', 'vaporize'];
 
+    // Side colors follow the target-snake semantics: red enemy,
+    // green ally; gold marks a boss, matching the TP rarity accent.
+    var COLOR_ENEMY = '#e83a4e';
+    var COLOR_ALLY  = '#3fd96b';
+    var COLOR_BOSS  = '#f2b01e';
+
+    // Style SE pairing (S9). Names verified present in audio/se.
+    var STYLE_SE = {
+        flash:    { name: 'Flash1',    volume: 45, pitch: 100 },
+        sink:     { name: 'Fall',      volume: 45, pitch: 90 },
+        dissolve: { name: 'Darkness2', volume: 45, pitch: 100 },
+        glitch:   { name: 'Crash',     volume: 38, pitch: 125 },
+        shatter:  { name: 'Break',     volume: 55, pitch: 100 },
+        implode:  { name: 'Break',     volume: 50, pitch: 80 },
+        vaporize: { name: 'Darkness2', volume: 48, pitch: 110 }
+    };
+
     // ================================================================
-    // Shared Easing & Pixel Sampling Helpers
+    // Easing (shared family: ease-out entrances, ease-in exits)
     // ================================================================
-    var DeathEase = {
-        linear: function(t) { return t; },
+    var Ease = {
         outQuad: function(t) { return 1 - (1 - t) * (1 - t); },
         inQuad: function(t) { return t * t; },
         inOutQuad: function(t) {
@@ -80,60 +104,19 @@
         inOutCubic: function(t) {
             return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
         },
-        outQuart: function(t) { return 1 - Math.pow(1 - t, 4); }
+        outBack: function(t) {
+            var c = 1.70158;
+            var u = t - 1;
+            return 1 + (c + 1) * u * u * u + c * u * u;
+        }
     };
 
-    var _pixelBmpCache = {};
-    function getPixelDotBitmap(size, color) {
-        var s = Math.max(1, Math.min(4, Math.round(size || 1)));
-        var col = color || '#ffffff';
-        var key = s + '|' + col;
-        if (_pixelBmpCache[key]) return _pixelBmpCache[key];
-        var bmp = new Bitmap(s, s);
-        bmp.fillRect(0, 0, s, s, col);
-        _pixelBmpCache[key] = bmp;
-        return bmp;
-    }
+    function clamp01(t) { return t < 0 ? 0 : t > 1 ? 1 : t; }
+    function stageT(frame, start, len) { return clamp01((frame - start) / len); }
 
-    function sampleSpritePixels(sprite, count) {
-        var colors = [];
-        var bmp = sprite && sprite.bitmap;
-        var frame = sprite && sprite._frame;
-        if (bmp && bmp.isReady() && bmp._canvas && frame && frame.width > 0 && frame.height > 0) {
-            try {
-                var ctx = bmp._context;
-                var sx = Math.max(0, Math.floor(frame.x));
-                var sy = Math.max(0, Math.floor(frame.y));
-                var sw = Math.max(1, Math.min(bmp.width - sx, Math.floor(frame.width)));
-                var sh = Math.max(1, Math.min(bmp.height - sy, Math.floor(frame.height)));
-                var imgData = ctx.getImageData(sx, sy, sw, sh).data;
-
-                var attempts = 0;
-                var maxAttempts = count * 14;
-                while (colors.length < count && attempts < maxAttempts) {
-                    attempts++;
-                    var px = Math.floor(Math.random() * sw);
-                    var py = Math.floor(Math.random() * sh);
-                    var idx = (py * sw + px) * 4;
-                    var a = imgData[idx + 3];
-                    if (a > 40) {
-                        var r = imgData[idx];
-                        var g = imgData[idx + 1];
-                        var b = imgData[idx + 2];
-                        colors.push('rgb(' + r + ',' + g + ',' + b + ')');
-                    }
-                }
-            } catch (e) {
-                // Fallback if canvas is tainted or inaccessible
-            }
-        }
-        var fallbackPalette = ['#f8f4e8', '#e6d8b8', '#c9b28a', '#98a6b8', '#d48c6a'];
-        while (colors.length < count) {
-            colors.push(fallbackPalette[colors.length % fallbackPalette.length]);
-        }
-        return colors;
-    }
-
+    // ================================================================
+    // Battler note / style resolution
+    // ================================================================
     function getBattlerNote(battler) {
         if (!battler) return '';
         if (battler.isEnemy && battler.isEnemy() && battler.enemy) {
@@ -163,14 +146,148 @@
         return DEFAULT_DURATION;
     }
 
-    // ================================================================
-    // Sprite_SmoothDeathEffect – fine pixel & styled death FX layer
-    // ================================================================
-    function Sprite_SmoothDeathEffect() { this.initialize.apply(this, arguments); }
-    Sprite_SmoothDeathEffect.prototype = Object.create(Sprite.prototype);
-    Sprite_SmoothDeathEffect.prototype.constructor = Sprite_SmoothDeathEffect;
+    function isBossBattler(battler) {
+        if (!battler || !(battler.isEnemy && battler.isEnemy())) return false;
+        if (typeof window.BattleHUDIsBoss === 'function') {
+            return !!window.BattleHUDIsBoss(battler);
+        }
+        return /\$boss\b/i.test(getBattlerNote(battler));
+    }
 
-    Sprite_SmoothDeathEffect.prototype.initialize = function(battlerSprite, style, duration) {
+    // ================================================================
+    // Shard bitmaps: small diamond / triangle / square shapes tinted
+    // with colors sampled from the dying sprite. Cached by shape,
+    // size and color so a death allocates no repeated bitmaps.
+    // ================================================================
+    var _shardBmpCache = {};
+    function getShardBitmap(shape, size, color) {
+        var s = Math.max(2, Math.min(9, Math.round(size)));
+        var key = shape + '|' + s + '|' + color;
+        if (_shardBmpCache[key]) return _shardBmpCache[key];
+        var bmp = new Bitmap(s * 2, s * 2);
+        var ctx = bmp._context;
+        ctx.save();
+        ctx.beginPath();
+        if (shape === 'diamond') {
+            ctx.moveTo(s, 0);
+            ctx.lineTo(s * 2, s);
+            ctx.lineTo(s, s * 2);
+            ctx.lineTo(0, s);
+        } else if (shape === 'triangle') {
+            ctx.moveTo(s, 0);
+            ctx.lineTo(s * 2, s * 2);
+            ctx.lineTo(0, s * 2);
+        } else {
+            ctx.rect(s * 0.5, s * 0.5, s, s);
+        }
+        ctx.closePath();
+        ctx.fillStyle = color;
+        ctx.fill();
+        // Top facet highlight, echoing the banded gauge fill.
+        ctx.beginPath();
+        ctx.moveTo(s, 0);
+        ctx.lineTo(s * 2, s);
+        ctx.lineTo(0, s);
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(255,255,255,0.35)';
+        ctx.fill();
+        ctx.restore();
+        bmp._setDirty();
+        _shardBmpCache[key] = bmp;
+        return bmp;
+    }
+
+    function getSoulDiamondBitmap(color, boss) {
+        var key = 'soul|' + color + '|' + (boss ? 'boss' : 'std');
+        if (_shardBmpCache[key]) return _shardBmpCache[key];
+        var r = boss ? 11 : 8;
+        var bmp = new Bitmap(r * 2 + 4, r * 2 + 4);
+        var ctx = bmp._context;
+        var c = r + 2;
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(c, c - r);
+        ctx.lineTo(c + r, c);
+        ctx.lineTo(c, c + r);
+        ctx.lineTo(c - r, c);
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(16,14,14,0.85)';
+        ctx.fill();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(c, c - r * 0.45);
+        ctx.lineTo(c + r * 0.45, c);
+        ctx.lineTo(c, c + r * 0.45);
+        ctx.lineTo(c - r * 0.45, c);
+        ctx.closePath();
+        ctx.fillStyle = color;
+        ctx.fill();
+        ctx.restore();
+        bmp._setDirty();
+        _shardBmpCache[key] = bmp;
+        return bmp;
+    }
+
+    // Sample opaque pixel colors AND their positions from the current
+    // sprite frame, so shards burst from where the body actually was.
+    function sampleSpritePixels(sprite, count) {
+        var samples = [];
+        var bmp = sprite && sprite.bitmap;
+        var frame = sprite && sprite._frame;
+        if (bmp && bmp.isReady() && bmp._canvas && frame && frame.width > 0 && frame.height > 0) {
+            try {
+                var ctx = bmp._context;
+                var sx = Math.max(0, Math.floor(frame.x));
+                var sy = Math.max(0, Math.floor(frame.y));
+                var sw = Math.max(1, Math.min(bmp.width - sx, Math.floor(frame.width)));
+                var sh = Math.max(1, Math.min(bmp.height - sy, Math.floor(frame.height)));
+                var imgData = ctx.getImageData(sx, sy, sw, sh).data;
+                var attempts = 0;
+                var maxAttempts = count * 16;
+                while (samples.length < count && attempts < maxAttempts) {
+                    attempts++;
+                    var px = Math.floor(Math.random() * sw);
+                    var py = Math.floor(Math.random() * sh);
+                    var idx = (py * sw + px) * 4;
+                    if (imgData[idx + 3] > 40) {
+                        samples.push({
+                            color: 'rgb(' + imgData[idx] + ',' + imgData[idx + 1] + ',' + imgData[idx + 2] + ')',
+                            u: sw > 1 ? px / (sw - 1) : 0.5,
+                            v: sh > 1 ? py / (sh - 1) : 0.5
+                        });
+                    }
+                }
+            } catch (e) {
+                // Fallback if canvas is tainted or inaccessible.
+            }
+        }
+        var fallbackPalette = ['#f8f4e8', '#e6d8b8', '#c9b28a', '#98a6b8', '#d48c6a'];
+        while (samples.length < count) {
+            samples.push({
+                color: fallbackPalette[samples.length % fallbackPalette.length],
+                u: Math.random(),
+                v: Math.random()
+            });
+        }
+        return samples;
+    }
+
+    // ================================================================
+    // Sprite_DeathEffect — staged death FX:
+    //   anticipation (flash + desaturate + squash, ~10% of duration)
+    //   style motion on the battler sprite
+    //   shards/motes with spin, gravity, ground bounce, fade
+    //   feet ring pulse + rising soul diamond
+    // Duration is exactly the resolved death duration; the effect
+    // removes itself and hides the battler on the final frame.
+    // ================================================================
+    function Sprite_DeathEffect() { this.initialize.apply(this, arguments); }
+    Sprite_DeathEffect.prototype = Object.create(Sprite.prototype);
+    Sprite_DeathEffect.prototype.constructor = Sprite_DeathEffect;
+
+    Sprite_DeathEffect.prototype.initialize = function(battlerSprite, style, duration) {
         Sprite.prototype.initialize.call(this);
         this._targetSprite = battlerSprite;
         this._style = style || 'shatter';
@@ -178,6 +295,13 @@
         this._frame = 0;
         this._done = false;
         this._motes = [];
+        this._sePlayed = false;
+
+        var battler = battlerSprite && battlerSprite._battler;
+        this._isEnemy = !!(battlerSprite && battlerSprite._isEnemy);
+        this._isBoss = isBossBattler(battler);
+        this._sideColor = this._isBoss ? COLOR_BOSS
+            : this._isEnemy ? COLOR_ENEMY : COLOR_ALLY;
 
         var bx = battlerSprite ? battlerSprite.x : 0;
         var by = battlerSprite ? battlerSprite.y : 0;
@@ -192,36 +316,54 @@
         this._originY = by;
         this._centerX = bx;
         this._centerY = by - this._dispH * 0.5;
+        this._floorY = by;
+        this._anticipation = Math.max(4, Math.round(this._duration * 0.10));
 
         this.x = 0;
         this.y = 0;
+
+        // Feet ring pulse, drawn under the shards.
+        this._ringSprite = new Sprite(new Bitmap(160, 48));
+        this._ringSprite.anchor.x = 0.5;
+        this._ringSprite.anchor.y = 0.5;
+        this._ringSprite.x = this._originX;
+        this._ringSprite.y = this._originY;
+        this._ringSprite.opacity = 0;
+        this.addChild(this._ringSprite);
+
         this._buildParticles(battlerSprite);
+
+        // Soul diamond rises from the center in the final stretch.
+        this._soulSprite = new Sprite(getSoulDiamondBitmap(this._sideColor, this._isBoss));
+        this._soulSprite.anchor.x = 0.5;
+        this._soulSprite.anchor.y = 0.5;
+        this._soulSprite.x = this._centerX;
+        this._soulSprite.y = this._centerY;
+        this._soulSprite.opacity = 0;
+        this.addChild(this._soulSprite);
     };
 
-    Sprite_SmoothDeathEffect.prototype._buildParticles = function(battlerSprite) {
+    Sprite_DeathEffect.prototype._buildParticles = function(battlerSprite) {
         var count = SHATTER_COUNT;
-        var palette = sampleSpritePixels(battlerSprite, count);
-        var pixelSize = (this._style === 'glitch') ? 2 : 1;
+        if (this._isBoss) count = Math.min(140, Math.round(count * 1.6));
+        var samples = sampleSpritePixels(battlerSprite, count);
+        var shapes = ['diamond', 'triangle', 'square'];
 
         for (var i = 0; i < count; i++) {
-            var col = palette[i % palette.length];
-            var dotSize = pixelSize;
-            if (this._style === 'vaporize') {
-                dotSize = (i % 3 === 0) ? 2 : 1;
-            } else if (this._style === 'dissolve') {
-                dotSize = 1;
-            } else if (this._style === 'shatter' || this._style === 'implode') {
-                dotSize = (i % 4 === 0) ? 2 : 1;
-            }
+            var sample = samples[i % samples.length];
+            var size;
+            if (this._style === 'glitch') size = 2 + (i % 2);
+            else if (this._style === 'vaporize' || this._style === 'dissolve') size = 1.5 + (i % 3) * 0.7;
+            else size = 2 + (i % 4) * 0.8;
+            if (this._isBoss) size *= 1.25;
 
-            var spr = new Sprite(getPixelDotBitmap(dotSize, col));
+            var spr = new Sprite(getShardBitmap(shapes[i % 3], size, sample.color));
             spr.anchor.x = 0.5;
             spr.anchor.y = 0.5;
 
-            var relX = (Math.random() - 0.5) * this._dispW * 0.85;
-            var relY = -Math.random() * this._dispH * 0.92;
-            var startX = this._originX + relX;
-            var startY = this._originY + relY;
+            // Spawn at the sampled body position (anchor is feet-center).
+            var startX = this._originX + (sample.u - 0.5) * this._dispW;
+            var startY = this._originY - (1 - sample.v) * this._dispH;
 
             var dx = startX - this._centerX;
             var dy = startY - this._centerY;
@@ -229,56 +371,59 @@
             var nx = dx / dist;
             var ny = dy / dist;
 
-            var vx = 0;
-            var vy = 0;
-            var grav = 0;
-            var drag = 0.985;
+            var vx = 0, vy = 0, grav = 0, drag = 0.985;
+            var spin = (Math.random() - 0.5) * 0.3;
+            var bounce = 0;
 
             if (this._style === 'shatter') {
-                var spd = SHATTER_SPEED * (0.45 + Math.random() * 0.85);
+                var spd = SHATTER_SPEED * (0.45 + Math.random() * 0.9);
                 vx = nx * spd + (Math.random() - 0.5) * 0.9;
-                vy = ny * spd - 1.1 - Math.random() * 1.1;
-                grav = SHATTER_GRAVITY * 0.75;
-                drag = 0.975;
+                vy = ny * spd - 1.2 - Math.random() * 1.2;
+                grav = SHATTER_GRAVITY * 0.8;
+                drag = 0.978;
+                bounce = 0.38;
+                spin = (Math.random() - 0.5) * 0.45;
             } else if (this._style === 'implode') {
                 var angle = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
-                var radius = Math.max(this._dispW, this._dispH) * (0.42 + Math.random() * 0.25);
+                var radius = Math.max(this._dispW, this._dispH) * (0.45 + Math.random() * 0.3);
                 startX = this._centerX + Math.cos(angle) * radius;
                 startY = this._centerY + Math.sin(angle) * radius;
-                vx = (this._centerX - startX) * 0.04;
-                vy = (this._centerY - startY) * 0.04;
                 grav = 0;
                 drag = 0.96;
+                spin = (Math.random() - 0.5) * 0.6;
             } else if (this._style === 'vaporize') {
                 vx = (Math.random() - 0.5) * 0.65;
-                vy = -(0.55 + Math.random() * 1.15);
+                vy = -(0.6 + Math.random() * 1.2);
                 grav = -0.015;
                 drag = 0.985;
+                spin = (Math.random() - 0.5) * 0.12;
             } else if (this._style === 'dissolve') {
                 vx = (Math.random() - 0.5) * 0.5;
-                vy = -(0.2 + Math.random() * 0.65);
+                vy = -(0.25 + Math.random() * 0.7);
                 grav = -0.008;
                 drag = 0.98;
+                spin = (Math.random() - 0.5) * 0.1;
             } else if (this._style === 'sink') {
-                startY = this._originY - Math.random() * (this._dispH * 0.35);
                 vx = (Math.random() - 0.5) * 0.35;
-                vy = 0.2 + Math.random() * 0.45;
+                vy = 0.25 + Math.random() * 0.5;
                 grav = 0.02;
                 drag = 0.98;
+                bounce = 0.2;
             } else if (this._style === 'glitch') {
-                vx = (Math.random() - 0.5) * (SHATTER_SPEED * 1.2);
-                vy = (Math.random() - 0.5) * 0.8;
+                vx = (Math.random() - 0.5) * (SHATTER_SPEED * 1.3);
+                vy = (Math.random() - 0.5) * 0.9;
                 grav = 0;
                 drag = 0.92;
-            } else {
-                vx = nx * 0.6;
-                vy = ny * 0.6 - 0.3;
+                spin = (Math.random() - 0.5) * 0.8;
+            } else { // flash
+                vx = nx * 0.7;
+                vy = ny * 0.7 - 0.35;
                 grav = 0.03;
                 drag = 0.96;
             }
 
-            spr.x = startX;
-            spr.y = startY;
+            spr.x = Math.round(startX);
+            spr.y = Math.round(startY);
             spr.opacity = 0;
             this.addChild(spr);
 
@@ -290,40 +435,61 @@
                 vy: vy,
                 grav: grav,
                 drag: drag,
+                spin: spin,
+                bounce: bounce,
                 phase: Math.random() * Math.PI * 2,
-                delay: Math.floor((i / count) * (this._duration * 0.35))
+                delay: this._anticipation +
+                    Math.floor((i / count) * (this._duration * 0.30))
             });
         }
     };
 
-    Sprite_SmoothDeathEffect.prototype.update = function() {
+    Sprite_DeathEffect.prototype.update = function() {
         Sprite.prototype.update.call(this);
         if (this._done) return;
 
         this._frame++;
-        var t = Math.min(1, this._frame / this._duration);
-        var sp = this._targetSprite;
-
-        if (sp) {
-            this._applyBattlerMotion(sp, t);
+        if (!this._sePlayed && this._frame >= this._anticipation) {
+            this._sePlayed = true;
+            var se = STYLE_SE[this._style];
+            if (se && typeof AudioManager !== 'undefined') {
+                AudioManager.playSe({
+                    name: se.name,
+                    volume: this._isBoss ? Math.min(100, se.volume + 20) : se.volume,
+                    pitch: this._isBoss ? Math.max(50, se.pitch - 15) : se.pitch,
+                    pan: 0
+                });
+            }
         }
 
-        this._updateMotes(t);
+        var t = Math.min(1, this._frame / this._duration);
+        var sp = this._targetSprite;
+        if (sp) this._applyBattlerMotion(sp, t);
+        this._updateMotes();
+        this._updateRing();
+        this._updateSoul();
 
         if (this._frame >= this._duration) {
-            this._done = true;
-            if (sp) {
-                sp.opacity = 0;
-                sp.visible = false;
-            }
-            this.visible = false;
-            if (this.parent) {
-                this.parent.removeChild(this);
-            }
+            this._finish();
         }
     };
 
-    Sprite_SmoothDeathEffect.prototype._applyBattlerMotion = function(sp, t) {
+    Sprite_DeathEffect.prototype._finish = function() {
+        this._done = true;
+        var sp = this._targetSprite;
+        if (sp) {
+            sp.opacity = 0;
+            sp.visible = false;
+            if (sp.setBlendColor) sp.setBlendColor([0, 0, 0, 0]);
+            if (sp.setColorTone) sp.setColorTone([0, 0, 0, 0]);
+        }
+        this.visible = false;
+        if (this.parent) this.parent.removeChild(this);
+    };
+
+    // Anticipation: white flash, desaturation and a squash before the
+    // style motion takes over (S3). Then the per-style body motion.
+    Sprite_DeathEffect.prototype._applyBattlerMotion = function(sp, t) {
         var baseX = sp._targetX != null ? sp._targetX : this._originX;
         var baseY = sp._targetY != null ? sp._targetY : this._originY;
         var baseSx = sp._baseScaleX != null ? sp._baseScaleX : (sp.scale.x || 1);
@@ -331,112 +497,197 @@
 
         sp.visible = true;
 
+        var antT = stageT(this._frame, 0, this._anticipation);
+        if (antT < 1) {
+            var flash = Math.sin(antT * Math.PI);
+            sp.x = baseX;
+            sp.y = baseY;
+            sp.scale.x = baseSx * (1 + flash * 0.04);
+            sp.scale.y = baseSy * (1 - flash * 0.05);
+            sp.opacity = 255;
+            if (sp.setBlendColor) {
+                var w = Math.round(200 * flash);
+                sp.setBlendColor([w, w, w, w]);
+            }
+            if (sp.setColorTone) {
+                var gray = Math.round(160 * antT);
+                sp.setColorTone([0, 0, 0, gray]);
+            }
+            return;
+        }
+        if (sp.setBlendColor && this._style !== 'flash' && this._style !== 'glitch') {
+            sp.setBlendColor([0, 0, 0, 0]);
+        }
+
+        // Style progress excludes the anticipation window.
+        var st = stageT(this._frame, this._anticipation,
+            Math.max(1, this._duration - this._anticipation));
+
         if (this._style === 'flash') {
-            var pulse = Math.sin(t * Math.PI * 5) * (1 - t);
-            sp.x = baseX - Math.sin(t * Math.PI) * 6;
+            var pulse = Math.sin(st * Math.PI * 5) * (1 - st);
+            sp.x = baseX - Math.sin(st * Math.PI) * 6;
             sp.y = baseY;
             sp.scale.x = baseSx * (1 + pulse * 0.05);
             sp.scale.y = baseSy * (1 - pulse * 0.04);
-            sp.opacity = Math.max(0, Math.round(255 * (1 - DeathEase.inCubic(t))));
+            sp.opacity = Math.max(0, Math.round(255 * (1 - Ease.inCubic(st))));
             if (sp.setBlendColor) {
-                var w = Math.max(0, Math.min(255, Math.round(220 * (1 - t * 0.8))));
-                sp.setBlendColor([w, w, w, w]);
+                var fw = Math.max(0, Math.min(255, Math.round(220 * (1 - st * 0.8))));
+                sp.setBlendColor([fw, fw, fw, fw]);
             }
         } else if (this._style === 'sink') {
-            var drop = DeathEase.inOutCubic(t) * (this._dispH * 0.72);
-            var sway = Math.sin(t * Math.PI * 2.5) * 3.0 * (1 - t * 0.6);
+            var drop = Ease.inOutCubic(st) * (this._dispH * 0.72);
+            var sway = Math.sin(st * Math.PI * 2.5) * 3.0 * (1 - st * 0.6);
             sp.x = baseX + sway;
             sp.y = baseY + drop;
             sp.scale.x = baseSx;
-            sp.scale.y = baseSy * (1 - DeathEase.inQuad(t) * 0.25);
-            sp.opacity = Math.max(0, Math.round(255 * (1 - DeathEase.inQuad(Math.max(0, (t - 0.25) / 0.75)))));
+            sp.scale.y = baseSy * (1 - Ease.inQuad(st) * 0.25);
+            sp.opacity = Math.max(0, Math.round(255 * (1 - Ease.inQuad(stageT(this._frame, this._duration * 0.25, this._duration * 0.75)))));
         } else if (this._style === 'dissolve') {
-            var fadeT = DeathEase.inOutQuad(t);
-            sp.x = baseX + Math.sin(t * Math.PI * 6) * 1.2 * (1 - t);
-            sp.y = baseY - t * 4;
+            sp.x = baseX + Math.sin(st * Math.PI * 6) * 1.2 * (1 - st);
+            sp.y = baseY - st * 5;
             sp.scale.x = baseSx;
             sp.scale.y = baseSy;
-            sp.opacity = Math.max(0, Math.round(255 * (1 - fadeT)));
+            sp.opacity = Math.max(0, Math.round(255 * (1 - Ease.inOutQuad(st))));
         } else if (this._style === 'glitch') {
-            var burst = Math.pow(1 - t, 1.4);
-            var jitterX = (Math.random() - 0.5) * 14 * burst;
-            var jitterY = (Math.random() - 0.5) * 4 * burst;
-            sp.x = baseX + jitterX;
-            sp.y = baseY + jitterY;
-            sp.scale.x = baseSx * (1 + Math.sin(t * 28) * 0.08 * burst);
-            sp.scale.y = baseSy * (1 - Math.cos(t * 22) * 0.06 * burst);
-            sp.opacity = Math.max(0, Math.round(255 * (1 - DeathEase.inCubic(Math.max(0, (t - 0.3) / 0.7)))));
+            var burst = Math.pow(1 - st, 1.4);
+            sp.x = baseX + (Math.random() - 0.5) * 14 * burst;
+            sp.y = baseY + (Math.random() - 0.5) * 4 * burst;
+            sp.scale.x = baseSx * (1 + Math.sin(st * 28) * 0.08 * burst);
+            sp.scale.y = baseSy * (1 - Math.cos(st * 22) * 0.06 * burst);
+            sp.opacity = Math.max(0, Math.round(255 * (1 - Ease.inCubic(stageT(this._frame, this._duration * 0.3, this._duration * 0.7)))));
             if (sp.setBlendColor) {
-                var gAlpha = Math.round(140 * burst);
-                sp.setBlendColor([255, 80, 120, gAlpha]);
+                sp.setBlendColor([255, 80, 120, Math.round(140 * burst)]);
             }
         } else if (this._style === 'shatter') {
-            var snap = DeathEase.outCubic(Math.min(1, t * 2.2));
-            sp.x = baseX + (Math.random() - 0.5) * 2.5 * (1 - t);
+            var snap = Ease.outCubic(Math.min(1, st * 2.2));
+            sp.x = baseX + (Math.random() - 0.5) * 2.5 * (1 - st);
             sp.y = baseY;
             sp.scale.x = baseSx * (1 - snap * 0.25);
             sp.scale.y = baseSy * (1 - snap * 0.25);
-            sp.opacity = Math.max(0, Math.round(255 * Math.pow(1 - Math.min(1, t * 1.5), 1.6)));
+            sp.opacity = Math.max(0, Math.round(255 * Math.pow(1 - Math.min(1, st * 1.5), 1.6)));
         } else if (this._style === 'implode') {
-            var pull = DeathEase.inCubic(t);
+            var pull = Ease.inCubic(st);
             sp.x = baseX;
             sp.y = baseY - this._dispH * 0.45 * pull;
             var shrink = Math.max(0.02, 1 - pull * 0.92);
             sp.scale.x = baseSx * shrink;
             sp.scale.y = baseSy * shrink;
-            sp.opacity = Math.max(0, Math.round(255 * (1 - DeathEase.inQuad(t))));
+            sp.opacity = Math.max(0, Math.round(255 * (1 - Ease.inQuad(st))));
         } else if (this._style === 'vaporize') {
-            var rise = DeathEase.outQuad(t) * 26;
-            sp.x = baseX + Math.sin(t * Math.PI * 3) * 3.5 * t;
+            var rise = Ease.outQuad(st) * 28;
+            sp.x = baseX + Math.sin(st * Math.PI * 3) * 3.5 * st;
             sp.y = baseY - rise;
-            sp.scale.x = baseSx * (1 + t * 0.12);
-            sp.scale.y = baseSy * (1 + t * 0.12);
-            sp.opacity = Math.max(0, Math.round(255 * (1 - DeathEase.inOutQuad(t))));
+            sp.scale.x = baseSx * (1 + st * 0.12);
+            sp.scale.y = baseSy * (1 + st * 0.12);
+            sp.opacity = Math.max(0, Math.round(255 * (1 - Ease.inOutQuad(st))));
         }
     };
 
-    Sprite_SmoothDeathEffect.prototype._updateMotes = function(t) {
+    Sprite_DeathEffect.prototype._updateMotes = function() {
         for (var i = 0; i < this._motes.length; i++) {
             var m = this._motes[i];
             if (this._frame < m.delay) {
                 m.sprite.opacity = 0;
                 continue;
             }
-
             var activeLen = Math.max(1, this._duration - m.delay);
             var localT = Math.min(1, (this._frame - m.delay) / activeLen);
 
             if (this._style === 'implode') {
-                var easeIn = DeathEase.inCubic(localT);
-                m.x += (this._centerX - m.x) * (0.08 + easeIn * 0.25);
-                m.y += (this._centerY - m.y) * (0.08 + easeIn * 0.25);
-            } else if (this._style === 'vaporize') {
-                m.vy += m.grav;
-                m.vx *= m.drag;
-                m.vy *= m.drag;
-                m.x += m.vx + Math.cos(this._frame * 0.14 + m.phase) * 0.45;
-                m.y += m.vy;
+                var pullK = 0.08 + Ease.inCubic(localT) * 0.25;
+                m.x += (this._centerX - m.x) * pullK;
+                m.y += (this._centerY - m.y) * pullK;
             } else {
                 m.vy += m.grav;
                 m.vx *= m.drag;
                 m.vy *= m.drag;
                 m.x += m.vx;
                 m.y += m.vy;
+                if (this._style === 'vaporize' || this._style === 'dissolve') {
+                    m.x += Math.cos(this._frame * 0.14 + m.phase) * 0.45;
+                }
+                // Ground bounce: shards land, hop once or twice, settle.
+                if (m.bounce > 0 && m.y > this._floorY && m.vy > 0) {
+                    m.y = this._floorY;
+                    m.vy = -m.vy * m.bounce;
+                    m.vx *= 0.7;
+                    m.spin *= 0.5;
+                    if (Math.abs(m.vy) < 0.4) m.vy = 0;
+                }
             }
 
-            m.sprite.x = m.x;
-            m.sprite.y = m.y;
+            m.sprite.x = Math.round(m.x);
+            m.sprite.y = Math.round(m.y);
+            m.sprite.rotation += m.spin * (1 - localT * 0.6);
 
-            var fadeOut = localT < 0.2
-                ? DeathEase.outQuad(localT / 0.2)
-                : Math.max(0, 1 - DeathEase.inQuad((localT - 0.2) / 0.8));
-
-            m.sprite.opacity = Math.max(0, Math.min(255, Math.round(235 * fadeOut)));
+            var fadeOut = localT < 0.15
+                ? Ease.outQuad(localT / 0.15)
+                : Math.max(0, 1 - Ease.inQuad((localT - 0.15) / 0.85));
+            m.sprite.opacity = Math.max(0, Math.min(255, Math.round(240 * fadeOut)));
         }
     };
 
+    Sprite_DeathEffect.prototype._updateRing = function() {
+        var ringT = stageT(this._frame, this._anticipation, Math.round(this._duration * 0.45));
+        if (ringT <= 0 || ringT >= 1) {
+            this._ringSprite.opacity = 0;
+            return;
+        }
+        var bmp = this._ringSprite.bitmap;
+        var ctx = bmp._context;
+        bmp.clear();
+        ctx.save();
+        var ease = Ease.outCubic(ringT);
+        var rx = 12 + ease * (this._isBoss ? 72 : 54);
+        var ry = rx * 0.30;
+        ctx.beginPath();
+        ctx.ellipse(80, 24, rx, ry, 0, 0, Math.PI * 2);
+        ctx.strokeStyle = this._sideColor;
+        ctx.globalAlpha = 0.75 * (1 - ringT);
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        // Diamond ticks at the ring cardinal points.
+        ctx.globalAlpha = 0.9 * (1 - ringT);
+        ctx.fillStyle = this._sideColor;
+        var ticks = [[80 - rx, 24], [80 + rx, 24], [80, 24 - ry], [80, 24 + ry]];
+        for (var i = 0; i < ticks.length; i++) {
+            ctx.beginPath();
+            ctx.moveTo(ticks[i][0], ticks[i][1] - 3.5);
+            ctx.lineTo(ticks[i][0] + 3.5, ticks[i][1]);
+            ctx.lineTo(ticks[i][0], ticks[i][1] + 3.5);
+            ctx.lineTo(ticks[i][0] - 3.5, ticks[i][1]);
+            ctx.closePath();
+            ctx.fill();
+        }
+        ctx.restore();
+        bmp._setDirty();
+        this._ringSprite.opacity = 255;
+    };
+
+    Sprite_DeathEffect.prototype._updateSoul = function() {
+        var start = Math.round(this._duration * 0.35);
+        var soulT = stageT(this._frame, start, Math.max(1, this._duration - start));
+        if (soulT <= 0) {
+            this._soulSprite.opacity = 0;
+            return;
+        }
+        var rise = Ease.outCubic(soulT) * (this._dispH * 0.85 + 18);
+        this._soulSprite.x = Math.round(this._centerX +
+            Math.sin(soulT * Math.PI * 2) * 3);
+        this._soulSprite.y = Math.round(this._centerY - rise);
+        var pop = Ease.outBack(Math.min(1, soulT * 3));
+        this._soulSprite.scale.x = Math.max(0.01, pop);
+        this._soulSprite.scale.y = Math.max(0.01, pop);
+        this._soulSprite.rotation = Math.sin(soulT * Math.PI * 2) * 0.18;
+        var fade = soulT < 0.7 ? Ease.outQuad(soulT / 0.7 * 0.7 + 0.3)
+            : Math.max(0, 1 - Ease.inQuad((soulT - 0.7) / 0.3));
+        this._soulSprite.opacity = Math.round(255 * Math.min(1, fade));
+    };
+
     // ================================================================
-    // Battler Death Trigger & State Tracking
+    // Battler death trigger & state tracking
+    // (contract preserved: _deathStarted/_deathFinished/_deathEffect,
+    // startCustomDeathAnim() -> bool, isDeathAnimPlaying() -> bool)
     // ================================================================
     var BattlerSV = window.Sprite_BattlerSV;
     if (BattlerSV && BattlerSV.prototype) {
@@ -468,7 +719,7 @@
             this.opacity = 255;
 
             var dur = getBattlerDeathDuration(this._battler);
-            var fx = new Sprite_SmoothDeathEffect(this, style, dur);
+            var fx = new Sprite_DeathEffect(this, style, dur);
             this._deathEffect = fx;
             if (this.parent) {
                 var idx = this.parent.children.indexOf(this);
@@ -506,17 +757,23 @@
     }
 
     // ================================================================
-    // Enemy Action Gauge Smooth Fade on Death
+    // Enemy action gauge fade on death: slides, shrinks and sheds a
+    // few diamond shards over Gauge Shatter Duration. Restores fully
+    // if the battler returns (revive path semantics unchanged).
     // ================================================================
     if (typeof Sprite_ChargeGauge === 'function') {
         var _BDA_Gauge_update = Sprite_ChargeGauge.prototype.update;
         Sprite_ChargeGauge.prototype.update = function() {
             if (this._battler && this._battler.isDead()) {
                 if (this._gaugeBaseY == null) this._gaugeBaseY = this.y;
+                if (this._gaugeBaseX == null) this._gaugeBaseX = this.x;
                 this._deathFadeTimer = (this._deathFadeTimer || 0) + 1;
                 var p = Math.min(1, this._deathFadeTimer / GAUGE_SHATTER_DUR);
-                this.opacity = Math.max(0, Math.round(255 * (1 - DeathEase.outQuad(p))));
-                this.y += 0.35;
+                var ease = Ease.outCubic(p);
+                this.opacity = Math.max(0, Math.round(255 * (1 - Ease.outQuad(p))));
+                this.y = this._gaugeBaseY + ease * 9;
+                this.x = this._gaugeBaseX + ease * 6;
+                this.scale.x = 1 - ease * 0.12;
                 if (this.opacity <= 0) {
                     this.visible = false;
                 }
@@ -528,13 +785,18 @@
             this._deathFadeTimer = 0;
             this.opacity = 255;
             this.visible = true;
+            this.scale.x = 1;
             if (this._gaugeBaseY != null) this.y = this._gaugeBaseY;
+            if (this._gaugeBaseX != null) this.x = this._gaugeBaseX;
             _BDA_Gauge_update.call(this);
         };
     }
 
     // ================================================================
-    // Scene_Battle Intro Slide & Death-Anim Outro Coordination
+    // Scene_Battle intro slide & death-anim outro coordination
+    // (contract preserved: _startAnimFrame, _deathOutroTimer,
+    // _pendingDeathResult, _deathOutroDone, phase 'death_anim',
+    // endBattle deferral until death animations complete)
     // ================================================================
     var _BDA_Scene_Battle_start = Scene_Battle.prototype.start;
     Scene_Battle.prototype.start = function() {
@@ -563,15 +825,23 @@
         }
         this._startAnimFrame = (this._startAnimFrame || 0) + 1;
         var t = Math.min(1, this._startAnimFrame / START_ANIM_FRAMES);
-        var ease = DeathEase.outCubic(t);
+        var ease = Ease.outCubic(t);
         var op = Math.round(255 * Math.min(1, t * 1.4));
 
         if (this._battlerSprites) {
-            this._battlerSprites.forEach(function(sprite) {
+            var frame = this._startAnimFrame;
+            this._battlerSprites.forEach(function(sprite, index) {
                 if (!sprite || sprite._deathStarted) return;
+                // Small per-sprite stagger compressed inside the same
+                // total window: every battler lands by the final frame.
+                var delay = Math.min(index * 2, Math.floor(START_ANIM_FRAMES * 0.25));
+                var localT = stageT(frame, delay, Math.max(1, START_ANIM_FRAMES - delay));
+                var localEase = Ease.outCubic(localT);
                 var startX = sprite._targetX + (sprite._isEnemy ? START_ANIM_OFFSET : -START_ANIM_OFFSET);
-                sprite.x = startX + (sprite._targetX - startX) * ease;
-                sprite.opacity = op;
+                sprite.x = Math.round(startX + (sprite._targetX - startX) * localEase);
+                // Slight settle arc, zero at both ends.
+                sprite.y = Math.round(sprite._targetY - Math.sin(localT * Math.PI) * 4);
+                sprite.opacity = Math.round(255 * Math.min(1, localT * 1.4));
             });
         }
 
@@ -703,6 +973,25 @@
         }
         _BDA_Scene_Battle_endBattle.call(this, result);
     };
+
+    // Scene teardown: drop effect references so no FX sprite or shard
+    // bitmap outlives the battle scene.
+    if (typeof Scene_Battle.prototype.terminate === 'function') {
+        var _BDA_Scene_Battle_terminate = Scene_Battle.prototype.terminate;
+        Scene_Battle.prototype.terminate = function() {
+            if (this._battlerSprites) {
+                this._battlerSprites.forEach(function(sp) {
+                    if (sp && sp._deathEffect) {
+                        if (sp._deathEffect.parent) {
+                            sp._deathEffect.parent.removeChild(sp._deathEffect);
+                        }
+                        sp._deathEffect = null;
+                    }
+                });
+            }
+            _BDA_Scene_Battle_terminate.call(this);
+        };
+    }
 
     window.BattleDeathAnim = {
         isAnimating: function() {
