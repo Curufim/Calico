@@ -2,7 +2,7 @@
 // BattleEndScreen.js
 //=============================================================================
 /*:
- * @plugindesc v2.0 Battle end screen: dynamic result frame, EXP slot phase, interactive loot, game over sequence.
+ * @plugindesc v2.1 Battle end screen: dynamic result frame, EXP slot phase, interactive loot, game over sequence.
  * @author Calico
  *
  * @param Victory ME
@@ -62,6 +62,8 @@
     var GAMEOVER_DIM_FRAMES = DIM_FRAMES * 2;
     var GAMEOVER_FADE_FRAMES = 60;
     var REVEAL_FRAMES = 36;
+    var DIM_ALPHA = 115; // simple dim; parallax stays visible/animated
+    var LOOT_STAGGER = 12; // frames between item cell pops (was 7)
 
     var WIN_W = 470;
     var WIN_PAD_X = 26;
@@ -258,6 +260,17 @@
         this.levelSePlayed = {};
         this.hoverKey = null;
         this.hoverFrames = 0;
+        this.idleFrame = 0;
+        this.mouseX = -999; this.mouseY = -999;
+        // MV TouchInput only updates coords while the mouse is pressed,
+        // so hover needs its own mousemove listener (BattleUI/SubView
+        // convention). Removed in destroy().
+        var self = this;
+        this._onHoverMove = function(event) {
+            self.mouseX = Graphics.pageToCanvasX(event.pageX);
+            self.mouseY = Graphics.pageToCanvasY(event.pageY);
+        };
+        document.addEventListener('mousemove', this._onHoverMove);
         this.build();
     }
 
@@ -492,7 +505,8 @@
         // '+123 EXP' beside the EXP gauge, tight digits, no background.
         row.digits = textSprite(150, 24, 16, a.dead ? '#9aa3b2' : '#f7f9ff', 2);
         row.digits.x = gx + EXP_GAUGE_W + 12;
-        row.digits.y = row.expSpr.y - 5;
+        // Aligned to the MP gauge row: middle of the actor panel.
+        row.digits.y = row.mpSpr.y - 4;
         cont.addChild(row.digits);
         row.slotStart = [0, 0, 0]; row.slotSteps = [0, 0, 0]; row.slotDir = [1, -1, 1];
         var target = a.gained;
@@ -597,6 +611,15 @@
             cnt.x = -CELL_SIZE / 2 + 2; cnt.y = -CELL_SIZE / 2;
             setText(cnt, entry.gold ? String(entry.count) : 'x' + entry.count);
             cell.addChild(cnt);
+            // Snake highlight: two gold snakes chasing the cell border,
+            // BattleUI edge-snake language (head #fff25c, tail #ffbe00).
+            var snakeBmp = new Bitmap(CELL_SIZE + 8, CELL_SIZE + 8);
+            var snakeSpr = new Sprite(snakeBmp);
+            snakeSpr.anchor.x = 0.5; snakeSpr.anchor.y = 0.5;
+            snakeSpr.visible = false;
+            cell.addChild(snakeSpr);
+            cell._snakeSpr = snakeSpr;
+            cell._snakeBmp = snakeBmp;
             cell._entry = entry;
             cell._index = i;
             cell._hoverT = 0;
@@ -651,7 +674,29 @@
         this.finished = true;
     };
 
+    // BattleBack drift normally runs in an inner Scene_Battle.update
+    // wrapper; outer wrappers (message-busy gating) can stall it during
+    // the end screen. The scene hook detects the stall; drive drift
+    // here so parallax plays normally behind the dim.
+    EndScreen.prototype.updateParallax = function() {
+        var scene = this.scene;
+        if (!scene || !scene._bbLayers || !this._parallaxStalled) return;
+        if (scene._bbFocusX != null) {
+            scene._bbFocusX += (0 - scene._bbFocusX) * 0.1666;
+        }
+        for (var i = 0; i < scene._bbLayers.length; i++) {
+            var layer = scene._bbLayers[i];
+            var cfg = layer._bbCfg;
+            if (!cfg || !layer.origin) continue;
+            layer.origin.x += cfg.drift || 0;
+            if (scene._bbFocusX != null) {
+                layer.x = Math.round(-scene._bbFocusX * 18 * (cfg.depth || 0));
+            }
+        }
+    };
+
     EndScreen.prototype.update = function() {
+        this.updateParallax();
         if (this._coinSyncs) {
             for (var i = 0; i < this._coinSyncs.length; i++) this._coinSyncs[i]();
         }
@@ -670,6 +715,9 @@
             }
             this.render(false);
         } else {
+            // Idle clock keeps sparkles/snake/hover alive indefinitely
+            // after the sequence completes; frame stays at total.
+            this.idleFrame++;
             this.render(true);
         }
         this.updateHover();
@@ -686,13 +734,14 @@
             for (var i = 0; i < list.length; i++) {
                 var child = list[i];
                 if (child === this.root || child === scene._battleField ||
-                    child === scene._back1Sprite || child === scene._back2Sprite) continue;
+                    child === scene._back1Sprite || child === scene._back2Sprite ||
+                    child._bbKey) continue; // parallax layers never fade
                 this.fadeNode(child, dimT, 0);
             }
         }
     };
     EndScreen.prototype.fadeNode = function(node, dimT, depth) {
-        if (!node || depth > 6) return;
+        if (!node || depth > 6 || node._bbKey) return; // parallax layer
         if (node.opacity != null) {
             if (node._besFadeOp == null) node._besFadeOp = node.opacity;
             node.opacity = Math.round(node._besFadeOp * (1 - dimT));
@@ -711,21 +760,23 @@
         var f = this.frame;
         if (this.state === 'gameover') { this.renderGameover(f, final); return; }
         var dimT = easeOutCubic(f / DIM_FRAMES);
-        this.dim.opacity = Math.round(150 * dimT);
+        this.dim.opacity = Math.round(DIM_ALPHA * dimT);
         this.applyFade(dimT);
 
-        // Sparkles drift and twinkle behind the windows.
+        // Sparkles drift and twinkle behind the windows. Idle clock
+        // keeps them moving after the sequence finishes.
+        var af = f + this.idleFrame;
         for (var s = 0; s < this.sparkles.length; s++) {
             var sp = this.sparkles[s];
-            var yy = sp._sy - (f * sp._speed) % this._sparkleSpan;
+            var yy = sp._sy - (af * sp._speed) % this._sparkleSpan;
             if (yy < -30) yy += this._sparkleSpan;
-            sp.x = sp._sx + Math.sin(f / 26 + sp._phase) * 7;
+            sp.x = sp._sx + Math.sin(af / 26 + sp._phase) * 7;
             sp.y = yy;
-            var tw = 0.5 + 0.5 * Math.sin(f / 11 + sp._phase * 3);
+            var tw = 0.5 + 0.5 * Math.sin(af / 11 + sp._phase * 3);
             sp.opacity = Math.round(150 * dimT * tw);
             var sc = sp._size * (0.8 + 0.35 * tw);
             sp.scale.x = sc; sp.scale.y = sc;
-            sp.rotation = f / 90 + sp._phase;
+            sp.rotation = af / 90 + sp._phase;
         }
 
         // Header frame segments slide together, title stamps in.
@@ -783,7 +834,7 @@
             this.lootCont.opacity = Math.round(255 * easeOutCubic(lwT));
             for (var j = 0; j < this.lootCells.length; j++) {
                 var cell = this.lootCells[j];
-                var ct = clamp((lootF - 10 - j * 7) / 20, 0, 1);
+                var ct = clamp((lootF - 10 - j * LOOT_STAGGER) / 20, 0, 1);
                 var ce = easeOutBack(ct);
                 cell.opacity = Math.round(255 * easeOutCubic(ct));
                 cell._popScale = Math.max(0.01, ce);
@@ -893,7 +944,7 @@
             if (this.tooltip) this.tooltip.visible = false;
             return;
         }
-        var px = TouchInput.x, py = TouchInput.y;
+        var px = this.mouseX, py = this.mouseY;
         var hovered = null;
         for (var i = 0; i < this.lootCells.length; i++) {
             var cell = this.lootCells[i];
@@ -915,6 +966,7 @@
             var cs = (c._popScale || 1) * (1 + c._hoverT * 0.14);
             c.scale.x = cs; c.scale.y = cs;
             c.y = c._baseY - c._hoverT * 4;
+            this.drawCellSnake(c, c === hovered);
         }
         if (!hovered) {
             this.hoverKey = null; this.hoverFrames = 0;
@@ -950,7 +1002,48 @@
         this.tooltip.visible = true;
     };
 
+    // Two gold snakes chasing opposite points of the cell border.
+    EndScreen.prototype.drawCellSnake = function(cell, active) {
+        var spr = cell._snakeSpr;
+        if (!spr) return;
+        if (!active) { spr.visible = false; return; }
+        var bmp = cell._snakeBmp, ctx = bmp._context;
+        var size = CELL_SIZE + 8, inset = 2;
+        var side = size - inset * 2;
+        var perim = side * 4;
+        var head = Math.floor(((this.frame + this.idleFrame) * 2) % perim);
+        var len = 26, thick = 3;
+        bmp.clear();
+        ctx.save();
+        for (var k = 0; k < 2; k++) {
+            var h0 = head + k * Math.floor(perim / 2);
+            for (var i = 0; i < len; i++) {
+                var frac = len > 1 ? i / (len - 1) : 0;
+                var idx = ((h0 - i) % perim + perim) % perim;
+                var x, y;
+                if (idx < side) { x = inset + idx; y = inset; }
+                else if (idx < side * 2) { x = inset + side; y = inset + (idx - side); }
+                else if (idx < side * 3) { x = inset + side - (idx - side * 2); y = inset + side; }
+                else { x = inset; y = inset + side - (idx - side * 3); }
+                var r = 255;
+                var g = Math.round(242 + (190 - 242) * frac);
+                var b = Math.round(92 + (0 - 92) * frac);
+                var alpha = 1.0 + (0.12 - 1.0) * frac;
+                ctx.fillStyle = 'rgba(' + r + ',' + g + ',' + b + ',' + alpha.toFixed(3) + ')';
+                ctx.fillRect(Math.round(x - thick / 2), Math.round(y - thick / 2), thick, thick);
+            }
+        }
+        ctx.restore();
+        bmp._setDirty();
+        spr.visible = true;
+        cell._snakeHead = head;
+    };
+
     EndScreen.prototype.destroy = function() {
+        if (this._onHoverMove) {
+            document.removeEventListener('mousemove', this._onHoverMove);
+            this._onHoverMove = null;
+        }
         if (this.root && this.root.parent) this.root.parent.removeChild(this.root);
         this.root = null;
     };
@@ -1081,9 +1174,19 @@
 
     var _BES_update = Scene_Battle.prototype.update;
     Scene_Battle.prototype.update = function() {
+        var probe = null, probeOx = null;
+        if (this._battleEndScreen && this._bbLayers) {
+            for (var i = 0; i < this._bbLayers.length; i++) {
+                if (this._bbLayers[i].origin && this._bbLayers[i]._bbCfg &&
+                    this._bbLayers[i]._bbCfg.drift) {
+                    probe = this._bbLayers[i]; probeOx = probe.origin.x; break;
+                }
+            }
+        }
         _BES_update.call(this);
         var screen = this._battleEndScreen;
         if (!screen) return;
+        if (probe) screen._parallaxStalled = (probe.origin.x === probeOx);
         var action = screen.update();
         if (action === 'exit') {
             var state = this._battleEndState;
