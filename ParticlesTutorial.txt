@@ -106,10 +106,17 @@ regardless of the x/y supplied to start/spawn. Pass
 magical_cast is a sequenced cast rune at the given spot: rune_flip plays
 its 8 frames, the last frame is replaced by rune_a at 50% size, rune_a
 spins counter-clockwise with ramping speed for 1.5 seconds, stops
-suddenly, then grows, brightens, and fades out. Magic1 plays once. All
-phases render behind character sprites. Aim it with opts.battler in
-battle or opts.character / opts.sprite on maps (default: behind the
-player sprite). opts.scale multiplies size, opts.tint sets rune color.
+suddenly, then grows, brightens in-hue, and fades out. Magic1 plays
+once. The rune renders behind character sprites in all phases; 20 tiny
+motes in the same tint disperse outward above the character layer from
+the center, conveying MP spent. Aim it with opts.battler in battle or
+opts.character / opts.sprite on maps (default: behind the player
+sprite). opts.scale multiplies size, opts.tint sets rune and mote color
+(no white wash: the tint holds through every phase).
+In battle, $magical skills play magical_cast automatically alongside
+the casting animation, tinted by element tag: $fire red, $water blue,
+$air light gray, $earth green, $physical dark grey ($element:<name>
+also read; no element tag uses the arcane pale blue default).
 
   ParticlePresets.spawn('magical_cast', 480, 270);
   ParticlePresets.spawn('magical_cast', x, y, { battler: battler });

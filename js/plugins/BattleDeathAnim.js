@@ -303,8 +303,12 @@
         this._sideColor = this._isBoss ? COLOR_BOSS
             : this._isEnemy ? COLOR_ENEMY : COLOR_ALLY;
 
-        var bx = battlerSprite ? battlerSprite.x : 0;
-        var by = battlerSprite ? battlerSprite.y : 0;
+        // Origin is the battler's exact home position, never a transient
+        // shake/dash offset: the effect replaces the sprite in place.
+        var bx = battlerSprite
+            ? (battlerSprite._targetX != null ? battlerSprite._targetX : battlerSprite.x) : 0;
+        var by = battlerSprite
+            ? (battlerSprite._targetY != null ? battlerSprite._targetY : battlerSprite.y) : 0;
         var fw = (battlerSprite && battlerSprite._frame && battlerSprite._frame.width) ? battlerSprite._frame.width : 48;
         var fh = (battlerSprite && battlerSprite._frame && battlerSprite._frame.height) ? battlerSprite._frame.height : 48;
         var sx = Math.abs((battlerSprite && battlerSprite.scale && battlerSprite.scale.x) || 1);
@@ -733,6 +737,7 @@
         };
 
         BattlerSV.prototype.isDeathAnimPlaying = function() {
+            if (this._pendingShatter) return true;
             if (!this._deathStarted || this._deathFinished) return false;
             if (this._deathEffect && !this._deathEffect._done) return true;
             this._deathFinished = true;
@@ -741,7 +746,8 @@
 
         var _BDA_Sprite_BattlerSV_update = BattlerSV.prototype.update;
         BattlerSV.prototype.update = function() {
-            if (this._deathStarted && (!this._deathEffect || this._deathEffect._done)) {
+            if (this._deathStarted && !this._pendingShatter &&
+                (!this._deathEffect || this._deathEffect._done)) {
                 this._deathFinished = true;
                 this.opacity = 0;
                 this.visible = false;
@@ -752,6 +758,18 @@
 
             if (this._battler && this._battler.isDead() && !this._deathStarted) {
                 this.startCustomDeathAnim();
+            }
+
+            // Enemy dead row playing, shatter pending: the actual sprite
+            // stays fully visible at its exact home position (base update
+            // dims dead battlers to opacity 100 and applies shake/dash
+            // offsets). The death effect then replaces it in place with
+            // no vanish gap and no position movement.
+            if (this._pendingShatter) {
+                this.visible = true;
+                this.opacity = 255;
+                if (this._targetX != null) this.x = this._targetX;
+                if (this._targetY != null) this.y = this._targetY;
             }
         };
     }

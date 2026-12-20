@@ -60,6 +60,10 @@
  *   $undead                  - Marks actor/enemy as undead; reverses HP healing into damage.
  *   $magical                 - Skill tag: plays sprite 'casting' row + DB animation #0001,
  *                              waits for both (+ MAGICAL_POST_CAST_EXTRA_DELAY), then executes.
+ *                              Also plays the magical_cast preset (rune behind caster,
+ *                              MP motes above) tinted by element tag: $fire red,
+ *                              $water blue, $air light gray, $earth green,
+ *                              $physical dark grey ($element:<name> also read).
  *   $counter:full,<skillId>  - State tag: counters direct damage (single & AoE); skillId optional.
  *   $counter:partial,<skillId>- State tag: counters single-target direct damage only; skillId optional.
  *   $fx:preset_name          - Skill/item tag: spawns ParticleCore preset during DB animation.
@@ -170,6 +174,53 @@
         if (typeof $dataSkills === 'undefined' || !$dataSkills[action.skillId]) return false;
         var note = normalizeNoteText($dataSkills[action.skillId].note);
         return /\$magical\b/i.test(note);
+    }
+
+    // Element tint for the magical_cast preset on $magical skills.
+    // Reads $element:<name> first, then shorthand $fire/$water/... flags.
+    // No element tag: arcane pale blue default.
+    var MAGICAL_ELEMENT_TINTS = {
+        fire:     0xff3b1f,
+        water:    0x2e7bff,
+        air:      0xd8dde2,
+        earth:    0x3fae4a,
+        physical: 0x555a60
+    };
+    function magicalCastTint(action) {
+        var note = '';
+        if (action && action.skillId && typeof $dataSkills !== 'undefined' &&
+            $dataSkills[action.skillId]) {
+            note = normalizeNoteText($dataSkills[action.skillId].note);
+        }
+        var m = note.match(/\$element:\s*([a-z]+)/i);
+        if (m && MAGICAL_ELEMENT_TINTS[m[1].toLowerCase()] != null) {
+            return MAGICAL_ELEMENT_TINTS[m[1].toLowerCase()];
+        }
+        var names = ['fire', 'water', 'air', 'earth', 'physical'];
+        for (var i = 0; i < names.length; i++) {
+            var re = new RegExp('\\$' + names[i] + '(?![\\w:])', 'i');
+            if (re.test(note)) return MAGICAL_ELEMENT_TINTS[names[i]];
+        }
+        return 0xcfe8ff;
+    }
+
+    // magical_cast alongside the 'casting' row: rune behind the caster
+    // sprite, MP motes above it, element tint governing both. This is
+    // the only automatic skill particle hookup (OP order); the general
+    // skill/status detachment otherwise stands.
+    function spawnMagicalCastFx(scene, attacker, attackerSpr, action) {
+        if (!attacker || !attackerSpr) return;
+        if (!window.ParticlePresets || !window.ParticlePresets.spawn) return;
+        var fh = (attackerSpr._frame && attackerSpr._frame.height)
+            ? attackerSpr._frame.height : (attackerSpr.height || 96);
+        var dispH = fh * Math.abs((attackerSpr.scale && attackerSpr.scale.y) || 1);
+        var cx = attackerSpr.x;
+        var cy = attackerSpr.y - dispH * 0.42;
+        window.ParticlePresets.spawn('magical_cast', cx, cy, {
+            battler: attacker,
+            space: 'screen',
+            tint: magicalCastTint(action)
+        });
     }
 
     function getBattlerNoteRaw(battler) {
@@ -2886,6 +2937,7 @@
 
             this._playBattlerAnimation(attacker, MAGICAL_CAST_ANIM_ID, true);
             this._startBattlerCastingState(attackerSpr);
+            spawnMagicalCastFx(this, attacker, attackerSpr, action);
             return true;
         }
 

@@ -17,7 +17,9 @@
  * regardless of the supplied x/y, unless opts.screenAnchor is false.
  * magical_cast is a sequenced single-rune cast (rune_flip frames, then
  * rune_a at 50% size spinning CCW 1.5s, sudden stop, grow/brighten/fade;
- * Magic1 SE) rendered behind character sprites. Target a battler with
+ * Magic1 SE) rendered behind character sprites, with tiny tinted motes
+ * dispersing outward above the character layer (MP spent). BattleEngine
+ * plays it automatically for $magical skills, tinted by element tag. Target a battler with
  * opts.battler, a map character with opts.character, or a sprite directly
  * with opts.sprite; on maps it defaults behind the player sprite, in
  * battle behind battler sprites via the ground layer. opts.scale is a
@@ -202,7 +204,9 @@
     //   32     last frame replaced in place by rune_a at 50% size (64px)
     //   32-122 rune_a spins CCW, angular velocity ramping up (angle ~ t^3,
     //          2 full turns), then a sudden stop at frame 122
-    //   122-158 grow 0.5->0.85 scale, tint brightens to white, fade out
+    //   122-158 grow 0.5->0.85 scale, tint brightens in-hue, fade out
+    //   motes: 20 tiny tinted motes above the character layer disperse
+    //          radially from the center during flip+spin (MP spent)
     var MC_FLIP_FRAMES = 32, MC_SPIN_FRAMES = 90, MC_GROW_FRAMES = 36;
     function parseTint(value, fallback) {
         if (typeof value === 'number' && isFinite(value)) return value;
@@ -216,11 +220,14 @@
         }
         return fallback;
     }
-    function lerpTintToWhite(tint, t) {
-        var r = (tint >> 16) & 255, g = (tint >> 8) & 255, b = tint & 255;
-        r = Math.round(r + (255 - r) * t);
-        g = Math.round(g + (255 - g) * t);
-        b = Math.round(b + (255 - b) * t);
+    // Brightness lift that preserves hue: channels scale up together
+    // instead of lerping toward white, so an element tint (fire red,
+    // physical dark grey, ...) never washes out to a white default.
+    function brightenTint(tint, t) {
+        var k = 1 + 0.55 * Math.max(0, Math.min(1, t));
+        var r = Math.min(255, Math.round(((tint >> 16) & 255) * k));
+        var g = Math.min(255, Math.round(((tint >> 8) & 255) * k));
+        var b = Math.min(255, Math.round((tint & 255) * k));
         return (r << 16) | (g << 8) | b;
     }
     function resolveBehindSprite(opts) {
@@ -282,6 +289,75 @@
             // Tilemap sorts by z: hold half a step below the character.
             spr.z = (typeof targetSprite.z === 'number' ? targetSprite.z : 3) - 0.5;
         }
+        // Motes render ABOVE the character sprite (opposite of the rune):
+        // same parent, held immediately over the target child index in
+        // battle, z half a step above on maps.
+        function enforceAbove(p) {
+            if (!targetSprite || !targetSprite.parent || !p.sprite) return;
+            var spr = p.sprite;
+            var parent = targetSprite.parent;
+            var idx = parent.children.indexOf(targetSprite);
+            var orderMatters = typeof targetSprite.z !== 'number';
+            if (spr.parent !== parent ||
+                (orderMatters && parent.children.indexOf(spr) !== idx + 1)) {
+                if (spr.parent) spr.parent.removeChild(spr);
+                idx = parent.children.indexOf(targetSprite);
+                parent.addChildAt(spr, Math.min(parent.children.length, idx + 1));
+            }
+            spr.z = (typeof targetSprite.z === 'number' ? targetSprite.z : 3) + 0.5;
+        }
+        // Tiny MP motes: staggered during flip+spin, born in the central
+        // middle region and dispersing outward with a slight rise.
+        function spawnMotes() {
+            var motes = [];
+            var seed = (opts.seed != null && isFinite(Number(opts.seed)))
+                ? (Number(opts.seed) >>> 0) || 1 : 0;
+            function rnd() {
+                if (!seed) return Math.random();
+                seed = (seed * 1664525 + 1013904223) >>> 0;
+                return seed / 4294967296;
+            }
+            var COUNT = 20, LIFE = 56;
+            for (var i = 0; i < COUNT; i++) {
+                (function(i) {
+                    var angle = (i / COUNT) * Math.PI * 2 + rnd() * 0.6;
+                    var dist = (34 + rnd() * 30) * mult;
+                    var delay = Math.floor((i / COUNT) * 70 + rnd() * 8);
+                    var size = (0.10 + rnd() * 0.08) * mult;
+                    var rise = 8 + rnd() * 8;
+                    var mote = pc.spawn({
+                        image: (i % 2) ? 'mote_a' : 'mote_b',
+                        x: x, y: y, life: total,
+                        layer: 'overlay', space: space,
+                        blend: opts.blend || 'add',
+                        tag: tag, priority: opts.priority || 'high',
+                        fieldResponse: 0,
+                        scaleStart: size, scaleEnd: size * 0.6,
+                        opacityStart: 0, opacityEnd: 0,
+                        colorStart: tint, colorEnd: tint,
+                        onUpdate: function(p) {
+                            enforceAbove(p);
+                            var age = p.age - delay;
+                            if (age < 0 || age >= LIFE) {
+                                p.opacity = 0;
+                                p.x = x; p.y = y;
+                                return;
+                            }
+                            var t = age / LIFE;
+                            var ease = 1 - Math.pow(1 - t, 3);
+                            var r = 6 * mult + dist * ease;
+                            p.x = x + Math.cos(angle) * r;
+                            p.y = y + Math.sin(angle) * r * 0.82 - rise * ease;
+                            p.tint = tint;
+                            var fade = Math.min(1, age / 8) * (1 - t * t);
+                            p.opacity = Math.round(205 * fade);
+                        }
+                    });
+                    if (mote) { enforceAbove(mote); motes.push(mote); }
+                })(i);
+            }
+            return motes;
+        }
         function choreograph(p) {
             var age = p.age, scale, opacity;
             enforceBehind(p);
@@ -311,7 +387,7 @@
                     var g = Math.min(1, (spinAge - MC_SPIN_FRAMES) / MC_GROW_FRAMES);
                     var growEase = 1 - Math.pow(1 - g, 3);
                     scale = mult * (0.5 + 0.35 * growEase);
-                    p.tint = lerpTintToWhite(tint, Math.min(1, g / 0.5));
+                    p.tint = brightenTint(tint, Math.min(1, g / 0.5));
                     if (g < 0.28) {
                         opacity = 255;
                     } else {
@@ -338,13 +414,14 @@
             onUpdate: choreograph
         });
         if (particle) enforceBehind(particle);
+        var motes = spawnMotes();
         if (opts.audio !== false && pc.playAudioCue) {
             var audio = merge({spawn:'Magic1', volume:70, pitch:100, cooldown:0, maxConcurrent:2},
                 (opts.audio && typeof opts.audio === 'object') ? opts.audio : {});
             pc.playAudioCue(audio, {x:x, y:y, space:space}, 'spawn');
         }
         // Pseudo-emitter so start()/stop() handles work via tag cleanup.
-        return {name:'magical_cast', tag:tag, fields:[], particle:particle, active:true};
+        return {name:'magical_cast', tag:tag, fields:[], particle:particle, motes:motes, active:true};
     }
 
     function registerAll(force) {
