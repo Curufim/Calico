@@ -706,12 +706,16 @@
             this._resetHoverTooltip();
             if (!this._active || !this.visible || !event) return;
             if (event.button === 2) {
+                if (this._consumeRightClickSuppression()) return;
                 this._pendingRightClickCancel = true;
             }
         }.bind(this);
         this._onContextMenu = function(event) {
             if (!this._active || !this.visible) return;
             if (event && event.preventDefault) event.preventDefault();
+            // Stale contextmenu from the right-click that cancelled
+            // target selection must not close the reopened submenu.
+            if (this._consumeRightClickSuppression()) return;
             this._pendingRightClickCancel = true;
         }.bind(this);
         this._onWheel = function(event) {
@@ -733,6 +737,19 @@
             document.addEventListener('wheel', this._onWheel, { passive: true });
             this._listenersBound = true;
         }
+    };
+
+    Sprite_BattleSubMenu.prototype.suppressNextRightClickCancel = function() {
+        var frame = (typeof Graphics !== 'undefined') ? Graphics.frameCount : 0;
+        this._suppressRightClickUntilFrame = frame + 60;
+    };
+
+    Sprite_BattleSubMenu.prototype._consumeRightClickSuppression = function() {
+        if (!this._suppressRightClickUntilFrame) return false;
+        var frame = (typeof Graphics !== 'undefined') ? Graphics.frameCount : 0;
+        var active = frame <= this._suppressRightClickUntilFrame;
+        this._suppressRightClickUntilFrame = 0;
+        return active;
     };
 
     Sprite_BattleSubMenu.prototype.detachListeners = function() {

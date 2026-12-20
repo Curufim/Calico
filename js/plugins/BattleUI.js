@@ -571,6 +571,57 @@ filter.reset();
         return bmp;
     }
 
+    // Action fill + arrowhead drawn as ONE path in one bitmap pass:
+    // rectangle ending in a triangular point, banded fill clipped to
+    // the path, outline stroked around the whole silhouette. No
+    // separate tip sprite, so no junction seam can appear. At full
+    // charge the point is replaced by the slanted end edge.
+    // Returns the tip point x, or -1 when full/empty.
+    function drawHudActionFill(bmp, fillW, palette, isFull) {
+        var w = bmp.width;
+        var h = bmp.height;
+        var ctx = bmp._context;
+        bmp.clear();
+        if (fillW <= 0) {
+            bmp._setDirty();
+            return -1;
+        }
+        var tipX = -1;
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(4, 0.5);
+        if (isFull) {
+            ctx.lineTo(Math.min(w - 1.5, fillW + 3.5), 0.5);
+            ctx.lineTo(Math.max(0.5, fillW - 0.5), h - 0.5);
+        } else {
+            tipX = Math.min(w - 1.5, fillW + 6);
+            var baseX = tipX - 6;
+            ctx.lineTo(baseX, 0.5);
+            ctx.lineTo(tipX, h / 2);
+            ctx.lineTo(baseX, h - 0.5);
+        }
+        ctx.lineTo(0.5, h - 0.5);
+        ctx.closePath();
+        ctx.save();
+        ctx.clip();
+        ctx.fillStyle = palette[1];
+        ctx.fillRect(0, 0, w, h);
+        ctx.fillStyle = palette[0];
+        ctx.fillRect(0, 0, w, Math.max(2, Math.floor(h * 0.34)));
+        ctx.fillStyle = palette[2];
+        ctx.fillRect(0, h - Math.max(2, Math.floor(h * 0.28)), w, h);
+        ctx.restore();
+        ctx.strokeStyle = '#493d34';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(0,0,0,0.9)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.restore();
+        bmp._setDirty();
+        return tipX;
+    }
+
     function hudGaugeCapBitmap(kind) {
         var size = getBarSize(kind);
         var key = 'cap|' + kind + '|' + size.h;
@@ -900,20 +951,19 @@ filter.reset();
     };
 
     // ================================================================
-    // Window_TPGauge – 816x12 tp_empty / tp_full + permanent flow
+    // Window_TPGauge - fully rendered 880x16 gauge, wider than the
+    // 816px boss HP bar and roughly its height (15px), same
+    // top-center position. Drawn in the shared gauge language
+    // (skewed polygon, #100e0e track, banded fill, #493d34 outline)
+    // with a premium gold palette, segment diamonds, specular line
+    // and procedural shimmer marking TP as a special resource.
+    // No tp_empty / tp_full / flowshader sprite dependency.
     // ================================================================
-    var TP_BAR_W = 816;
-    var TP_BAR_H = 12;
+    var TP_BAR_W = 880;
+    var TP_BAR_H = 16;
     var TP_TOP_MARGIN = 4;
-    var TP_FLOW_FILE = 'flowshader';
-
-    var TP_EMPTY_BMP = loadBattleSprite('tp_empty');
-    var TP_FULL_BMP  = loadBattleSprite('tp_full');
-    var TP_FLOW_BMP  = loadBattleSprite(TP_FLOW_FILE);
-
-    var TP_FLOW_SCROLL_SPEED = 0.3;
-    var TP_FLOW_TINT_MODE    = 'source-over';
-    var TP_FLOW_TINT_ALPHA   = 0.35;
+    var TP_PALETTE = ['#fff6b8', '#f2b01e', '#7a4806'];
+    var TP_SHIMMER_SPEED = 1.6;
 
     function Window_TPGauge() { this.initialize.apply(this, arguments); }
     Window_TPGauge.prototype = Object.create(Window_Base.prototype);
@@ -921,8 +971,7 @@ filter.reset();
 
     Window_TPGauge.prototype.initialize = function() {
         var x = Math.floor((SCREEN_W - TP_BAR_W) / 2);
-        var y = TP_TOP_MARGIN;
-        Window_Base.prototype.initialize.call(this, x, y, TP_BAR_W, TP_BAR_H);
+        Window_Base.prototype.initialize.call(this, x, TP_TOP_MARGIN, TP_BAR_W, TP_BAR_H);
         this.padding = 0;
         this.opacity = 0;
         this.backOpacity = 0;
@@ -943,38 +992,23 @@ filter.reset();
         this._animDuration = 20;
         this._lastNewSegment = 0;
         this._sparks = [];
-        this._flowScrollX = 0;
+        this._shimmerX = 0;
+        this._pulseFrame = 0;
         this._currentRatio = 0;
+        this._displayRatio = 0;
+        this._trailRatio = 0;
+        this._trailHoldTimer = 0;
+        this._drawKey = '';
 
-        this._emptySprite = new Sprite(TP_EMPTY_BMP);
-        this._emptySprite.x = 0;
-        this._emptySprite.y = 0;
-        this.addChild(this._emptySprite);
+        this._gaugeSprite = new Sprite(new Bitmap(TP_BAR_W, TP_BAR_H));
+        this._gaugeSprite.x = 0;
+        this._gaugeSprite.y = 0;
+        this.addChild(this._gaugeSprite);
 
-        this._fullSprite = new Sprite(TP_FULL_BMP);
-        this._fullSprite.x = 0;
-        this._fullSprite.y = 0;
-        this._fullSprite.visible = false;
-        this.addChild(this._fullSprite);
-
-        this._fxSprite = new Sprite(new Bitmap(TP_BAR_W, TP_BAR_H));
-        this._fxSprite.x = 0;
-        this._fxSprite.y = 0;
-        this.addChild(this._fxSprite);
-
-        this._syncSpriteSizes();
         this.refresh();
-    };
-
-    Window_TPGauge.prototype._syncSpriteSizes = function() {
-        if (TP_EMPTY_BMP && TP_EMPTY_BMP.isReady() && TP_EMPTY_BMP.width > 0) {
-            this._emptySprite.scale.x = TP_BAR_W / TP_EMPTY_BMP.width;
-            this._emptySprite.scale.y = TP_BAR_H / TP_EMPTY_BMP.height;
-        }
-        if (TP_FULL_BMP && TP_FULL_BMP.isReady() && TP_FULL_BMP.width > 0) {
-            this._fullSprite.scale.x = TP_BAR_W / TP_FULL_BMP.width;
-            this._fullSprite.scale.y = TP_BAR_H / TP_FULL_BMP.height;
-        }
+        this._displayRatio = this._currentRatio;
+        this._trailRatio = this._currentRatio;
+        this._drawGauge(true);
     };
 
     Window_TPGauge.prototype.update = function() {
@@ -1007,14 +1041,37 @@ filter.reset();
             this.refresh();
         }
 
-        var flowW = (TP_FLOW_BMP && TP_FLOW_BMP.isReady() && TP_FLOW_BMP.width > 0)
-            ? TP_FLOW_BMP.width : 64;
-        this._flowScrollX = (this._flowScrollX + TP_FLOW_SCROLL_SPEED) % flowW;
+        // Smooth fill + damage-style trail, matching the other gauges.
+        var prevDisplay = this._displayRatio;
+        var diff = this._currentRatio - this._displayRatio;
+        if (Math.abs(diff) <= RATIO_EPSILON) this._displayRatio = this._currentRatio;
+        else this._displayRatio += diff * BAR_LERP_SPEED;
+        if (this._displayRatio < prevDisplay - RATIO_EPSILON) {
+            this._trailHoldTimer = BAR_TRAIL_HOLD_FRAMES;
+        } else if (this._displayRatio > this._trailRatio) {
+            this._trailRatio = this._displayRatio;
+            this._trailHoldTimer = 0;
+        }
+        if (this._trailHoldTimer > 0) this._trailHoldTimer--;
+        else if (this._trailRatio > this._displayRatio) {
+            var trailDiff = this._trailRatio - this._displayRatio;
+            this._trailRatio = trailDiff <= RATIO_EPSILON
+                ? this._displayRatio
+                : this._trailRatio - trailDiff * BAR_TRAIL_LERP_SPEED;
+        }
 
-        this._drawFX();
+        this._shimmerX = (this._shimmerX + TP_SHIMMER_SPEED) % 72;
+        this._pulseFrame++;
 
-        if (this._emptySprite) this._emptySprite.update();
-        if (this._fullSprite)  this._fullSprite.update();
+        var shakeX = 0;
+        if (this._animFrame >= 0) {
+            var t = this._animFrame / this._animDuration;
+            shakeX = Math.sin(this._animFrame * 0.7) * 3 * (1 - t);
+        }
+        this.x = Math.floor((SCREEN_W - TP_BAR_W) / 2) + shakeX;
+        this.y = TP_TOP_MARGIN;
+
+        this._drawGauge(false);
     };
 
     Window_TPGauge.prototype._triggerSegmentAnim = function(level) {
@@ -1036,97 +1093,173 @@ filter.reset();
 
     Window_TPGauge.prototype.refresh = function() {
         var tp = $gameParty.groupTp();
-        var ratio = Math.max(0, Math.min(1, tp / 999));
-        this._currentRatio = ratio;
-        this._syncSpriteSizes();
-
-        var bmpReady = TP_FULL_BMP && TP_FULL_BMP.isReady() &&
-                       TP_FULL_BMP.width > 0 && TP_FULL_BMP.height > 0;
-        var srcW = bmpReady ? TP_FULL_BMP.width  : TP_BAR_W;
-        var srcH = bmpReady ? TP_FULL_BMP.height : TP_BAR_H;
-        var clipW = Math.floor(srcW * ratio);
-
-        if (clipW > 0) {
-            this._fullSprite.setFrame(0, 0, clipW, srcH);
-            this._fullSprite.visible = true;
-        } else {
-            this._fullSprite.visible = false;
-        }
-
-        var shakeX = 0;
-        if (this._animFrame >= 0) {
-            var t = this._animFrame / this._animDuration;
-            shakeX = Math.sin(this._animFrame * 0.7) * 3 * (1 - t);
-        }
-        var baseX = Math.floor((SCREEN_W - TP_BAR_W) / 2);
-        this.x = baseX + shakeX;
+        this._currentRatio = Math.max(0, Math.min(1, tp / 999));
     };
 
-    Window_TPGauge.prototype._drawFX = function() {
-        if (!this._fxSprite || !this._fxSprite.bitmap) return;
-        var bmp = this._fxSprite.bitmap;
+    // Slanted fill path ending at fillRight, echoing the gauge skew.
+    Window_TPGauge.prototype._fillPath = function(ctx, fillRight) {
+        ctx.beginPath();
+        ctx.moveTo(4, 1);
+        ctx.lineTo(fillRight, 1);
+        ctx.lineTo(Math.max(0, fillRight - 4), TP_BAR_H - 1);
+        ctx.lineTo(0, TP_BAR_H - 1);
+        ctx.closePath();
+    };
+
+    Window_TPGauge.prototype._drawGauge = function(force) {
+        if (!this._gaugeSprite || !this._gaugeSprite.bitmap) return;
+        var fillW = Math.floor((TP_BAR_W - 5) * this._displayRatio);
+        var trailW = Math.floor((TP_BAR_W - 5) * this._trailRatio);
+        var segLevel = this._lastSegmentLevel;
+        // Shimmer/pulse advance in 2-frame buckets; everything else
+        // redraws only on change.
+        var phaseBucket = Math.floor(this._pulseFrame / 2);
+        var key = fillW + '|' + trailW + '|' + segLevel + '|' +
+            (fillW > 0 ? phaseBucket : 0) + '|' + this._animFrame;
+        if (!force && key === this._drawKey) return;
+        this._drawKey = key;
+        this._fillWidth = fillW;
+
+        var bmp = this._gaugeSprite.bitmap;
         var ctx = bmp._context;
         bmp.clear();
+        ctx.save();
 
-        var ratio    = Math.max(0, Math.min(1, this._currentRatio));
-        var drawW    = Math.floor(TP_BAR_W * ratio);
+        // Track, identical treatment to hudGaugeBitmap empty state.
+        drawHudPolygon(ctx, 0, 0, TP_BAR_W, TP_BAR_H, 4);
+        ctx.fillStyle = '#100e0e';
+        ctx.fill();
+        ctx.save();
+        ctx.clip();
+        ctx.fillStyle = 'rgba(73,61,52,0.55)';
+        ctx.fillRect(0, TP_BAR_H - 2, TP_BAR_W, 2);
+        ctx.fillStyle = 'rgba(255,246,184,0.10)';
+        ctx.fillRect(0, 1, TP_BAR_W, 1);
+        ctx.restore();
 
-        var bmpReady = TP_FULL_BMP && TP_FULL_BMP.isReady() &&
-                       TP_FULL_BMP.width > 0 && TP_FULL_BMP.height > 0;
-        var clipSrcW = bmpReady ? Math.floor(TP_FULL_BMP.width * ratio) : 0;
-
-        var flowReady = TP_FLOW_BMP && TP_FLOW_BMP.isReady() &&
-                        TP_FLOW_BMP.width > 0 && TP_FLOW_BMP.height > 0;
-
-        if (drawW > 0 && flowReady) {
+        // Trail (recent loss) under the fill.
+        if (trailW > fillW) {
+            this._fillPath(ctx, trailW + 4);
             ctx.save();
-            ctx.beginPath();
-            ctx.rect(0, 0, drawW, TP_BAR_H);
             ctx.clip();
-
-            var pattern = null;
-            try {
-                pattern = ctx.createPattern(TP_FLOW_BMP._canvas, 'repeat');
-            } catch (e) {
-                pattern = null;
-            }
-            if (pattern) {
-                ctx.globalCompositeOperation = TP_FLOW_TINT_MODE;
-                ctx.globalAlpha = TP_FLOW_TINT_ALPHA;
-                ctx.translate(-this._flowScrollX, 0);
-                ctx.fillStyle = pattern;
-                ctx.fillRect(this._flowScrollX, 0, drawW + TP_FLOW_BMP.width, TP_BAR_H);
-            }
+            ctx.fillStyle = 'rgba(255,246,184,0.40)';
+            ctx.fillRect(0, 0, TP_BAR_W, TP_BAR_H);
+            ctx.fillStyle = 'rgba(122,72,6,0.45)';
+            ctx.fillRect(0, TP_BAR_H - Math.max(2, Math.floor(TP_BAR_H * 0.28)), TP_BAR_W, TP_BAR_H);
             ctx.restore();
         }
 
-        if (drawW > 0 && bmpReady && clipSrcW > 0) {
+        // Banded gold fill, same band proportions as HP/MP/action.
+        if (fillW > 0) {
+            this._fillPath(ctx, fillW + 4);
             ctx.save();
-            ctx.globalCompositeOperation = 'destination-in';
-            ctx.drawImage(
-                TP_FULL_BMP._canvas,
-                0, 0, clipSrcW, TP_FULL_BMP.height,
-                0, 0, drawW,   TP_BAR_H
-            );
+            ctx.clip();
+            ctx.fillStyle = TP_PALETTE[1];
+            ctx.fillRect(0, 0, TP_BAR_W, TP_BAR_H);
+            ctx.fillStyle = TP_PALETTE[0];
+            ctx.fillRect(0, 0, TP_BAR_W, Math.max(2, Math.floor(TP_BAR_H * 0.34)));
+            ctx.fillStyle = TP_PALETTE[2];
+            ctx.fillRect(0, TP_BAR_H - Math.max(2, Math.floor(TP_BAR_H * 0.28)), TP_BAR_W, TP_BAR_H);
+            // Completed segments carry a slow rarity pulse.
+            if (segLevel > 0) {
+                var pulse = 0.10 + 0.08 * (Math.sin(this._pulseFrame * 0.09) + 1) * 0.5;
+                ctx.fillStyle = 'rgba(255,252,230,' + pulse.toFixed(3) + ')';
+                ctx.fillRect(0, 0, (TP_BAR_W / 3) * segLevel, TP_BAR_H);
+            }
+            // Procedural flow: diagonal shimmer bands replacing the
+            // old flowshader pattern scroll.
+            ctx.fillStyle = 'rgba(255,255,240,0.16)';
+            for (var sx = -72 + this._shimmerX; sx < fillW + 4; sx += 72) {
+                ctx.beginPath();
+                ctx.moveTo(sx, TP_BAR_H);
+                ctx.lineTo(sx + 10, 0);
+                ctx.lineTo(sx + 26, 0);
+                ctx.lineTo(sx + 16, TP_BAR_H);
+                ctx.closePath();
+                ctx.fill();
+            }
+            // Specular line, brighter than the other gauges.
+            ctx.fillStyle = 'rgba(255,253,240,0.90)';
+            ctx.fillRect(0, 2, fillW + 4, 1);
             ctx.restore();
         }
 
+        // Segment dividers + diamond markers at the thirds; filled
+        // gold once that segment is complete, dark with gold edge
+        // before, so state reads without color alone.
+        for (var seg = 1; seg <= 2; seg++) {
+            var segX = Math.round((TP_BAR_W / 3) * seg);
+            ctx.fillStyle = 'rgba(0,0,0,0.78)';
+            ctx.fillRect(segX - 1, 1, 2, TP_BAR_H - 2);
+            ctx.fillStyle = 'rgba(255,246,184,0.40)';
+            ctx.fillRect(segX + 1, 1, 1, TP_BAR_H - 2);
+            this._drawSegmentDiamond(ctx, segX, segLevel >= seg);
+        }
+        // End caps with terminal diamonds (left origin, right full).
+        this._drawSegmentDiamond(ctx, 9, true);
+        this._drawSegmentDiamond(ctx, TP_BAR_W - 9, segLevel >= 3);
+
+        // Outline identical to the other gauges, plus a gold
+        // pinstripe along the top edge for weight.
+        drawHudPolygon(ctx, 0.5, 0.5, TP_BAR_W - 1, TP_BAR_H - 1, 4);
+        ctx.strokeStyle = '#493d34';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        drawHudPolygon(ctx, 1.5, 1.5, TP_BAR_W - 3, TP_BAR_H - 3, 3);
+        ctx.strokeStyle = 'rgba(0,0,0,0.9)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(242,176,30,0.65)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(4.5, 1.5);
+        ctx.lineTo(TP_BAR_W - 1.5, 1.5);
+        ctx.stroke();
+
+        // Segment-complete sparks, retained from the sprite version.
         if (this._animFrame >= 0) {
             var alpha = 1 - (this._animFrame / this._animDuration);
-            var seg   = Math.max(1, Math.min(3, this._lastNewSegment)) - 1;
-            var segX  = (TP_BAR_W / 3) * (seg + 0.5);
+            var doneSeg = Math.max(1, Math.min(3, this._lastNewSegment)) - 1;
+            var sparkX = (TP_BAR_W / 3) * (doneSeg + 0.5);
             for (var i = 0; i < this._sparks.length; i++) {
                 var sp = this._sparks[i];
-                var sx = segX + sp.x + Math.sin(this._animFrame * 0.4 + sp.phase) * 6;
-                var sy = TP_BAR_H * 0.5 + sp.y * 0.25 + sp.vy * this._animFrame;
+                var px = sparkX + sp.x + Math.sin(this._animFrame * 0.4 + sp.phase) * 6;
+                var py = TP_BAR_H * 0.5 + sp.y * 0.25 + sp.vy * this._animFrame;
                 ctx.fillStyle = 'rgba(255, 240, 150, ' + alpha + ')';
                 ctx.beginPath();
-                ctx.arc(sx, sy, sp.size, 0, Math.PI * 2);
+                ctx.arc(px, py, sp.size, 0, Math.PI * 2);
                 ctx.fill();
             }
         }
 
+        ctx.restore();
         bmp._setDirty();
+    };
+
+    Window_TPGauge.prototype._drawSegmentDiamond = function(ctx, cx, filled) {
+        var cy = TP_BAR_H / 2;
+        var r = 5.5;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy - r);
+        ctx.lineTo(cx + r, cy);
+        ctx.lineTo(cx, cy + r);
+        ctx.lineTo(cx - r, cy);
+        ctx.closePath();
+        ctx.fillStyle = filled ? TP_PALETTE[0] : '#100e0e';
+        ctx.fill();
+        ctx.strokeStyle = filled ? '#100e0e' : TP_PALETTE[1];
+        ctx.lineWidth = filled ? 2 : 1;
+        ctx.stroke();
+        if (filled) {
+            ctx.beginPath();
+            ctx.moveTo(cx, cy - 2.5);
+            ctx.lineTo(cx + 2.5, cy);
+            ctx.lineTo(cx, cy + 2.5);
+            ctx.lineTo(cx - 2.5, cy);
+            ctx.closePath();
+            ctx.fillStyle = TP_PALETTE[1];
+            ctx.fill();
+        }
     };
 
 
@@ -1153,6 +1286,10 @@ filter.reset();
         this._lastName = '';
         this._lastNumeric = '';
         this._entrance = 0;
+
+        this._fallbackSprite = new Sprite(new Bitmap(816, 15));
+        this._fallbackSprite.visible = false;
+        this.addChild(this._fallbackSprite);
 
         this._emptySprite = new Sprite(BOSS_HP_EMPTY_BMP);
         this.addChild(this._emptySprite);
@@ -1209,7 +1346,7 @@ filter.reset();
         var boss = findBossEnemy();
         var hudAlpha = updateHudRevealAlpha();
         window._battleHudBossActive = !!boss;
-        if (!boss || hudAlpha <= 0) {
+        if (!boss) {
             this.visible = false;
             this._boss = null;
             this._entrance = 0;
@@ -1222,6 +1359,19 @@ filter.reset();
             this._lastName = '';
             this._lastNumeric = '';
             this._entrance = 0;
+        }
+        // Entrance waits until the battle has settled: HUD reveal
+        // complete and start/transition phase finished. Starting the
+        // expansion at scene creation burned it behind the transition.
+        var scene0 = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
+        var transitionActive = !!(window.BattleTransition &&
+            BattleTransition.isActive && BattleTransition.isActive());
+        var settled = hudAlpha >= 255 && !transitionActive &&
+            (!scene0 || !scene0._phase || scene0._phase !== 'start');
+        if (!settled) {
+            this.visible = false;
+            this._entrance = 0;
+            return;
         }
         this._entrance = Math.min(1, this._entrance + 1 / 24);
         var ease = 1 - Math.pow(1 - this._entrance, 3);
@@ -1264,6 +1414,32 @@ filter.reset();
             this._trailSprite.setFrame(clipLeft, 0, trailRight - clipLeft, 15);
             this._trailSprite.visible = true;
         } else this._trailSprite.visible = false;
+        // Procedural fallback: if either gauge bitmap is missing or
+        // failed to load (git-ignored asset not extracted), draw the
+        // frame/fill directly so the gauge is never absent.
+        var bitmapsReady = BOSS_HP_EMPTY_BMP && BOSS_HP_EMPTY_BMP.isReady() &&
+            BOSS_HP_EMPTY_BMP.width >= 816 && BOSS_HP_FULL_BMP &&
+            BOSS_HP_FULL_BMP.isReady() && BOSS_HP_FULL_BMP.width >= 816;
+        if (!bitmapsReady && clipW > 0) {
+            var fbmp = this._fallbackSprite.bitmap;
+            var fctx = fbmp._context;
+            fbmp.clear();
+            fctx.save();
+            fctx.fillStyle = '#100e0e';
+            fctx.fillRect(clipLeft, 0, clipW, 15);
+            if (fillRight > clipLeft) {
+                fctx.fillStyle = '#c42048';
+                fctx.fillRect(clipLeft, 5, fillRight - clipLeft, 5);
+            }
+            fctx.strokeStyle = '#493d34';
+            fctx.lineWidth = 2;
+            fctx.strokeRect(clipLeft + 1, 1, Math.max(0, clipW - 2), 13);
+            fctx.restore();
+            fbmp._setDirty();
+            this._fallbackSprite.visible = true;
+        } else {
+            this._fallbackSprite.visible = false;
+        }
         this._refreshText(boss);
         var scene = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
         var bossSprite = (scene && scene._spriteFor) ? scene._spriteFor(boss) : null;
@@ -1603,7 +1779,9 @@ filter.reset();
         this._ghostTimer = 0;
         this._lastNumeric = '';
         this._speedState = kind === 'action' ? actionSpeedState(actor) : 'normal';
+        this._prevSpeedState = this._speedState;
         this._speedTransition = 0;
+        this._actionTipX = -1;
 
         this._bgSprite = new Sprite(hudGaugeBitmap(kind, false));
         this.addChild(this._bgSprite);
@@ -1612,12 +1790,18 @@ filter.reset();
         this._previewSprite.visible = false;
         this.addChild(this._previewSprite);
 
-        this._trailSprite = new Sprite(hudGaugeBitmap(kind, true, this._speedState));
+        // Action fill is a private dynamic bitmap: fill + arrowhead
+        // are one drawn shape (drawHudActionFill), redrawn on change.
+        this._trailSprite = new Sprite(kind === 'action'
+            ? new Bitmap(this._barW, this._barH)
+            : hudGaugeBitmap(kind, true, this._speedState));
         this._trailSprite.opacity = BAR_TRAIL_OPACITY;
         this._trailSprite.visible = false;
         this.addChild(this._trailSprite);
 
-        this._fillSprite = new Sprite(hudGaugeBitmap(kind, true, this._speedState));
+        this._fillSprite = new Sprite(kind === 'action'
+            ? new Bitmap(this._barW, this._barH)
+            : hudGaugeBitmap(kind, true, this._speedState));
         this.addChild(this._fillSprite);
 
         this._impactSprite = new Sprite(hudSolidBitmap('#ffffff'));
@@ -1644,12 +1828,12 @@ filter.reset();
         this.addChild(this._lowBorderSprite);
 
         if (kind === 'action') {
-            this._prevTipSprite = new Sprite(this._getTipBitmap(this._speedState));
-            this._prevTipSprite.visible = false;
-            this.addChild(this._prevTipSprite);
-            this._tipSprite = new Sprite(this._getTipBitmap(this._speedState));
-            this._tipSprite.visible = false;
-            this.addChild(this._tipSprite);
+            // Raise fill above the end cap so the arrowhead point is
+            // never covered; ghost/ticks stay above the fill.
+            this.addChild(this._trailSprite);
+            this.addChild(this._fillSprite);
+            this.addChild(this._ghostSprite);
+            this.addChild(this._tickSprite);
             this._readyDiamond = new Sprite(hudDiamondBitmap(12, ACTION_SPEED_PALETTES[this._speedState][1], true));
             this._readyDiamond.anchor.x = 0.5;
             this._readyDiamond.anchor.y = 0.5;
@@ -1683,40 +1867,6 @@ filter.reset();
             this._particleBmp._setDirty();
         }
         return this._particleBmp;
-    };
-
-    Sprite_AllyBar.prototype._getTipBitmap = function(speedState) {
-        var state = speedState || this._speedState || 'normal';
-        if (!this._tipBmps) this._tipBmps = {};
-        if (!this._tipBmps[state]) {
-            var bmp = new Bitmap(7, this._barH);
-            var ctx = bmp._context;
-            var palette = ACTION_SPEED_PALETTES[state] || ACTION_SPEED_PALETTES.normal;
-            ctx.save();
-            ctx.beginPath();
-            ctx.moveTo(0, 0);
-            ctx.lineTo(6, this._barH / 2);
-            ctx.lineTo(0, this._barH);
-            ctx.closePath();
-            ctx.clip();
-            ctx.fillStyle = palette[1];
-            ctx.fillRect(0, 0, 7, this._barH);
-            ctx.fillStyle = palette[0];
-            ctx.fillRect(0, 0, 7, Math.max(2, Math.floor(this._barH * 0.34)));
-            ctx.fillStyle = palette[2];
-            ctx.fillRect(0, this._barH - Math.max(2, Math.floor(this._barH * 0.28)), 7, this._barH);
-            ctx.beginPath();
-            ctx.moveTo(0, 0.5);
-            ctx.lineTo(6, this._barH / 2);
-            ctx.lineTo(0, this._barH - 0.5);
-            ctx.strokeStyle = '#493d34';
-            ctx.lineWidth = 1;
-            ctx.stroke();
-            ctx.restore();
-            bmp._setDirty();
-            this._tipBmps[state] = bmp;
-        }
-        return this._tipBmps[state];
     };
 
     Sprite_AllyBar.prototype._getTargetRatio = function() {
@@ -1810,15 +1960,10 @@ filter.reset();
         if (this._kind === 'action') {
             var nextSpeedState = actionSpeedState(this._actor);
             if (nextSpeedState !== this._speedState) {
-                this._trailSprite.bitmap = hudGaugeBitmap('action', true, this._speedState);
+                this._prevSpeedState = this._speedState;
                 this._speedState = nextSpeedState;
-                this._fillSprite.bitmap = hudGaugeBitmap('action', true, this._speedState);
                 this._readyDiamond.bitmap = hudDiamondBitmap(12,
                     ACTION_SPEED_PALETTES[this._speedState][1], true);
-                if (this._prevTipSprite) {
-                    this._prevTipSprite.bitmap = this._tipSprite.bitmap;
-                }
-                if (this._tipSprite) this._tipSprite.bitmap = this._getTipBitmap(this._speedState);
                 this._particleBmp = null;
                 this._speedTransition = 12;
             }
@@ -1863,7 +2008,16 @@ filter.reset();
         }
 
         var fillW = Math.floor((this._barW - 5) * this._displayRatio);
-        if (fillW > 0) {
+        if (this._kind === 'action') {
+            var actionFull = targetRatio >= 1.0;
+            var fillKey = fillW + '|' + this._speedState + '|' + actionFull;
+            if (this._fillDrawKey !== fillKey) {
+                this._fillDrawKey = fillKey;
+                this._actionTipX = drawHudActionFill(this._fillSprite.bitmap,
+                    fillW, ACTION_SPEED_PALETTES[this._speedState], actionFull);
+            }
+            this._fillSprite.visible = fillW > 0;
+        } else if (fillW > 0) {
             this._fillSprite.setFrame(0, 0, Math.max(1, fillW + 4), this._barH);
             this._fillSprite.visible = true;
         } else this._fillSprite.visible = false;
@@ -1874,7 +2028,12 @@ filter.reset();
             this._speedTransition--;
             var blend = 1 - this._speedTransition / 12;
             this._speedBlend = blend;
-            this._trailSprite.setFrame(0, 0, Math.max(1, fillW + 4), this._barH);
+            var trailKey = fillW + '|' + this._prevSpeedState + '|' + (targetRatio >= 1.0);
+            if (this._trailDrawKey !== trailKey) {
+                this._trailDrawKey = trailKey;
+                drawHudActionFill(this._trailSprite.bitmap, fillW,
+                    ACTION_SPEED_PALETTES[this._prevSpeedState], targetRatio >= 1.0);
+            }
             this._trailSprite.opacity = Math.round(255 * (1 - blend));
             this._trailSprite.visible = fillW > 0;
             this._fillSprite.opacity = Math.round(255 * blend);
@@ -1934,27 +2093,11 @@ filter.reset();
         } else {
             this._pulseFrame = 0;
             this._lowBorderSprite.visible = false;
-            this._fillSprite.opacity = 255;
+            if (this._kind !== 'action') this._fillSprite.opacity = 255;
         }
 
         if (this._kind === 'action') {
             var isFull = targetRatio >= 1.0;
-            if (this._tipSprite) {
-                if (fillW > 0 && !isFull) {
-                    var tipX = Math.min(this._barW - 7, fillW);
-                    this._tipSprite.x = tipX;
-                    this._tipSprite.visible = true;
-                    this._tipSprite.opacity = Math.round(255 * this._speedBlend);
-                    if (this._prevTipSprite) {
-                        this._prevTipSprite.x = tipX;
-                        this._prevTipSprite.visible = this._speedBlend < 1;
-                        this._prevTipSprite.opacity = Math.round(255 * (1 - this._speedBlend));
-                    }
-                } else {
-                    this._tipSprite.visible = false;
-                    if (this._prevTipSprite) this._prevTipSprite.visible = false;
-                }
-            }
             if (this._readyDiamond) {
                 this._readyDiamond.visible = isFull;
                 var diamondScale = isFull && this._wasFull ? 1 :
@@ -2690,11 +2833,11 @@ this._colorMatrixFilter.reset();
     };
 
     Sprite_DiamondActionNode.prototype._computeRepeatCount = function() {
+        // Body tiles are ACTION_BODY_W wide; repeats must cover text
+        // plus one pad at each end. Dividing by a smaller usable
+        // width inflated every label by ~2 tiles of empty gap.
         var textW = dogicaTextWidth(this._label, ACTION_NODE_FONT_SZ);
-        var innerBudget = Math.max(8, ACTION_TEXT_INNER_W);
-        if (textW <= innerBudget) return 1;
-        var usablePerRepeat = Math.max(10, ACTION_BODY_W - ACTION_TEXT_PAD_X * 2);
-        return Math.max(1, Math.ceil((textW + ACTION_TEXT_PAD_X * 2) / usablePerRepeat));
+        return Math.max(1, Math.ceil((textW + ACTION_TEXT_PAD_X * 2) / ACTION_BODY_W));
     };
 
     Sprite_DiamondActionNode.prototype._makeLabelBitmap = function(totalBodyW) {

@@ -326,28 +326,10 @@
 
     installSilenceGuard();
 
-    // N7: counter retaliation delay. The counter step is queued at the
-    // front, but the triggering action_execute step first burns its
-    // full resolve timer (20f) plus the K2 wait for battle animations
-    // to finish, so retaliation starts long after the hit landed.
-    // When a counter is next and all hits have fired, cap the resolve
-    // wait at 6 frames (100ms, doctrine S19 fast) and do not hold for
-    // animation completion; the counter animation overlaps the tail.
-    var _BS_Scene_Battle_update = Scene_Battle.prototype.update;
-    Scene_Battle.prototype.update = function() {
-        var step = this._activeStep;
-        var queue = this._turnQueue;
-        if (step && step.kind === 'action_execute' && step.started &&
-            Array.isArray(queue) && queue.length > 0 &&
-            queue[0] && queue[0].kind === 'counter_attack' &&
-            (!this._hitQueue || this._hitQueue.length === 0)) {
-            if (this._resolveTimer != null && this._resolveTimer > 6) {
-                this._resolveTimer = 6;
-            }
-            step.animWaitFrames = Math.max(step.animWaitFrames || 0, 240);
-        }
-        _BS_Scene_Battle_update.call(this);
-    };
+    // Counter retaliation waits for the triggering action to fully
+    // conclude (all hits, resolve timer, DB animation, dash return,
+    // attacker sprite state) before the counter_attack step runs.
+    // No resolve-timer shortcut is applied here.
 
     var _BS_Scene_Battle_create = Scene_Battle.prototype.create;
     Scene_Battle.prototype.create = function() {

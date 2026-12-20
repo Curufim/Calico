@@ -339,7 +339,7 @@
         }
 
         if (Input.isTriggered('cancel') || TouchInput.isCancelled()) {
-            this._cancelTargetSelection();
+            this._cancelTargetSelection(TouchInput.isCancelled());
             return;
         }
 
@@ -397,12 +397,22 @@
     };
 
     Scene_Battle.prototype.onTurnQueueTargetCancelled = function(returnSource) {
-        if (this._activeStep && this._activeStep.kind === 'action_select_target') {
+        var backToSubmenu = returnSource === 'submenu' && this._subMenuWindow &&
+            typeof this._openActionSubmenu === 'function';
+        if (!backToSubmenu && this._activeStep &&
+                this._activeStep.kind === 'action_select_target') {
+            // Only the diamond return reopens the command menu next
+            // frame. Resetting this on submenu return reopened the
+            // diamond over the skill list (both interactable).
             this._activeStep.menuOpened = false;
         }
-        if (returnSource === 'submenu' && this._subMenuWindow && typeof this._openActionSubmenu === 'function') {
+        if (backToSubmenu) {
             var mode = this._subMenuWindow._mode || 'magic';
             this._openActionSubmenu(mode, this._getActiveSelectionBattler());
+            if (this._targetCancelFromTouch &&
+                    this._subMenuWindow.suppressNextRightClickCancel) {
+                this._subMenuWindow.suppressNextRightClickCancel();
+            }
         } else if (typeof this.openCommandMenu === 'function') {
             this.openCommandMenu();
         } else if (this._commandWindow) {
@@ -478,7 +488,8 @@
         this._phase = 'resolve';
     };
 
-    Scene_Battle.prototype._cancelTargetSelection = function() {
+    Scene_Battle.prototype._cancelTargetSelection = function(fromTouch) {
+        this._targetCancelFromTouch = !!fromTouch;
         SoundManager.playCancel();
         if (this._targetCursorSprite) {
             this._targetCursorSprite.hideAll();
@@ -500,6 +511,9 @@
             this._phase = 'command';
             this._subMenuWindow.open();
             this._subMenuWindow.activate();
+            if (fromTouch && this._subMenuWindow.suppressNextRightClickCancel) {
+                this._subMenuWindow.suppressNextRightClickCancel();
+            }
         } else {
             this._phase = 'command';
             if (typeof this.openCommandMenu === 'function') {
