@@ -227,16 +227,25 @@
         if (opts.sprite && opts.sprite.parent) return opts.sprite;
         var scene = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
         var spriteset = scene && scene._spriteset;
-        if (!spriteset) return null;
         var i, list;
         if (opts.battler) {
-            list = (spriteset._actorSprites || []).concat(spriteset._enemySprites || []);
-            for (i = 0; i < list.length; i++) {
-                if (list[i] && (list[i]._battler === opts.battler ||
-                    list[i]._actor === opts.battler || list[i]._enemy === opts.battler)) return list[i];
+            if (spriteset) {
+                list = (spriteset._actorSprites || []).concat(spriteset._enemySprites || []);
+                for (i = 0; i < list.length; i++) {
+                    if (list[i] && (list[i]._battler === opts.battler ||
+                        list[i]._actor === opts.battler || list[i]._enemy === opts.battler)) return list[i];
+                }
+            }
+            // Calico Scene_Battle has no _spriteset; its battler sprites
+            // live in _battleField and resolve through _spriteFor.
+            if (scene && typeof scene._spriteFor === 'function') {
+                var spr = null;
+                try { spr = scene._spriteFor(opts.battler); } catch (e) { spr = null; }
+                if (spr && spr.parent) return spr;
             }
             return null; // battle ground layer already sits behind battlers
         }
+        if (!spriteset) return null;
         list = spriteset._characterSprites || [];
         var wanted = opts.character || (typeof $gamePlayer !== 'undefined' ? $gamePlayer : null);
         for (i = 0; i < list.length; i++) {
@@ -258,10 +267,17 @@
         function enforceBehind(p) {
             if (!targetSprite || !targetSprite.parent || !p.sprite) return;
             var spr = p.sprite;
-            if (spr.parent !== targetSprite.parent) {
+            var parent = targetSprite.parent;
+            var idx = parent.children.indexOf(targetSprite);
+            // BattleField renders in child order (no z sort, battler z
+            // undefined): hold the particle immediately below the target
+            // sprite every frame. On maps the tilemap z-sort governs.
+            var orderMatters = typeof targetSprite.z !== 'number';
+            if (spr.parent !== parent ||
+                (orderMatters && parent.children.indexOf(spr) !== idx - 1)) {
                 if (spr.parent) spr.parent.removeChild(spr);
-                var idx = targetSprite.parent.children.indexOf(targetSprite);
-                targetSprite.parent.addChildAt(spr, Math.max(0, idx));
+                idx = parent.children.indexOf(targetSprite);
+                parent.addChildAt(spr, Math.max(0, idx));
             }
             // Tilemap sorts by z: hold half a step below the character.
             spr.z = (typeof targetSprite.z === 'number' ? targetSprite.z : 3) - 0.5;
