@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.0.1 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.
+ * @plugindesc v2.1.0 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.
  * @help
  * ParticlePresets registers reusable ParticleCore presets and provides
  * start/stop handles for continuous effects.
@@ -15,9 +15,16 @@
  * presets carry opt-in audio defaults; pass audio:false to silence a call.
  * Rain and snow are screen weather: they always anchor at the top edge,
  * regardless of the supplied x/y, unless opts.screenAnchor is false.
+ * magical_cast is a sequenced single-rune cast (rune_flip frames, then
+ * rune_a at 50% size spinning CCW 1.5s, sudden stop, grow/brighten/fade;
+ * Magic1 SE) rendered behind character sprites. Target a battler with
+ * opts.battler, a map character with opts.character, or a sprite directly
+ * with opts.sprite; on maps it defaults behind the player sprite, in
+ * battle behind battler sprites via the ground layer. opts.scale is a
+ * size multiplier, opts.tint the rune color, audio:false silences it.
  *
  * Presets: rain, snow, waterfall_mist, torch, chimney_smoke, pollen,
- * fireflies, dust_shaft, magic_ambience, leaf_drift, ember_rise,
+ * fireflies, dust_shaft, magic_ambience, magical_cast, leaf_drift, ember_rise,
  * frost_mist, poison_bubbles, holy_motes, shadow_smoke, heal_sparkle,
  * buff_rise, debuff_sink, ground_splash, impact_sparks, residue_fire,
  * residue_water, residue_earth, residue_air, residue_holy,
@@ -170,6 +177,13 @@
                 scaleStart:0.5,scaleEnd:0.12,opacityStart:255,opacityEnd:0,
                 colorStart:0xffffff,colorMid:0xffc94a,colorEnd:0xb83a08,
                 trail:{interval:2,life:12,opacityStart:130,opacityEnd:0,scaleStart:0.35,scaleEnd:0.05},audio:{spawn:'Crash',impact:'Explosion1',volume:52,pitch:104,pitchVar:8,cooldown:30,maxConcurrent:2}},
+            // Sequenced in spawnMagicalCast; this entry registers the name,
+            // list() membership and phase-A config for validation.
+            magical_cast: {image:'rune_flip',frameCols:8,frameRows:1,frameMode:'once',animSpeed:0.25,
+                layer:'ground',space:'world',blend:'add',interval:999,burstCount:1,duration:2,
+                maxParticles:1,life:158,scaleStart:2,scaleEnd:2,opacityStart:255,opacityEnd:255,
+                colorStart:0xcfe8ff,colorEnd:0xcfe8ff,fieldResponse:0,
+                audio:{spawn:'Magic1',volume:70,pitch:100,cooldown:0,maxConcurrent:2}},
             residue_fire: residue(['ember_a','ember_b','flame_a','smoke_b'],[0xffd76a,0xff6a1a,0x3a0d00],{blend:'add'}),
             residue_water: residue(['droplet_a','bubble_a','splash_a','ring_a'],[0xe8f8ff,0x55aee8,0x174a7a],{blend:'screen'}),
             residue_earth: residue(['dust_a','dust_b','shard_b','smoke_c'],[0xe8d0a0,0xa67c46,0x3f2c18],{blend:'normal',gravityY:0.025}),
@@ -181,6 +195,140 @@
             residue_heal: residue(['petal_a','petal_b','star_b','mote'],[0xffffff,0xaef2c0,0x237a4c],{blend:'add'}),
             residue_physical: residue(['dust_a','dust_b','shard_a','spark_c'],[0xffffff,0xc9bda8,0x5a4c3a],{blend:'normal',gravityY:0.035})
         };
+    }
+
+    // magical_cast timeline (frames @60fps, total 158):
+    //   0-32   rune_flip 8 frames @4f each, display 128px (scale 2)
+    //   32     last frame replaced in place by rune_a at 50% size (64px)
+    //   32-122 rune_a spins CCW, angular velocity ramping up (angle ~ t^3,
+    //          2 full turns), then a sudden stop at frame 122
+    //   122-158 grow 0.5->0.85 scale, tint brightens to white, fade out
+    var MC_FLIP_FRAMES = 32, MC_SPIN_FRAMES = 90, MC_GROW_FRAMES = 36;
+    function parseTint(value, fallback) {
+        if (typeof value === 'number' && isFinite(value)) return value;
+        if (typeof value === 'string') {
+            var hex = value.replace(/^#/, '');
+            if (/^[0-9a-fA-F]{6}$/.test(hex)) return parseInt(hex, 16);
+            if (/^[0-9a-fA-F]{3}$/.test(hex)) {
+                return parseInt(hex.charAt(0) + hex.charAt(0) + hex.charAt(1) + hex.charAt(1) +
+                    hex.charAt(2) + hex.charAt(2), 16);
+            }
+        }
+        return fallback;
+    }
+    function lerpTintToWhite(tint, t) {
+        var r = (tint >> 16) & 255, g = (tint >> 8) & 255, b = tint & 255;
+        r = Math.round(r + (255 - r) * t);
+        g = Math.round(g + (255 - g) * t);
+        b = Math.round(b + (255 - b) * t);
+        return (r << 16) | (g << 8) | b;
+    }
+    function resolveBehindSprite(opts) {
+        if (opts.sprite && opts.sprite.parent) return opts.sprite;
+        var scene = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
+        var spriteset = scene && scene._spriteset;
+        if (!spriteset) return null;
+        var i, list;
+        if (opts.battler) {
+            list = (spriteset._actorSprites || []).concat(spriteset._enemySprites || []);
+            for (i = 0; i < list.length; i++) {
+                if (list[i] && (list[i]._battler === opts.battler ||
+                    list[i]._actor === opts.battler || list[i]._enemy === opts.battler)) return list[i];
+            }
+            return null; // battle ground layer already sits behind battlers
+        }
+        list = spriteset._characterSprites || [];
+        var wanted = opts.character || (typeof $gamePlayer !== 'undefined' ? $gamePlayer : null);
+        for (i = 0; i < list.length; i++) {
+            if (list[i] && list[i]._character === wanted) return list[i];
+        }
+        return null;
+    }
+    function spawnMagicalCast(x, y, opts) {
+        var pc = core(); if (!pc) return null;
+        opts = opts || {};
+        var tag = opts.tag || 'particlepreset:magical_cast';
+        var mult = (opts.scale != null && isFinite(Number(opts.scale))) ? Number(opts.scale) : 1;
+        var tint = parseTint(opts.tint != null ? opts.tint : opts.colorStart, 0xcfe8ff);
+        var space = opts.space || 'world';
+        var targetSprite = resolveBehindSprite(opts);
+        var swapped = false;
+        var total = MC_FLIP_FRAMES + MC_SPIN_FRAMES + MC_GROW_FRAMES;
+
+        function enforceBehind(p) {
+            if (!targetSprite || !targetSprite.parent || !p.sprite) return;
+            var spr = p.sprite;
+            if (spr.parent !== targetSprite.parent) {
+                if (spr.parent) spr.parent.removeChild(spr);
+                var idx = targetSprite.parent.children.indexOf(targetSprite);
+                targetSprite.parent.addChildAt(spr, Math.max(0, idx));
+            }
+            // Tilemap sorts by z: hold half a step below the character.
+            spr.z = (typeof targetSprite.z === 'number' ? targetSprite.z : 3) - 0.5;
+        }
+        function choreograph(p) {
+            var age = p.age, scale, opacity;
+            enforceBehind(p);
+            if (age < MC_FLIP_FRAMES) {
+                scale = 2 * mult;
+                var fadeIn = Math.min(1, age / 6);
+                opacity = 255 * (1 - (1 - fadeIn) * (1 - fadeIn));
+                p.rotation = 0;
+                p.tint = tint;
+            } else {
+                if (!swapped) {
+                    swapped = true;
+                    p.image = 'rune_a';
+                    p.sprite.bitmap = pc.loadBitmap('rune_a');
+                    p.frameCols = 1; p.frameRows = 1;
+                    p.frameStart = 0; p.frameEnd = 0; p.frameIndex = null;
+                }
+                var spinAge = age - MC_FLIP_FRAMES;
+                if (spinAge < MC_SPIN_FRAMES) {
+                    var st = spinAge / MC_SPIN_FRAMES;
+                    p.rotation = -4 * Math.PI * st * st * st; // CCW, ramping up
+                    scale = 0.5 * mult;
+                    opacity = 255;
+                    p.tint = tint;
+                } else {
+                    p.rotation = -4 * Math.PI; // sudden stop
+                    var g = Math.min(1, (spinAge - MC_SPIN_FRAMES) / MC_GROW_FRAMES);
+                    var growEase = 1 - Math.pow(1 - g, 3);
+                    scale = mult * (0.5 + 0.35 * growEase);
+                    p.tint = lerpTintToWhite(tint, Math.min(1, g / 0.5));
+                    if (g < 0.28) {
+                        opacity = 255;
+                    } else {
+                        var ft = (g - 0.28) / 0.72;
+                        opacity = 255 * (1 - ft * ft);
+                    }
+                }
+            }
+            p.startScaleX = p.endScaleX = scale;
+            p.startScaleY = p.endScaleY = scale;
+            p.opacity = Math.max(0, Math.min(255, opacity));
+        }
+
+        var particle = pc.spawn({
+            image: 'rune_flip', frameCols: 8, frameRows: 1,
+            frameMode: 'once', animSpeed: 0.25,
+            x: x, y: y, life: total,
+            layer: 'ground', space: space, blend: opts.blend || 'add',
+            tag: tag, priority: opts.priority || 'high', seed: opts.seed,
+            fieldResponse: 0,
+            scaleStart: 2 * mult, scaleEnd: 2 * mult,
+            opacityStart: 0, opacityEnd: 255,
+            colorStart: tint, colorEnd: tint,
+            onUpdate: choreograph
+        });
+        if (particle) enforceBehind(particle);
+        if (opts.audio !== false && pc.playAudioCue) {
+            var audio = merge({spawn:'Magic1', volume:70, pitch:100, cooldown:0, maxConcurrent:2},
+                (opts.audio && typeof opts.audio === 'object') ? opts.audio : {});
+            pc.playAudioCue(audio, {x:x, y:y, space:space}, 'spawn');
+        }
+        // Pseudo-emitter so start()/stop() handles work via tag cleanup.
+        return {name:'magical_cast', tag:tag, fields:[], particle:particle, active:true};
     }
 
     function registerAll(force) {
@@ -206,6 +354,10 @@
         registerAll();
         var key = normalize(name);
         if (!definitions()[key]) { console.warn('[ParticlePresets] Unknown preset "' + name + '".'); return null; }
+        if (key === 'magical_cast') {
+            return spawnMagicalCast(Number(x || 0), Number(y || 0),
+                merge({tag:'particlepreset:magical_cast'}, opts || {}));
+        }
         var cfg = merge({x:Number(x || 0), y:Number(y || 0), tag:'particlepreset:' + key}, opts || {});
         if ((key === 'rain' || key === 'snow') && cfg.screenAnchor !== false) {
             cfg.x = ((typeof Graphics !== 'undefined' && Graphics.width) ? Graphics.width : 960) * 0.5;

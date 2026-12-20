@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.0.0 Distance-spaced footprint decals driven by Region IDs (255/254/253) with 64x64 foot calibration.
+ * @plugindesc v1.1.0 Distance-spaced footprint decals driven by Region IDs (255/254/253), layered below the player sprite, stamped 10px above the foot point.
  * @author
  *
  * @help
@@ -50,6 +50,7 @@
     var FOOT_REF_Y_FROM_BOTTOM = 10;
     var FOOT_OFFSET_X          = FOOT_REF_X_FROM_LEFT - (SPRITE_FRAME_WIDTH * 0.5); // -1 px from center
     var FOOT_OFFSET_Y          = -FOOT_REF_Y_FROM_BOTTOM;                            // -10 px from bottom
+    var DECAL_Y_OFFSET         = -10; // OP 2026-12-20: stamps sit 10px above the foot point
 
     var INCLUDE_FOLLOWERS      = false; // Set true if party followers should also leave footprints
     var INCLUDE_EVENTS         = false; // Set true if map events should also leave footprints
@@ -184,8 +185,29 @@
     }
 
     // ================================================================
-    // Ground / Behind-South-Character Layer Management
+    // Layer Management: directly below the player sprite
     // ================================================================
+    function findPlayerSprite(scene) {
+        if (!scene || !scene._spriteset) return null;
+        var charSprites = scene._spriteset._characterSprites;
+        if (!Array.isArray(charSprites)) return null;
+        for (var i = 0; i < charSprites.length; i++) {
+            var cs = charSprites[i];
+            if (cs && typeof $gamePlayer !== 'undefined' && cs._character === $gamePlayer) return cs;
+        }
+        return null;
+    }
+
+    // Tilemap sorts children by z, then y: half a step under the player
+    // sprite keeps decals above the lower tile layer (z 0) and below the
+    // player (z 3 at normal priority), following priority changes.
+    function syncLayerBelowPlayer(scene) {
+        if (!_decalLayer) return;
+        var playerSprite = findPlayerSprite(scene);
+        var playerZ = (playerSprite && typeof playerSprite.z === 'number') ? playerSprite.z : 3;
+        _decalLayer.z = playerZ - 0.5;
+    }
+
     function ensureDecalLayer(scene) {
         if (!scene || !scene._spriteset) return null;
         var mapId = (typeof $gameMap !== 'undefined' && $gameMap && $gameMap.mapId) ? $gameMap.mapId() : null;
@@ -195,19 +217,25 @@
         _attachedMapId = mapId;
 
         if (_decalLayer && _decalLayer.parent) {
+            syncLayerBelowPlayer(scene);
             return _decalLayer;
         }
 
         var layer = new Sprite();
         layer.name = 'ParticleDecals_GroundLayer';
 
-        // Place beneath character sprites so walking south leaves footprints behind characters
+        // Insert directly beneath the player sprite; z (synced in
+        // syncLayerBelowPlayer) holds that order through tilemap sorting.
         var spriteset = scene._spriteset;
         var charSprites = spriteset._characterSprites;
         var targetParent = null;
         var insertIndex = 0;
+        var playerSprite = findPlayerSprite(scene);
 
-        if (Array.isArray(charSprites) && charSprites.length > 0 && charSprites[0] && charSprites[0].parent) {
+        if (playerSprite && playerSprite.parent) {
+            targetParent = playerSprite.parent;
+            insertIndex = Math.max(0, targetParent.children.indexOf(playerSprite));
+        } else if (Array.isArray(charSprites) && charSprites.length > 0 && charSprites[0] && charSprites[0].parent) {
             targetParent = charSprites[0].parent;
             var minCharIdx = targetParent.children.length;
             for (var i = 0; i < charSprites.length; i++) {
@@ -229,6 +257,7 @@
 
         targetParent.addChildAt(layer, Math.min(insertIndex, targetParent.children.length));
         _decalLayer = layer;
+        syncLayerBelowPlayer(scene);
         return _decalLayer;
     }
 
@@ -272,7 +301,8 @@
         }
 
         var fx = baseX + FOOT_OFFSET_X + perpX;
-        var fy = baseY + FOOT_OFFSET_Y + perpY;
+        // Region sampling follows the moved stamp point (visual position).
+        var fy = baseY + FOOT_OFFSET_Y + DECAL_Y_OFFSET + perpY;
 
         var tileX = Math.floor(fx / tw);
         var tileY = Math.floor(fy / th);
