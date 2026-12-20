@@ -1,0 +1,1315 @@
+CALICO PARTICLE SYSTEM TUTORIAL
+===============================
+
+Version basis: ParticleCore v4, ParticleBattle v2.1, ParticlePresets v2,
+ParticleMap v1, ParticlePreview v1.
+Runtime: RPG Maker MV. All examples are ES5 JavaScript.
+Textures live in img/particles/. Refer to a texture by name without .png.
+Example: image: 'ember_a' loads img/particles/ember_a.png.
+
+IMPORTANT CURRENT RULE
+----------------------
+Skill/item $tags and status effects do NOT automatically spawn particle
+effects. That integration was detached so skill and status effects can be
+authored later.
+
+Automatic battle behavior currently retained:
+- $boss enemies receive boss ambience/aura.
+- Manual ParticleBattle effects are cleaned up at battle end.
+
+Everything else is started explicitly by:
+- A map/event note tag.
+- A plugin command.
+- A Script event command.
+- Another plugin calling the public API.
+- Map005 test stations.
+
+
+1. THE SYSTEM AT A GLANCE
+-------------------------
+
+ParticleCore.js
+  The engine. Spawns particles and emitters; handles textures, color,
+  flipbooks, trails, sub-emitters, force fields, collision, depth,
+  shadows, time scale, seeds, adaptive quality, audio cues, validation,
+  statistics, and debug overlay.
+
+ParticlePresets.js
+  Ready-made general effects: rain, snow, fireflies, torch, pollen,
+  residue, and others.
+
+ParticleMap.js
+  Starts ambient presets from map/event note tags. Supports region,
+  terrain, weather, switch, variable, density, seed, and follow targets.
+
+ParticlePreview.js
+  In-game authoring panel. Browse presets, tune multipliers, replay,
+  pause, change background/anchor, and export a config.
+
+ParticleBattle.js
+  Battle presets and manual battle-effect APIs. Boss aura is automatic.
+  Skill/status effects are manual-authoring only.
+
+ParticleEffects.js
+  God rays, spotlight, wind foliage, pulse vignette, swarm.
+
+ParticleAtmosphere.js
+  Rolling mist/cloud layers and Region 254 water ripples.
+
+ParticleDecals.js
+  Region-ID footprint decals: 255 footprint, 254 ring, 253 glow.
+
+ParticleTestGround.js + data/Map005.json
+  Interactive testing ground. Use Map005 to see every major feature.
+
+
+2. FIRST EFFECT: USE A PRESET
+-----------------------------
+
+The easiest route is ParticlePresets. Put one of these in an event Script
+command.
+
+One burst at screen/world pixel coordinates:
+
+  ParticlePresets.spawn('impact_sparks', 480, 270);
+
+Continuous effect:
+
+  var handle = ParticlePresets.start('fireflies', 480, 270);
+
+Stop that handle later:
+
+  ParticlePresets.stop(handle);
+
+Stop by tag:
+
+  ParticlePresets.start('torch', 480, 320, { tag: 'my_torch' });
+  ParticlePresets.stop('my_torch');
+
+List every general preset:
+
+  ParticlePresets.list();
+
+General presets:
+  rain, snow, waterfall_mist, torch, chimney_smoke, pollen, fireflies,
+  dust_shaft, magic_ambience, leaf_drift, ember_rise, frost_mist,
+  poison_bubbles, holy_motes, shadow_smoke, heal_sparkle, buff_rise,
+  debuff_sink, ground_splash, impact_sparks,
+  residue_fire, residue_water, residue_earth, residue_air,
+  residue_holy, residue_shadow, residue_poison, residue_heal,
+  residue_physical.
+
+Useful preset options:
+
+  ParticlePresets.start('fireflies', 480, 270, {
+      tag: 'forest_flies',
+      seed: 12345,
+      priority: 'ambient',
+      audio: false
+  });
+
+- tag: name used for cleanup, budgets, and time scale.
+- seed: repeatable random pattern.
+- priority: critical, high, normal, low, ambient, or residue.
+- audio: false silences preset audio defaults.
+
+
+3. MAP AMBIENCE WITH NOTE TAGS
+------------------------------
+
+ParticleMap is the normal way to place ambient effects on maps.
+Add tags to the map note or an event note. One tag per effect.
+Tags are repeatable.
+
+Fireflies in Region 12:
+
+  <ParticleAmbient: preset=fireflies region=12 density=0.7 seed=123 id=flies>
+
+Pollen on terrain tag 3:
+
+  <ParticleAmbient: preset=pollen terrain=3 density=1.5 id=pollenField>
+
+Rain only while weather is rain:
+
+  <ParticleAmbient: preset=rain weather=rain id=rainFx>
+
+Torch attached to the event carrying the note:
+
+  <ParticleAmbient: preset=torch follow=event id=torch1>
+
+Magic ambience following the player while Switch 5 is ON:
+
+  <ParticleAmbient: preset=magic_ambience follow=player switch=5 id=aura>
+
+Frost at tile x=10, y=8, while Switch 6 is OFF and Variable 7 >= 2:
+
+  <ParticleAmbient: preset=frost_mist x=10 y=8 switchOff=6 variable=7>=2>
+
+Suppress an ambient id on a map:
+
+  <ParticleAmbientStop:flies>
+
+Note-tag keys:
+  preset=<name>       Required ParticlePresets name.
+  id=<name>           Stable id for stop/list/deduplication.
+  region=<id>         Spawn periodically at random tiles in this region.
+  terrain=<tag>       Spawn periodically at random tiles with this tag.
+  weather=<type>      none, rain, storm, snow, or any.
+  switch=<id>         Gate: switch must be ON.
+  switchOff=<id>      Gate: switch must be OFF.
+  variable=<id><op><value>
+                      Gate. Operators: >= <= == != > < =
+                      Example: variable=7>=2
+  density=<number>    Scales interval/count/maxParticles. Default 1.
+  seed=<number>       Repeatable emitter and tile-selection pattern.
+  x=<tile> y=<tile>   Anchor tile.
+  follow=player       Follow player.
+  follow=event        Follow the event carrying the tag.
+  follow=<eventId>    Follow that event.
+  follow=camera       Follow camera.
+  interval=<frames>   Region/terrain spawn period before density.
+  duration=<frames>   Lifetime of each region/terrain spawn emitter.
+  audio=<seName>      Opt-in spawn sound.
+  audiovolume=<0-100> Spawn-sound volume.
+  tag=<tag>           ParticleCore tag override.
+
+Behavior:
+- Conditions are rechecked periodically.
+- Effects start/stop as gates open and close.
+- Map transfer stops runtime emitters.
+- Arrival and battle return refresh from notes.
+- Manual definitions and enabled state persist in save data.
+
+Plugin commands:
+
+  ParticleMap refresh
+  ParticleMap start fireflies flies
+  ParticleMap stop flies
+  ParticleMap stopAll
+  ParticleMap enable
+  ParticleMap disable
+
+Script API:
+
+  ParticleMap.refresh();
+  ParticleMap.startPreset('fireflies', { id: 'flies', region: 12 });
+  ParticleMap.stop('flies');
+  ParticleMap.stopAll();
+  ParticleMap.list();
+  ParticleMap.setEnabled(false);
+  ParticleMap.isEnabled();
+
+
+4. COORDINATES, SPACE, AND LAYER
+--------------------------------
+
+Most direct ParticleCore examples use pixels.
+
+space: 'screen'
+  Fixed to the display. Use for weather overlays, vignette-like effects,
+  battle effects, and screen-space magic. Coordinates are screen pixels.
+  Calico battle view is normally 960x540, so center is about 480,270.
+
+space: 'world'
+  Fixed to map world coordinates. The effect scrolls with the map.
+  Tile center conversion:
+    worldX = tileX * 48 + 24
+    worldY = tileY * 48 + 48   // feet/bottom of tile
+  Use +24 instead of +48 for tile center Y.
+
+layer: 'ground'
+  Below characters. Use for residue, rings, shadows, ground mist.
+
+layer: 'world'
+  Normal character-depth layer. Use for most map particles.
+
+layer: 'overlay'
+  Above the scene. Use for god rays, rain, leaves, vignette, flashes.
+
+blend:
+  'normal'   Standard alpha.
+  'add'      Additive glow. Best for fire, sparks, magic, light.
+  'screen'   Softer light.
+  'multiply' Darkening/smoke/shadow effects.
+
+tag:
+  A string name for cleanup, budgets, and time scale.
+  Example: tag: 'boss_fire'. Stop with ParticleCore.killByTag('boss_fire').
+
+
+5. SPAWN ONE BURST DIRECTLY
+---------------------------
+
+ParticleCore.spawn creates particles immediately.
+This example creates one particle; use an emitter for a burst with count.
+
+  ParticleCore.spawn({
+      image: 'ember_a',
+      x: 480,
+      y: 300,
+      vx: 0.4,
+      vy: -1.2,
+      life: 60,
+      scaleStart: 0.8,
+      scaleEnd: 0.1,
+      opacityStart: 220,
+      opacityEnd: 0,
+      blend: 'add',
+      layer: 'world',
+      space: 'screen',
+      tag: 'test_ember'
+  });
+
+Important fields:
+  image / texture       Texture name without .png.
+  x, y                  Start position in pixels.
+  vx, vy                Velocity in pixels per frame.
+  life                  Lifetime in frames. 60 frames = about 1 second.
+  scaleStart/scaleEnd   Size over life. 1 = native texture size.
+  opacityStart/End      0 to 255.
+  rotation              Degrees.
+  vRot                  Rotation speed.
+  gravityX/gravityY     Acceleration per frame.
+  damping/drag          Velocity damping.
+  easing                linear, easeIn, easeOut, easeInOut.
+  tag                   Cleanup/budget/time group.
+
+Random ranges:
+  lifeMin/lifeMax
+  speedMin/speedMax with angleMin/angleMax
+  vxMin/vxMax, vyMin/vyMax
+  rotMin/rotMax, vRotMin/vRotMax
+
+Example radial spark:
+
+  ParticleCore.spawn({
+      images: ['spark_a', 'spark_b', 'spark_c'],
+      x: 480, y: 270,
+      angleMin: 0, angleMax: 360,
+      speedMin: 1, speedMax: 4,
+      lifeMin: 20, lifeMax: 40,
+      gravityY: 0.08,
+      scaleStart: 0.7, scaleEnd: 0,
+      opacityStart: 255, opacityEnd: 0,
+      blend: 'add',
+      tag: 'spark_test'
+  });
+
+
+6. EMITTERS: CONTINUOUS AND BURST EFFECTS
+-----------------------------------------
+
+ParticleCore.createEmitter repeatedly spawns particles.
+
+Continuous torch-like emitter:
+
+  var torch = ParticleCore.createEmitter({
+      images: ['flame_a', 'flame_b', 'ember_a'],
+      x: 480, y: 340,
+      interval: 3,
+      burstCount: 2,
+      duration: -1,
+      maxParticles: 80,
+      lifeMin: 30, lifeMax: 55,
+      vxMin: -0.25, vxMax: 0.25,
+      vyMin: -1.6, vyMax: -0.8,
+      scaleStart: 0.9, scaleEnd: 0.1,
+      opacityStart: 220, opacityEnd: 0,
+      blend: 'add',
+      layer: 'world',
+      space: 'screen',
+      tag: 'torch_test'
+  });
+
+Stop spawning, let existing particles finish:
+
+  ParticleCore.stopEmitter(torch, false);
+
+Stop spawning and kill owned particles:
+
+  ParticleCore.stopEmitter(torch, true);
+
+One burst emitter:
+
+  ParticleCore.createEmitter({
+      images: ['shard_a', 'shard_b', 'dust_a'],
+      x: 480, y: 300,
+      interval: 999,
+      burstCount: 36,
+      duration: 2,
+      shape: 'circle',
+      radius: 24,
+      angleMin: 0, angleMax: 360,
+      speedMin: 1, speedMax: 5,
+      lifeMin: 30, lifeMax: 70,
+      gravityY: 0.12,
+      scaleStart: 0.8, scaleEnd: 0.1,
+      opacityStart: 240, opacityEnd: 0,
+      tag: 'burst_test'
+  });
+
+Emitter fields:
+  interval          Frames between bursts.
+  burstCount/count  Particles per burst.
+  initialBurst      Extra particles immediately.
+  delay             Frames before starting.
+  duration          Frames to run. -1 = infinite.
+  maxParticles      Cap for particles owned by this emitter.
+  x, y              Emitter position.
+  emitterVx/Vy      Emitter drift.
+  follow            Object/function/target to follow, when supported by caller.
+  followOffsetX/Y   Offset from follow target.
+  targetX/targetY   Travel destination.
+  travelDuration    Frames to travel.
+  travelArc         Arc height during travel.
+
+Spawn shapes:
+  shape: 'point' | 'line' | 'rect' | 'circle' | 'ring' | 'arc'
+  width, height, radius, innerRadius, arcStart, arcEnd,
+  spreadXMin/Max, spreadYMin/Max, alignToShapeAngle.
+
+
+7. TEXTURE VARIANTS, COLOR, AND FLIPBOOKS
+-----------------------------------------
+
+Texture variants:
+
+  images: ['smoke_a', 'smoke_b', 'smoke_c'],
+  imageMode: 'random'     // random, cycle, or weighted
+  imageWeights: [3, 2, 1] // only for weighted
+
+Single image takes precedence over images.
+The chosen texture is exposed as p.image in callbacks.
+
+Color ramp:
+
+  colorStart: '#ffffff',
+  colorMid: '#ffb060',
+  colorEnd: '#402020',
+  colorMidPoint: 0.45,
+  colorEasing: 'easeOut'
+
+Simple tint:
+
+  tint: '#80c0ff'
+
+Palette, one entry chosen per particle:
+
+  palette: [
+      '#ff8040',
+      '#80c0ff',
+      { start: '#ffffff', mid: '#ffcc66', end: '#ff3300' }
+  ]
+
+White/grayscale textures tint best. Colored textures multiply with tint.
+
+Flipbook sheet:
+
+  ParticleCore.spawn({
+      image: 'flame_flip',
+      frameCols: 8,
+      frameRows: 1,
+      frameStart: 0,
+      frameEnd: 7,
+      frameMode: 'life',
+      frameRate: 0.18,
+      x: 480, y: 300,
+      life: 45,
+      blend: 'add',
+      tag: 'flip_test'
+  });
+
+frameMode:
+  loop, once, pingpong, random, life.
+frameOffset:
+  Number or 'random'.
+frameIndex:
+  Fixed frame; overrides animation.
+
+Generated flipbooks:
+  smoke_flip, flame_flip, spark_flip, ring_flip, splash_flip, rune_flip.
+Each is an 8-frame strip.
+
+
+8. TRAILS
+---------
+
+A trail creates fading ghost particles behind a moving particle.
+
+  ParticleCore.spawn({
+      image: 'orb_a',
+      x: 200, y: 270,
+      vx: 5, vy: 0,
+      life: 70,
+      scaleStart: 0.7, scaleEnd: 0.5,
+      opacityStart: 255, opacityEnd: 0,
+      blend: 'add',
+      tag: 'projectile_test',
+      trail: {
+          interval: 2,
+          life: 22,
+          images: ['mote_a', 'mote_b'],
+          blend: 'add',
+          scaleStart: 0.8,
+          scaleEnd: 0.05,
+          opacityStart: 170,
+          opacityEnd: 0,
+          inheritVelocity: 0,
+          inheritRotation: true,
+          inheritColor: true,
+          maxCount: 28
+      }
+  });
+
+Trail notes:
+- interval is frames between ghosts.
+- maxCount caps alive ghosts for that parent.
+- Ghosts inherit tag by default, so killByTag removes them.
+- Ghosts do not recursively trail by default.
+
+
+9. SUB-EMITTERS
+---------------
+
+Sub-emitters spawn child particles from a parent particle.
+
+Triggers:
+  birth         When parent spawns.
+  interval      Every N frames.
+  lifeFraction  At a fraction of parent life, using at: 0..1.
+  death         Natural lifetime expiry only.
+  collision     When collision occurs.
+
+Example: traveling mote sheds sparks, then bursts on death.
+
+  ParticleCore.spawn({
+      image: 'mote',
+      x: 240, y: 270,
+      vx: 3, vy: -0.4,
+      life: 70,
+      blend: 'add',
+      tag: 'sub_test',
+      subEmitters: [
+          {
+              trigger: 'interval',
+              interval: 6,
+              count: 2,
+              inheritVelocity: 0.25,
+              inheritColor: true,
+              config: {
+                  image: 'spark_a',
+                  life: 18,
+                  speedMin: 0.4, speedMax: 1.4,
+                  angleMin: 0, angleMax: 360,
+                  scaleStart: 0.5, scaleEnd: 0,
+                  opacityStart: 220, opacityEnd: 0,
+                  blend: 'add'
+              }
+          },
+          {
+              trigger: 'death',
+              count: 18,
+              inheritVelocity: 0.35,
+              config: {
+                  images: ['shard_a', 'shard_b'],
+                  lifeMin: 24, lifeMax: 42,
+                  speedMin: 1, speedMax: 3.5,
+                  angleMin: 0, angleMax: 360,
+                  gravityY: 0.08,
+                  scaleStart: 0.7, scaleEnd: 0.05,
+                  opacityStart: 240, opacityEnd: 0
+              }
+          }
+      ]
+  });
+
+Other sub-emitter fields:
+  preset: 'preset_name'   Use a registered preset instead of config.
+  options: {...}          Overrides merged over preset/config.
+  countMin/countMax       Random count range.
+  probability: 0..1       Chance to fire.
+  delay                   Deferred frames.
+  maxDepth                Recursion depth. Default 3, hard max 6.
+
+Death does not fire on tag kill, emitter kill, pool recycling, or scene
+cleanup. It fires only when life expires naturally.
+
+
+10. FORCE FIELDS
+----------------
+
+Force fields change particle velocity inside an area.
+
+Create a vortex:
+
+  var vortex = ParticleCore.createField({
+      type: 'vortex',
+      x: 480, y: 270,
+      radius: 180,
+      strength: 0.08,
+      falloff: 'smooth',
+      space: 'screen',
+      tags: ['magic'],
+      life: 240
+  });
+
+Move, retune, remove:
+
+  ParticleCore.setFieldPos(vortex, 520, 240);
+  ParticleCore.setFieldStrength(vortex, 0.12);
+  ParticleCore.removeField(vortex);
+  ParticleCore.clearFields();
+  ParticleCore.getFields();
+
+Field types:
+  wind        Directional force. Use angle in degrees.
+  vortex      Tangential swirl around center.
+  attractor   Pull toward center.
+  repulsor    Push away from center.
+  turbulence  Irregular air movement.
+  updraft     Upward force.
+  downdraft   Downward force.
+  damping     Calm zone; reduces velocity.
+  path        Flow along a path when path data is supplied.
+
+Bounds:
+  radius for circle.
+  width + height for rectangle.
+  falloff: 'none', 'linear', or 'smooth'.
+  life: frames. Omit for persistent until removed/scene cleanup.
+  tags: only affect matching particle tags. Empty = all eligible.
+  space: 'screen' or 'world'.
+
+Particle response:
+
+  fieldResponse: 0     // immune
+  fieldResponse: 0.5   // heavy
+  fieldResponse: 1     // normal
+  fieldResponse: 2     // light
+
+Protected particles and godrays are field-immune by default.
+
+Embedded field in an emitter/preset config:
+
+  fields: [{
+      type: 'vortex',
+      radius: 150,
+      strength: 0.09,
+      followEmitter: true,
+      life: 180
+  }]
+
+Region-ID force fields on maps:
+  Paint region IDs in the map editor. World-space particles inside those
+  tiles are affected automatically.
+
+  240 wind east
+  241 wind west
+  242 vortex
+  243 attractor
+  244 repulsor
+  245 turbulence
+  246 updraft
+  247 downdraft
+  248 damping / calm
+  249 wind north
+  250 wind south
+  251 clockwise vortex
+
+Reserved region IDs:
+  253 glow footprint decal
+  254 ring decal + water ripples
+  255 footprint decal
+
+Tune a region field in the map note:
+
+  <ParticleField:240 strength=0.08>
+  <ParticleField:242 strength=0.06 angle=30 tags=leaves|dust>
+  <ParticleField:245 enabled=false>
+
+Runtime region-field API:
+
+  ParticleCore.setRegionField(240, { strength: 0.08 });
+  ParticleCore.getRegionFields();
+  ParticleCore.refreshRegionFields();
+
+
+11. COLLISION
+-------------
+
+Add collide to a particle/emitter config.
+
+Droplet splashes on a ground line:
+
+  ParticleCore.createEmitter({
+      images: ['droplet_a', 'droplet_b'],
+      x: 480, y: 120,
+      interval: 4,
+      burstCount: 3,
+      duration: 240,
+      lifeMin: 70, lifeMax: 100,
+      vxMin: -0.6, vxMax: 0.6,
+      vyMin: 0.5, vyMax: 1.5,
+      gravityY: 0.12,
+      scaleStart: 0.55, scaleEnd: 0.45,
+      opacityStart: 230, opacityEnd: 180,
+      tag: 'rain_collision_test',
+      collide: {
+          groundY: 430,
+          response: 'splash',
+          restitution: 0.25,
+          friction: 0.7,
+          radius: 3,
+          cooldown: 8
+      },
+      subEmitters: [{
+          trigger: 'collision',
+          count: 5,
+          config: {
+              images: ['splash_a', 'splash_b'],
+              lifeMin: 16, lifeMax: 28,
+              speedMin: 0.6, speedMax: 2,
+              angleMin: 200, angleMax: 340,
+              gravityY: 0.08,
+              scaleStart: 0.5, scaleEnd: 0.05,
+              opacityStart: 220, opacityEnd: 0
+          }
+      }]
+  });
+
+Collision fields:
+  groundY / floorY   Horizontal ground line.
+  bounds             Explicit rectangle bounds.
+  screenBounds       Collide with screen edges.
+  rects / blockers   Rectangular blockers.
+  mapTiles           Optional map-tile collision.
+  radius             Particle collision radius.
+  once               Collide only once.
+  cooldown           Frames between collision triggers.
+  restitution        Bounciness.
+  friction           Velocity retained after contact.
+  onCollide(p,info)  Callback.
+
+Responses:
+  bounce, slide, stick, kill, splash.
+
+
+12. DEPTH, Y-SORTING, AND SHADOWS
+---------------------------------
+
+Use depth for map particles that should sort by vertical position.
+
+  ParticleCore.createEmitter({
+      images: ['leaf_a', 'leaf_b', 'leaf_c'],
+      x: 480, y: 180,
+      interval: 10,
+      burstCount: 2,
+      duration: 600,
+      lifeMin: 180, lifeMax: 300,
+      vxMin: 0.3, vxMax: 0.9,
+      vyMin: 0.25, vyMax: 0.6,
+      scaleStart: 0.8, scaleEnd: 0.8,
+      opacityStart: 220, opacityEnd: 0,
+      layer: 'world',
+      space: 'screen',
+      tag: 'depth_leaves',
+      depthSort: true,
+      depthOffset: 0,
+      depthNearY: 500,
+      depthFarY: 120,
+      depthScale: [0.55, 1.1],
+      depthOpacity: [120, 235],
+      shadow: {
+          image: 'glow',
+          offsetX: 0,
+          offsetY: 34,
+          scaleX: 0.55,
+          scaleY: 0.18,
+          opacity: 70,
+          tint: '#000000',
+          blend: 'multiply',
+          layer: 'ground'
+      }
+  });
+
+Depth fields:
+  depthSort       Enable Y-based ordering.
+  depthOffset     Add/subtract sorting depth.
+  depthBase       Base z value.
+  depthNearY      Y considered near.
+  depthFarY       Y considered far.
+  depthScale      [farScale, nearScale].
+  depthOpacity    [farOpacity, nearOpacity].
+  shadow          Pooled shadow sprite config.
+
+
+13. REGISTER YOUR OWN PRESET
+---------------------------
+
+Register once, reuse everywhere.
+
+  ParticleCore.registerPreset('my_fire_burst', {
+      images: ['ember_a', 'ember_b', 'flame_a'],
+      interval: 999,
+      burstCount: 42,
+      duration: 2,
+      shape: 'circle',
+      radius: 18,
+      angleMin: 0, angleMax: 360,
+      speedMin: 0.8, speedMax: 4.2,
+      lifeMin: 28, lifeMax: 64,
+      gravityY: -0.025,
+      colorStart: '#ffffff',
+      colorMid: '#ffb03e',
+      colorEnd: '#7a1608',
+      scaleStart: 0.9, scaleEnd: 0.05,
+      opacityStart: 255, opacityEnd: 0,
+      blend: 'add',
+      layer: 'world',
+      space: 'screen',
+      tag: 'my_fire_burst'
+  });
+
+Spawn it:
+
+  ParticleCore.createEmitter('my_fire_burst', { x: 480, y: 300 });
+
+Override fields at spawn time:
+
+  ParticleCore.createEmitter('my_fire_burst', {
+      x: 480, y: 300,
+      burstCount: 80,
+      seed: 777,
+      tag: 'boss_fire_burst'
+  });
+
+Preset API:
+
+  ParticleCore.registerPreset(name, config);
+  ParticleCore.getPreset(name);       // returns a clone
+  ParticleCore.hasPreset(name);
+  ParticleCore.listPresets();
+  ParticleCore.preloadImages(['ember_a', 'flame_a']);
+
+
+14. AUTHORING PREVIEW
+---------------------
+
+Open the preview panel:
+
+  ParticlePreview.open('fireflies');
+
+Plugin commands:
+
+  ParticlePreview open fireflies
+  ParticlePreview close
+  ParticlePreview toggle
+
+Keys while open:
+  Left / Right   Previous / next preset
+  R              Replay
+  Space          Pause / resume preview particles
+  Tab            Select next parameter
+  + / -          Adjust selected parameter
+  B              Background: dark / light / checker / none
+  A              Anchor: player / screen / dummy
+  E              Export config
+  Esc            Close
+
+Parameters are multipliers over the preset base:
+  count, life, speed, spread, scale, opacity, colorIndex, timeScale.
+
+Export:
+- Writes window.ParticlePreviewExport.
+- Logs JSON to console.
+- Shows a summary on the panel.
+- Optionally writes JSON to a game variable if Export Variable ID > 0.
+
+Script API:
+
+  ParticlePreview.open('torch');
+  ParticlePreview.next();
+  ParticlePreview.previous();
+  ParticlePreview.replay();
+  ParticlePreview.pauseToggle();
+  ParticlePreview.setParam('count', 1.8);
+  ParticlePreview.adjust('speed', 0.1);
+  ParticlePreview.setBackground('checker');
+  ParticlePreview.setAnchor('dummy');
+  ParticlePreview.exportConfig();
+  ParticlePreview.getState();
+  ParticlePreview.close();
+
+Map005 also has an Authoring Preview station.
+
+
+15. TIME CONTROL
+----------------
+
+Global particle time:
+
+  ParticleCore.setTimeScale(0.25);  // slow motion
+  ParticleCore.setTimeScale(1);     // normal
+  ParticleCore.setTimeScale(2);     // fast
+  ParticleCore.getTimeScale();
+
+Tag-scoped time:
+
+  ParticleCore.setTimeScale(0.25, 'boss_fire');
+  ParticleCore.setTimeScale(0.5, 'ambient*');
+  ParticleCore.getTimeScale('boss_fire');
+
+Pause/resume:
+
+  ParticleCore.pauseParticles();
+  ParticleCore.resumeParticles();
+  ParticleCore.isPaused();
+
+Time scale affects particles, emitters, fields, trails, sub-emitters,
+collision cooldowns, residue, flipbooks, orbit, rotation, and spawn queue.
+UI and input remain full speed. Hit-stop pause remains integrated.
+
+
+16. DETERMINISTIC SEEDS
+-----------------------
+
+Use seed when the same pattern must repeat.
+
+  ParticlePresets.spawn('impact_sparks', 480, 270, { seed: 12345 });
+  ParticlePresets.spawn('impact_sparks', 480, 270, { seed: 12345 });
+  // Same sequence both times.
+
+Direct emitter:
+
+  ParticleCore.createEmitter('my_fire_burst', {
+      x: 480, y: 300, seed: 777
+  });
+
+Map note:
+
+  <ParticleAmbient: preset=pollen region=12 seed=777 id=pollenSeeded>
+
+Seed uses:
+- Signature skill effects authored later.
+- Tutorials and screenshots.
+- Regression testing.
+- Repeatable ambient tile selection.
+
+Omit seed for natural variation.
+
+
+17. AUDIO PAIRING
+-----------------
+
+Audio is opt-in. Add audio to a config or preset call.
+
+  ParticlePresets.spawn('impact_sparks', 480, 270, {
+      audio: {
+          spawn: 'Magic1',
+          travel: 'Wind1',
+          collision: 'Splash',
+          impact: 'Explosion1',
+          residue: 'Fire1',
+          expire: 'Heal1',
+          volume: 70,
+          pitch: 100,
+          pitchVar: 8,
+          cooldown: 12,
+          maxConcurrent: 2,
+          distance: 700,
+          travelInterval: 30
+      }
+  });
+
+Cue value may also be an object:
+
+  audio: {
+      impact: {
+          name: 'Explosion1',
+          volume: 85,
+          pitch: 96,
+          pitchVar: 6,
+          cooldown: 20,
+          maxConcurrent: 1,
+          distance: 800
+      }
+  }
+
+Silence preset audio defaults:
+
+  ParticlePresets.start('torch', 480, 320, { audio: false });
+
+Audio safeguards:
+- Distance attenuation and stereo pan.
+- Pitch variation.
+- Cooldown.
+- Concurrency limit.
+- No automatic skill/status audio is attached.
+
+
+18. PERFORMANCE AND QUALITY
+---------------------------
+
+Adaptive quality protects frame rate under load.
+
+  ParticleCore.setQuality('auto');
+  ParticleCore.setQuality('high');
+  ParticleCore.setQuality('medium');
+  ParticleCore.setQuality('low');
+  ParticleCore.setQuality('minimal');
+  ParticleCore.getPerformance();
+
+Budgets:
+
+  ParticleCore.setTagBudget('ambient', 120);
+  ParticleCore.setSceneBudget(420);
+
+Priority values:
+  critical, high, normal, low, ambient, residue.
+
+Set priority on important effects:
+
+  ParticlePresets.spawn('impact_sparks', 480, 270, {
+      priority: 'high'
+  });
+
+Degradation order under load:
+  trails -> sub-emitters -> ambient -> residue -> shadows ->
+  nonessential spawns.
+
+Boss aura and god rays are treated as critical.
+Ambient map effects should use priority: 'ambient' or a low tag budget.
+Lingering residue should use priority: 'residue'.
+
+
+19. VALIDATION, STATS, AND DEBUG
+--------------------------------
+
+Validate before shipping a config:
+
+  var result = ParticleCore.validateConfig({
+      image: 'ember_a',
+      life: 60,
+      burstCount: 40
+  });
+  console.log(result);
+
+Validate a registered preset:
+
+  ParticleCore.validatePreset('my_fire_burst');
+
+Validation reports:
+- Unknown textures, presets, and audio names.
+- Invalid regions, fields, and collision responses.
+- Excessive counts and life.
+- Recursion risk and sub-emitter limits.
+
+Statistics:
+
+  ParticleCore.getStats();
+  ParticleCore.getDebugStats();
+  ParticleCore.getPerformance();
+
+Debug overlay:
+
+  ParticleCore.setDebugOverlay(true);
+  ParticleCore.setDebugOverlay(false);
+
+Overlay shows particles, emitters, fields, quality, frame/update cost,
+spawned/dropped/queue, trails, sub-emitters, collisions, residue,
+shadows, audio cues, orphans, time scale, pause state, field bounds,
+and particle anchors.
+
+Register known names for validation when adding assets:
+
+  ParticleCore.registerTextureNames(['my_new_texture']);
+  ParticleCore.registerAudioNames(['MyNewSe']);
+
+
+20. GOD RAYS, ATMOSPHERE, FOLIAGE, VIGNETTE, SWARM
+-------------------------------------------------
+
+God rays:
+
+  ParticleEffects.startGodRays();
+  ParticleEffects.stopGodRays();
+
+Custom god rays:
+
+  ParticleEffects.startGodRays({
+      interval: 80,
+      life: 320,
+      rotation: 22,
+      peakOpacity: 90
+  });
+
+Spotlight:
+
+  ParticleEffects.startSpotlight('player');
+  ParticleEffects.stopSpotlight();
+
+Wind foliage:
+
+  ParticleEffects.startWindFoliage();
+  ParticleEffects.stopWindFoliage();
+
+Pulse vignette:
+
+  ParticleEffects.startVignette();
+  ParticleEffects.stopVignette();
+
+Swarm:
+
+  ParticleEffects.startSwarm('player', { count: 14, image: 'mote' });
+  ParticleEffects.stopSwarm();
+
+Stop all ParticleEffects:
+
+  ParticleEffects.stopAll();
+
+Mist/clouds:
+
+  ParticleAtmosphere.StartMist('east');
+  ParticleAtmosphere.startCloudLayers();
+  ParticleAtmosphere.stopCloudLayers();
+
+Water ripples use Region 254:
+
+  ParticleAtmosphere.startWaterRipples();
+  ParticleAtmosphere.stopWaterRipples();
+  ParticleAtmosphere.spawnRippleAt(worldX, worldY);
+  ParticleAtmosphere.stopAll();
+
+Footprint decals:
+  Paint Region 255 for footprint.png.
+  Paint Region 254 for ring.png and water ripples.
+  Paint Region 253 for glow.png.
+  Clear manually with ParticleDecals.clearDecals();
+
+
+21. BATTLE PARTICLES: CURRENT MANUAL MODEL
+------------------------------------------
+
+Automatic:
+- $boss ambience/aura only.
+
+Detached:
+- Skill/item $tags do not spawn cast/projectile/impact/residue.
+- Status effects do not spawn auras.
+- Counter/death/heal/revive do not spawn automatically.
+
+Retained presets:
+  particlebattle_<element>_cast
+  particlebattle_<element>_projectile
+  particlebattle_<element>_impact
+  particlebattle_<element>_aura
+  particlebattle_<element>_residue
+  element = fire, water, earth, air, holy, shadow, poison, heal, physical
+
+  particlebattle_status_poison
+  particlebattle_status_blind
+  particlebattle_status_silence
+  particlebattle_status_regen
+  particlebattle_status_sleep
+  particlebattle_status_fury
+  particlebattle_status_immune
+  particlebattle_status_haste
+  particlebattle_status_slow
+  particlebattle_status_counter
+
+  particlebattle_heal_impact
+  particlebattle_revive_impact
+  particlebattle_counter_queue
+  particlebattle_counter_execute
+  particlebattle_death_ally
+  particlebattle_death_enemy
+  particlebattle_boss_ambience
+
+Manual APIs for later authoring:
+
+  ParticleBattle.castCharge(scene, battler, action);
+  ParticleBattle.releaseCast(scene, battler, action);
+  ParticleBattle.projectile(scene, attacker, target, action, opts);
+  ParticleBattle.impact(scene, attacker, target, action, style,
+                        hitIndex, totalHits, kind);
+  ParticleBattle.healImpact(scene, attacker, target, action, kind);
+  ParticleBattle.startAura(scene, battler, 'poison');
+  ParticleBattle.stopAura(scene, battler, 'poison');
+  ParticleBattle.stopAuras(scene, battler);
+  ParticleBattle.counterFlash(scene, battler, 'queue');
+  ParticleBattle.counterFlash(scene, battler, 'execute');
+  ParticleBattle.residue(scene, target, 'fire', 'impact', action);
+  ParticleBattle.stopResidue(scene, battler);
+  ParticleBattle.deathDissolution(scene, battler);
+  ParticleBattle.reconcileBossAmbience(scene);
+  ParticleBattle.stopBossAmbience(scene);
+  ParticleBattle.clear(scene);
+  ParticleBattle.getStats(scene);
+
+Scene may be omitted from most calls; SceneManager._scene is used.
+Do not call these from skill notes expecting automatic timing. They are
+building blocks for a later authored battle-effect system.
+
+
+22. MAP005 TESTING GROUND TOUR
+------------------------------
+
+Map005 is the reference map. Stations include:
+
+Phase 1:
+  Help / Signs, Cleanup, Stats, Variants + Color, Flipbooks, Trails,
+  Sub-Emitters, Element Gallery, Atmosphere, God Rays, Map Effects,
+  Footprints, Stress Test, Battle Normal, Battle Boss, Particle Dummy.
+
+Phase 2:
+  Force Fields, Collision, Depth + Shadows, Preset Library,
+  Lingering Residue, Region Fields Guide.
+  Region IDs 240-251 are painted as test zones.
+  Regions 253-255 remain east-side decal zones.
+
+Phase 3:
+  Map Ambience, Authoring Preview, Performance Budget, Time Control,
+  Deterministic Seed, Audio Pairing, Validation + Debug.
+
+Use Cleanup station after experiments. It resets preview, map ambience,
+pause, time scale, quality, debug overlay, tag budget, and station stages.
+
+
+23. COMMON RECIPES
+------------------
+
+A. Forest fireflies by region
+
+Map note:
+  <ParticleAmbient: preset=fireflies region=12 density=0.8 seed=42 id=forestFlies>
+
+Paint Region 12 where fireflies may appear.
+
+B. Torch on an event
+
+Event note:
+  <ParticleAmbient: preset=torch follow=event id=torchA>
+
+C. Wind-blown leaves in a courtyard
+
+Paint Region 240 for east wind.
+Map note:
+  <ParticleAmbient: preset=leaf_drift region=240 density=1 id=courtyardLeaves>
+  <ParticleField:240 strength=0.05 tags=particlemap:courtyardLeaves>
+
+If tag filtering does not match, remove tags= and let the field affect
+eligible world particles in that region.
+
+D. Waterfall mist
+
+Map note:
+  <ParticleAmbient: preset=waterfall_mist x=18 y=7 density=1.2 id=falls>
+
+E. One-time magic burst from an event
+
+Script:
+  ParticlePresets.spawn('magic_ambience', 480, 270, {
+      tag: 'event_magic',
+      seed: 99,
+      priority: 'high',
+      audio: { spawn: 'Magic1', volume: 70, pitchVar: 6 }
+  });
+
+F. Ground residue after an authored impact
+
+Script:
+  ParticlePresets.start('residue_fire', 480, 360, {
+      tag: 'authored_fire_residue',
+      priority: 'residue'
+  });
+
+Stop later:
+  ParticlePresets.stop('authored_fire_residue');
+
+G. Slow motion for authored target selection
+
+Script:
+  ParticleCore.setTimeScale(0.25);
+
+Restore:
+  ParticleCore.setTimeScale(1);
+
+H. Debug a heavy map
+
+Script:
+  ParticleCore.setDebugOverlay(true);
+  console.log(ParticleCore.getDebugStats());
+  console.log(ParticleCore.getPerformance());
+
+Turn overlay off:
+  ParticleCore.setDebugOverlay(false);
+
+
+24. TROUBLESHOOTING
+-------------------
+
+Nothing appears:
+- Confirm the texture exists in img/particles/ and the name omits .png.
+- Confirm space: screen coordinates are pixels; world coordinates scroll.
+- Confirm layer is not hidden behind the map/battle background.
+- Confirm the emitter duration has not already expired.
+- Confirm tag budget, scene budget, or adaptive quality is not dropping it.
+- Run ParticleCore.validateConfig(config) or validatePreset(name).
+- Turn on ParticleCore.setDebugOverlay(true).
+
+Effect appears in the wrong place:
+- Screen center is about 480,270.
+- Tile world X = tileX * 48 + 24.
+- Tile feet Y = tileY * 48 + 48.
+- Event-note ParticleMap anchors use tile coordinates.
+- Direct ParticleCore x/y use pixels.
+
+Effect is too strong:
+- Lower burstCount, density, opacityStart, scaleStart, or interval rate.
+- Increase interval frames to spawn less often.
+- Lower field strength.
+- Set priority ambient/residue so adaptive quality degrades it first.
+
+Effect is too weak:
+- Raise burstCount/density/opacity/scale.
+- Decrease interval frames.
+- Use blend: 'add' for light/magic.
+- Use white/grayscale textures with saturated color ramps.
+
+Audio repeats too much:
+- Raise cooldown.
+- Lower maxConcurrent.
+- Lower volume.
+- Pass audio: false.
+- Remember audio is opt-in; remove the audio config to silence it.
+
+Skill/status effect does not appear:
+- Expected under the current detached model.
+- Skill $tags and status effects are not automatic particle triggers.
+- Use presets/manual APIs only when authoring that system later.
+- Boss aura remains automatic for $boss.
+
+Performance drops:
+- Check getPerformance() and debug overlay.
+- Reduce trails, sub-emitters, residue, shadows, and ambient density first.
+- Set tag budgets for ambient effects.
+- Keep quality on auto unless testing a fixed level.
+- Verify final FPS in native MV, not only in a headless browser.
+
+
+25. AUTHORING CHECKLIST
+-----------------------
+
+Before keeping an effect:
+[ ] Correct space: screen or world.
+[ ] Correct layer: ground, world, or overlay.
+[ ] Tag set for cleanup/budget/time control.
+[ ] Priority set: critical/high/normal/low/ambient/residue.
+[ ] Count and maxParticles bounded.
+[ ] Duration bounded, or a stop route exists.
+[ ] Seed set if repeatability matters.
+[ ] Audio opt-in, cooldown and concurrency bounded.
+[ ] Validation passes.
+[ ] Map005 or in-game visual check completed in motion.
+[ ] Native MV frame rate checked under worst expected load.
+[ ] Skill/status timing not assumed automatic; authoring route is explicit.
