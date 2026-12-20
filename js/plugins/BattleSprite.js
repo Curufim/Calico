@@ -54,9 +54,9 @@
     // State configuration
     // ================================================================
     var STATES = {
-        idle:            { row: 0,  frames: 8, duration: 18, loop: true },
+        idle:            { row: 0,  frames: 8, duration: 14, loop: true },
         dashing:         { row: 1,  frames: 8, duration: 4,  loop: false },
-        casting:         { row: 2,  frames: 8, duration: 20, loop: false },
+        casting:         { row: 2,  frames: 8, duration: 14, loop: false },
         damageGraze:     { row: 3,  frames: 8, duration: 7,  loop: false },
         damageHit:       { row: 4,  frames: 8, duration: 8,  loop: false },
         damageCrit:      { row: 5,  frames: 8, duration: 10, loop: false },
