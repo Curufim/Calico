@@ -1,0 +1,929 @@
+/*:
+ * @plugindesc v1.0 BetterMovement: 8-direction movement, constant walk speed, shift dash with plume charges, red pathfinding line.
+ * @author Ozma
+ *
+ * @param EnableCardinalFallback
+ * @type boolean
+ * @text Cardinal Fallback
+ * @desc When a diagonal is blocked, slide along an open cardinal direction if possible.
+ * @default true
+ *
+ * @param DiagonalFacing
+ * @type select
+ * @option vertical
+ * @option horizontal
+ * @text Diagonal Facing Row
+ * @desc Which sprite row to use when walking diagonally.
+ * @default vertical
+ *
+ * @param Diagonal Speed Factor
+ * @type number
+ * @decimals 4
+ * @text Diagonal Speed Factor
+ * @desc Multiplier normalizing diagonal speed (0.7071 = true diagonal).
+ * @default 0.7071
+ *
+ * @param Dash Distance
+ * @type number
+ * @decimals 1
+ * @text Dash Distance (tiles)
+ * @desc Tiles covered by one dash.
+ * @default 2
+ *
+ * @param Dash Duration
+ * @type number
+ * @text Dash Duration (frames)
+ * @desc Frames the dash movement takes (24 = 0.4s).
+ * @default 24
+ *
+ * @param Dash Dip Frames
+ * @type number
+ * @text Speed Dip (frames)
+ * @desc Frames of reduced speed after a dash; input locked meanwhile.
+ * @default 10
+ *
+ * @param Dash Dip Factor
+ * @type number
+ * @decimals 2
+ * @text Speed Dip Factor
+ * @desc Walk speed multiplier at the start of the dip, recovering to 1.
+ * @default 0.5
+ *
+ * @param Dash Cooldown
+ * @type number
+ * @text Dash Cooldown (frames)
+ * @desc Minimum frames between dashes, regardless of charges (120 = 2s).
+ * @default 120
+ *
+ * @param Dash Charges
+ * @type number
+ * @text Dash Charges
+ * @desc Maximum stored dash charges (plumes).
+ * @default 3
+ *
+ * @param Charge Refill Seconds
+ * @type number
+ * @text Charge Refill (seconds)
+ * @desc Seconds to restore one charge, sequentially.
+ * @default 15
+ *
+ * @param Dash SE
+ * @type file
+ * @dir audio/se
+ * @text Dash SE
+ * @desc SE played when a dash starts.
+ * @default Jump1
+ *
+ * @param Charge Gain SE
+ * @type file
+ * @dir audio/se
+ * @text Charge Gain SE
+ * @desc SE played when a dash charge is restored.
+ * @default Up1
+ *
+ * @help
+ * ============================================================================
+ * BetterMovement (RPG Maker MV)
+ * ============================================================================
+ * Successor to EightDirectionMovment.js. All prior functions kept:
+ * 8-direction movement (arrows/WASD/numpad), diagonal wall-slide fallback,
+ * diagonal speed normalization, diagonal front-tile interaction, diagonal
+ * sprite rows. Added: input buffering and corner-slide preference.
+ *
+ * Walk speed is always constant; shift no longer speeds walking and
+ * click-to-move no longer dashes. Pressing shift performs a Dash in the
+ * held input direction (facing direction when none is held), diagonals
+ * allowed. The dash stops at the last passable tile before an obstacle
+ * (events included) and still consumes its charge. Input is locked until
+ * the post-dash speed dip ends; a cooldown applies between dashes.
+ * Random encounter steps count normally during a dash. Dash is disabled
+ * during events, messages, menus and forced move routes. Followers
+ * teleport-catch-up after a dash.
+ *
+ * Dash charges are shown top-left as plumes (img/battle/plume.png).
+ * A consumed plume desaturates, falls and fades; charges refill
+ * sequentially and a restored plume pops in above its slot and settles.
+ * Charges and refill timer persist in save data.
+ *
+ * Click-to-move pathfinding visual replaces the stock flashing tile:
+ * a red X marks the destination, a red dashed line draws itself from the
+ * X toward the player along the actual pathfinding route, strips vanish
+ * as the player passes, and the X pops on arrival. Unreachable targets
+ * flash a gray X. Directional input cancels; a new click redraws.
+ * ============================================================================
+ */
+
+(function() {
+    'use strict';
+
+    var params = PluginManager.parameters('BetterMovement') || {};
+    function paramBool(name, def) {
+        var v = params[name];
+        return v === undefined ? def : String(v).toLowerCase() === 'true';
+    }
+    function paramNum(name, def) {
+        var v = Number(params[name]);
+        return (params[name] === undefined || isNaN(v)) ? def : v;
+    }
+    function paramStr(name, def) {
+        var v = params[name];
+        return (v === undefined || v === '') ? def : String(v);
+    }
+
+    var fallbackEnabled = paramBool('EnableCardinalFallback', true);
+    var facingMode = paramStr('DiagonalFacing', 'vertical').toLowerCase();
+    var diagonalFactor = paramNum('Diagonal Speed Factor', 0.7071);
+    if (diagonalFactor <= 0 || diagonalFactor > 1) diagonalFactor = 0.7071;
+    var DASH_DISTANCE = Math.max(1, Math.round(paramNum('Dash Distance', 2)));
+    var DASH_DURATION = Math.max(1, Math.round(paramNum('Dash Duration', 24)));
+    var DIP_FRAMES = Math.max(0, Math.round(paramNum('Dash Dip Frames', 10)));
+    var DIP_FACTOR = Math.min(1, Math.max(0, paramNum('Dash Dip Factor', 0.5)));
+    var DASH_COOLDOWN = Math.max(0, Math.round(paramNum('Dash Cooldown', 120)));
+    var MAX_CHARGES = Math.max(1, Math.round(paramNum('Dash Charges', 3)));
+    var REFILL_FRAMES = Math.max(1, Math.round(paramNum('Charge Refill Seconds', 15) * 60));
+    var DASH_SE = paramStr('Dash SE', 'Jump1');
+    var CHARGE_SE = paramStr('Charge Gain SE', 'Up1');
+    var BUFFER_FRAMES = 6;
+
+    var DIAGONAL_PARTS = { 1: [4, 2], 3: [6, 2], 7: [4, 8], 9: [6, 8] };
+    var DIR_VECTOR = {
+        1: [-1, 1], 2: [0, 1], 3: [1, 1], 4: [-1, 0],
+        6: [1, 0], 7: [-1, -1], 8: [0, -1], 9: [1, -1]
+    };
+    function isDiagonal(d) { return !!DIAGONAL_PARTS[d]; }
+    function easeOutCubic(t) { return 1 - Math.pow(1 - t, 3); }
+    function playSe(name) {
+        if (!name) return;
+        try {
+            AudioManager.playSe({ name: name, volume: 90, pitch: 100, pan: 0 });
+        } catch (e) { /* missing SE fails silently */ }
+    }
+
+    //=========================================================================
+    // Player state (persisted on $gamePlayer, therefore saved)
+    //=========================================================================
+    var _Game_Player_initMembers = Game_Player.prototype.initMembers;
+    Game_Player.prototype.initMembers = function() {
+        _Game_Player_initMembers.call(this);
+        this._bmCharges = MAX_CHARGES;
+        this._bmRefill = 0;       // frames until next charge; 0 = not refilling
+        this._bmCooldown = 0;
+        this._bmDip = 0;
+        this._bmDash = null;      // transient dash state
+        this._bmBufferDir = 0;
+        this._bmBufferFrames = 0;
+    };
+    function ensureState(player) {
+        if (player._bmCharges === undefined) {
+            player._bmCharges = MAX_CHARGES;
+            player._bmRefill = 0;
+            player._bmCooldown = 0;
+            player._bmDip = 0;
+            player._bmDash = null;
+            player._bmBufferDir = 0;
+            player._bmBufferFrames = 0;
+        }
+        if (player._bmCharges > MAX_CHARGES) player._bmCharges = MAX_CHARGES;
+    }
+    // Transient dash state never survives a load.
+    var _DataManager_extractSaveContents = DataManager.extractSaveContents;
+    DataManager.extractSaveContents = function(contents) {
+        _DataManager_extractSaveContents.call(this, contents);
+        if ($gamePlayer) {
+            ensureState($gamePlayer);
+            $gamePlayer._bmDash = null;
+            $gamePlayer._bmDip = 0;
+            $gamePlayer._bmBufferDir = 0;
+            $gamePlayer._bmBufferFrames = 0;
+        }
+        PathVisual.clear(true);
+    };
+
+    //=========================================================================
+    // Constant walk speed: stock dash speed bonus removed entirely.
+    // _dashing is true only during a BetterMovement dash (animation pace).
+    //=========================================================================
+    Game_Player.prototype.updateDashing = function() {
+        this._dashing = !!(this._bmDash && this._bmDash.active);
+    };
+    Game_Player.prototype.isDashButtonPressed = function() { return false; };
+
+    //=========================================================================
+    // 8-way input, wall-slide fallback, input buffering
+    //=========================================================================
+    Game_Player.prototype.getInputDirection = function() {
+        return Input.dir8;
+    };
+
+    var _Game_Player_canMove = Game_Player.prototype.canMove;
+    Game_Player.prototype.canMove = function() {
+        if (this._bmDash && this._bmDash.active) return false;
+        if (this._bmDip > 0) return false;
+        return _Game_Player_canMove.call(this);
+    };
+
+    Game_Player.prototype.moveByInput = function() {
+        ensureState(this);
+        if (this._bmDash && this._bmDash.active) return;
+        if (!this.isMoving() && this.canMove()) {
+            var direction = this.getInputDirection();
+            if (direction > 0) {
+                this._bmBufferDir = direction;
+                this._bmBufferFrames = BUFFER_FRAMES;
+            } else if (this._bmBufferFrames > 0) {
+                direction = this._bmBufferDir;
+            }
+            if (direction > 0) {
+                $gameTemp.clearDestination();
+                if (isDiagonal(direction)) {
+                    var parts = DIAGONAL_PARTS[direction];
+                    var horz = parts[0];
+                    var vert = parts[1];
+                    if (this.canPassDiagonally(this._x, this._y, horz, vert)) {
+                        this.moveDiagonally(horz, vert);
+                        return;
+                    }
+                    if (fallbackEnabled) {
+                        // Corner-slide preference: axis matching current
+                        // facing first, then the other axis.
+                        var first = (this.direction() === vert ||
+                                     this.direction() === this.reverseDir(vert))
+                            ? vert : horz;
+                        var second = (first === vert) ? horz : vert;
+                        if (this.canPass(this._x, this._y, first)) {
+                            this.moveStraight(first);
+                            return;
+                        }
+                        if (this.canPass(this._x, this._y, second)) {
+                            this.moveStraight(second);
+                            return;
+                        }
+                    }
+                    this.setDirection(direction);
+                    return;
+                }
+                this.moveStraight(direction);
+                return;
+            }
+        }
+        if ($gameTemp.isDestinationValid() && !this.isMoving() && this.canMove()) {
+            var x = $gameTemp.destinationX();
+            var y = $gameTemp.destinationY();
+            var dir = this.findDirectionTo(x, y);
+            if (dir > 0) this.executeMove(dir);
+        }
+    };
+
+    // Diagonal normalization + dash/dip speed shaping.
+    var _GCB_distancePerFrame = Game_CharacterBase.prototype.distancePerFrame;
+    function normalizedDistancePerFrame() {
+        var base = _GCB_distancePerFrame.call(this);
+        if (this === $gamePlayer && this._bmDash && this._bmDash.active) {
+            return 0; // dash interpolation drives _realX/_realY directly
+        }
+        if (this._realX !== this._x && this._realY !== this._y) {
+            base *= diagonalFactor;
+        }
+        if (this === $gamePlayer && this._bmDip > 0 && DIP_FRAMES > 0) {
+            var t = 1 - (this._bmDip / DIP_FRAMES);
+            base *= DIP_FACTOR + (1 - DIP_FACTOR) * easeOutCubic(t);
+        }
+        return base;
+    }
+    Game_Player.prototype.distancePerFrame = normalizedDistancePerFrame;
+    if (typeof Game_Follower !== 'undefined') {
+        Game_Follower.prototype.distancePerFrame = normalizedDistancePerFrame;
+    }
+
+    // Diagonal front-tile interaction (kept from EightDirectionMovment).
+    Game_Player.prototype.checkEventTriggerThere = function(triggers) {
+        if (!this.canStartLocalEvents()) return;
+        var direction = this.direction();
+        if (!isDiagonal(direction)) {
+            var x2 = $gameMap.roundXWithDirection(this.x, direction);
+            var y2 = $gameMap.roundYWithDirection(this.y, direction);
+            this.startMapEvent(x2, y2, triggers, true);
+            if (!$gameMap.isAnyEventStarting() && $gameMap.isCounter(x2, y2)) {
+                var x3 = $gameMap.roundXWithDirection(x2, direction);
+                var y3 = $gameMap.roundYWithDirection(y2, direction);
+                this.startMapEvent(x3, y3, triggers, true);
+            }
+            return;
+        }
+        var parts = DIAGONAL_PARTS[direction];
+        var horz = parts[0];
+        var vert = parts[1];
+        var dx = horz === 6 ? 1 : -1;
+        var dy = vert === 2 ? 1 : -1;
+        var candidates = [
+            [$gameMap.roundX(this.x + dx), $gameMap.roundY(this.y + dy)],
+            [this.x, $gameMap.roundY(this.y + dy)],
+            [$gameMap.roundX(this.x + dx), this.y]
+        ];
+        for (var i = 0; i < candidates.length; i++) {
+            var cx = candidates[i][0];
+            var cy = candidates[i][1];
+            this.startMapEvent(cx, cy, triggers, true);
+            if ($gameMap.isAnyEventStarting()) return;
+            if ($gameMap.isCounter(cx, cy)) {
+                this.startMapEvent($gameMap.roundX(cx + dx),
+                                   $gameMap.roundY(cy + dy), triggers, true);
+                if ($gameMap.isAnyEventStarting()) return;
+            }
+        }
+    };
+
+    // Diagonal sprite row selection (kept).
+    var _GCB_characterPatternY = Game_CharacterBase.prototype.characterPatternY;
+    Game_CharacterBase.prototype.characterPatternY = function() {
+        var d = this.direction();
+        if (d === 1 || d === 3) {
+            if (facingMode === 'horizontal') return d === 1 ? 1 : 2;
+            return 0;
+        }
+        if (d === 7 || d === 9) {
+            if (facingMode === 'horizontal') return d === 7 ? 1 : 2;
+            return 3;
+        }
+        return _GCB_characterPatternY.call(this);
+    };
+
+    //=========================================================================
+    // Dash
+    //=========================================================================
+    function dashDestination(player, direction) {
+        var v = DIR_VECTOR[direction];
+        var x = player.x;
+        var y = player.y;
+        var steps = 0;
+        for (var i = 0; i < DASH_DISTANCE; i++) {
+            var ok;
+            if (isDiagonal(direction)) {
+                var parts = DIAGONAL_PARTS[direction];
+                ok = player.canPassDiagonally(x, y, parts[0], parts[1]);
+            } else {
+                ok = player.canPass(x, y, direction);
+            }
+            if (!ok) break;
+            x = $gameMap.roundX(x + v[0]);
+            y = $gameMap.roundY(y + v[1]);
+            steps++;
+        }
+        return { x: x, y: y, steps: steps };
+    }
+
+    function canDash(player) {
+        if (player._bmDash && player._bmDash.active) return false;
+        if (player._bmDip > 0) return false;
+        if (player._bmCooldown > 0) return false;
+        if (player._bmCharges <= 0) return false;
+        if (player.isInVehicle()) return false;
+        if ($gameMap.isDashDisabled()) return false;
+        // canMove covers events, messages, forced routes, gathering.
+        if (!_Game_Player_canMove.call(player)) return false;
+        return true;
+    }
+
+    function startDash(player) {
+        var direction = Input.dir8 || player.direction();
+        if (!DIR_VECTOR[direction]) direction = 2;
+        var dest = dashDestination(player, direction);
+        player.setDirection(direction);
+        player._bmCharges--;
+        if (player._bmRefill <= 0 && player._bmCharges < MAX_CHARGES) {
+            player._bmRefill = REFILL_FRAMES;
+        }
+        player._bmCooldown = DASH_COOLDOWN;
+        $gameTemp.clearDestination();
+        PathVisual.clear(false);
+        playSe(DASH_SE);
+        if (dest.steps === 0) {
+            // Blocked immediately: charge and cooldown still consumed.
+            player._bmDip = DIP_FRAMES;
+            return;
+        }
+        player._bmDash = {
+            active: true,
+            frame: 0,
+            duration: DASH_DURATION,
+            fromX: player._realX,
+            fromY: player._realY,
+            toX: dest.x,
+            toY: dest.y,
+            steps: dest.steps,
+            stepsCounted: 0,
+            direction: direction
+        };
+        player._x = dest.x;
+        player._y = dest.y;
+    }
+
+    function updateDash(player) {
+        var dash = player._bmDash;
+        if (!dash || !dash.active) return;
+        dash.frame++;
+        var t = Math.min(1, dash.frame / dash.duration);
+        var e = easeOutCubic(t);
+        player._realX = dash.fromX + (dash.toX - dash.fromX) * e;
+        player._realY = dash.fromY + (dash.toY - dash.fromY) * e;
+        // Encounter/party steps count per tile crossed, as stock movement.
+        var crossed = Math.floor(e * dash.steps);
+        while (dash.stepsCounted < crossed) {
+            dash.stepsCounted++;
+            player.increaseSteps();
+        }
+        if (t >= 1) {
+            player._realX = dash.toX;
+            player._realY = dash.toY;
+            while (dash.stepsCounted < dash.steps) {
+                dash.stepsCounted++;
+                player.increaseSteps();
+            }
+            player._bmDash = null;
+            player._dashing = false;
+            player._bmDip = DIP_FRAMES;
+            player.refreshBushDepth();
+            // Followers teleport-catch-up.
+            if (player._followers) {
+                player._followers.synchronize(player.x, player.y,
+                                              player.direction());
+            }
+        }
+    }
+
+    function updateTimers(player) {
+        if (player._bmCooldown > 0) player._bmCooldown--;
+        if (player._bmDip > 0 && !(player._bmDash && player._bmDash.active)) {
+            player._bmDip--;
+        }
+        if (player._bmBufferFrames > 0) player._bmBufferFrames--;
+        if (player._bmCharges < MAX_CHARGES) {
+            if (player._bmRefill <= 0) player._bmRefill = REFILL_FRAMES;
+            player._bmRefill--;
+            if (player._bmRefill <= 0) {
+                player._bmCharges++;
+                playSe(CHARGE_SE);
+                if (player._bmCharges < MAX_CHARGES) {
+                    player._bmRefill = REFILL_FRAMES;
+                }
+            }
+        }
+    }
+
+    var _Game_Player_update = Game_Player.prototype.update;
+    Game_Player.prototype.update = function(sceneActive) {
+        ensureState(this);
+        updateTimers(this);
+        if (sceneActive && Input.isTriggered('shift') && canDash(this)) {
+            startDash(this);
+        }
+        updateDash(this);
+        _Game_Player_update.call(this, sceneActive);
+    };
+
+    // Public API for events/scripts and verification.
+    window.BetterMovement = {
+        charges: function() { ensureState($gamePlayer); return $gamePlayer._bmCharges; },
+        maxCharges: function() { return MAX_CHARGES; },
+        refillFrames: function() { ensureState($gamePlayer); return $gamePlayer._bmRefill; },
+        cooldown: function() { ensureState($gamePlayer); return $gamePlayer._bmCooldown; },
+        isDashing: function() {
+            return !!($gamePlayer._bmDash && $gamePlayer._bmDash.active);
+        },
+        dashState: function() { return $gamePlayer._bmDash; },
+        dipFrames: function() { return $gamePlayer._bmDip; },
+        pathState: function() { return PathVisual.state(); }
+    };
+
+    //=========================================================================
+    // Pathfinding route (mirrors Game_Character.findDirectionTo search)
+    //=========================================================================
+    function findRoute(player, goalX, goalY) {
+        if (player.x === goalX && player.y === goalY) return [];
+        var searchLimit = player.searchLimit();
+        var mapWidth = $gameMap.width();
+        var nodeList = [];
+        var openList = [];
+        var closedList = [];
+        var start = { parent: null, x: player.x, y: player.y, g: 0,
+                      f: $gameMap.distance(player.x, player.y, goalX, goalY) };
+        var best = null;
+        nodeList.push(start);
+        openList.push(start.y * mapWidth + start.x);
+        while (nodeList.length > 0) {
+            var bestIndex = 0;
+            for (var i = 0; i < nodeList.length; i++) {
+                if (nodeList[i].f < nodeList[bestIndex].f) bestIndex = i;
+            }
+            var current = nodeList[bestIndex];
+            var x1 = current.x;
+            var y1 = current.y;
+            var pos1 = y1 * mapWidth + x1;
+            var g1 = current.g;
+            nodeList.splice(bestIndex, 1);
+            openList.splice(openList.indexOf(pos1), 1);
+            closedList.push(pos1);
+            if (current.x === goalX && current.y === goalY) {
+                best = current;
+                break;
+            }
+            if (g1 >= searchLimit) continue;
+            for (var j = 0; j < 4; j++) {
+                var direction = 2 + j * 2;
+                var x2 = $gameMap.roundXWithDirection(x1, direction);
+                var y2 = $gameMap.roundYWithDirection(y1, direction);
+                var pos2 = y2 * mapWidth + x2;
+                if (closedList.indexOf(pos2) >= 0) continue;
+                if (!player.canPass(x1, y1, direction)) continue;
+                var g2 = g1 + 1;
+                var index2 = openList.indexOf(pos2);
+                if (index2 < 0 || g2 < nodeList[index2].g) {
+                    var node;
+                    if (index2 >= 0) {
+                        node = nodeList[index2];
+                    } else {
+                        node = {};
+                        nodeList.push(node);
+                        openList.push(pos2);
+                    }
+                    node.parent = current;
+                    node.x = x2;
+                    node.y = y2;
+                    node.g = g2;
+                    node.f = g2 + $gameMap.distance(x2, y2, goalX, goalY);
+                }
+            }
+        }
+        if (!best) return null;
+        var route = [];
+        var node2 = best;
+        while (node2 && node2.parent) {
+            route.unshift({ x: node2.x, y: node2.y });
+            node2 = node2.parent;
+        }
+        return route;
+    }
+
+    //=========================================================================
+    // Path visual state
+    //=========================================================================
+    var PathVisual = {
+        _state: null,
+        state: function() { return this._state; },
+        clear: function(instant) {
+            if (!this._state) return;
+            if (instant) { this._state = null; return; }
+            if (this._state.mode === 'active' || this._state.mode === 'drawing') {
+                this._state.mode = 'fading';
+                this._state.fadeFrame = 0;
+            }
+        },
+        setTarget: function(x, y) {
+            if (this._state && this._state.x === x && this._state.y === y &&
+                (this._state.mode === 'active' || this._state.mode === 'drawing')) {
+                return; // touch held: same destination, keep drawing
+            }
+            var route = findRoute($gamePlayer, x, y);
+            if (route === null) {
+                this._state = { x: x, y: y, route: null, mode: 'unreachable',
+                                frame: 0, fadeFrame: 0 };
+                // No stock walk-toward-best for truly unreachable tiles,
+                // but keep destination for event/counter touch interaction.
+                var interactive = $gameMap.eventsXy(x, y).length > 0 ||
+                                  $gameMap.isCounter(x, y);
+                if (!interactive) _Game_Temp_clearDestination.call($gameTemp);
+            } else {
+                this._state = { x: x, y: y, route: route, mode: 'drawing',
+                                frame: 0, fadeFrame: 0,
+                                lastPlayerX: $gamePlayer.x,
+                                lastPlayerY: $gamePlayer.y };
+            }
+        },
+        update: function() {
+            var s = this._state;
+            if (!s) return;
+            s.frame++;
+            if (s.mode === 'unreachable') {
+                if (s.frame >= 48) this._state = null;
+                return;
+            }
+            if (s.mode === 'fading' || s.mode === 'arrival') {
+                s.fadeFrame++;
+                if (s.fadeFrame >= 14) this._state = null;
+                return;
+            }
+            // Arrival.
+            if ($gamePlayer.x === s.x && $gamePlayer.y === s.y &&
+                !$gamePlayer.isMoving()) {
+                s.mode = 'arrival';
+                s.fadeFrame = 0;
+                return;
+            }
+            // Directional cancel.
+            if (Input.dir8 > 0) {
+                this.clear(false);
+                return;
+            }
+            // Recalculate remaining route when the player changes tile.
+            if ($gamePlayer.x !== s.lastPlayerX ||
+                $gamePlayer.y !== s.lastPlayerY) {
+                s.lastPlayerX = $gamePlayer.x;
+                s.lastPlayerY = $gamePlayer.y;
+                var route = findRoute($gamePlayer, s.x, s.y);
+                if (route !== null) s.route = route;
+            }
+            if (s.mode === 'drawing' &&
+                s.frame >= stripCount(s.route) * 2 + 4) {
+                s.mode = 'active';
+            }
+        }
+    };
+
+    function tileCenterPx(tx, ty) {
+        var tw = $gameMap.tileWidth();
+        var th = $gameMap.tileHeight();
+        return {
+            x: ($gameMap.adjustX(tx) + 0.5) * tw,
+            y: ($gameMap.adjustY(ty) + 0.5) * th
+        };
+    }
+    // Dash strips along route segments, ordered from goal toward player.
+    function buildStrips(route) {
+        if (!route || route.length === 0) return [];
+        var points = [{ x: $gamePlayer._realX, y: $gamePlayer._realY }];
+        for (var i = 0; i < route.length; i++) {
+            points.push({ x: route[i].x, y: route[i].y });
+        }
+        var strips = [];
+        var tw = $gameMap.tileWidth();
+        for (var s = 0; s < points.length - 1; s++) {
+            var a = points[s];
+            var b = points[s + 1];
+            var dx = $gameMap.deltaX(b.x, a.x);
+            var dy = $gameMap.deltaY(b.y, a.y);
+            var len = Math.sqrt(dx * dx + dy * dy) * tw;
+            var count = Math.max(1, Math.round(len / 20));
+            for (var k = 0; k < count; k++) {
+                var t = (k + 0.5) / count;
+                strips.push({
+                    x: a.x + dx * t,
+                    y: a.y + dy * t,
+                    angle: Math.atan2(dy, dx)
+                });
+            }
+        }
+        strips.reverse(); // reveal from X toward player
+        return strips;
+    }
+    function stripCount(route) { return buildStrips(route).length; }
+
+    //=========================================================================
+    // Sprites: path visual + plume HUD, attached to Scene_Map
+    //=========================================================================
+    function Sprite_BetterMovementPath() {
+        this.initialize.apply(this, arguments);
+    }
+    Sprite_BetterMovementPath.prototype = Object.create(Sprite.prototype);
+    Sprite_BetterMovementPath.prototype.constructor = Sprite_BetterMovementPath;
+    Sprite_BetterMovementPath.prototype.initialize = function() {
+        Sprite.prototype.initialize.call(this);
+        this.bitmap = new Bitmap(Graphics.width, Graphics.height);
+        this.z = 50;
+    };
+    Sprite_BetterMovementPath.prototype.update = function() {
+        Sprite.prototype.update.call(this);
+        PathVisual.update();
+        this.redraw();
+    };
+    Sprite_BetterMovementPath.prototype.redraw = function() {
+        var bmp = this.bitmap;
+        bmp.clear();
+        var s = PathVisual.state();
+        if (!s) return;
+        var ctx = bmp.context;
+        var tw = $gameMap.tileWidth();
+        var center = tileCenterPx(s.x, s.y);
+        var alpha = 1;
+        if (s.mode === 'fading') alpha = 1 - s.fadeFrame / 14;
+        if (s.mode === 'arrival') alpha = 1 - s.fadeFrame / 14;
+        if (s.mode === 'unreachable') {
+            alpha = (s.frame % 12 < 6) ? 0.9 : 0.25;
+            if (s.frame > 36) alpha *= 1 - (s.frame - 36) / 12;
+        }
+        ctx.save();
+        // Strips.
+        if (s.route) {
+            var strips = buildStrips(s.route);
+            var reveal = (s.mode === 'drawing')
+                ? Math.floor(s.frame / 2) : strips.length;
+            for (var i = 0; i < strips.length && i < reveal; i++) {
+                var st = strips[i];
+                var px = ($gameMap.adjustX(st.x) + 0.5) * tw;
+                var py = ($gameMap.adjustY(st.y) + 0.5) * $gameMap.tileHeight();
+                var dist = Math.sqrt(
+                    Math.pow($gameMap.deltaX(st.x, $gamePlayer._realX), 2) +
+                    Math.pow($gameMap.deltaY(st.y, $gamePlayer._realY), 2));
+                if (dist < 0.7) continue; // vanished under the player
+                var fade = Math.min(1, (dist - 0.7) / 0.5);
+                ctx.save();
+                ctx.translate(px, py);
+                ctx.rotate(st.angle);
+                ctx.globalAlpha = (200 / 255) * alpha * fade;
+                ctx.fillStyle = '#e02020';
+                roundRect(ctx, -7, -2.5, 14, 5, 2.5);
+                ctx.fill();
+                ctx.restore();
+            }
+            // Rounded joins at route tile centers.
+            ctx.globalAlpha = (200 / 255) * alpha;
+            ctx.fillStyle = '#e02020';
+            for (var r = 0; r < s.route.length - 1; r++) {
+                var c = tileCenterPx(s.route[r].x, s.route[r].y);
+                var ddx = $gameMap.deltaX(s.route[r].x, $gamePlayer._realX);
+                var ddy = $gameMap.deltaY(s.route[r].y, $gamePlayer._realY);
+                if (Math.sqrt(ddx * ddx + ddy * ddy) < 0.7) continue;
+                ctx.beginPath();
+                ctx.arc(c.x, c.y, 2.5, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        }
+        // X mark.
+        var pulse = 1 + Math.sin(s.frame * 0.18) * 0.08;
+        var scale = pulse;
+        if (s.mode === 'arrival') {
+            scale = 1 + (s.fadeFrame / 14) * 0.9;
+        }
+        ctx.translate(center.x, center.y - 6);
+        ctx.scale(scale, scale);
+        ctx.globalAlpha = alpha;
+        ctx.strokeStyle = (s.mode === 'unreachable') ? '#8a8a8a' : '#e02020';
+        ctx.lineWidth = 7;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-11, -11); ctx.lineTo(11, 11);
+        ctx.moveTo(11, -11); ctx.lineTo(-11, 11);
+        ctx.stroke();
+        ctx.restore();
+        bmp._setDirty();
+    };
+    function roundRect(ctx, x, y, w, h, r) {
+        ctx.beginPath();
+        ctx.moveTo(x + r, y);
+        ctx.lineTo(x + w - r, y);
+        ctx.arcTo(x + w, y, x + w, y + r, r);
+        ctx.lineTo(x + w, y + h - r);
+        ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
+        ctx.lineTo(x + r, y + h);
+        ctx.arcTo(x, y + h, x, y + h - r, r);
+        ctx.lineTo(x, y + r);
+        ctx.arcTo(x, y, x + r, y, r);
+        ctx.closePath();
+    }
+
+    function Sprite_DashPlumes() {
+        this.initialize.apply(this, arguments);
+    }
+    Sprite_DashPlumes.prototype = Object.create(Sprite.prototype);
+    Sprite_DashPlumes.prototype.constructor = Sprite_DashPlumes;
+    Sprite_DashPlumes.prototype.initialize = function() {
+        Sprite.prototype.initialize.call(this);
+        this.z = 60;
+        this._slots = [];
+        var bitmap = ImageManager.loadBitmap('img/battle/', 'plume');
+        for (var i = 0; i < MAX_CHARGES; i++) {
+            var spr = new Sprite(bitmap);
+            spr.anchor.x = 0.5;
+            spr.anchor.y = 0.5;
+            spr.x = 12 + 16 + i * 38;
+            spr.y = 12 + 16;
+            this.addChild(spr);
+            this._slots.push({ sprite: spr, mode: 'full', frame: 0,
+                               baseX: spr.x, baseY: spr.y });
+        }
+        ensureState($gamePlayer);
+        this._lastCharges = $gamePlayer._bmCharges;
+        this.syncInitial();
+    };
+    Sprite_DashPlumes.prototype.syncInitial = function() {
+        for (var i = 0; i < this._slots.length; i++) {
+            var slot = this._slots[i];
+            if (i < $gamePlayer._bmCharges) {
+                slot.mode = 'full';
+                slot.sprite.visible = true;
+                slot.sprite.opacity = 255;
+            } else {
+                slot.mode = 'empty';
+                slot.sprite.visible = false;
+            }
+            slot.sprite.x = slot.baseX;
+            slot.sprite.y = slot.baseY;
+            slot.sprite.rotation = 0;
+            slot.sprite.setColorTone([0, 0, 0, 0]);
+        }
+    };
+    Sprite_DashPlumes.prototype.update = function() {
+        Sprite.prototype.update.call(this);
+        ensureState($gamePlayer);
+        var charges = $gamePlayer._bmCharges;
+        if (charges < this._lastCharges) {
+            // Consumed: highest previously-full slot desaturates and falls.
+            var idx = charges;
+            if (this._slots[idx]) {
+                this._slots[idx].mode = 'consumed';
+                this._slots[idx].frame = 0;
+            }
+        } else if (charges > this._lastCharges) {
+            var idx2 = charges - 1;
+            if (this._slots[idx2]) {
+                this._slots[idx2].mode = 'pop';
+                this._slots[idx2].frame = 0;
+            }
+        }
+        this._lastCharges = charges;
+        for (var i = 0; i < this._slots.length; i++) {
+            this.updateSlot(this._slots[i]);
+        }
+    };
+    Sprite_DashPlumes.prototype.updateSlot = function(slot) {
+        var spr = slot.sprite;
+        slot.frame++;
+        if (slot.mode === 'full') {
+            spr.visible = true;
+            spr.opacity = 255;
+            spr.x = slot.baseX;
+            spr.y = slot.baseY;
+            spr.rotation = 0;
+            spr.scale.x = spr.scale.y = 1;
+            spr.setColorTone([0, 0, 0, 0]);
+        } else if (slot.mode === 'empty') {
+            spr.visible = false;
+        } else if (slot.mode === 'consumed') {
+            var t = Math.min(1, slot.frame / 36);
+            spr.visible = true;
+            spr.setColorTone([0, 0, 0, 255]);
+            spr.y = slot.baseY + easeOutCubic(t) * 26;
+            spr.rotation = t * 0.6;
+            spr.opacity = Math.round(255 * (1 - t));
+            if (t >= 1) {
+                slot.mode = 'empty';
+                spr.visible = false;
+                spr.y = slot.baseY;
+                spr.rotation = 0;
+            }
+        } else if (slot.mode === 'pop') {
+            var t2 = Math.min(1, slot.frame / 24);
+            spr.visible = true;
+            spr.setColorTone([0, 0, 0, 0]);
+            spr.opacity = Math.round(255 * Math.min(1, t2 * 2));
+            // Pop in above the slot, fall gently, settle with small bounce.
+            var fall = easeOutCubic(t2);
+            var bounce = (t2 > 0.75)
+                ? Math.sin((t2 - 0.75) / 0.25 * Math.PI) * -2 : 0;
+            spr.y = slot.baseY - 20 * (1 - fall) + bounce;
+            spr.rotation = (1 - fall) * -0.25;
+            var sc = 0.7 + 0.3 * fall;
+            spr.scale.x = spr.scale.y = sc;
+            if (t2 >= 1) slot.mode = 'full';
+        }
+    };
+
+    // Stock destination flashing tile replaced by the path visual.
+    var _Spriteset_Map_createDestination =
+        Spriteset_Map.prototype.createDestination;
+    Spriteset_Map.prototype.createDestination = function() {
+        _Spriteset_Map_createDestination.call(this);
+        if (this._destinationSprite) {
+            this._destinationSprite.visible = false;
+            this._destinationSprite.update = function() {
+                this.visible = false;
+            };
+        }
+    };
+
+    var _Scene_Map_createSpriteset = Scene_Map.prototype.createSpriteset;
+    Scene_Map.prototype.createSpriteset = function() {
+        _Scene_Map_createSpriteset.call(this);
+        this._bmPathSprite = new Sprite_BetterMovementPath();
+        this.addChild(this._bmPathSprite);
+        this._bmPlumeSprite = new Sprite_DashPlumes();
+        this.addChild(this._bmPlumeSprite);
+    };
+    var _Scene_Map_terminate = Scene_Map.prototype.terminate;
+    Scene_Map.prototype.terminate = function() {
+        PathVisual.clear(true);
+        _Scene_Map_terminate.call(this);
+    };
+
+    // Destination hooks drive the visual.
+    var _Game_Temp_setDestination = Game_Temp.prototype.setDestination;
+    Game_Temp.prototype.setDestination = function(x, y) {
+        _Game_Temp_setDestination.call(this, x, y);
+        if ($gamePlayer && $gameMap) PathVisual.setTarget(x, y);
+    };
+    var _Game_Temp_clearDestination = Game_Temp.prototype.clearDestination;
+    Game_Temp.prototype.clearDestination = function() {
+        var wasValid = this.isDestinationValid();
+        _Game_Temp_clearDestination.call(this);
+        if (wasValid) PathVisual.clear(false);
+    };
+})();

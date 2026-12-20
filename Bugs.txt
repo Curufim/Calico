@@ -959,6 +959,18 @@ N11. Resurrected ally BattleSprite remains in 'dead'; dashing freezes
           'dashing' animation freezes on its last frame when movement
           concludes.
 
+N12. Party sprites flicker after resolving battle end screen
+  STATUS: OPEN 2026-12-20 - reported by OP. No fix attempted.
+  Mechanism: After clicking to resolve the battle end screen, game
+             party sprites flicker on screen before the game returns
+             to the map scene.
+  Repro: Finish a battle, let the battle end screen resolve, click
+         to exit to the map scene.
+  Expected: Result screen fades out revealing the map scene with no
+            party sprite flicker.
+  Actual: Game party sprites flicker briefly before the map scene
+          appears.
+
 
 TEST CHECKLIST (check off during at-home testing)
 ----------------------------------------------------------------------------------------------------
@@ -1011,4 +1023,4 @@ TEST CHECKLIST (check off during at-home testing)
 [ ] 44. (M30) W/Q/E in actor menu -- pass: W moves Up; Q previous tab; E next tab
 [ ] 45. (m1) Idle battle/menu frame profile -- pass: No per-frame rebuilds
 
-End of file. 63 audit findings: K1-K4, C1-C11, M1-M30, m1-m18; plus N1-N9 reported by OP 2026-12-18 and N10-N11 reported by OP 2026-12-19.
+End of file. 63 audit findings: K1-K4, C1-C11, M1-M30, m1-m18; plus N1-N9 reported by OP 2026-12-18, N10-N11 reported by OP 2026-12-19, and N12 reported by OP 2026-12-20.
