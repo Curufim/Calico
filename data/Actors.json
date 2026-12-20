@@ -1,6 +1,6 @@
 [
 null,
 {"id":1,"battlerName":"adam","characterIndex":6,"characterName":"$asha","classId":1,"equips":[0,0,0,0,0],"faceIndex":0,"faceName":"Actor1","traits":[{"code":41,"dataId":1,"value":1},{"code":41,"dataId":2,"value":1}],"initialLevel":1,"maxLevel":99,"name":"Haroldo","nickname":"","note":"$portrait:actor1\n$anchor:hand=18,-38\n$anchor:chest=0,-32\n$anchor:head=0,-64\n$anchor:feed=0,0\n","profile":""},
-{"id":2,"battlerName":"adam","characterIndex":1,"characterName":"Actor1","classId":1,"equips":[2,0,0,0,0],"faceIndex":1,"faceName":"Actor1","traits":[],"initialLevel":1,"maxLevel":99,"name":"Teresa","nickname":"","note":"$portrait:actor1","profile":""},
-{"id":3,"battlerName":"adam","characterIndex":2,"characterName":"Actor1","classId":1,"equips":[3,0,0,0,0],"faceIndex":2,"faceName":"Actor1","traits":[],"initialLevel":1,"maxLevel":99,"name":"Max","nickname":"","note":"$portrait:actor1","profile":""}
+{"id":2,"battlerName":"adam","characterIndex":1,"characterName":"$asha","classId":1,"equips":[2,0,0,0,0],"faceIndex":1,"faceName":"Actor1","traits":[],"initialLevel":1,"maxLevel":99,"name":"Teresa","nickname":"","note":"$portrait:actor1","profile":""},
+{"id":3,"battlerName":"adam","characterIndex":2,"characterName":"$asha","classId":1,"equips":[3,0,0,0,0],"faceIndex":2,"faceName":"Actor1","traits":[],"initialLevel":1,"maxLevel":99,"name":"Max","nickname":"","note":"$portrait:actor1","profile":""}
 ]
