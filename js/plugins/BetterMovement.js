@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.0 BetterMovement: 8-direction movement, constant walk speed, shift dash with plume charges, red pathfinding line.
+ * @plugindesc v1.1 BetterMovement: 8-direction movement, constant walk speed, shift dash with plume charges, red pathfinding line.
  * @author Ozma
  *
  * @param EnableCardinalFallback
@@ -47,7 +47,7 @@
  * @decimals 2
  * @text Speed Dip Factor
  * @desc Walk speed multiplier at the start of the dip, recovering to 1.
- * @default 0.5
+ * @default 0.7
  *
  * @param Dash Cooldown
  * @type number
@@ -94,7 +94,8 @@
  * click-to-move no longer dashes. Pressing shift performs a Dash in the
  * held input direction (facing direction when none is held), diagonals
  * allowed. The dash stops at the last passable tile before an obstacle
- * (events included) and still consumes its charge. Input is locked until
+ * (events included) and still consumes its charge; a dash fully blocked
+ * at the first tile consumes no charge and starts no cooldown. Input is locked until
  * the post-dash speed dip ends; a cooldown applies between dashes.
  * Random encounter steps count normally during a dash. Dash is disabled
  * during events, messages, menus and forced move routes. Followers
@@ -106,10 +107,12 @@
  * Charges and refill timer persist in save data.
  *
  * Click-to-move pathfinding visual replaces the stock flashing tile:
- * a red X marks the destination, a red dashed line draws itself from the
- * X toward the player along the actual pathfinding route, strips vanish
- * as the player passes, and the X pops on arrival. Unreachable targets
- * flash a gray X. Directional input cancels; a new click redraws.
+ * a brush-stroke red X paints itself in stroke by stroke at the
+ * destination, a red dashed line draws itself from the X toward the
+ * player along the actual pathfinding route (far destinations included),
+ * strips vanish as the player passes, and the X pops on arrival.
+ * Unreachable targets flash a gray X. Directional input cancels;
+ * a new click redraws.
  * ============================================================================
  */
 
@@ -137,7 +140,7 @@
     var DASH_DISTANCE = Math.max(1, Math.round(paramNum('Dash Distance', 2)));
     var DASH_DURATION = Math.max(1, Math.round(paramNum('Dash Duration', 24)));
     var DIP_FRAMES = Math.max(0, Math.round(paramNum('Dash Dip Frames', 10)));
-    var DIP_FACTOR = Math.min(1, Math.max(0, paramNum('Dash Dip Factor', 0.5)));
+    var DIP_FACTOR = Math.min(1, Math.max(0, paramNum('Dash Dip Factor', 0.7)));
     var DASH_COOLDOWN = Math.max(0, Math.round(paramNum('Dash Cooldown', 120)));
     var MAX_CHARGES = Math.max(1, Math.round(paramNum('Dash Charges', 3)));
     var REFILL_FRAMES = Math.max(1, Math.round(paramNum('Charge Refill Seconds', 15) * 60));
@@ -389,6 +392,11 @@
         if (!DIR_VECTOR[direction]) direction = 2;
         var dest = dashDestination(player, direction);
         player.setDirection(direction);
+        if (dest.steps === 0) {
+            // Fully blocked: no charge, no cooldown, no dip. Denied cue only.
+            try { SoundManager.playBuzzer(); } catch (e) { /* silent */ }
+            return;
+        }
         player._bmCharges--;
         if (player._bmRefill <= 0 && player._bmCharges < MAX_CHARGES) {
             player._bmRefill = REFILL_FRAMES;
@@ -397,11 +405,6 @@
         $gameTemp.clearDestination();
         PathVisual.clear(false);
         playSe(DASH_SE);
-        if (dest.steps === 0) {
-            // Blocked immediately: charge and cooldown still consumed.
-            player._bmDip = DIP_FRAMES;
-            return;
-        }
         player._bmDash = {
             active: true,
             frame: 0,
@@ -412,10 +415,28 @@
             toY: dest.y,
             steps: dest.steps,
             stepsCounted: 0,
+            startTileX: player.x,
+            startTileY: player.y,
             direction: direction
         };
         player._x = dest.x;
         player._y = dest.y;
+    }
+
+    // One crossed dash tile counts exactly like one walked tile:
+    // party steps, onPlayerWalk (state steps, floor effect) and the
+    // encounter decrement all evaluate the crossed tile.
+    function countDashTile(player, dash, index) {
+        var v = DIR_VECTOR[dash.direction];
+        var saveX = player._x;
+        var saveY = player._y;
+        player._x = $gameMap.roundX(dash.startTileX + v[0] * index);
+        player._y = $gameMap.roundY(dash.startTileY + v[1] * index);
+        player.increaseSteps();
+        $gameParty.onPlayerWalk();
+        player.updateEncounterCount();
+        player._x = saveX;
+        player._y = saveY;
     }
 
     function updateDash(player) {
@@ -430,16 +451,17 @@
         var crossed = Math.floor(e * dash.steps);
         while (dash.stepsCounted < crossed) {
             dash.stepsCounted++;
-            player.increaseSteps();
+            countDashTile(player, dash, dash.stepsCounted);
         }
         if (t >= 1) {
             player._realX = dash.toX;
             player._realY = dash.toY;
             while (dash.stepsCounted < dash.steps) {
                 dash.stepsCounted++;
-                player.increaseSteps();
+                countDashTile(player, dash, dash.stepsCounted);
             }
             player._bmDash = null;
+            player._bmDashArrived = true;
             player._dashing = false;
             player._bmDip = DIP_FRAMES;
             player.refreshBushDepth();
@@ -470,10 +492,44 @@
         }
     }
 
+    // Dash arrival: stock updateNonmoving sees wasMoving=false (the dash
+    // interpolation already landed), so destination player-touch triggers
+    // would never fire. Fire them here; onPlayerWalk and the encounter
+    // decrement already ran per crossed tile and must not repeat.
+    // Intermediate-tile triggers remain skipped by design.
+    var _Game_Player_updateNonmoving = Game_Player.prototype.updateNonmoving;
+    Game_Player.prototype.updateNonmoving = function(wasMoving) {
+        if (this._bmDashArrived) {
+            this._bmDashArrived = false;
+            if (!$gameMap.isEventRunning()) {
+                this.checkEventTriggerHere([1, 2]);
+                if ($gameMap.setupStartingEvent()) return;
+                if (this.triggerAction()) return;
+            }
+            return;
+        }
+        _Game_Player_updateNonmoving.call(this, wasMoving);
+    };
+
+    // A random encounter whose count reaches zero mid-dash waits until
+    // the dash lands instead of interrupting the interpolation.
+    var _Game_Player_executeEncounter = Game_Player.prototype.executeEncounter;
+    Game_Player.prototype.executeEncounter = function() {
+        if (this._bmDash && this._bmDash.active) return false;
+        return _Game_Player_executeEncounter.call(this);
+    };
+
     var _Game_Player_update = Game_Player.prototype.update;
     Game_Player.prototype.update = function(sceneActive) {
         ensureState(this);
         updateTimers(this);
+        // Buffer directions tapped mid-step so a turn pressed just before
+        // tile arrival executes on arrival. Locked states (dash, dip,
+        // message, event) report canMove()=false and never buffer.
+        if (sceneActive && this.canMove() && Input.dir8 > 0) {
+            this._bmBufferDir = Input.dir8;
+            this._bmBufferFrames = BUFFER_FRAMES;
+        }
         if (sceneActive && Input.isTriggered('shift') && canDash(this)) {
             startDash(this);
         }
@@ -500,7 +556,11 @@
     //=========================================================================
     function findRoute(player, goalX, goalY) {
         if (player.x === goalX && player.y === goalY) return [];
-        var searchLimit = player.searchLimit();
+        // Independent of the stock 12-step searchLimit: far clicks must
+        // route and walk. 96 steps covers every current map diagonal
+        // with detours; expansions are bounded by map tile count and
+        // the search runs once per click / tile change, not per frame.
+        var searchLimit = 96;
         var mapWidth = $gameMap.width();
         var nodeList = [];
         var openList = [];
@@ -508,6 +568,9 @@
         var start = { parent: null, x: player.x, y: player.y, g: 0,
                       f: $gameMap.distance(player.x, player.y, goalX, goalY) };
         var best = null;
+        var bestProgress = start;
+        var bestHeuristic = start.f;
+        var truncated = false;
         nodeList.push(start);
         openList.push(start.y * mapWidth + start.x);
         while (nodeList.length > 0) {
@@ -527,7 +590,12 @@
                 best = current;
                 break;
             }
-            if (g1 >= searchLimit) continue;
+            var heuristic = current.f - g1;
+            if (heuristic < bestHeuristic) {
+                bestHeuristic = heuristic;
+                bestProgress = current;
+            }
+            if (g1 >= searchLimit) { truncated = true; continue; }
             for (var j = 0; j < 4; j++) {
                 var direction = 2 + j * 2;
                 var x2 = $gameMap.roundXWithDirection(x1, direction);
@@ -554,7 +622,22 @@
                 }
             }
         }
-        if (!best) return null;
+        if (!best) {
+            if (!truncated) return null; // fully explored: unreachable
+            // Goal beyond the route limit but search was cut short, not
+            // exhausted: partial route toward the best-progress node,
+            // destination retained, redrawn per tile as the player
+            // advances (stock walk-toward behavior, with the line).
+            best = bestProgress;
+            var partial = [];
+            var pnode = best;
+            while (pnode && pnode.parent) {
+                partial.unshift({ x: pnode.x, y: pnode.y });
+                pnode = pnode.parent;
+            }
+            partial.partial = true;
+            return partial;
+        }
         var route = [];
         var node2 = best;
         while (node2 && node2.parent) {
@@ -707,7 +790,7 @@
         if (s.mode === 'fading') alpha = 1 - s.fadeFrame / 14;
         if (s.mode === 'arrival') alpha = 1 - s.fadeFrame / 14;
         if (s.mode === 'unreachable') {
-            alpha = (s.frame % 12 < 6) ? 0.9 : 0.25;
+            alpha = (s.frame < 20 || s.frame % 12 < 6) ? 0.9 : 0.25;
             if (s.frame > 36) alpha *= 1 - (s.frame - 36) / 12;
         }
         ctx.save();
@@ -723,8 +806,8 @@
                 var dist = Math.sqrt(
                     Math.pow($gameMap.deltaX(st.x, $gamePlayer._realX), 2) +
                     Math.pow($gameMap.deltaY(st.y, $gamePlayer._realY), 2));
-                if (dist < 0.7) continue; // vanished under the player
-                var fade = Math.min(1, (dist - 0.7) / 0.5);
+                if (dist < 1.0) continue; // vanished near the player
+                var fade = Math.min(1, (dist - 1.0) / 0.5);
                 ctx.save();
                 ctx.translate(px, py);
                 ctx.rotate(st.angle);
@@ -734,38 +817,74 @@
                 ctx.fill();
                 ctx.restore();
             }
-            // Rounded joins at route tile centers.
-            ctx.globalAlpha = (200 / 255) * alpha;
-            ctx.fillStyle = '#e02020';
-            for (var r = 0; r < s.route.length - 1; r++) {
-                var c = tileCenterPx(s.route[r].x, s.route[r].y);
-                var ddx = $gameMap.deltaX(s.route[r].x, $gamePlayer._realX);
-                var ddy = $gameMap.deltaY(s.route[r].y, $gamePlayer._realY);
-                if (Math.sqrt(ddx * ddx + ddy * ddy) < 0.7) continue;
-                ctx.beginPath();
-                ctx.arc(c.x, c.y, 2.5, 0, Math.PI * 2);
-                ctx.fill();
-            }
         }
-        // X mark.
-        var pulse = 1 + Math.sin(s.frame * 0.18) * 0.08;
-        var scale = pulse;
+        // X mark: two tapered brush strokes painted in sequence, first
+        // stroke brushes down-right, second brushes down-left, then the
+        // completed X pulses gently. Unreachable gray uses the same
+        // spawn, then flashes.
+        var spawn1 = Math.min(1, s.frame / 10);
+        var spawn2 = Math.max(0, Math.min(1, (s.frame - 9) / 10));
+        var scale = 1;
+        if (s.frame >= 20) {
+            scale = 1 + Math.sin(s.frame * 0.18) * 0.08;
+        }
         if (s.mode === 'arrival') {
+            spawn1 = 1;
+            spawn2 = 1;
             scale = 1 + (s.fadeFrame / 14) * 0.9;
         }
+        if (s.mode === 'fading') { spawn1 = 1; spawn2 = 1; }
         ctx.translate(center.x, center.y - 6);
         ctx.scale(scale, scale);
         ctx.globalAlpha = alpha;
-        ctx.strokeStyle = (s.mode === 'unreachable') ? '#8a8a8a' : '#e02020';
-        ctx.lineWidth = 7;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(-11, -11); ctx.lineTo(11, 11);
-        ctx.moveTo(11, -11); ctx.lineTo(-11, 11);
-        ctx.stroke();
+        ctx.fillStyle = (s.mode === 'unreachable') ? '#8a8a8a' : '#e02020';
+        brushStroke(ctx, -12, -10, 11, 12, spawn1, 4.2, 1.6);
+        brushStroke(ctx, 12, -11, -10, 11, spawn2, 4.2, -1.6);
         ctx.restore();
         bmp._setDirty();
     };
+    // Tapered brush stroke from (x1,y1) to (x2,y2), drawn up to
+    // `progress` of its length as if brushed into place: thin entry,
+    // swelling belly, pointed flick at the tail. `bow` curves the
+    // stroke sideways for a hand-painted feel.
+    function brushStroke(ctx, x1, y1, x2, y2, progress, maxHalf, bow) {
+        if (progress <= 0) return;
+        var dx = x2 - x1;
+        var dy = y2 - y1;
+        var len = Math.sqrt(dx * dx + dy * dy);
+        var nx = -dy / len;
+        var ny = dx / len;
+        var segments = 16;
+        var left = [];
+        var right = [];
+        for (var i = 0; i <= segments; i++) {
+            var t = (i / segments) * progress;
+            var curve = Math.sin(t * Math.PI) * bow;
+            var px = x1 + dx * t + nx * curve;
+            var py = y1 + dy * t + ny * curve;
+            // Width profile over the full stroke, so a partial stroke
+            // keeps the entry taper and ends in a pointed brush tip.
+            var profile = Math.pow(Math.sin(Math.PI * Math.pow(t, 0.75)), 0.8);
+            var half = maxHalf * (0.18 + 0.82 * profile);
+            if (i === segments && progress < 1) half *= 0.35;
+            left.push([px + nx * half, py + ny * half]);
+            right.push([px - nx * half, py - ny * half]);
+        }
+        ctx.beginPath();
+        ctx.moveTo(left[0][0], left[0][1]);
+        for (var a = 1; a < left.length; a++) ctx.lineTo(left[a][0], left[a][1]);
+        // Brush tip flick beyond the leading point while painting.
+        var tipT = progress;
+        var tipCurve = Math.sin(tipT * Math.PI) * bow;
+        var flick = (progress < 1) ? 3 : 1.5;
+        ctx.lineTo(x1 + dx * tipT + nx * tipCurve + (dx / len) * flick,
+                   y1 + dy * tipT + ny * tipCurve + (dy / len) * flick);
+        for (var b = right.length - 1; b >= 0; b--) {
+            ctx.lineTo(right[b][0], right[b][1]);
+        }
+        ctx.closePath();
+        ctx.fill();
+    }
     function roundRect(ctx, x, y, w, h, r) {
         ctx.beginPath();
         ctx.moveTo(x + r, y);
