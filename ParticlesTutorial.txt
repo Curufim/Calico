@@ -103,16 +103,24 @@ Rain and snow are screen weather. They always spawn from the top edge,
 regardless of the x/y supplied to start/spawn. Pass
 { screenAnchor: false } only when a custom anchor is required.
 
-magical_cast is a sequenced cast rune at the given spot: rune_flip plays
-its 8 frames, the last frame is replaced by rune_a at 50% size, rune_a
-spins counter-clockwise with ramping speed for 1.5 seconds, stops
-suddenly, then grows, brightens in-hue, and fades out. Magic1 plays
-once. The rune renders behind character sprites in all phases; 20 tiny
-motes in the same tint disperse outward above the character layer from
-the center, conveying MP spent. Aim it with opts.battler in battle or
-opts.character / opts.sprite on maps (default: behind the player
-sprite). opts.scale multiplies size, opts.tint sets rune and mote color
-(no white wash: the tint holds through every phase).
+magical_cast is a sequenced cast rune at the given spot, timed to the
+112-frame casting animation (140 frames total): rune_flip plays all
+8 frames (40f), the last frame is replaced by rune_a at 50% size,
+rune_a spins counter-clockwise with ramping speed (72f) to a sudden
+stop exactly as casting ends, then grows, brightens in-hue, and fades
+out over execution start (28f). Magic1 plays at the start and a soft
+Flash1 tick marks the stop. Behind the character: the rune, an inner
+glow that builds with the spin and flashes at the stop, an 8-diamond
+tick ring counter-rotating clockwise and contracting as energy
+gathers, and a shockwave ring released at the stop. Above the
+character: 20 tiny motes in the same tint disperse outward from the
+center, all spent before the stop, conveying MP spent; their motion
+varies by element (fire rises and flickers, water sinks and drifts,
+air spirals, earth falls heavy, physical streaks as shards). Aim it
+with opts.battler in battle or opts.character / opts.sprite on maps
+(default: behind the player sprite). opts.scale multiplies size,
+opts.tint sets the color of every layer (no white wash: the tint
+holds through every phase), opts.element selects mote motion.
 In battle, $magical skills play magical_cast automatically alongside
 the casting animation, tinted by element tag: $fire red, $water blue,
 $air light gray, $earth green, $physical dark grey ($element:<name>

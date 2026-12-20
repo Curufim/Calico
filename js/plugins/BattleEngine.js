@@ -186,7 +186,7 @@
         earth:    0x3fae4a,
         physical: 0x555a60
     };
-    function magicalCastTint(action) {
+    function magicalCastElement(action) {
         var note = '';
         if (action && action.skillId && typeof $dataSkills !== 'undefined' &&
             $dataSkills[action.skillId]) {
@@ -194,14 +194,14 @@
         }
         var m = note.match(/\$element:\s*([a-z]+)/i);
         if (m && MAGICAL_ELEMENT_TINTS[m[1].toLowerCase()] != null) {
-            return MAGICAL_ELEMENT_TINTS[m[1].toLowerCase()];
+            return m[1].toLowerCase();
         }
         var names = ['fire', 'water', 'air', 'earth', 'physical'];
         for (var i = 0; i < names.length; i++) {
             var re = new RegExp('\\$' + names[i] + '(?![\\w:])', 'i');
-            if (re.test(note)) return MAGICAL_ELEMENT_TINTS[names[i]];
+            if (re.test(note)) return names[i];
         }
-        return 0xcfe8ff;
+        return '';
     }
 
     // magical_cast alongside the 'casting' row: rune behind the caster
@@ -216,10 +216,12 @@
         var dispH = fh * Math.abs((attackerSpr.scale && attackerSpr.scale.y) || 1);
         var cx = attackerSpr.x;
         var cy = attackerSpr.y - dispH * 0.42;
+        var element = magicalCastElement(action);
         window.ParticlePresets.spawn('magical_cast', cx, cy, {
             battler: attacker,
             space: 'screen',
-            tint: magicalCastTint(action)
+            element: element,
+            tint: element ? MAGICAL_ELEMENT_TINTS[element] : 0xcfe8ff
         });
     }
 

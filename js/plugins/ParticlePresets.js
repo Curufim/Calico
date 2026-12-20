@@ -15,10 +15,13 @@
  * presets carry opt-in audio defaults; pass audio:false to silence a call.
  * Rain and snow are screen weather: they always anchor at the top edge,
  * regardless of the supplied x/y, unless opts.screenAnchor is false.
- * magical_cast is a sequenced single-rune cast (rune_flip frames, then
- * rune_a at 50% size spinning CCW 1.5s, sudden stop, grow/brighten/fade;
- * Magic1 SE) rendered behind character sprites, with tiny tinted motes
- * dispersing outward above the character layer (MP spent). BattleEngine
+ * magical_cast is a sequenced cast rune (rune_flip full 8 frames, then
+ * rune_a at 50% size spinning CCW with ramping speed to a sudden stop
+ * timed to the end of the 112f casting row, then grow/brighten/fade;
+ * Magic1 SE + soft Flash1 stop tick) rendered behind character sprites
+ * with a counter-rotating diamond tick ring, inner glow and a stop
+ * shockwave, plus tiny tinted motes dispersing outward above the
+ * character layer (MP spent; motion varies by opts.element). BattleEngine
  * plays it automatically for $magical skills, tinted by element tag. Target a battler with
  * opts.battler, a map character with opts.character, or a sprite directly
  * with opts.sprite; on maps it defaults behind the player sprite, in
@@ -183,7 +186,7 @@
             // list() membership and phase-A config for validation.
             magical_cast: {image:'rune_flip',frameCols:8,frameRows:1,frameMode:'once',animSpeed:0.20,
                 layer:'ground',space:'world',blend:'add',interval:999,burstCount:1,duration:2,
-                maxParticles:1,life:158,scaleStart:1,scaleEnd:1,opacityStart:255,opacityEnd:255,
+                maxParticles:1,life:140,scaleStart:1,scaleEnd:1,opacityStart:255,opacityEnd:255,
                 colorStart:0xcfe8ff,colorEnd:0xcfe8ff,fieldResponse:0,
                 audio:{spawn:'Magic1',volume:70,pitch:100,cooldown:0,maxConcurrent:2}},
             residue_fire: residue(['ember_a','ember_b','flame_a','smoke_b'],[0xffd76a,0xff6a1a,0x3a0d00],{blend:'add'}),
@@ -199,15 +202,24 @@
         };
     }
 
-    // magical_cast timeline (frames @60fps, total 158):
-    //   0-32   rune_flip 8 frames @4f each, display 128px (scale 1)
-    //   32     last frame replaced in place by rune_a at 50% size (64px)
-    //   32-122 rune_a spins CCW, angular velocity ramping up (angle ~ t^3,
-    //          2 full turns), then a sudden stop at frame 122
-    //   122-158 grow 0.5->0.85 scale, tint brightens in-hue, fade out
+    // magical_cast timeline (frames @60fps, total 140), designed around
+    // the BattleSprite casting row (8 frames x duration 14 = 112f):
+    //   0-40   rune_flip all 8 frames @5f each (animSpeed 0.20), scale 1;
+    //          diamond tick ring orbits CW outside, inner glow builds
+    //   40     last flip frame replaced in place by rune_a at 50% size
+    //   40-112 rune_a spins CCW, angular velocity ramping up (angle ~ t^3,
+    //          2 full turns); tick ring counter-rotates and contracts,
+    //          glow intensifies: energy visibly gathering
+    //   112    sudden stop exactly as casting ends / execution begins;
+    //          shockwave ring + glow flash + soft Flash1 tick punctuate
+    //   112-140 grow 0.5->0.85 scale, tint brightens in-hue, fade out
+    //          as a short release flourish over execution start
     //   motes: 20 tiny tinted motes above the character layer disperse
-    //          radially from the center during flip+spin (MP spent)
-    var MC_FLIP_FRAMES = 32, MC_SPIN_FRAMES = 90, MC_GROW_FRAMES = 36;
+    //          from the center, all spent by ~102f (MP spent read);
+    //          motion varies by opts.element (fire rises, water sinks
+    //          and drifts, air spirals, earth falls heavy, physical
+    //          streaks as shards)
+    var MC_FLIP_FRAMES = 40, MC_SPIN_FRAMES = 72, MC_GROW_FRAMES = 28;
     function parseTint(value, fallback) {
         if (typeof value === 'number' && isFinite(value)) return value;
         if (typeof value === 'string') {
@@ -266,9 +278,11 @@
         var tag = opts.tag || 'particlepreset:magical_cast';
         var mult = (opts.scale != null && isFinite(Number(opts.scale))) ? Number(opts.scale) : 1;
         var tint = parseTint(opts.tint != null ? opts.tint : opts.colorStart, 0xcfe8ff);
+        var element = (typeof opts.element === 'string')
+            ? opts.element.toLowerCase() : '';
         var space = opts.space || 'world';
         var targetSprite = resolveBehindSprite(opts);
-        var swapped = false;
+        var swapped = false, stopCued = false;
         var total = MC_FLIP_FRAMES + MC_SPIN_FRAMES + MC_GROW_FRAMES;
 
         function enforceBehind(p) {
@@ -317,16 +331,19 @@
                 seed = (seed * 1664525 + 1013904223) >>> 0;
                 return seed / 4294967296;
             }
-            var COUNT = 20, LIFE = 56;
+            var COUNT = 20, LIFE = 48;
             for (var i = 0; i < COUNT; i++) {
                 (function(i) {
                     var angle = (i / COUNT) * Math.PI * 2 + rnd() * 0.6;
                     var dist = (34 + rnd() * 30) * mult;
-                    var delay = Math.floor((i / COUNT) * 70 + rnd() * 8);
+                    if (element === 'earth') dist *= 0.8;
+                    if (element === 'physical') dist *= 1.35;
+                    var delay = Math.floor((i / COUNT) * 46 + rnd() * 8);
                     var size = (0.10 + rnd() * 0.08) * mult;
                     var rise = 8 + rnd() * 8;
                     var mote = pc.spawn({
-                        image: (i % 2) ? 'mote_a' : 'mote_b',
+                        image: (element === 'physical') ? 'shard_a'
+                            : ((i % 2) ? 'mote_a' : 'mote_b'),
                         x: x, y: y, life: total,
                         layer: 'overlay', space: space,
                         blend: opts.blend || 'add',
@@ -346,8 +363,28 @@
                             var t = age / LIFE;
                             var ease = 1 - Math.pow(1 - t, 3);
                             var r = 6 * mult + dist * ease;
-                            p.x = x + Math.cos(angle) * r;
-                            p.y = y + Math.sin(angle) * r * 0.82 - rise * ease;
+                            var ang = angle;
+                            if (element === 'air') ang += 1.6 * ease; // spiral
+                            p.x = x + Math.cos(ang) * r;
+                            p.y = y + Math.sin(ang) * r * 0.82 - rise * ease;
+                            // Element identity in motion, same tint.
+                            if (element === 'fire') {
+                                p.y -= 26 * mult * ease;
+                                p.x += Math.sin(age * 0.5 + i * 1.7) * 2 * mult;
+                                var flick = size * (0.85 + 0.3 *
+                                    Math.abs(Math.sin(age * 0.45 + i)));
+                                p.startScaleX = p.endScaleX = flick;
+                                p.startScaleY = p.endScaleY = flick;
+                            } else if (element === 'water') {
+                                p.y += 12 * mult * ease;
+                                p.x += Math.sin(t * Math.PI * 2 + i) * 4 * mult;
+                            } else if (element === 'earth') {
+                                p.y += 30 * mult * ease * ease; // heavy fall
+                            } else if (element === 'physical') {
+                                p.rotation = angle; // sharp radial streak
+                                p.startScaleX = p.endScaleX = size * 2.2;
+                                p.startScaleY = p.endScaleY = size * 0.55;
+                            }
                             p.tint = tint;
                             var fade = Math.min(1, age / 8) * (1 - t * t);
                             p.opacity = Math.round(205 * fade);
@@ -357,6 +394,97 @@
                 })(i);
             }
             return motes;
+        }
+        // Supporting layers behind the character, same tag/cleanup:
+        // inner glow (builds with the spin, flashes at the stop),
+        // 8-diamond tick ring counter-rotating CW against the CCW rune
+        // and contracting as energy gathers, then a shockwave ring
+        // released at the sudden stop. 10 particles, all element-tinted.
+        function spawnSupport() {
+            var extras = [];
+            function support(image, size, update) {
+                var p = pc.spawn({
+                    image: image, x: x, y: y, life: total,
+                    layer: 'ground', space: space,
+                    blend: opts.blend || 'add',
+                    tag: tag, priority: opts.priority || 'high',
+                    fieldResponse: 0,
+                    scaleStart: size, scaleEnd: size,
+                    opacityStart: 0, opacityEnd: 0,
+                    colorStart: tint, colorEnd: tint,
+                    onUpdate: function(pp) { enforceBehind(pp); update(pp); }
+                });
+                if (p) { enforceBehind(p); extras.push(p); }
+                return p;
+            }
+            function phase(age) { // 0 flip, 1 spin (t), 2 grow (t)
+                if (age < MC_FLIP_FRAMES) return [0, age / MC_FLIP_FRAMES];
+                if (age < MC_FLIP_FRAMES + MC_SPIN_FRAMES)
+                    return [1, (age - MC_FLIP_FRAMES) / MC_SPIN_FRAMES];
+                return [2, Math.min(1, (age - MC_FLIP_FRAMES -
+                    MC_SPIN_FRAMES) / MC_GROW_FRAMES)];
+            }
+            support('glow', 1.2 * mult, function(p) {
+                var ph = phase(p.age), s, o;
+                p.x = x; p.y = y; p.rotation = 0;
+                if (ph[0] === 0) { s = 1.1 + 0.2 * ph[1]; o = 80 * ph[1]; }
+                else if (ph[0] === 1) {
+                    s = 1.3 + 0.25 * ph[1] +
+                        0.06 * Math.sin(p.age * 0.35);
+                    o = 80 + 60 * ph[1];
+                } else {
+                    var e = 1 - Math.pow(1 - ph[1], 3);
+                    s = 1.55 + 0.75 * e; o = 195 * (1 - ph[1] * ph[1]);
+                }
+                p.startScaleX = p.endScaleX = s * mult;
+                p.startScaleY = p.endScaleY = s * mult;
+                p.tint = (ph[0] === 2)
+                    ? brightenTint(tint, Math.min(1, ph[1] / 0.5)) : tint;
+                p.opacity = Math.round(Math.max(0, Math.min(255, o)));
+            });
+            for (var i = 0; i < 8; i++) {
+                (function(i) {
+                    var base = (i / 8) * Math.PI * 2;
+                    support('diamond_a', 0.16 * mult, function(p) {
+                        var ph = phase(p.age), radius, rot, o;
+                        if (ph[0] === 0) {
+                            radius = 52 - 6 * ph[1];
+                            rot = 0.5 * ph[1];
+                            o = 200 * Math.min(1, p.age / 10);
+                        } else if (ph[0] === 1) {
+                            var e = ph[1] * ph[1];
+                            radius = 46 - 10 * e;
+                            rot = 0.5 + Math.PI * 2 * e; // 1 CW turn
+                            o = 200 + 55 * ph[1];
+                        } else {
+                            var g = 1 - Math.pow(1 - ph[1], 3);
+                            radius = 36 + 30 * g;
+                            rot = 0.5 + Math.PI * 2;
+                            o = 255 * (1 - ph[1] * ph[1]);
+                        }
+                        var ang = base + rot;
+                        p.x = x + Math.cos(ang) * radius * mult;
+                        p.y = y + Math.sin(ang) * radius * 0.82 * mult;
+                        p.rotation = ang + Math.PI / 4;
+                        p.tint = (ph[0] === 2)
+                            ? brightenTint(tint, Math.min(1, ph[1] / 0.5))
+                            : tint;
+                        p.opacity = Math.round(Math.max(0, Math.min(255, o)));
+                    });
+                })(i);
+            }
+            support('ring_a', 0.5 * mult, function(p) {
+                var ph = phase(p.age);
+                p.x = x; p.y = y; p.rotation = 0;
+                if (ph[0] < 2) { p.opacity = 0; return; }
+                var e = 1 - Math.pow(1 - ph[1], 3);
+                var s = (0.5 + 1.5 * e) * mult;
+                p.startScaleX = p.endScaleX = s;
+                p.startScaleY = p.endScaleY = s * 0.82;
+                p.tint = brightenTint(tint, 0.6);
+                p.opacity = Math.round(215 * (1 - ph[1]) * (1 - ph[1]));
+            });
+            return extras;
         }
         function choreograph(p) {
             var age = p.age, scale, opacity;
@@ -383,7 +511,18 @@
                     opacity = 255;
                     p.tint = tint;
                 } else {
-                    p.rotation = -4 * Math.PI; // sudden stop
+                    p.rotation = -4 * Math.PI; // sudden stop @112f
+                    if (!stopCued) {
+                        stopCued = true;
+                        if (opts.audio !== false && pc.playAudioCue) {
+                            var stopName = (opts.audio &&
+                                typeof opts.audio === 'object' && opts.audio.stop)
+                                ? opts.audio.stop : 'Flash1';
+                            pc.playAudioCue({spawn: stopName, volume: 32,
+                                pitch: 118, cooldown: 0, maxConcurrent: 2},
+                                {x: x, y: y, space: space}, 'spawn');
+                        }
+                    }
                     var g = Math.min(1, (spinAge - MC_SPIN_FRAMES) / MC_GROW_FRAMES);
                     var growEase = 1 - Math.pow(1 - g, 3);
                     scale = mult * (0.5 + 0.35 * growEase);
@@ -414,6 +553,7 @@
             onUpdate: choreograph
         });
         if (particle) enforceBehind(particle);
+        var support = spawnSupport();
         var motes = spawnMotes();
         if (opts.audio !== false && pc.playAudioCue) {
             var audio = merge({spawn:'Magic1', volume:70, pitch:100, cooldown:0, maxConcurrent:2},
@@ -421,7 +561,8 @@
             pc.playAudioCue(audio, {x:x, y:y, space:space}, 'spawn');
         }
         // Pseudo-emitter so start()/stop() handles work via tag cleanup.
-        return {name:'magical_cast', tag:tag, fields:[], particle:particle, motes:motes, active:true};
+        return {name:'magical_cast', tag:tag, fields:[], particle:particle,
+            support:support, motes:motes, active:true};
     }
 
     function registerAll(force) {
