@@ -2,7 +2,7 @@
 // BattleEndScreen.js
 //=============================================================================
 /*:
- * @plugindesc v1.0 Battle end screen: dim, result card, EXP slot phase, loot phase, game over sequence.
+ * @plugindesc v2.0 Battle end screen: dynamic result frame, EXP slot phase, interactive loot, game over sequence.
  * @author Calico
  *
  * @param Victory ME
@@ -30,11 +30,15 @@
  * @default 90
  *
  * @help
- * Wraps Scene_Battle.finishBattle (register after BattleTransition).
- * Victory grants rewards once (rolled, cached, displayed); defeat/escape
- * grant nothing, matching BattleEngine semantics. Click/action finishes
- * the sequence instantly; second input exits. Game over click resets
- * to title after the black sequence.
+ * Wraps Scene_Battle.finishBattle (register last). Victory grants
+ * rewards once (rolled, cached, displayed); defeat/escape grant
+ * nothing, matching BattleEngine semantics. Click/action finishes
+ * the sequence instantly; second input exits by fading a snapshot
+ * of the result screen out over Scene_Map (BattleTransition return
+ * dither suppressed). Game over click resets to title.
+ * Result title sits inside img/battle/result_frame.png (77x48:
+ * 19px left segment, 39px stretchable middle, 19px right segment);
+ * procedural fallback frame renders if the asset is absent.
  */
 (function() {
     'use strict';
@@ -57,19 +61,21 @@
     var SETTLE_FRAMES = 48;
     var GAMEOVER_DIM_FRAMES = DIM_FRAMES * 2;
     var GAMEOVER_FADE_FRAMES = 60;
+    var REVEAL_FRAMES = 36;
 
-    var CARD_W = 550;
-    var WIN_PAD_X = 26;      // PartyMenu subviews MAIN/PANEL_PAD_X
-    var STATUS_PAD_Y = 20;
-    var ROW_H = 74;
-    var PORTRAIT_SIZE = 48;  // StatusSubView PORTRAIT_SIZE
-    var ICON_SIZE = 32;      // ItemSubView ICON_SIZE
-    var CELL_GAP = 1;        // ItemSubView CELL_GAP_X/Y
-    var CORNER = 32;         // nine-slice corner, 96x96 skins
-    var EXP_GAUGE_W = 270;
+    var WIN_W = 470;
+    var WIN_PAD_X = 26;
+    var ROW_H = 76;
+    var PORTRAIT_SIZE = 48;
+    var ICON_SIZE = 32;
+    var CELL_SIZE = 48;
+    var CELL_GAP = 2;
+    var CORNER = 32;
+    var GAUGE_W = 184;
+    var EXP_GAUGE_W = 200;
     var EXP_GAUGE_H = 12;
-    var MINI_GAUGE_W = 168;
-    var MINI_GAUGE_H = 9;
+    var HP_GAUGE_H = 11;
+    var MP_GAUGE_H = 10;
 
     var _cache = {};
     function loadBmp(name) {
@@ -79,6 +85,7 @@
     function dogicaWidth(text, size) { return String(text).length * size; }
     function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
     function easeOutCubic(t) { t = clamp(t, 0, 1); return 1 - Math.pow(1 - t, 3); }
+    function easeInCubic(t) { t = clamp(t, 0, 1); return t * t * t; }
     function easeInOut(t) { t = clamp(t, 0, 1); return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2; }
     function easeOutBack(t) {
         t = clamp(t, 0, 1);
@@ -108,9 +115,24 @@
         if (m && m[1]) return m[1].replace(/\.png$/i, '');
         return 'actor' + (actor && actor.actorId ? actor.actorId() : 1);
     }
+    function gridPointsOf(actor) {
+        if (window.RelicGridCore && RelicGridCore.getUnlockPoints) {
+            var v = RelicGridCore.getUnlockPoints(actor);
+            return typeof v === 'number' ? v : 0;
+        }
+        return 0;
+    }
+    function mixColor(c1, c2, t) {
+        function p(c) { return [parseInt(c.substr(1,2),16), parseInt(c.substr(3,2),16), parseInt(c.substr(5,2),16)]; }
+        var a = p(c1), b = p(c2), out = '#';
+        for (var i = 0; i < 3; i++) {
+            var v = Math.round(a[i] + (b[i] - a[i]) * t).toString(16);
+            out += v.length < 2 ? '0' + v : v;
+        }
+        return out;
+    }
 
-    // Nine-slice sprite matching PartyMenu subview implementation:
-    // 96x96 sheet, 32px corners, edges/center scaled.
+    // Nine-slice sprite: 96x96 sheet, 32px corners (PartyMenu subviews).
     function NineSlice() { this.initialize.apply(this, arguments); }
     NineSlice.prototype = Object.create(Sprite.prototype);
     NineSlice.prototype.constructor = NineSlice;
@@ -150,6 +172,58 @@
         this._dirty = false;
     };
 
+    // BattleUI gauge language: skewed polygon, #100e0e track, banded
+    // fill (34% light / 28% dark), #493d34 outline + black inner stroke.
+    function hudPolygon(ctx, x, y, w, h, skew) {
+        ctx.beginPath();
+        ctx.moveTo(x + skew, y);
+        ctx.lineTo(x + w - 1, y);
+        ctx.lineTo(x + w - 1 - skew, y + h - 1);
+        ctx.lineTo(x, y + h - 1);
+        ctx.closePath();
+    }
+    var GAUGE_PALETTES = {
+        hp: ['#ff6b72', '#f23a42', '#621618'],
+        mp: ['#8cecff', '#37cbe7', '#18515c']
+    };
+    function drawMiniGauge(bmp, kind, ratio, shineX) {
+        var w = bmp.width, h = bmp.height, ctx = bmp._context;
+        var colors = GAUGE_PALETTES[kind];
+        ctx.save();
+        ctx.clearRect(0, 0, w, h);
+        hudPolygon(ctx, 0, 0, w, h, 4);
+        ctx.fillStyle = '#100e0e';
+        ctx.fill();
+        ctx.clip();
+        ctx.fillStyle = 'rgba(73,61,52,0.55)';
+        ctx.fillRect(0, h - 2, w, 2);
+        var fw = Math.floor((w - 5) * clamp(ratio, 0, 1));
+        if (fw > 0) {
+            ctx.fillStyle = colors[1];
+            ctx.fillRect(0, 0, fw + 4, h);
+            ctx.fillStyle = colors[0];
+            ctx.fillRect(0, 0, fw + 4, Math.max(2, Math.floor(h * 0.34)));
+            ctx.fillStyle = colors[2];
+            ctx.fillRect(0, h - Math.max(2, Math.floor(h * 0.28)), fw + 4, h);
+            if (shineX != null && shineX >= 0 && shineX <= fw + 4) {
+                var grad = ctx.createLinearGradient(shineX - 14, 0, shineX + 14, 0);
+                grad.addColorStop(0, 'rgba(255,255,255,0)');
+                grad.addColorStop(0.5, 'rgba(255,255,255,0.55)');
+                grad.addColorStop(1, 'rgba(255,255,255,0)');
+                ctx.fillStyle = grad;
+                ctx.fillRect(shineX - 14, 0, 28, h);
+            }
+        }
+        ctx.restore();
+        ctx.save();
+        hudPolygon(ctx, 0.5, 0.5, w - 1, h - 1, 4);
+        ctx.strokeStyle = '#493d34'; ctx.lineWidth = 2; ctx.stroke();
+        hudPolygon(ctx, 1.5, 1.5, w - 3, h - 3, 3);
+        ctx.strokeStyle = 'rgba(0,0,0,0.9)'; ctx.lineWidth = 1; ctx.stroke();
+        ctx.restore();
+        bmp._setDirty();
+    }
+
     function expRatio(actor, level, exp) {
         if (!actor || !actor.expForLevel) return 0;
         var cur = actor.expForLevel(level);
@@ -168,13 +242,15 @@
             preExp: actor.currentExp(),
             gained: gained,
             postLevel: actor.level,
-            postExp: actor.currentExp()
+            postExp: actor.currentExp(),
+            prePoints: gridPointsOf(actor),
+            postPoints: gridPointsOf(actor)
         };
     }
 
     function EndScreen(scene, state, data) {
         this.scene = scene;
-        this.state = state; // 'victory' | 'defeat' | 'gameover'
+        this.state = state;
         this.data = data;
         this.frame = 0;
         this.finished = false;
@@ -195,39 +271,27 @@
     };
     EndScreen.prototype.expStart = function() { return DIM_FRAMES + HEADER_FRAMES; };
     EndScreen.prototype.lootStart = function() { return this.expStart() + EXP_FRAMES; };
+    // Loot entries: items merged xN, gold as a normal cell last.
+    EndScreen.prototype.lootEntries = function() {
+        var entries = this.data.items.slice();
+        if (this.data.gold > 0) {
+            entries.push({ gold: true, count: this.data.gold,
+                item: { name: 'Gold', iconIndex: -1 } });
+        }
+        return entries;
+    };
 
     EndScreen.prototype.build = function() {
         var scene = this.scene;
         this.root = new Sprite();
         scene.addChild(this.root);
-
-        // Fade battler sprites + UI, keep battleback under dim.
-        this.fadeTargets = [];
-        var i, child;
-        if (scene._battleField) {
-            var bf = scene._battleField.children;
-            for (i = 0; i < bf.length; i++) {
-                child = bf[i];
-                if (child !== scene._back1Sprite && child !== scene._back2Sprite) {
-                    this.fadeTargets.push({ spr: child, op: child.opacity });
-                }
-            }
-        }
-        for (i = 0; i < scene.children.length; i++) {
-            child = scene.children[i];
-            if (child !== scene._battleField && child !== this.root) {
-                this.fadeTargets.push({ spr: child, op: child.opacity });
-            }
-        }
-
         var dimBmp = new Bitmap(Graphics.width, Graphics.height);
         dimBmp.fillRect(0, 0, Graphics.width, Graphics.height, '#000000');
         this.dim = new Sprite(dimBmp);
         this.dim.opacity = 0;
         this.root.addChild(this.dim);
-
         if (this.state === 'gameover') this.buildGameover();
-        else this.buildCard();
+        else this.buildStage();
     };
 
     EndScreen.prototype.buildGameover = function() {
@@ -242,157 +306,194 @@
         this.goTitle.opacity = 0;
         setText(this.goTitle, 'GAMEOVER', 'center');
         this.root.addChild(this.goTitle);
-        this.prompt = textSprite(200, 24, 13, '#c8d2e4', 2);
-        this.prompt.anchor.x = 0.5;
-        this.prompt.x = Graphics.width / 2; this.prompt.y = Graphics.height - 64;
-        this.prompt.opacity = 0;
-        setText(this.prompt, 'CLICK', 'center');
-        this.root.addChild(this.prompt);
     };
 
-    EndScreen.prototype.buildCard = function() {
-        var rows = this.data.actors.length;
-        var statusH = STATUS_PAD_Y * 2 + rows * ROW_H - 14;
-        var lootRows = 0, lootH = 0;
-        if (this.hasLoot()) {
-            var innerW = CARD_W - 48 - WIN_PAD_X * 2;
-            this.lootCols = Math.max(1, Math.floor((innerW + CELL_GAP) / (ICON_SIZE + CELL_GAP)));
-            lootRows = Math.max(1, Math.ceil(this.data.items.length / this.lootCols));
-            lootRows = Math.min(lootRows, 3);
-            lootH = 20 + lootRows * (ICON_SIZE + CELL_GAP) + 34;
-        }
-        var cardH = 62 + statusH + (this.hasLoot() ? 14 + lootH : 0) + 40;
-        this.cardH = cardH;
-        this.card = new Sprite();
-        this.card.anchor.x = 0.5; this.card.anchor.y = 0.5;
-        this.card.x = Graphics.width / 2; this.card.y = Graphics.height / 2;
-        this.card.opacity = 0;
-        this.root.addChild(this.card);
-        var ox = -CARD_W / 2, oy = -cardH / 2;
-        this.ox = ox; this.oy = oy;
-
-        var cardBmp = new Bitmap(CARD_W + 12, cardH + 12);
-        var ctx = cardBmp._context;
+    // Procedural 77x48 result frame fallback (19/39/19 segments).
+    function fallbackFrameBitmap() {
+        var bmp = new Bitmap(77, 48), ctx = bmp._context;
         ctx.save();
-        ctx.fillStyle = 'rgba(0,0,0,0.55)';
-        roundRect(ctx, 6, 8, CARD_W, cardH, 10); ctx.fill();
         ctx.fillStyle = '#faf8f2';
         ctx.strokeStyle = '#100e0e'; ctx.lineWidth = 3;
-        roundRect(ctx, 0, 0, CARD_W, cardH, 10); ctx.fill(); ctx.stroke();
+        ctx.fillRect(2, 2, 73, 44); ctx.strokeRect(2, 2, 73, 44);
+        ctx.fillStyle = '#f2b01e';
+        var dia = function(cx) {
+            ctx.beginPath();
+            ctx.moveTo(cx - 7, 24); ctx.lineTo(cx, 15); ctx.lineTo(cx + 7, 24); ctx.lineTo(cx, 33);
+            ctx.closePath(); ctx.fill(); ctx.stroke();
+        };
+        dia(10); dia(67);
         ctx.restore();
-        cardBmp._setDirty();
-        var cardSpr = new Sprite(cardBmp);
-        cardSpr.x = ox; cardSpr.y = oy;
-        this.card.addChild(cardSpr);
+        bmp._setDirty();
+        return bmp;
+    }
 
-        // Header: gold diamonds + title, top-middle.
+    EndScreen.prototype.buildStage = function() {
+        var rows = this.data.actors.length;
+        var statusH = 18 + rows * ROW_H + 6;
+        var entries = this.lootEntries();
+        var lootH = 0;
+        this.lootCols = Math.max(1, Math.floor((WIN_W - WIN_PAD_X * 2 + CELL_GAP) / (CELL_SIZE + CELL_GAP)));
+        if (this.hasLoot()) {
+            var lootRows = Math.min(3, Math.max(1, Math.ceil(entries.length / this.lootCols)));
+            lootH = 18 + lootRows * (CELL_SIZE + CELL_GAP) + 14;
+        }
+        var totalH = 48 + 20 + statusH + (this.hasLoot() ? 14 + lootH : 0);
+        var top = Math.round((Graphics.height - totalH) / 2);
+        this.stage = new Sprite();
+        this.stage.x = Graphics.width / 2;
+        this.stage.y = top;
+        this.root.addChild(this.stage);
+
+        this.buildSparkles(totalH);
+
+        // Header: result_frame three-slice, segments slide together.
         this.header = new Sprite();
-        this.header.x = 0; this.header.y = oy + 34;
-        this.card.addChild(this.header);
-        var diaBmp = new Bitmap(360, 40);
-        var dctx = diaBmp._context;
-        dctx.save();
-        dctx.fillStyle = '#f2b01e'; dctx.strokeStyle = '#100e0e'; dctx.lineWidth = 2;
-        diamond(dctx, 42, 20, 12, 9); diamond(dctx, 318, 20, 12, 9);
-        dctx.restore(); diaBmp._setDirty();
-        var diaSpr = new Sprite(diaBmp);
-        diaSpr.anchor.x = 0.5; diaSpr.anchor.y = 0.5;
-        this.header.addChild(diaSpr);
-        this.title = textSprite(320, 44, 30, '#100e0e', 0);
+        this.header.y = 24;
+        this.stage.addChild(this.header);
+        var titleText = this.state === 'victory' ? 'VICTORY' : 'DEFEAT';
+        var titleSize = 24;
+        var textW = dogicaWidth(titleText, titleSize);
+        var midW = Math.max(39, textW + 28);
+        var frameW = 19 + midW + 19;
+        this.frameW = frameW; this.frameMidW = midW;
+        // Bitmap.load directly, NOT ImageManager: a missing result_frame
+        // in the ImageManager cache makes isReady() throw forever and
+        // Scene_Map never starts. Fallback frame covers absence.
+        if (!_cache.result_frame_direct) {
+            _cache.result_frame_direct = Bitmap.load(IMG_DIR + 'result_frame.png');
+            _cache.result_frame_direct.smooth = false;
+        }
+        this.frameBmp = _cache.result_frame_direct;
+        this.frameFallback = fallbackFrameBitmap();
+        this.frameLeft = new Sprite(); this.frameMid = new Sprite(); this.frameRight = new Sprite();
+        this.frameLeft.anchor.y = 0.5; this.frameMid.anchor.y = 0.5; this.frameRight.anchor.y = 0.5;
+        this.header.addChild(this.frameLeft);
+        this.header.addChild(this.frameMid);
+        this.header.addChild(this.frameRight);
+        this.title = textSprite(textW + 8, 34, titleSize, '#100e0e', 0);
         this.title.anchor.x = 0.5; this.title.anchor.y = 0.5;
-        setText(this.title, this.state === 'victory' ? 'VICTORY' : 'DEFEAT', 'center');
+        setText(this.title, titleText, 'center');
         this.header.addChild(this.title);
+        this.syncFrameBitmap();
 
-        // Status window + actor rows.
-        var winX = ox + 24, winY = oy + 62, winW = CARD_W - 48;
+        // Status window floating over dimmed battlefield (no white card).
+        var statusCY = 48 + 20 + statusH / 2;
+        this.statusCont = new Sprite();
+        this.statusCont.y = statusCY;
+        this.stage.addChild(this.statusCont);
         this.statusWin = new NineSlice('status_window');
-        this.statusWin.x = winX; this.statusWin.y = winY;
-        this.statusWin.setSize(winW, statusH);
-        this.card.addChild(this.statusWin);
+        this.statusWin.x = -WIN_W / 2; this.statusWin.y = -statusH / 2;
+        this.statusWin.setSize(WIN_W, statusH);
+        this.statusCont.addChild(this.statusWin);
         this.rowSprites = [];
-        for (var i = 0; i < rows; i++) this.buildRow(this.data.actors[i], winX, winY + STATUS_PAD_Y + i * ROW_H, winW);
+        for (var i = 0; i < rows; i++) {
+            this.buildRow(this.data.actors[i],
+                -statusH / 2 + 18 + i * ROW_H);
+        }
 
         // Loot window.
         this.lootCells = [];
         if (this.hasLoot()) {
-            var lootY = winY + statusH + 14;
+            var lootCY = 48 + 20 + statusH + 14 + lootH / 2;
+            this.lootCont = new Sprite();
+            this.lootCont.y = lootCY;
+            this.stage.addChild(this.lootCont);
             this.lootWin = new NineSlice('item_window');
-            this.lootWin.x = winX; this.lootWin.y = lootY;
-            this.lootWin.setSize(winW, lootH);
-            this.card.addChild(this.lootWin);
-            this.buildLoot(winX, lootY, winW, lootH);
+            this.lootWin.x = -WIN_W / 2; this.lootWin.y = -lootH / 2;
+            this.lootWin.setSize(WIN_W, lootH);
+            this.lootCont.addChild(this.lootWin);
+            this.buildLoot(entries, lootH);
         }
-
-        this.prompt = textSprite(120, 22, 11, '#786e64', 0);
-        this.prompt.x = ox + CARD_W - 140; this.prompt.y = oy + cardH - 28;
-        this.prompt.opacity = 0;
-        setText(this.prompt, 'CLICK', 'right');
-        this.card.addChild(this.prompt);
-
-        // Tooltip (ItemSubView style).
         this.tooltip = new Sprite(new Bitmap(220, 22));
         this.tooltip.visible = false;
         this.root.addChild(this.tooltip);
     };
 
-    function roundRect(ctx, x, y, w, h, r) {
-        ctx.beginPath();
-        ctx.moveTo(x + r, y);
-        ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
-        ctx.lineTo(x + w, y + h - r); ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-        ctx.lineTo(x + r, y + h); ctx.quadraticCurveTo(x, y + h, x, y + h - r);
-        ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y);
-        ctx.closePath();
-    }
-    function diamond(ctx, cx, cy, w, h) {
-        ctx.beginPath();
-        ctx.moveTo(cx - w, cy); ctx.lineTo(cx, cy - h); ctx.lineTo(cx + w, cy); ctx.lineTo(cx, cy + h);
-        ctx.closePath(); ctx.fill(); ctx.stroke();
-    }
+    EndScreen.prototype.syncFrameBitmap = function() {
+        var bmp = this.frameBmp;
+        var ready = bmp && bmp.isReady() && bmp.width >= 77 && bmp.height >= 48 &&
+            !(bmp.isError && bmp.isError());
+        var src = ready ? bmp : this.frameFallback;
+        if (this._frameSrc === src) return;
+        this._frameSrc = src;
+        this.frameLeft.bitmap = src; this.frameLeft.setFrame(0, 0, 19, 48);
+        this.frameMid.bitmap = src; this.frameMid.setFrame(19, 0, 39, 48);
+        this.frameMid.scale.x = this.frameMidW / 39;
+        this.frameRight.bitmap = src; this.frameRight.setFrame(58, 0, 19, 48);
+    };
 
-    EndScreen.prototype.buildRow = function(a, winX, ry, winW) {
+    EndScreen.prototype.buildSparkles = function(totalH) {
+        this.sparkles = [];
+        var bmp = new Bitmap(10, 10), ctx = bmp._context;
+        ctx.save();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.moveTo(5, 0); ctx.lineTo(10, 5); ctx.lineTo(5, 10); ctx.lineTo(0, 5);
+        ctx.closePath(); ctx.fill();
+        ctx.restore(); bmp._setDirty();
+        for (var i = 0; i < 26; i++) {
+            var sp = new Sprite(bmp);
+            sp.anchor.x = 0.5; sp.anchor.y = 0.5;
+            sp._sx = (Math.random() - 0.5) * (WIN_W + 220);
+            sp._sy = Math.random() * (totalH + 60) - 30;
+            sp._speed = 0.15 + Math.random() * 0.35;
+            sp._phase = Math.random() * Math.PI * 2;
+            sp._size = 0.5 + Math.random() * 0.9;
+            sp.tint = Math.random() < 0.5 ? 0xffd83b : 0xffffff;
+            sp.opacity = 0;
+            this.stage.addChild(sp);
+            this.sparkles.push(sp);
+        }
+        this._sparkleSpan = totalH + 60;
+    };
+
+    EndScreen.prototype.buildRow = function(a, ry) {
         var row = { data: a };
-        var px = winX + WIN_PAD_X;
+        var cont = new Sprite();
+        cont.y = ry;
+        cont.opacity = 0;
+        this.statusCont.addChild(cont);
+        row.cont = cont;
+        var px = -WIN_W / 2 + WIN_PAD_X;
+        // Name + Lv. on one line above the icon: 'Harold Lv. 5'.
+        var nameText = a.name;
+        row.nameSpr = textSprite(dogicaWidth(nameText, 15) + 4, 20, 15,
+            a.dead ? '#9aa3b2' : '#f7f9ff', 2);
+        row.nameSpr.x = px; row.nameSpr.y = -4;
+        setText(row.nameSpr, nameText);
+        cont.addChild(row.nameSpr);
+        row.lv = textSprite(280, 20, 13, '#ffd83b', 2);
+        row.lv.x = px + dogicaWidth(nameText, 15) + 10; row.lv.y = -2;
+        cont.addChild(row.lv);
+        // Icon; gauges touch its right edge like BattleUI plates.
         var frame = new Sprite(loadBmp('empty_icon_frame'));
-        frame.x = px; frame.y = ry;
+        frame.x = px; frame.y = 18;
         frame.opacity = a.dead ? 140 : 255;
-        this.card.addChild(frame);
+        cont.addChild(frame);
         var portrait = new Sprite(loadBmp(portraitName(a.actor)));
-        portrait.x = px; portrait.y = ry;
+        portrait.x = px; portrait.y = 18;
         portrait.opacity = a.dead ? 105 : 255;
         if (a.dead) portrait.setColorTone([0, 0, 0, 255]);
-        this.card.addChild(portrait);
+        cont.addChild(portrait);
         row.portrait = portrait;
-
-        var name = textSprite(180, 22, 15, a.dead ? '#9aa3b2' : '#f7f9ff', 2);
-        name.x = px + PORTRAIT_SIZE + 12; name.y = ry - 2;
-        setText(name, a.name.toUpperCase());
-        this.card.addChild(name);
-
-        row.lv = textSprite(150, 20, 13, '#ffd83b', 2);
-        row.lv.x = px + PORTRAIT_SIZE + 12; row.lv.y = ry + 20;
-        this.card.addChild(row.lv);
-
-        // HP/MP mini gauges: StatusSubView bar bitmaps, no labels/numbers.
-        row.hpFill = this.miniGauge('health_bar_empty', 'health_bar_full', a.hpRate,
-            winX + winW - WIN_PAD_X - MINI_GAUGE_W, ry + 2);
-        row.mpFill = this.miniGauge('mana_bar_empty', 'mana_bar_full', a.mpRate,
-            winX + winW - WIN_PAD_X - MINI_GAUGE_W, ry + 2 + MINI_GAUGE_H + 2);
-
-        // EXP gauge + slot digits (plain, no background).
+        var gx = px + PORTRAIT_SIZE + 2;
+        row.hpBmp = new Bitmap(GAUGE_W, HP_GAUGE_H);
+        row.hpSpr = new Sprite(row.hpBmp);
+        row.hpSpr.x = gx; row.hpSpr.y = 20;
+        cont.addChild(row.hpSpr);
+        row.mpBmp = new Bitmap(GAUGE_W, MP_GAUGE_H);
+        row.mpSpr = new Sprite(row.mpBmp);
+        row.mpSpr.x = gx; row.mpSpr.y = 20 + HP_GAUGE_H + 2;
+        cont.addChild(row.mpSpr);
         row.expBmp = new Bitmap(EXP_GAUGE_W, EXP_GAUGE_H);
         row.expSpr = new Sprite(row.expBmp);
-        row.expSpr.x = px + PORTRAIT_SIZE + 12; row.expSpr.y = ry + 40;
-        this.card.addChild(row.expSpr);
-        row.digits = textSprite(90, 26, 16, a.dead ? '#9aa3b2' : '#100e0e', 0);
-        row.digits.x = row.expSpr.x + EXP_GAUGE_W + 14; row.digits.y = ry + 33;
-        this.card.addChild(row.digits);
-        var expLabel = textSprite(60, 14, 9, a.dead ? '#9aa3b2' : '#3a3f4a', 0);
-        expLabel.x = row.digits.x; expLabel.y = ry + 58;
-        setText(expLabel, 'EXP');
-        this.card.addChild(expLabel);
-
-        // Slot spin setup: alternate increase/decrease/increase.
+        row.expSpr.x = gx; row.expSpr.y = 20 + HP_GAUGE_H + 2 + MP_GAUGE_H + 3;
+        cont.addChild(row.expSpr);
+        // '+123 EXP' beside the EXP gauge, tight digits, no background.
+        row.digits = textSprite(150, 24, 16, a.dead ? '#9aa3b2' : '#f7f9ff', 2);
+        row.digits.x = gx + EXP_GAUGE_W + 12;
+        row.digits.y = row.expSpr.y - 5;
+        cont.addChild(row.digits);
         row.slotStart = [0, 0, 0]; row.slotSteps = [0, 0, 0]; row.slotDir = [1, -1, 1];
         var target = a.gained;
         var tDigits = [Math.floor(target / 100) % 10, Math.floor(target / 10) % 10, target % 10];
@@ -401,51 +502,26 @@
             var base = 26 + i * 14;
             var rem = ((tDigits[i] - row.slotStart[i] - row.slotDir[i] * base) % 10 + 10) % 10;
             row.slotSteps[i] = base + (row.slotDir[i] > 0 ? rem : (10 - rem) % 10);
-            // Verify landing; adjust by full turns if needed.
             var landed = ((row.slotStart[i] + row.slotDir[i] * row.slotSteps[i]) % 10 + 10) % 10;
             if (landed !== tDigits[i]) row.slotSteps[i] += ((tDigits[i] - landed) * row.slotDir[i] % 10 + 10) % 10;
         }
         row.targetDigits = tDigits;
+        row._hpDrawn = -1; row._mpDrawn = -1;
         this.rowSprites.push(row);
-        this.drawExpGauge(row, expRatio(a.actor, a.preLevel, a.preExp), 0);
+        this.drawExpGauge(row, expRatio(a.actor, a.preLevel, a.preExp), 0, -1);
+        drawMiniGauge(row.hpBmp, 'hp', 0, -1);
+        drawMiniGauge(row.mpBmp, 'mp', 0, -1);
         setText(row.lv, 'Lv. ' + a.preLevel);
-        setText(row.digits, row.slotStart.join(' '));
+        setText(row.digits, '+' + row.slotStart.join('') + ' EXP');
     };
 
-    EndScreen.prototype.miniGauge = function(emptyName, fullName, rate, x, y) {
-        var bg = new Sprite(loadBmp(emptyName));
-        bg.x = x; bg.y = y;
-        this.card.addChild(bg);
-        var fill = new Sprite(loadBmp(fullName));
-        fill.x = x; fill.y = y;
-        this.card.addChild(fill);
-        var self = this;
-        var sync = function() {
-            var eb = bg.bitmap, fb = fill.bitmap;
-            if (eb && eb.isReady() && eb.width > 0) {
-                bg.setFrame(0, 0, eb.width, eb.height);
-                bg.scale.x = MINI_GAUGE_W / eb.width;
-                bg.scale.y = MINI_GAUGE_H / eb.height;
-            }
-            if (fb && fb.isReady() && fb.width > 0) {
-                var fw = Math.floor(fb.width * clamp(rate, 0, 1));
-                fill.setFrame(0, 0, fw, fb.height);
-                fill.scale.x = MINI_GAUGE_W / fb.width;
-                fill.scale.y = MINI_GAUGE_H / fb.height;
-                fill.visible = fw > 0;
-            }
-        };
-        sync();
-        if (!this._gaugeSyncs) this._gaugeSyncs = [];
-        this._gaugeSyncs.push(sync);
-        return fill;
-    };
-
-    EndScreen.prototype.drawExpGauge = function(row, ratio, hueShift) {
+    EndScreen.prototype.drawExpGauge = function(row, ratio, hueShift, shineX) {
         var bmp = row.expBmp, ctx = bmp._context;
         var w = EXP_GAUGE_W, h = EXP_GAUGE_H;
         ctx.save();
         ctx.clearRect(0, 0, w, h);
+        hudPolygon(ctx, 0, 0, w, h, 4);
+        ctx.clip();
         for (var x = 0; x < w; x++) {
             var hue = ((x / w) * 300 + hueShift) % 360;
             ctx.fillStyle = 'hsl(' + hue + ',85%,55%)';
@@ -459,71 +535,114 @@
             ctx.fillRect(2, 2, fw, 4);
             ctx.fillStyle = '#e1e4eb';
             ctx.fillRect(2, 6, fw, h - 8);
+            if (shineX >= 0) {
+                var grad = ctx.createLinearGradient(shineX - 16, 0, shineX + 16, 0);
+                grad.addColorStop(0, 'rgba(255,255,255,0)');
+                grad.addColorStop(0.5, 'rgba(255,255,255,0.75)');
+                grad.addColorStop(1, 'rgba(255,255,255,0)');
+                ctx.fillStyle = grad;
+                ctx.fillRect(shineX - 16, 0, 32, h);
+            }
         }
         ctx.restore();
         bmp._setDirty();
     };
 
-    EndScreen.prototype.buildLoot = function(winX, lootY, winW, lootH) {
+    EndScreen.prototype.buildLoot = function(entries, lootH) {
         var iconSet = ImageManager.loadSystem('IconSet');
-        var innerW = winW - WIN_PAD_X * 2;
-        var gridW = this.lootCols * (ICON_SIZE + CELL_GAP) - CELL_GAP;
-        var startX = winX + WIN_PAD_X + Math.max(0, Math.floor((innerW - gridW) / 2));
+        var innerW = WIN_W - WIN_PAD_X * 2;
+        var gridW = this.lootCols * (CELL_SIZE + CELL_GAP) - CELL_GAP;
+        var startX = -gridW / 2;
+        var startY = -lootH / 2 + 18;
         var maxCells = this.lootCols * 3;
-        var shown = Math.min(this.data.items.length, maxCells);
+        var shown = Math.min(entries.length, maxCells);
         for (var i = 0; i < shown; i++) {
-            var entry = this.data.items[i];
+            var entry = entries[i];
             var col = i % this.lootCols, r = Math.floor(i / this.lootCols);
             var cell = new Sprite();
-            cell.x = startX + col * (ICON_SIZE + CELL_GAP);
-            cell.y = lootY + 20 + r * (ICON_SIZE + CELL_GAP);
+            cell._baseX = startX + col * (CELL_SIZE + CELL_GAP) + CELL_SIZE / 2;
+            cell._baseY = startY + r * (CELL_SIZE + CELL_GAP) + CELL_SIZE / 2;
+            cell.x = cell._baseX; cell.y = cell._baseY;
             cell.opacity = 0;
-            var icon = new Sprite(iconSet);
-            var idx = entry.item.iconIndex || 0;
-            icon.setFrame((idx % 16) * 32, Math.floor(idx / 16) * 32, 32, 32);
-            icon.scale.x = ICON_SIZE / 32; icon.scale.y = ICON_SIZE / 32;
+            // Cell frame: soft plate + border, brightens on hover.
+            var frameBmp = new Bitmap(CELL_SIZE, CELL_SIZE);
+            cell._frameBmp = frameBmp;
+            var frameSpr = new Sprite(frameBmp);
+            frameSpr.anchor.x = 0.5; frameSpr.anchor.y = 0.5;
+            cell.addChild(frameSpr);
+            cell._frameSpr = frameSpr;
+            this.drawCellFrame(cell, false);
+            var icon;
+            if (entry.gold) {
+                icon = new Sprite(loadBmp('coin'));
+                icon.anchor.x = 0.5; icon.anchor.y = 0.5;
+                var syncCoin = function(spr) {
+                    if (spr.bitmap && spr.bitmap.isReady() && spr.bitmap.width > 0) {
+                        var s = 30 / spr.bitmap.width;
+                        spr.scale.x = s; spr.scale.y = s;
+                    }
+                };
+                syncCoin(icon);
+                if (!this._coinSyncs) this._coinSyncs = [];
+                this._coinSyncs.push(function() { syncCoin(icon); });
+            } else {
+                icon = new Sprite(iconSet);
+                var idx = entry.item.iconIndex || 0;
+                icon.setFrame((idx % 16) * 32, Math.floor(idx / 16) * 32, 32, 32);
+                icon.anchor.x = 0.5; icon.anchor.y = 0.5;
+            }
             cell.addChild(icon);
-            var cnt = textSprite(ICON_SIZE, 13, 11, '#ffd83b', 2);
-            cnt.x = 2; cnt.y = 0;
-            setText(cnt, 'x' + entry.count);
+            cell._icon = icon;
+            var cnt = textSprite(CELL_SIZE, 13, 11, '#ffd83b', 2);
+            cnt.x = -CELL_SIZE / 2 + 2; cnt.y = -CELL_SIZE / 2;
+            setText(cnt, entry.gold ? String(entry.count) : 'x' + entry.count);
             cell.addChild(cnt);
             cell._entry = entry;
             cell._index = i;
-            this.card.addChild(cell);
+            cell._hoverT = 0;
+            this.lootCont.addChild(cell);
             this.lootCells.push(cell);
         }
-        if (this.data.items.length > maxCells) {
+        if (entries.length > maxCells) {
             var more = textSprite(120, 16, 11, '#f7f9ff', 2);
-            more.x = startX; more.y = lootY + lootH - 58;
-            setText(more, '+' + (this.data.items.length - maxCells) + ' more');
-            this.card.addChild(more);
+            more.x = startX; more.y = lootH / 2 - 24;
+            setText(more, '+' + (entries.length - maxCells) + ' more');
+            this.lootCont.addChild(more);
         }
-        // Gold row bottom-left: coin + '+amount' (Scene_PartyMenu style).
-        this.goldRow = new Sprite();
-        this.goldRow.x = winX + WIN_PAD_X;
-        this.goldRow.y = lootY + lootH - 34;
-        this.goldRow.opacity = 0;
-        var coin = new Sprite(loadBmp('coin'));
-        coin.scale.x = 20 / 13; coin.scale.y = 20 / 13;
-        this.goldRow.addChild(coin);
-        var goldText = textSprite(160, 26, 18, '#ffd83b', 3);
-        goldText.x = 26; goldText.y = -3;
-        setText(goldText, '+ ' + this.data.gold);
-        this.goldRow.addChild(goldText);
-        this.card.addChild(this.goldRow);
     };
+
+    EndScreen.prototype.drawCellFrame = function(cell, hovered) {
+        var bmp = cell._frameBmp, ctx = bmp._context;
+        ctx.save();
+        ctx.clearRect(0, 0, CELL_SIZE, CELL_SIZE);
+        ctx.fillStyle = hovered ? 'rgba(255,216,59,0.28)' : 'rgba(10,15,24,0.35)';
+        ctx.strokeStyle = hovered ? '#ffd83b' : 'rgba(247,249,255,0.45)';
+        ctx.lineWidth = hovered ? 2 : 1;
+        roundRect(ctx, 1, 1, CELL_SIZE - 2, CELL_SIZE - 2, 5);
+        ctx.fill(); ctx.stroke();
+        ctx.restore();
+        bmp._setDirty();
+        cell._frameHovered = hovered;
+    };
+    function roundRect(ctx, x, y, w, h, r) {
+        ctx.beginPath();
+        ctx.moveTo(x + r, y);
+        ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+        ctx.lineTo(x + w, y + h - r); ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+        ctx.lineTo(x + r, y + h); ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+        ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y);
+        ctx.closePath();
+    }
 
     EndScreen.prototype.playMe = function(name) {
         if (!name) return;
-        try {
-            AudioManager.playMe({ name: name, volume: ME_VOLUME, pitch: 100, pan: 0 });
-        } catch (e) { /* missing ME fails silently */ }
+        try { AudioManager.playMe({ name: name, volume: ME_VOLUME, pitch: 100, pan: 0 }); }
+        catch (e) { /* missing ME fails silently */ }
     };
     EndScreen.prototype.playSe = function(name) {
         if (!name) return;
-        try {
-            AudioManager.playSe({ name: name, volume: SE_VOLUME, pitch: 100, pan: 0 });
-        } catch (e) { /* missing SE fails silently */ }
+        try { AudioManager.playSe({ name: name, volume: SE_VOLUME, pitch: 100, pan: 0 }); }
+        catch (e) { /* missing SE fails silently */ }
     };
 
     EndScreen.prototype.skipToEnd = function() {
@@ -533,8 +652,8 @@
     };
 
     EndScreen.prototype.update = function() {
-        if (this._gaugeSyncs) {
-            for (var i = 0; i < this._gaugeSyncs.length; i++) this._gaugeSyncs[i]();
+        if (this._coinSyncs) {
+            for (var i = 0; i < this._coinSyncs.length; i++) this._coinSyncs[i]();
         }
         var input = this.frame > 6 &&
             (TouchInput.isTriggered() || Input.isTriggered('ok') ||
@@ -553,9 +672,7 @@
         } else {
             this.render(true);
         }
-        this.updateTooltip();
-        // Drive child sprites (nine-slice sync) even if another plugin
-        // early-returns Scene_Battle.update (e.g. message busy).
+        this.updateHover();
         if (this.root) this.root.update();
         return null;
     };
@@ -574,7 +691,6 @@
             }
         }
     };
-
     EndScreen.prototype.fadeNode = function(node, dimT, depth) {
         if (!node || depth > 6) return;
         if (node.opacity != null) {
@@ -582,9 +698,7 @@
             node.opacity = Math.round(node._besFadeOp * (1 - dimT));
         }
         if (node.contentsOpacity != null) {
-            if (node._besFadeContentsOp == null) {
-                node._besFadeContentsOp = node.contentsOpacity;
-            }
+            if (node._besFadeContentsOp == null) node._besFadeContentsOp = node.contentsOpacity;
             node.contentsOpacity = Math.round(node._besFadeContentsOp * (1 - dimT));
         }
         var kids = node.children;
@@ -596,68 +710,111 @@
     EndScreen.prototype.render = function(final) {
         var f = this.frame;
         if (this.state === 'gameover') { this.renderGameover(f, final); return; }
-
-        // Dim + fade sprites/UI (recapture each frame: HUD containers
-        // may be added or re-opacitied by other plugins).
         var dimT = easeOutCubic(f / DIM_FRAMES);
         this.dim.opacity = Math.round(150 * dimT);
         this.applyFade(dimT);
-        // Card pop + header.
-        var cardT = clamp((f - DIM_FRAMES) / HEADER_FRAMES, 0, 1);
-        this.card.opacity = Math.round(255 * easeOutCubic(cardT));
-        var pop = 0.92 + 0.08 * easeOutBack(cardT);
-        this.card.scale.x = pop; this.card.scale.y = pop;
-        var headT = clamp((f - DIM_FRAMES) / 24, 0, 1);
-        var hs = 1.6 - 0.6 * easeOutCubic(headT);
-        this.header.scale.x = hs; this.header.scale.y = hs;
-        this.header.opacity = Math.round(255 * easeOutCubic(headT));
+
+        // Sparkles drift and twinkle behind the windows.
+        for (var s = 0; s < this.sparkles.length; s++) {
+            var sp = this.sparkles[s];
+            var yy = sp._sy - (f * sp._speed) % this._sparkleSpan;
+            if (yy < -30) yy += this._sparkleSpan;
+            sp.x = sp._sx + Math.sin(f / 26 + sp._phase) * 7;
+            sp.y = yy;
+            var tw = 0.5 + 0.5 * Math.sin(f / 11 + sp._phase * 3);
+            sp.opacity = Math.round(150 * dimT * tw);
+            var sc = sp._size * (0.8 + 0.35 * tw);
+            sp.scale.x = sc; sp.scale.y = sc;
+            sp.rotation = f / 90 + sp._phase;
+        }
+
+        // Header frame segments slide together, title stamps in.
+        this.syncFrameBitmap();
+        var headT = clamp((f - DIM_FRAMES) / HEADER_FRAMES, 0, 1);
+        var he = easeOutCubic(headT);
+        var slide = (1 - he) * 90;
+        this.frameLeft.x = -this.frameW / 2 - slide;
+        this.frameMid.x = -this.frameMidW / 2;
+        this.frameMid.scale.x = (this.frameMidW / 39) * Math.max(0.02, he);
+        this.frameMid.x = -(this.frameMidW * he) / 2;
+        this.frameRight.x = this.frameW / 2 - 19 + slide;
+        this.frameLeft.opacity = this.frameMid.opacity = this.frameRight.opacity =
+            Math.round(255 * he);
+        var titleT = clamp((f - DIM_FRAMES - 10) / 22, 0, 1);
+        var ts = 1.7 - 0.7 * easeOutBack(titleT);
+        this.title.scale.x = ts; this.title.scale.y = ts;
+        this.title.opacity = Math.round(255 * easeOutCubic(titleT));
         if (!this.mePlayed && f >= DIM_FRAMES) {
             this.mePlayed = true;
             this.playMe(this.state === 'victory' ? VICTORY_ME : DEFEAT_ME);
         }
 
-        // EXP phase (redraw rows only while phase runs or final frame).
+        // Status window expands in; rows slide staggered.
+        var winT = clamp((f - DIM_FRAMES - 6) / 30, 0, 1);
+        var we = easeOutBack(winT);
+        this.statusCont.scale.x = 0.94 + 0.06 * we;
+        this.statusCont.scale.y = 0.82 + 0.18 * we;
+        this.statusCont.opacity = Math.round(255 * easeOutCubic(winT));
+        for (var i = 0; i < this.rowSprites.length; i++) {
+            var row = this.rowSprites[i];
+            var rt = clamp((f - DIM_FRAMES - 14 - i * 9) / 24, 0, 1);
+            row.cont.x = -46 * (1 - easeOutCubic(rt));
+            row.cont.opacity = Math.round(255 * easeOutCubic(rt));
+            var ps = 0.7 + 0.3 * easeOutBack(rt);
+            row.portrait.scale.x = ps; row.portrait.scale.y = ps;
+        }
+
+        // EXP phase.
         var expT = clamp((f - this.expStart()) / EXP_FRAMES, 0, 1);
         if ((f >= this.expStart() && expT < 1) || (expT >= 1 && !this._expFinalDrawn)) {
             if (expT >= 1) this._expFinalDrawn = true;
-            for (var i = 0; i < this.rowSprites.length; i++) {
-                this.renderRow(this.rowSprites[i], expT, f);
+            for (var r = 0; r < this.rowSprites.length; r++) {
+                this.renderRow(this.rowSprites[r], expT, f);
             }
         }
 
-        // Loot cascade.
+        // Loot window expands; cells pop in sequence.
         if (this.hasLoot()) {
             var lootF = f - this.lootStart();
+            var lwT = clamp(lootF / 30, 0, 1);
+            var lwe = easeOutBack(lwT);
+            this.lootCont.scale.x = 0.94 + 0.06 * lwe;
+            this.lootCont.scale.y = 0.7 + 0.3 * lwe;
+            this.lootCont.opacity = Math.round(255 * easeOutCubic(lwT));
             for (var j = 0; j < this.lootCells.length; j++) {
-                var ct = clamp((lootF - j * 6) / 18, 0, 1);
-                this.lootCells[j].opacity = Math.round(255 * easeOutCubic(ct));
-                this.lootCells[j].y += 0; // position fixed; opacity cascade
+                var cell = this.lootCells[j];
+                var ct = clamp((lootF - 10 - j * 7) / 20, 0, 1);
+                var ce = easeOutBack(ct);
+                cell.opacity = Math.round(255 * easeOutCubic(ct));
+                cell._popScale = Math.max(0.01, ce);
+                cell.y = cell._baseY + 16 * (1 - easeOutCubic(ct)) - cell._hoverT * 4;
+                var cs = cell._popScale * (1 + cell._hoverT * 0.14);
+                cell.scale.x = cs; cell.scale.y = cs;
             }
-            var goldT = clamp((lootF - this.lootCells.length * 6 - 12) / 18, 0, 1);
-            if (this.goldRow) this.goldRow.opacity = Math.round(255 * easeOutCubic(goldT));
-        }
-
-        // Prompt pulse after settle begins.
-        var settleStart = this.totalFrames() - SETTLE_FRAMES;
-        if (f >= settleStart) {
-            var pulse = 0.65 + 0.35 * Math.sin((f - settleStart) / 9);
-            this.prompt.opacity = Math.round(255 * clamp(pulse, 0, 1));
         }
     };
 
     EndScreen.prototype.renderRow = function(row, expT, frame) {
         var a = row.data;
         var e = easeInOut(expT);
-        // Bar: pre progress -> post progress in level units, wraps per level.
+        // HP/MP fills sweep in early with shine, then hold.
+        var fillT = easeOutCubic(clamp(expT / 0.22, 0, 1));
+        var hpRatio = a.hpRate * fillT, mpRatio = a.mpRate * fillT;
+        var shine = expT < 0.3 ? (expT / 0.3) * GAUGE_W : -1;
+        var hpKey = Math.round(hpRatio * 200) + '|' + Math.round(shine);
+        if (row._hpDrawn !== hpKey) { row._hpDrawn = hpKey; drawMiniGauge(row.hpBmp, 'hp', hpRatio, shine); }
+        var mpKey = Math.round(mpRatio * 200) + '|' + Math.round(shine);
+        if (row._mpDrawn !== mpKey) { row._mpDrawn = mpKey; drawMiniGauge(row.mpBmp, 'mp', mpRatio, shine); }
+
         var preProg = a.preLevel + expRatio(a.actor, a.preLevel, a.preExp);
         var postProg = a.postLevel + expRatio(a.actor, a.postLevel, a.postExp);
         var prog = preProg + (postProg - preProg) * e;
         var ratio = prog - Math.floor(prog);
         if (expT >= 1) ratio = expRatio(a.actor, a.postLevel, a.postExp);
         var hue = expT < 1 ? (frame * 1.2) % 360 : 0;
-        this.drawExpGauge(row, ratio, hue);
+        var expShine = expT < 1 ? ((frame * 3) % (EXP_GAUGE_W + 80)) - 40 : -1;
+        this.drawExpGauge(row, ratio, hue, expShine);
 
-        // Slot digits settle staggered, all exact at expT=1.
         var settleAt = [0.72, 0.86, 1.0];
         var chars = [];
         for (var i = 0; i < 3; i++) {
@@ -667,24 +824,28 @@
             if (dt >= 1) digit = row.targetDigits[i];
             chars.push(digit);
         }
-        var digitText = chars.join(' ');
+        var digitText = '+' + chars.join('') + ' EXP';
         if (row._digitText !== digitText) {
             row._digitText = digitText;
             setText(row.digits, digitText);
+            row._digitTick = 5;
+        }
+        if (row._digitTick > 0) {
+            row._digitTick--;
+            var ds = 1 + row._digitTick * 0.03;
+            row.digits.scale.x = ds; row.digits.scale.y = ds;
+        } else {
+            row.digits.scale.x = 1; row.digits.scale.y = 1;
         }
 
-        // Level transform: gold tint bell around crossing, once to final.
         var leveled = a.postLevel > a.preLevel;
         var shownLevel = a.preLevel;
         var gold = 0;
         if (leveled) {
-            var crossT = postProg > preProg ?
+            var crossE = postProg > preProg ?
                 clamp((a.preLevel + 1 - preProg) / (postProg - preProg), 0.15, 0.9) : 0.6;
-            // Convert eased progress crossing back to expT approx via e.
-            var crossE = crossT;
             if (e >= crossE) shownLevel = a.postLevel;
-            var dist = Math.abs(e - crossE);
-            gold = clamp(1 - dist / 0.28, 0, 1);
+            gold = clamp(1 - Math.abs(e - crossE) / 0.28, 0, 1);
             if (expT >= 1) gold = 0;
             var key = a.actor.actorId ? a.actor.actorId() : a.name;
             if (e >= crossE && !this.levelSePlayed[key]) {
@@ -692,23 +853,20 @@
                 this.playSe(LEVELUP_SE);
             }
         }
+        var points = Math.max(0, a.postPoints - a.prePoints);
+        var lvText = 'Lv. ' + shownLevel;
+        if (leveled && shownLevel === a.postLevel) {
+            lvText += ' + ' + points + ' Grid Points';
+        }
         var lvColor = gold > 0.03 ? mixColor('#ffd83b', '#fff3b0', gold) : '#ffd83b';
         row.lv._bmp.textColor = lvColor;
-        var lvText = 'Lv. ' + shownLevel + (leveled && shownLevel === a.postLevel && expT < 1 ? ' LEVEL UP' : '');
         if (row._lvText !== lvText || row._lvColor !== lvColor) {
             row._lvText = lvText; row._lvColor = lvColor;
             setText(row.lv, lvText);
         }
+        var lvScale = 1 + gold * 0.18;
+        row.lv.scale.x = lvScale; row.lv.scale.y = lvScale;
     };
-    function mixColor(c1, c2, t) {
-        function p(c) { return [parseInt(c.substr(1,2),16), parseInt(c.substr(3,2),16), parseInt(c.substr(5,2),16)]; }
-        var a = p(c1), b = p(c2), out = '#';
-        for (var i = 0; i < 3; i++) {
-            var v = Math.round(a[i] + (b[i] - a[i]) * t).toString(16);
-            out += v.length < 2 ? '0' + v : v;
-        }
-        return out;
-    }
 
     EndScreen.prototype.renderGameover = function(f, final) {
         if (!this.mePlayed) {
@@ -722,23 +880,16 @@
         var fadeT = clamp((f - GAMEOVER_DIM_FRAMES * 0.7) / GAMEOVER_FADE_FRAMES, 0, 1);
         var bmp = this.goImage.bitmap;
         var hasImage = bmp && bmp.isReady() && bmp.width > 0 && !(bmp.isError && bmp.isError());
-        if (hasImage) {
-            // Integer scale only (384x128 asset -> 768x256 at 2x).
-            var scale = Math.max(1, Math.floor(Math.min(
-                (Graphics.width - 80) / bmp.width,
-                (Graphics.height - 160) / bmp.height)));
-            this.goImage.scale.x = scale; this.goImage.scale.y = scale;
-        }
+        // Native size, never stretched.
+        this.goImage.scale.x = 1; this.goImage.scale.y = 1;
         this.goImage.opacity = hasImage ? Math.round(255 * easeOutCubic(fadeT)) : 0;
         this.goTitle.opacity = Math.round(255 * easeOutCubic(fadeT));
-        if (f >= this.totalFrames() - 30) {
-            var pulse = 0.65 + 0.35 * Math.sin(f / 9);
-            this.prompt.opacity = Math.round(255 * clamp(pulse, 0, 1));
-        }
+        var ts = 1.35 - 0.35 * easeOutBack(fadeT);
+        this.goTitle.scale.x = ts; this.goTitle.scale.y = ts;
     };
 
-    EndScreen.prototype.updateTooltip = function() {
-        if (!this.tooltip || !this.hasLoot() || this.frame < this.lootStart()) {
+    EndScreen.prototype.updateHover = function() {
+        if (!this.tooltip || !this.hasLoot() || this.frame < this.lootStart() + 16) {
             if (this.tooltip) this.tooltip.visible = false;
             return;
         }
@@ -747,11 +898,23 @@
         for (var i = 0; i < this.lootCells.length; i++) {
             var cell = this.lootCells[i];
             if (cell.opacity < 200) continue;
-            var gx = this.card.x + cell.x * this.card.scale.x;
-            var gy = this.card.y + cell.y * this.card.scale.y;
-            if (px >= gx - 2 && px <= gx + ICON_SIZE + 2 && py >= gy - 2 && py <= gy + ICON_SIZE + 2) {
+            var gx = this.stage.x + (this.lootCont.x + cell.x) * this.lootCont.scale.x;
+            var gy = this.stage.y + this.lootCont.y + cell.y * this.lootCont.scale.y;
+            var half = CELL_SIZE / 2 + 2;
+            if (px >= gx - half && px <= gx + half && py >= gy - half && py <= gy + half) {
                 hovered = cell; break;
             }
+        }
+        for (var j = 0; j < this.lootCells.length; j++) {
+            var c = this.lootCells[j];
+            var target = (c === hovered) ? 1 : 0;
+            c._hoverT += (target - c._hoverT) * 0.35;
+            if (Math.abs(target - c._hoverT) < 0.02) c._hoverT = target;
+            var wantFrame = c._hoverT > 0.4;
+            if (c._frameHovered !== wantFrame) this.drawCellFrame(c, wantFrame);
+            var cs = (c._popScale || 1) * (1 + c._hoverT * 0.14);
+            c.scale.x = cs; c.scale.y = cs;
+            c.y = c._baseY - c._hoverT * 4;
         }
         if (!hovered) {
             this.hoverKey = null; this.hoverFrames = 0;
@@ -764,7 +927,7 @@
             return;
         }
         this.hoverFrames++;
-        if (this.hoverFrames < 60) return;
+        if (this.hoverFrames < 24) return;
         var text = hovered._entry.item.name + ' · x' + hovered._entry.count;
         var boxW = Math.max(40, dogicaWidth(text, 14) + 16);
         var boxH = 22;
@@ -782,8 +945,8 @@
         bmp.outlineColor = 'rgba(0,0,0,0.9)'; bmp.outlineWidth = 2;
         bmp.drawText(text, 8, 2, boxW - 16, boxH - 4, 'center');
         bmp._setDirty();
-        this.tooltip.x = clamp(px + 10, 8, Graphics.width - boxW - 8);
-        this.tooltip.y = clamp(py - boxH - 6, 8, Graphics.height - boxH - 8);
+        this.tooltip.x = clamp(px + 12, 8, Graphics.width - boxW - 8);
+        this.tooltip.y = clamp(py - boxH - 8, 8, Graphics.height - boxH - 8);
         this.tooltip.visible = true;
     };
 
@@ -792,13 +955,52 @@
         this.root = null;
     };
     window.BattleEndScreen = {
-        isActive: function(scene) { return !!(scene && scene._battleEndScreen); }
+        isActive: function(scene) { return !!(scene && scene._battleEndScreen); },
+        _pendingReveal: function() { return !!_pendingReveal; }
     };
 
     // ================================================================
-    // Scene_Battle hooks. Registered after BattleTransition so this
-    // finishBattle wrapper is outermost: screen first, then inner
-    // finishBattle (pixel-dither return + callbacks + map audio).
+    // Exit reveal: snapshot of the result screen fades out over
+    // Scene_Map. BattleTransition return dither suppressed via flag.
+    // ================================================================
+    var _pendingReveal = null;
+    var _BES_Map_start = Scene_Map.prototype.start;
+    Scene_Map.prototype.start = function() {
+        _BES_Map_start.call(this);
+        if (_pendingReveal) {
+            var spr = new Sprite(_pendingReveal);
+            spr.opacity = 255;
+            this.addChild(spr);
+            this._besReveal = { spr: spr, frame: 0 };
+            _pendingReveal = null;
+        }
+    };
+    var _BES_Map_update = Scene_Map.prototype.update;
+    Scene_Map.prototype.update = function() {
+        // Attach here too: Scene_Map.start does not refire on battle pop
+        // in this project (scene instance retained across battle).
+        if (_pendingReveal && !this._besReveal) {
+            var spr2 = new Sprite(_pendingReveal);
+            spr2.opacity = 255;
+            this.addChild(spr2);
+            this._besReveal = { spr: spr2, frame: 0 };
+            _pendingReveal = null;
+        }
+        _BES_Map_update.call(this);
+        var reveal = this._besReveal;
+        if (!reveal) return;
+        reveal.frame++;
+        var t = clamp(reveal.frame / REVEAL_FRAMES, 0, 1);
+        reveal.spr.opacity = Math.round(255 * (1 - easeInOut(t)));
+        if (t >= 1) {
+            this.removeChild(reveal.spr);
+            this._besReveal = null;
+        }
+    };
+
+    // ================================================================
+    // Scene_Battle hooks. Registered last: screen first, then inner
+    // finishBattle (callbacks + map audio; return dither suppressed).
     // ================================================================
     function resultOf(scene) {
         var result = scene._endResult;
@@ -826,16 +1028,14 @@
         var canLose = !!(BattleManager.canLose && BattleManager.canLose());
         var state;
         if (result === 'victory') state = 'victory';
-        else if (result === 'escape') state = 'defeat';       // party flee
-        else if (result === 'defeat' && canLose) state = 'defeat'; // scripted / wipe w/o gameover
+        else if (result === 'escape') state = 'defeat';
+        else if (result === 'defeat' && canLose) state = 'defeat';
         else state = 'gameover';
 
         var data = { actors: [], items: [], gold: 0, exp: 0 };
         var members = $gameParty.battleMembers();
         var i, actor;
         if (state === 'victory') {
-            // Roll once, cache, grant once. Inner finishBattle checks
-            // _rewardsGranted, so no double grant on exit.
             var exp = $gameTroop.expTotal ? $gameTroop.expTotal() : 0;
             var gold = $gameTroop.goldTotal ? $gameTroop.goldTotal() : 0;
             var drops = $gameTroop.makeDropItems ? $gameTroop.makeDropItems() : [];
@@ -858,8 +1058,8 @@
                 actor = data.actors[i].actor;
                 data.actors[i].postLevel = actor.level;
                 data.actors[i].postExp = actor.currentExp();
+                data.actors[i].postPoints = gridPointsOf(actor);
             }
-            // Merge duplicates xN.
             var merged = {};
             for (i = 0; i < drops.length; i++) {
                 var item = drops[i];
@@ -869,7 +1069,6 @@
                 merged[key].count++;
             }
         } else {
-            // Defeat/escape/gameover grant nothing (BattleEngine semantics).
             for (i = 0; i < members.length; i++) {
                 data.actors.push(snapshotActor(members[i], 0));
             }
@@ -888,9 +1087,9 @@
         var action = screen.update();
         if (action === 'exit') {
             var state = this._battleEndState;
-            screen.destroy();
-            this._battleEndScreen = null;
             if (state === 'gameover') {
+                screen.destroy();
+                this._battleEndScreen = null;
                 var cb = BattleManager._eventCallback;
                 BattleManager._eventCallback = null;
                 if (typeof cb === 'function') cb(2);
@@ -899,11 +1098,16 @@
                 AudioManager.stopMe();
                 SceneManager.goto(Scene_Title);
             } else {
-                // Suppress inner Victory ME; result ME already played.
+                // Snapshot result screen; it fades out over Scene_Map.
+                try { _pendingReveal = Bitmap.snap(this); }
+                catch (e) { _pendingReveal = null; window.BattleEndScreen._snapError = String(e && e.message || e); }
+                screen.destroy();
+                this._battleEndScreen = null;
                 if ($dataSystem && $dataSystem.victoryMe) {
                     this._besSavedVictoryMe = $dataSystem.victoryMe;
                     $dataSystem.victoryMe = null;
                 }
+                window.BattleEndScreenSuppressReturn = true;
                 this._battleEndExiting = true;
                 _BES_finishBattle.call(this);
             }

@@ -954,6 +954,13 @@
 
     var _BT_Scene_Battle_finishBattle = Scene_Battle.prototype.finishBattle;
     Scene_Battle.prototype.finishBattle = function() {
+        // BattleEndScreen exit: result screen fades out over Scene_Map,
+        // return dither suppressed for this finish only.
+        if (window.BattleEndScreenSuppressReturn) {
+            window.BattleEndScreenSuppressReturn = false;
+            _BT_Scene_Battle_finishBattle.call(this);
+            return;
+        }
         if (pendingTransition ||
                 styleForBattle() !== 'pixel-dither-dissolve' ||
                 typeof _BT_Scene_Battle_finishBattle !== 'function') {
