@@ -1,9 +1,9 @@
 /*:
- * @plugindesc v1.2.2 8-column state-based SV animation system (dash motion & echoes handled by BattleDashFX). Requires BattleEngine, BattleDashFX, BattleDeathAnim.
+ * @plugindesc v1.2.3 8-column state-based SV animation system (dash motion & echoes handled by BattleDashFX). Requires BattleEngine, BattleDashFX, BattleDeathAnim.
  * @author
  *
  * @help
- * BattleSprite.js v1.2.2
+ * BattleSprite.js v1.2.3
  * ======================
  * Load AFTER BattleEngine, BattleUI, BattleCamera, BattleStatus,
  * BattleDamage, BattleDeathAnim, BattleDashFX, BattleEnemyHealth, BattleTarget.
@@ -35,7 +35,9 @@
  *   $melee / $ranged / $magical Action tag mode for dash & cast animations
  *
  * Enemy troop sprites use 'casting' for $magical skills and 'dashing'
- * for $melee skills. BattleDashFX moves troop sprites forward.
+ * once in place for $melee skills; troop sprites do not move or return.
+ * Dashing duration is split: durationParty for game party sprites and
+ * durationTroop for game troop sprites.
  *
  * DEBUG
  * -----
@@ -55,7 +57,7 @@
     // ================================================================
     var STATES = {
         idle:            { row: 0,  frames: 8, duration: 14, loop: true },
-        dashing:         { row: 1,  frames: 8, duration: 4,  loop: false },
+        dashing:         { row: 1,  frames: 8, durationParty: 4, durationTroop: 6, loop: false },
         casting:         { row: 2,  frames: 8, duration: 14, loop: false },
         damageGraze:     { row: 3,  frames: 8, duration: 7,  loop: false },
         damageHit:       { row: 4,  frames: 8, duration: 8,  loop: false },
@@ -209,6 +211,14 @@
         return true;
     };
 
+    BattlerSV.prototype._stateDuration = function(stateName) {
+        var cfg = STATES[stateName] || STATES.idle;
+        if (cfg.durationParty != null || cfg.durationTroop != null) {
+            return this._isEnemy ? cfg.durationTroop : cfg.durationParty;
+        }
+        return cfg.duration;
+    };
+
     BattlerSV.prototype.updateSpriteAnimation = function() {
         if (this._isLegacySheet()) return;
         if (this._frozen) return;
@@ -222,7 +232,7 @@
         var frames = this._stateFrameCount(this._currentState);
 
         this._spriteTimer++;
-        if (this._spriteTimer >= cfg.duration) {
+        if (this._spriteTimer >= this._stateDuration(this._currentState)) {
             this._spriteTimer = 0;
             this._spritePattern++;
 

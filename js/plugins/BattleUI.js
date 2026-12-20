@@ -1644,7 +1644,10 @@ filter.reset();
         this.addChild(this._lowBorderSprite);
 
         if (kind === 'action') {
-            this._tipSprite = new Sprite(this._getTipBitmap());
+            this._prevTipSprite = new Sprite(this._getTipBitmap(this._speedState));
+            this._prevTipSprite.visible = false;
+            this.addChild(this._prevTipSprite);
+            this._tipSprite = new Sprite(this._getTipBitmap(this._speedState));
             this._tipSprite.visible = false;
             this.addChild(this._tipSprite);
             this._readyDiamond = new Sprite(hudDiamondBitmap(12, ACTION_SPEED_PALETTES[this._speedState][1], true));
@@ -1682,26 +1685,38 @@ filter.reset();
         return this._particleBmp;
     };
 
-    Sprite_AllyBar.prototype._getTipBitmap = function() {
-        if (!this._tipBmp) {
-            this._tipBmp = new Bitmap(7, this._barH);
-            var ctx = this._tipBmp._context;
+    Sprite_AllyBar.prototype._getTipBitmap = function(speedState) {
+        var state = speedState || this._speedState || 'normal';
+        if (!this._tipBmps) this._tipBmps = {};
+        if (!this._tipBmps[state]) {
+            var bmp = new Bitmap(7, this._barH);
+            var ctx = bmp._context;
+            var palette = ACTION_SPEED_PALETTES[state] || ACTION_SPEED_PALETTES.normal;
             ctx.save();
             ctx.beginPath();
             ctx.moveTo(0, 0);
             ctx.lineTo(6, this._barH / 2);
-            ctx.lineTo(0, this._barH - 1);
-            ctx.lineTo(2, this._barH / 2);
+            ctx.lineTo(0, this._barH);
             ctx.closePath();
-            ctx.fillStyle = ACTION_TIP_COLOR;
-            ctx.fill();
-            ctx.strokeStyle = '#100e0e';
+            ctx.clip();
+            ctx.fillStyle = palette[1];
+            ctx.fillRect(0, 0, 7, this._barH);
+            ctx.fillStyle = palette[0];
+            ctx.fillRect(0, 0, 7, Math.max(2, Math.floor(this._barH * 0.34)));
+            ctx.fillStyle = palette[2];
+            ctx.fillRect(0, this._barH - Math.max(2, Math.floor(this._barH * 0.28)), 7, this._barH);
+            ctx.beginPath();
+            ctx.moveTo(0, 0.5);
+            ctx.lineTo(6, this._barH / 2);
+            ctx.lineTo(0, this._barH - 0.5);
+            ctx.strokeStyle = '#493d34';
             ctx.lineWidth = 1;
             ctx.stroke();
             ctx.restore();
-            this._tipBmp._setDirty();
+            bmp._setDirty();
+            this._tipBmps[state] = bmp;
         }
-        return this._tipBmp;
+        return this._tipBmps[state];
     };
 
     Sprite_AllyBar.prototype._getTargetRatio = function() {
@@ -1800,8 +1815,10 @@ filter.reset();
                 this._fillSprite.bitmap = hudGaugeBitmap('action', true, this._speedState);
                 this._readyDiamond.bitmap = hudDiamondBitmap(12,
                     ACTION_SPEED_PALETTES[this._speedState][1], true);
-                this._tipBmp = null;
-                if (this._tipSprite) this._tipSprite.bitmap = this._getTipBitmap();
+                if (this._prevTipSprite) {
+                    this._prevTipSprite.bitmap = this._tipSprite.bitmap;
+                }
+                if (this._tipSprite) this._tipSprite.bitmap = this._getTipBitmap(this._speedState);
                 this._particleBmp = null;
                 this._speedTransition = 12;
             }
@@ -1852,9 +1869,11 @@ filter.reset();
         } else this._fillSprite.visible = false;
 
         var trailW = Math.floor((this._barW - 5) * this._trailRatio);
+        this._speedBlend = 1;
         if (this._kind === 'action' && this._speedTransition > 0) {
             this._speedTransition--;
             var blend = 1 - this._speedTransition / 12;
+            this._speedBlend = blend;
             this._trailSprite.setFrame(0, 0, Math.max(1, fillW + 4), this._barH);
             this._trailSprite.opacity = Math.round(255 * (1 - blend));
             this._trailSprite.visible = fillW > 0;
@@ -1922,11 +1941,19 @@ filter.reset();
             var isFull = targetRatio >= 1.0;
             if (this._tipSprite) {
                 if (fillW > 0 && !isFull) {
-                    this._tipSprite.x = Math.max(0, fillW - 3);
+                    var tipX = Math.min(this._barW - 7, fillW);
+                    this._tipSprite.x = tipX;
                     this._tipSprite.visible = true;
-                    this._tipSprite.opacity = targetRatio >= 0.9
-                        ? ((Graphics.frameCount % 12 < 6) ? 255 : 150) : 255;
-                } else this._tipSprite.visible = false;
+                    this._tipSprite.opacity = Math.round(255 * this._speedBlend);
+                    if (this._prevTipSprite) {
+                        this._prevTipSprite.x = tipX;
+                        this._prevTipSprite.visible = this._speedBlend < 1;
+                        this._prevTipSprite.opacity = Math.round(255 * (1 - this._speedBlend));
+                    }
+                } else {
+                    this._tipSprite.visible = false;
+                    if (this._prevTipSprite) this._prevTipSprite.visible = false;
+                }
             }
             if (this._readyDiamond) {
                 this._readyDiamond.visible = isFull;

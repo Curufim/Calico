@@ -1,18 +1,18 @@
 /*:
- * @plugindesc v2.3 Melee dash presentation: ally dash-to-target with fade, troop forward dash, echoes, and flipped return. Requires BattleEngine.
+ * @plugindesc v2.4 Ally-only melee dash-to-target, distance fade, afterimage echoes, and flipped return dash. Requires BattleEngine.
  * @author
  *
  * @help
- * BattleDashFX.js (v2.3)
+ * BattleDashFX.js (v2.4)
  * ======================
- * Handles melee presentation (basic attacks and skills tagged $melee in
- * their skill note). Allies dash toward the target, stop X pixels away,
- * and fade over the second half of travel. Enemy troop sprites play
- * 'dashing' and move forward toward the target without fading. Both use
- * trailing afterimage echoes, trigger the action on arrival, and return
- * with BattleSprite's 'dashing' state flipped toward formation. Ranged
- * skills/attacks default to ranged
- * (no dash FX). Items use their own animation.
+ * Handles ally melee presentation (basic attacks and skills tagged $melee
+ * in their skill note): smooth dash toward target stopping X pixels away,
+ * fade from X/2 to X pixels, trailing afterimage echoes, action/animation/
+ * damage trigger on arrival, and return dash using BattleSprite's 'dashing'
+ * state flipped toward formation. Enemy troop $melee actions do not use
+ * BattleDashFX movement; BattleSprite plays their dashing row once in
+ * place. Ranged skills/attacks default to ranged (no dash FX). Items use
+ * their own animation.
  * Hit-stop stays in BattleEngine.js.
  */
 (function() {
@@ -26,9 +26,6 @@
     var DASH_OUT_FRAMES          = 36;      // Smooth, unhurried outbound dash duration (frames)
     var DASH_RETURN_FRAMES       = 24;      // Smooth, unhurried return dash duration (frames)
     var DASH_POST_ANIM_WAIT      = 4;       // Brief settle after anim/popups spawn before return
-    var TROOP_DASH_DISTANCE      = 96;      // Enemy forward movement toward target
-    var TROOP_DASH_OUT_FRAMES    = 24;      // Enemy outbound dash duration
-    var TROOP_DASH_RETURN_FRAMES = 24;      // Enemy return dash duration
 
     var DASH_ECHO_MAX_COUNT      = 5;
     var DASH_ECHO_STEP_FRAMES    = 3;
@@ -81,8 +78,9 @@
 
     // Defaults to ranged ($ranged) when neither tag is present.
     // Items never use BattleDashFX.
-    function _isMeleeDashAction(action, attacker) {
+    function _isAllyMeleeDashAction(action, attacker) {
         if (!action || !attacker) return false;
+        if (!attacker.isActor || !attacker.isActor()) return false;
         if (action.type !== 'attack' && action.type !== 'skill') return false;
 
         var skill = _getActionSkillObject(action, attacker);
@@ -107,11 +105,11 @@
         return -(Math.cos(Math.PI * c) - 1) / 2;
     }
 
-    function _computeStopGoal(actorSpr, targetSpr, isEnemy) {
+    function _computeStopGoal(actorSpr, targetSpr) {
         var startX = actorSpr._targetX;
         var startY = actorSpr._targetY;
         if (!targetSpr) {
-            return { x: startX + (isEnemy ? -TROOP_DASH_DISTANCE : 140), y: startY };
+            return { x: startX + 140, y: startY };
         }
         var dx = targetSpr.x - startX;
         var dy = targetSpr.y - startY;
@@ -125,9 +123,7 @@
             };
         }
 
-        var travel = dist - stopDist;
-        if (isEnemy) travel = Math.min(TROOP_DASH_DISTANCE, travel);
-        var ratio = travel / dist;
+        var ratio = (dist - stopDist) / dist;
         return {
             x: startX + dx * ratio,
             y: startY + dy * ratio + DASH_STOP_OFFSET_Y
@@ -150,7 +146,6 @@
             this._dashGoalX = 0;
             this._dashGoalY = 0;
             this._dashFadeAlpha = 255;
-            this._dashFadeEnabled = true;
             this._dashFlipActive = false;
             this._dashEchoSprites = [];
             this._dashHistory = [];
@@ -191,7 +186,7 @@
             this._dashEchoFrameTick = 0;
         };
 
-        BattlerSV.prototype.startBasicAttackDashOut = function(goalX, goalY, frames, fadeEnabled) {
+        BattlerSV.prototype.startBasicAttackDashOut = function(goalX, goalY, frames) {
             this._dashPhase = 'dash_out';
             this._dashTimer = 0;
             this._dashDuration = Math.max(1, frames || DASH_OUT_FRAMES);
@@ -202,7 +197,6 @@
             this._dashOffsetX = 0;
             this._dashOffsetY = 0;
             this._dashFadeAlpha = 255;
-            this._dashFadeEnabled = fadeEnabled !== false;
             this._dashFlipActive = false;
             this._clearDashEchoSprites();
             if (typeof this.playState === 'function') {
@@ -218,7 +212,7 @@
             this._dashGoalY = (goalY != null) ? goalY : this._targetY;
             this._dashOffsetX = this._dashGoalX - this._targetX;
             this._dashOffsetY = this._dashGoalY - this._targetY;
-            this._dashFadeAlpha = this._dashFadeEnabled ? 0 : 255;
+            this._dashFadeAlpha = 0;
             this._dashFlipActive = false;
         };
 
@@ -244,7 +238,6 @@
             this._dashOffsetX = 0;
             this._dashOffsetY = 0;
             this._dashFadeAlpha = 255;
-            this._dashFadeEnabled = true;
             this._dashFlipActive = false;
             this._clearDashEchoSprites();
         };
@@ -265,9 +258,7 @@
                 this._dashOffsetY = goalOffY * easedOut;
 
                 var traveled = Math.hypot(this._dashOffsetX, this._dashOffsetY);
-                if (!this._dashFadeEnabled) {
-                    this._dashFadeAlpha = 255;
-                } else if (totalTravel <= 0.001) {
+                if (totalTravel <= 0.001) {
                     this._dashFadeAlpha = Math.round(255 * (1 - easedOut));
                 } else if (traveled <= halfDist) {
                     this._dashFadeAlpha = 255;
@@ -280,13 +271,13 @@
                 if (this._dashTimer >= this._dashDuration) {
                     this._dashOffsetX = goalOffX;
                     this._dashOffsetY = goalOffY;
-                    this._dashFadeAlpha = this._dashFadeEnabled ? 0 : 255;
+                    this._dashFadeAlpha = 0;
                     this._dashPhase = 'at_goal';
                 }
             } else if (this._dashPhase === 'at_goal') {
                 this._dashOffsetX = goalOffX;
                 this._dashOffsetY = goalOffY;
-                this._dashFadeAlpha = this._dashFadeEnabled ? 0 : 255;
+                this._dashFadeAlpha = 0;
             } else if (this._dashPhase === 'dash_return') {
                 this._dashTimer++;
                 var pRet = Math.min(1, this._dashTimer / Math.max(1, this._dashDuration));
@@ -436,7 +427,7 @@
     Scene_Battle.prototype._updateDashResolve = function() {
         var action = this._pendingAction;
         var attacker = _resolveDashAttacker(this, action);
-        if (!_isMeleeDashAction(action, attacker)) {
+        if (!_isAllyMeleeDashAction(action, attacker)) {
             return false;
         }
 
@@ -449,22 +440,19 @@
             ? action.targets[0]
             : (action.target || (this._autoPickTarget ? this._autoPickTarget(attacker, action) : null));
         var targetSpr = (primaryTarget && this._spriteFor) ? this._spriteFor(primaryTarget) : null;
-        var attackerIsEnemy = !!(attacker.isEnemy && attacker.isEnemy());
-        var goal = _computeStopGoal(actorSpr, targetSpr, attackerIsEnemy);
+        var goal = _computeStopGoal(actorSpr, targetSpr);
 
         if (!this._basicDashState) {
             this._basicDashState = {
                 phase: 'dash_out',
                 timer: 0,
                 actionTriggered: false,
-                postAnimTimer: 0,
-                outFrames: attackerIsEnemy ? TROOP_DASH_OUT_FRAMES : DASH_OUT_FRAMES,
-                returnFrames: attackerIsEnemy ? TROOP_DASH_RETURN_FRAMES : DASH_RETURN_FRAMES
+                postAnimTimer: 0
             };
             this._actionStarted = true;
             this._multiHitElapsedFrames = 0;
             this._hitQueue = [];
-            actorSpr.startBasicAttackDashOut(goal.x, goal.y, this._basicDashState.outFrames, !attackerIsEnemy);
+            actorSpr.startBasicAttackDashOut(goal.x, goal.y, DASH_OUT_FRAMES);
             return true;
         }
 
@@ -472,7 +460,7 @@
         st.timer++;
 
         if (st.phase === 'dash_out') {
-            if (st.timer >= st.outFrames) {
+            if (st.timer >= DASH_OUT_FRAMES) {
                 st.phase = 'action_wait';
                 st.timer = 0;
                 st.postAnimTimer = 0;
@@ -507,13 +495,13 @@
             if (st.postAnimTimer >= DASH_POST_ANIM_WAIT) {
                 st.phase = 'dash_return';
                 st.timer = 0;
-                actorSpr.startBasicAttackDashReturn(st.returnFrames);
+                actorSpr.startBasicAttackDashReturn(DASH_RETURN_FRAMES);
             }
             return true;
         }
 
         if (st.phase === 'dash_return') {
-            if (st.timer >= st.returnFrames) {
+            if (st.timer >= DASH_RETURN_FRAMES) {
                 st.phase = 'done';
                 actorSpr.cancelBasicAttackAnim();
                 this._basicDashState = null;

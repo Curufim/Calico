@@ -1272,7 +1272,10 @@
         this._capSprite.x = ENEMY_ACTION_W / 2 - 9;
         this.addChild(this._capSprite);
 
-        this._tipSprite = new Sprite(this._getTipBitmap());
+        this._prevTipSprite = new Sprite(this._getTipBitmap(this._speedState));
+        this._prevTipSprite.visible = false;
+        this.addChild(this._prevTipSprite);
+        this._tipSprite = new Sprite(this._getTipBitmap(this._speedState));
         this._tipSprite.visible = false;
         this.addChild(this._tipSprite);
 
@@ -1311,15 +1314,6 @@
         this._castSprite.visible = false;
         this.addChild(this._castSprite);
 
-        this._chevrons = [];
-        for (var i = 0; i < 3; i++) {
-            var chev = new Sprite(this._getTipBitmap());
-            chev.x = 18 + i * 14;
-            chev.visible = false;
-            this._chevrons.push(chev);
-            this.addChild(chev);
-        }
-
         this._fxContainer = new Sprite();
         this._fxContainer.x = -ENEMY_ACTION_W / 2;
         this.addChild(this._fxContainer);
@@ -1347,26 +1341,38 @@
         bmp._setDirty();
     };
 
-    Sprite_ChargeGauge.prototype._getTipBitmap = function() {
-        if (!this._tipBmp) {
-            this._tipBmp = new Bitmap(7, ENEMY_ACTION_H);
-            var ctx = this._tipBmp._context;
+    Sprite_ChargeGauge.prototype._getTipBitmap = function(speedState) {
+        var state = speedState || this._speedState || 'normal';
+        if (!this._tipBmps) this._tipBmps = {};
+        if (!this._tipBmps[state]) {
+            var bmp = new Bitmap(7, ENEMY_ACTION_H);
+            var ctx = bmp._context;
+            var palette = enemyActionPalette(state);
             ctx.save();
             ctx.beginPath();
             ctx.moveTo(0, 0);
             ctx.lineTo(6, ENEMY_ACTION_H / 2);
-            ctx.lineTo(0, ENEMY_ACTION_H - 1);
-            ctx.lineTo(2, ENEMY_ACTION_H / 2);
+            ctx.lineTo(0, ENEMY_ACTION_H);
             ctx.closePath();
-            ctx.fillStyle = enemyActionPalette(this._speedState)[0];
-            ctx.fill();
-            ctx.strokeStyle = '#100e0e';
+            ctx.clip();
+            ctx.fillStyle = palette[1];
+            ctx.fillRect(0, 0, 7, ENEMY_ACTION_H);
+            ctx.fillStyle = palette[0];
+            ctx.fillRect(0, 0, 7, 3);
+            ctx.fillStyle = palette[2];
+            ctx.fillRect(0, ENEMY_ACTION_H - 2, 7, 2);
+            ctx.beginPath();
+            ctx.moveTo(0, 0.5);
+            ctx.lineTo(6, ENEMY_ACTION_H / 2);
+            ctx.lineTo(0, ENEMY_ACTION_H - 0.5);
+            ctx.strokeStyle = '#493d34';
             ctx.lineWidth = 1;
             ctx.stroke();
             ctx.restore();
-            this._tipBmp._setDirty();
+            bmp._setDirty();
+            this._tipBmps[state] = bmp;
         }
-        return this._tipBmp;
+        return this._tipBmps[state];
     };
 
     Sprite_ChargeGauge.prototype._getParticleBitmap = function() {
@@ -1528,11 +1534,8 @@
             this._fillSprite.bitmap = enemyGaugeBitmap(true, this._speedState);
             this._readyDiamond.bitmap = enemyDiamondBitmap(12,
                 enemyActionPalette(this._speedState)[1], true);
-            this._tipBmp = null;
-            this._tipSprite.bitmap = this._getTipBitmap();
-            for (var ci = 0; ci < this._chevrons.length; ci++) {
-                this._chevrons[ci].bitmap = this._getTipBitmap();
-            }
+            this._prevTipSprite.bitmap = this._tipSprite.bitmap;
+            this._tipSprite.bitmap = this._getTipBitmap(this._speedState);
             this._particleBmp = null;
             this._speedTransition = 12;
         }
@@ -1555,9 +1558,11 @@
             this._fillSprite.setFrame(0, 0, Math.max(1, fillW + 4), ENEMY_ACTION_H);
             this._fillSprite.visible = true;
         } else this._fillSprite.visible = false;
+        this._speedBlend = 1;
         if (this._speedTransition > 0) {
             this._speedTransition--;
             var speedBlend = 1 - this._speedTransition / 12;
+            this._speedBlend = speedBlend;
             this._prevFillSprite.setFrame(0, 0, Math.max(1, fillW + 4), ENEMY_ACTION_H);
             this._prevFillSprite.opacity = Math.round(255 * (1 - speedBlend));
             this._prevFillSprite.visible = fillW > 0;
@@ -1582,27 +1587,23 @@
 
         var isFull = targetRatio >= 1.0;
         if (fillW > 0 && !isFull) {
-            this._tipSprite.x = -ENEMY_ACTION_W / 2 + Math.max(0, fillW - 3);
+            var tipX = -ENEMY_ACTION_W / 2 + Math.min(ENEMY_ACTION_W - 7, fillW);
+            this._tipSprite.x = tipX;
             this._tipSprite.visible = true;
-            this._tipSprite.opacity = targetRatio >= 0.9
-                ? ((Graphics.frameCount % 12 < 6) ? 255 : 150) : 255;
-        } else this._tipSprite.visible = false;
+            this._tipSprite.opacity = Math.round(255 * this._speedBlend);
+            this._prevTipSprite.x = tipX;
+            this._prevTipSprite.visible = this._speedBlend < 1;
+            this._prevTipSprite.opacity = Math.round(255 * (1 - this._speedBlend));
+        } else {
+            this._tipSprite.visible = false;
+            this._prevTipSprite.visible = false;
+        }
 
         this._readyDiamond.visible = isFull;
         if (isFull) {
             var diamondScale = 1 + Math.sin(Graphics.frameCount * 0.3) * 0.1;
             this._readyDiamond.scale.x = diamondScale;
             this._readyDiamond.scale.y = diamondScale;
-        }
-
-        var nearReady = targetRatio >= 0.75 && !isFull;
-        for (var c = 0; c < this._chevrons.length; c++) {
-            var chev = this._chevrons[c];
-            chev.visible = nearReady;
-            if (nearReady) {
-                var phase = (Graphics.frameCount + c * 6) % 18;
-                chev.opacity = phase < 9 ? 255 : 80;
-            }
         }
 
         if (isFull && !this._wasFull) {
