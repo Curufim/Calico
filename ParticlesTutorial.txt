@@ -99,6 +99,10 @@ General presets:
   residue_holy, residue_shadow, residue_poison, residue_heal,
   residue_physical.
 
+Rain and snow are screen weather. They always spawn from the top edge,
+regardless of the x/y supplied to start/spawn. Pass
+{ screenAnchor: false } only when a custom anchor is required.
+
 Useful preset options:
 
   ParticlePresets.start('fireflies', 480, 270, {

@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.0.0 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.
+ * @plugindesc v2.0.1 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.
  * @help
  * ParticlePresets registers reusable ParticleCore presets and provides
  * start/stop handles for continuous effects.
@@ -13,6 +13,8 @@
  * opts may include seed, priority, tag, density-independent overrides and
  * audio:{spawn,travel,collision,impact,residue,expire,...}. Selected
  * presets carry opt-in audio defaults; pass audio:false to silence a call.
+ * Rain and snow are screen weather: they always anchor at the top edge,
+ * regardless of the supplied x/y, unless opts.screenAnchor is false.
  *
  * Presets: rain, snow, waterfall_mist, torch, chimney_smoke, pollen,
  * fireflies, dust_shaft, magic_ambience, leaf_drift, ember_rise,
@@ -62,26 +64,26 @@
         return {
             rain: {images:['droplet_a','droplet_b'],layer:'overlay',space:'screen',blend:'screen',
                 interval:1,burstCount:5,duration:-1,maxParticles:180,shape:'rect',width:1000,height:20,
-                lifeMin:34,lifeMax:48,vxMin:1.2,vxMax:2.2,vyMin:11,vyMax:15,scaleStart:0.32,scaleEnd:0.32,
+                lifeMin:46,lifeMax:60,vxMin:1.2,vxMax:2.2,vyMin:11,vyMax:15,scaleStart:0.32,scaleEnd:0.32,
                 opacityStart:150,opacityEnd:120,colorStart:0xbdd8ff,colorEnd:0x6f9fd8,
                 collide:{screenBounds:true,response:'splash',cooldown:4},audio:{collision:'Splash',volume:18,pitch:110,pitchVar:12,cooldown:24,maxConcurrent:1},
                 subEmitters:[{trigger:'collision',count:1,config:{images:['splash_a','splash_b'],life:16,scaleStart:0.25,scaleEnd:0.55,opacityStart:120,opacityEnd:0,blend:'screen'}}]},
             snow: {images:['snow_a','snow_b'],layer:'overlay',space:'screen',interval:3,burstCount:2,
-                duration:-1,maxParticles:130,shape:'rect',width:1000,height:20,lifeMin:260,lifeMax:420,
+                duration:-1,maxParticles:130,shape:'rect',width:1000,height:20,lifeMin:480,lifeMax:760,
                 vxMin:-0.25,vxMax:0.45,vyMin:0.55,vyMax:1.15,waveAmp:14,waveFreq:0.018,
                 scaleStart:0.35,scaleEnd:0.5,opacityStart:190,opacityEnd:150,depthScale:[0.55,1.15],depthOpacity:[0.45,1]},
             waterfall_mist: {images:['smoke_a','smoke_b','smoke_c','droplet_a'],layer:'world',space:'world',
-                blend:'screen',interval:4,burstCount:3,duration:-1,maxParticles:90,shape:'rect',width:150,height:28,
+                blend:'screen',interval:4,burstCount:3,duration:-1,maxParticles:90,shape:'rect',width:128,height:24,
                 lifeMin:80,lifeMax:160,vxMin:-0.35,vxMax:0.35,vyMin:-0.65,vyMax:-0.15,
-                scaleStart:0.7,scaleEnd:1.8,opacityStart:95,opacityEnd:0,colorStart:0xe8f6ff,colorEnd:0x7fb6d8,
-                fields:[{type:'turbulence',radius:150,strength:0.025}]},
+                scaleStart:0.58,scaleEnd:1.5,opacityStart:95,opacityEnd:0,colorStart:0xe8f6ff,colorEnd:0x7fb6d8,
+                fields:[{type:'turbulence',radius:128,strength:0.025}]},
             torch: {images:['flame_a','flame_b','ember_a','ember_b'],layer:'world',space:'world',blend:'add',
-                interval:2,burstCount:3,duration:-1,maxParticles:80,shape:'circle',radius:12,
+                interval:2,burstCount:3,duration:-1,maxParticles:80,shape:'circle',radius:10,
                 lifeMin:28,lifeMax:62,vxMin:-0.25,vxMax:0.25,vyMin:-1.25,vyMax:-0.55,
-                scaleStart:0.55,scaleEnd:0.12,opacityStart:210,opacityEnd:0,
+                scaleStart:0.45,scaleEnd:0.10,opacityStart:210,opacityEnd:0,
                 colorStart:0xfff2b0,colorMid:0xff8a2a,colorEnd:0x7a1600,
-                trail:{interval:3,life:16,images:['smoke_a','smoke_b'],opacityStart:55,opacityEnd:0,scaleStart:0.35,scaleEnd:0.8},
-                shadow:{image:'glow',offsetY:20,scaleX:1.4,scaleY:0.32,opacity:70,tint:0x000000},audio:{spawn:'Fire1',travel:'Fire2',volume:24,pitch:96,pitchVar:8,cooldown:120,travelInterval:150,maxConcurrent:1}},
+                trail:{interval:3,life:16,images:['smoke_a','smoke_b'],opacityStart:55,opacityEnd:0,scaleStart:0.28,scaleEnd:0.64},
+                shadow:{image:'glow',offsetY:17,scaleX:1.15,scaleY:0.26,opacity:70,tint:0x000000},audio:{spawn:'Fire1',travel:'Fire2',volume:24,pitch:96,pitchVar:8,cooldown:120,travelInterval:150,maxConcurrent:1}},
             chimney_smoke: {images:['smoke_a','smoke_b','smoke_c'],imageMode:'cycle',layer:'world',space:'world',
                 interval:7,burstCount:2,duration:-1,maxParticles:70,shape:'circle',radius:10,
                 lifeMin:150,lifeMax:260,vxMin:0.18,vxMax:0.55,vyMin:-0.85,vyMax:-0.45,
@@ -108,14 +110,14 @@
                 colorStart:0xffffff,colorMid:0x9fd8ff,colorEnd:0x5a3aff,
                 fields:[{type:'vortex',radius:170,strength:0.028}]},
             leaf_drift: {images:['leaf','leaf_a','leaf_b','leaf_c'],layer:'world',space:'world',
-                interval:9,burstCount:2,duration:-1,maxParticles:70,shape:'rect',width:560,height:80,
+                interval:12,burstCount:2,duration:-1,maxParticles:48,shape:'rect',width:480,height:68,
                 lifeMin:220,lifeMax:380,vxMin:0.45,vxMax:1.05,vyMin:0.18,vyMax:0.55,waveAmp:16,waveFreq:0.03,
                 rotation:0,rotMin:-180,rotMax:180,vRotMin:-2.4,vRotMax:2.4,
-                scaleStart:0.55,scaleEnd:0.65,opacityStart:210,opacityEnd:170,
+                scaleStart:0.44,scaleEnd:0.52,opacityStart:210,opacityEnd:170,
                 colorStart:0xd8e88a,colorMid:0x7fae4a,colorEnd:0x476b2a,depthSort:true,
-                shadow:{image:'glow',offsetY:26,scaleX:0.8,scaleY:0.25,opacity:65}},
+                shadow:{image:'glow',offsetY:21,scaleX:0.64,scaleY:0.20,opacity:65}},
             ember_rise: {images:['ember_a','ember_b','spark_a'],layer:'world',space:'world',blend:'add',
-                interval:3,burstCount:2,duration:-1,maxParticles:85,shape:'rect',width:180,height:24,
+                interval:4,burstCount:2,duration:-1,maxParticles:64,shape:'rect',width:180,height:24,
                 lifeMin:90,lifeMax:190,vxMin:-0.3,vxMax:0.3,vyMin:-1.15,vyMax:-0.55,waveAmp:10,waveFreq:0.04,
                 scaleStart:0.4,scaleEnd:0.12,opacityStart:220,opacityEnd:0,
                 colorStart:0xfff0a0,colorMid:0xff7020,colorEnd:0x5a0d00},
@@ -125,13 +127,13 @@
                 scaleStart:0.7,scaleEnd:1.7,opacityStart:105,opacityEnd:0,
                 colorStart:0xffffff,colorMid:0xbfeaff,colorEnd:0x5f8fc9,depthSort:true},
             poison_bubbles: {images:['bubble_a','bubble_b','orb_a'],layer:'world',space:'world',blend:'screen',
-                interval:5,burstCount:2,duration:-1,maxParticles:65,shape:'rect',width:180,height:30,
+                interval:7,burstCount:2,duration:-1,maxParticles:48,shape:'rect',width:180,height:30,
                 lifeMin:70,lifeMax:150,vxMin:-0.2,vxMax:0.2,vyMin:-0.75,vyMax:-0.3,
                 scaleStart:0.35,scaleEnd:0.75,opacityStart:165,opacityEnd:0,
                 colorStart:0xd8ff9a,colorMid:0x69c93a,colorEnd:0x1d5a16,
                 subEmitters:[{trigger:'death',count:3,probability:0.55,config:{images:['splash_a','splash_b'],life:20,scaleStart:0.3,scaleEnd:0.65,opacityStart:130,opacityEnd:0}}]},
             holy_motes: {images:['mote','star_a','star_b'],layer:'world',space:'world',blend:'add',
-                interval:6,burstCount:2,duration:-1,maxParticles:60,shape:'circle',radius:90,
+                interval:8,burstCount:2,duration:-1,maxParticles:45,shape:'circle',radius:90,
                 lifeMin:120,lifeMax:240,vxMin:-0.18,vxMax:0.18,vyMin:-0.65,vyMax:-0.25,
                 scaleStart:0.35,scaleEnd:0.65,opacityStart:180,opacityEnd:0,
                 colorStart:0xffffff,colorMid:0xffe9a0,colorEnd:0xd79a2e},
@@ -205,6 +207,10 @@
         var key = normalize(name);
         if (!definitions()[key]) { console.warn('[ParticlePresets] Unknown preset "' + name + '".'); return null; }
         var cfg = merge({x:Number(x || 0), y:Number(y || 0), tag:'particlepreset:' + key}, opts || {});
+        if ((key === 'rain' || key === 'snow') && cfg.screenAnchor !== false) {
+            cfg.x = ((typeof Graphics !== 'undefined' && Graphics.width) ? Graphics.width : 960) * 0.5;
+            cfg.y = -8;
+        }
         var preset = pc.getPreset ? pc.getPreset('particlepreset_' + key) : null;
         if (cfg.audio === false) cfg.audio = null;
         var emitter = pc.createEmitter('particlepreset_' + key, cfg);

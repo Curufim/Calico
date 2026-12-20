@@ -1,9 +1,9 @@
 /*:
- * @plugindesc v1.2.1 8-column state-based SV animation system (dash motion & echoes handled by BattleDashFX). Requires BattleEngine, BattleDashFX, BattleDeathAnim.
+ * @plugindesc v1.2.2 8-column state-based SV animation system (dash motion & echoes handled by BattleDashFX). Requires BattleEngine, BattleDashFX, BattleDeathAnim.
  * @author
  *
  * @help
- * BattleSprite.js v1.2.1
+ * BattleSprite.js v1.2.2
  * ======================
  * Load AFTER BattleEngine, BattleUI, BattleCamera, BattleStatus,
  * BattleDamage, BattleDeathAnim, BattleDashFX, BattleEnemyHealth, BattleTarget.
@@ -34,8 +34,8 @@
  *   $svframes:<state>=<count>  Override frame count
  *   $melee / $ranged / $magical Action tag mode for dash & cast animations
  *
- * Enemy troop sprites use 'casting' for $magical skills. The 'dashing'
- * state is disabled for enemy troop sprites.
+ * Enemy troop sprites use 'casting' for $magical skills and 'dashing'
+ * for $melee skills. BattleDashFX moves troop sprites forward.
  *
  * DEBUG
  * -----
@@ -182,7 +182,6 @@
     // ================================================================
     BattlerSV.prototype.playState = function(stateName) {
         if (this._isLegacySheet()) return false;
-        if (this._isEnemy && stateName === 'dashing') return false;
         var cfg = STATES[stateName];
         if (!cfg) return false;
 
@@ -448,9 +447,8 @@
 
         if (action.type === 'attack' || action.type === 'skill') {
             var mode = _getActionTagMode(action, attacker);
-            var attackerIsEnemy = !!(attacker.isEnemy && attacker.isEnemy());
             if (mode === 'melee') {
-                if (!attackerIsEnemy && !attackerSpr._dashPhase) {
+                if (!attackerSpr._dashPhase) {
                     attackerSpr.playState('dashing');
                 }
             } else if (mode === 'magical') {
