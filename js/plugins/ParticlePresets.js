@@ -179,9 +179,9 @@
                 trail:{interval:2,life:12,opacityStart:130,opacityEnd:0,scaleStart:0.35,scaleEnd:0.05},audio:{spawn:'Crash',impact:'Explosion1',volume:52,pitch:104,pitchVar:8,cooldown:30,maxConcurrent:2}},
             // Sequenced in spawnMagicalCast; this entry registers the name,
             // list() membership and phase-A config for validation.
-            magical_cast: {image:'rune_flip',frameCols:8,frameRows:1,frameMode:'once',animSpeed:0.25,
+            magical_cast: {image:'rune_flip',frameCols:8,frameRows:1,frameMode:'once',animSpeed:0.20,
                 layer:'ground',space:'world',blend:'add',interval:999,burstCount:1,duration:2,
-                maxParticles:1,life:158,scaleStart:2,scaleEnd:2,opacityStart:255,opacityEnd:255,
+                maxParticles:1,life:158,scaleStart:1,scaleEnd:1,opacityStart:255,opacityEnd:255,
                 colorStart:0xcfe8ff,colorEnd:0xcfe8ff,fieldResponse:0,
                 audio:{spawn:'Magic1',volume:70,pitch:100,cooldown:0,maxConcurrent:2}},
             residue_fire: residue(['ember_a','ember_b','flame_a','smoke_b'],[0xffd76a,0xff6a1a,0x3a0d00],{blend:'add'}),
@@ -198,7 +198,7 @@
     }
 
     // magical_cast timeline (frames @60fps, total 158):
-    //   0-32   rune_flip 8 frames @4f each, display 128px (scale 2)
+    //   0-32   rune_flip 8 frames @4f each, display 128px (scale 1)
     //   32     last frame replaced in place by rune_a at 50% size (64px)
     //   32-122 rune_a spins CCW, angular velocity ramping up (angle ~ t^3,
     //          2 full turns), then a sudden stop at frame 122
@@ -286,7 +286,7 @@
             var age = p.age, scale, opacity;
             enforceBehind(p);
             if (age < MC_FLIP_FRAMES) {
-                scale = 2 * mult;
+                scale = 1 * mult;
                 var fadeIn = Math.min(1, age / 6);
                 opacity = 255 * (1 - (1 - fadeIn) * (1 - fadeIn));
                 p.rotation = 0;
@@ -327,12 +327,12 @@
 
         var particle = pc.spawn({
             image: 'rune_flip', frameCols: 8, frameRows: 1,
-            frameMode: 'once', animSpeed: 0.25,
+            frameMode: 'once', animSpeed: 0.20,
             x: x, y: y, life: total,
             layer: 'ground', space: space, blend: opts.blend || 'add',
             tag: tag, priority: opts.priority || 'high', seed: opts.seed,
             fieldResponse: 0,
-            scaleStart: 2 * mult, scaleEnd: 2 * mult,
+            scaleStart: 1 * mult, scaleEnd: 1 * mult,
             opacityStart: 0, opacityEnd: 255,
             colorStart: tint, colorEnd: tint,
             onUpdate: choreograph
