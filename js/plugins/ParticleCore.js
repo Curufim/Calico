@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v3.0.0 Core particle engine: force fields, region fields, collision, depth/shadows, variants, trails & sub-emitters.
+ * @plugindesc v4.0.0 Core particles: fields, collision, depth, map-ready presets, time, seeds, adaptive quality, audio, validation/debug.
  * @author
  *
  * @param Pool Size
@@ -19,7 +19,7 @@
  * @default true
  *
  * @help
- * ParticleCore.js v3.0.0
+ * ParticleCore.js v4.0.0
  * ===================================
  * Backward-compatible foundation for the RPG Maker MV particle system.
  * Existing image/texture, frames:1|3, emitter, tag, protected-particle,
@@ -194,6 +194,27 @@
  *   setRegionField(id,cfg), getRegionFields(), refreshRegionFields()
  *   getStats() -> {activeParticles,activeEmitters,activeFields,collisions,...
  *                  spawned,dropped}
+ *
+ * Phase 3:
+ *   seed:123|'name' on spawn/emitter/preset config. Emitter bursts and
+ *     descendants continue one deterministic sequence; same seed/config
+ *     reproduces the same pattern. Unseeded behavior is unchanged.
+ *   setTimeScale(scale[,tagOrPrefix*]), getTimeScale([tag]),
+ *     pauseParticles(), resumeParticles(), isPaused(). Fields, trails,
+ *     sub-emitters, collision, residue emitters and flipbooks obey time.
+ *   setQuality('auto'|'high'|'medium'|'low'|'minimal'|0..3),
+ *     getPerformance(), setTagBudget(tag,max), setSceneBudget(max).
+ *     Auto degradation order: trails, sub-emitters, ambient, residue,
+ *     shadows, nonessential spawns. priority:'critical'|'high'|'normal'|
+ *     'low'|'ambient'|'residue' (boss/godrays inferred critical).
+ *   audio:{spawn:'Wind1',travel:'Magic1',collision:'Splash',
+ *     impact:'Explosion1',residue:'Fire1',expire:'Heal1',volume:70,
+ *     pitch:100,pitchVar:8,cooldown:12,maxConcurrent:2,distance:700,
+ *     travelInterval:30}  Cue values may be {name,volume,pitch,...}.
+ *     Audio is opt-in per config/preset; cooldown/concurrency prevent spam.
+ *   validateConfig(config), validatePreset(name) -> {ok,errors,warnings}
+ *   setDebugOverlay(true|false), getDebugStats(), registerTextureNames([]),
+ *     registerAudioNames([]), playAudioCue(cue,particleOrPoint,phase)
  */
 (function() {
     'use strict';
@@ -221,6 +242,33 @@
     var _statsCollisions = 0;
     var _regionFieldOverrides = Object.create(null);
     var _regionCache = null;
+    var _currentRng = null;
+    var _frame = 0;
+    var _paused = false;
+    var _globalTimeScale = 1;
+    var _tagTimeScales = Object.create(null);
+    var _qualityMode = 'auto';
+    var _qualityLevel = 0;
+    var _frameMsEma = 16.7;
+    var _updateMsEma = 0;
+    var _lastUpdateStamp = 0;
+    var _qualityCooldown = 0;
+    var _spawnedThisFrame = 0;
+    var _spawnCounter = 0;
+    var _tagCounts = Object.create(null);
+    var _tagBudgets = Object.create(null);
+    var _sceneBudget = 0;
+    var _statsTrails = 0;
+    var _statsSubEmitters = 0;
+    var _statsAudio = 0;
+    var _audioState = Object.create(null);
+    var _debugOverlay = false;
+    var _debugSprite = null;
+    var _debugBitmap = null;
+    var _knownTextures = Object.create(null);
+    var _knownAudio = Object.create(null);
+    ('beam bolt_a bolt_b bubble_a bubble_b cloud1 cloud2 cloud3 diamond_a diamond_b droplet_a droplet_b dust_a dust_b ember_a ember_b flame_a flame_b flame_flip flare_a flare_b footprint frost_a frost_b glow halo_a halo_b leaf leaf_a leaf_b leaf_c mote mote_a mote_b orb_a orb_b petal_a petal_b ray ring ring_a ring_b ring_flip rune_a rune_b rune_c rune_flip shaft shard_a shard_b shard_c shards slash_a slash_b smoke smoke_a smoke_b smoke_c smoke_flip snow_a snow_b spark spark_a spark_b spark_c spark_flip splash_a splash_b splash_flip star star_a star_b stars vignette wave_a wave_b').split(' ').forEach(function(n){_knownTextures[n]=true;});
+    ('Absorb1 Absorb2 Attack1 Attack2 Attack3 Bell1 Bell2 Bell3 Blind Blow1 Blow2 Blow3 Buzzer1 Cancel1 Close1 Coin Collapse1 Collapse2 Crash Cursor1 Cursor2 Damage1 Damage2 Damage3 Damage4 Damage5 Darkness1 Darkness2 Darkness3 Darkness4 Darkness5 Decision1 Decision2 Earth1 Earth2 Earth3 Earth4 Earth5 Equip1 Evasion1 Evasion2 Explosion1 Explosion2 Fall Fire1 Fire2 Fire3 Flash1 Flash2 Heal1 Heal2 Heal3 Ice1 Ice2 Ice3 Ice4 Ice5 Item1 Item2 Item3 Jump1 Jump2 Knock Laser1 Laser2 Laugh Magic1 Magic2 Magic3 Magic4 Miss Move1 Move2 Move3 Move4 Move5 Paralyze1 Paralyze2 Paralyze3 Parry Poison Pollen Powerup Raise1 Raise2 Recovery Reflection Run Saint1 Saint2 Saint3 Saint4 Saint5 Sand Save Scream Sheep Shop1 Shop2 Shot1 Shot2 Shot3 Silence Siren Skill1 Skill2 Skill3 Slash1 Slash2 Slash3 Slash4 Slash5 Sleep Sound1 Sound2 Sound3 Splash Stare Starlight Switch1 Switch2 Switch3 Sword1 Sword2 Sword3 Sword4 Sword5 Teleport Thunder1 Thunder2 Thunder3 Thunder4 Thunder5 Thunder6 Thunder7 Thunder8 Thunder9 Thunder10 Up1 Up2 Up3 Up4 Water1 Water2 Water3 Water4 Water5 Wind1 Wind2 Wind3 Wind4 Wind5 Wind6 Wind7').split(' ').forEach(function(n){_knownAudio[n]=true;});
     var REGION_FIELD_DEFAULTS = {
         240:{type:'wind',angle:0,strength:0.045},241:{type:'wind',angle:180,strength:0.045},
         242:{type:'vortex',strength:0.055},243:{type:'attractor',strength:0.045},
@@ -238,6 +286,29 @@
     // ================================================================
     // Math & Easing Helpers
     // ================================================================
+    function hashSeed(seed) {
+        var text = String(seed), h = 2166136261;
+        for (var i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 16777619); }
+        return h >>> 0;
+    }
+    function makeRng(seed) {
+        var state = hashSeed(seed) || 0x9e3779b9;
+        var rng = function() {
+            state = (state + 0x6D2B79F5) >>> 0;
+            var t = state;
+            t = Math.imul(t ^ (t >>> 15), t | 1);
+            t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+            return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+        rng._variant = Object.create(null);
+        rng._seed = seed;
+        return rng;
+    }
+    function rand01() { return _currentRng ? _currentRng() : Math.random(); }
+    function withRng(rng, fn) {
+        var old = _currentRng; _currentRng = rng || old;
+        try { return fn(); } finally { _currentRng = old; }
+    }
     function degToRad(deg) {
         return (Number(deg || 0) * Math.PI) / 180;
     }
@@ -253,7 +324,7 @@
         var a = hasMin ? Number(minVal) : Number(maxVal);
         var b = hasMax ? Number(maxVal) : a;
         if (a === b) return a;
-        return a + Math.random() * (b - a);
+        return a + rand01() * (b - a);
     }
 
     function randIntRange(minVal, maxVal, fallback) {
@@ -341,7 +412,7 @@
     function resolveColorRamp(cfg) {
         var start = null, mid = null, end = null;
         if (cfg.palette && Object.prototype.toString.call(cfg.palette) === '[object Array]' && cfg.palette.length > 0) {
-            var entry = cfg.palette[Math.floor(Math.random() * cfg.palette.length)];
+            var entry = cfg.palette[Math.floor(rand01() * cfg.palette.length)];
             if (entry && typeof entry === 'object') {
                 start = parseColor(entry.start != null ? entry.start : entry.colorStart);
                 mid = parseColor(entry.mid != null ? entry.mid : entry.colorMid);
@@ -412,15 +483,21 @@
         if (names.length === 1) return names[0];
         var mode = String(cfg.imageMode || 'random').toLowerCase();
         var key = mode + '\u0001' + names.join('\u0001');
-        if (!_variantState[key]) {
-            if (_variantStateCount >= 128) {
-                _variantState = Object.create(null);
-                _variantStateCount = 0;
+        var state;
+        if (_currentRng) {
+            if (!_currentRng._variant[key]) _currentRng._variant[key] = { last: -1, cycle: 0 };
+            state = _currentRng._variant[key];
+        } else {
+            if (!_variantState[key]) {
+                if (_variantStateCount >= 128) {
+                    _variantState = Object.create(null);
+                    _variantStateCount = 0;
+                }
+                _variantState[key] = { last: -1, cycle: 0 };
+                _variantStateCount++;
             }
-            _variantState[key] = { last: -1, cycle: 0 };
-            _variantStateCount++;
+            state = _variantState[key];
         }
-        var state = _variantState[key];
         var idx;
         if (mode === 'cycle') {
             idx = state.cycle % names.length;
@@ -435,9 +512,9 @@
                 total += w;
             }
             if (total <= 0) {
-                idx = Math.floor(Math.random() * names.length);
+                idx = Math.floor(rand01() * names.length);
             } else {
-                var roll = Math.random() * total;
+                var roll = rand01() * total;
                 idx = names.length - 1;
                 for (var j = 0; j < weights.length; j++) {
                     roll -= weights[j];
@@ -445,9 +522,9 @@
                 }
             }
         } else {
-            idx = Math.floor(Math.random() * names.length);
+            idx = Math.floor(rand01() * names.length);
             if (idx === state.last) {
-                idx = (idx + 1 + Math.floor(Math.random() * (names.length - 1))) % names.length;
+                idx = (idx + 1 + Math.floor(rand01() * (names.length - 1))) % names.length;
             }
         }
         state.last = idx;
@@ -680,7 +757,12 @@
             depthOpacity: null,
             baseZIndex: 0,
             shadow: null,
-            shadowSprite: null
+            shadowSprite: null,
+            audio: null,
+            priority: 'normal',
+            _rng: null,
+            _lastTrailStep: 0,
+            _lastTravelStep: 0
         };
     }
 
@@ -734,6 +816,10 @@
 
     function releaseParticle(p, removeFromActiveList) {
         if (!p) return;
+        if (p._counted) {
+            p._counted = false;
+            if (p.tag && _tagCounts[p.tag]) _tagCounts[p.tag] = Math.max(0, _tagCounts[p.tag] - 1);
+        }
         if (p._trailToken) {
             p._trailToken.alive = Math.max(0, p._trailToken.alive - 1);
             p._trailToken = null;
@@ -763,6 +849,11 @@
         p.depthScale = null;
         p.depthOpacity = null;
         p.shadow = null;
+        p.audio = null;
+        p.priority = 'normal';
+        p._rng = null;
+        p._lastTrailStep = 0;
+        p._lastTravelStep = 0;
         if (p.shadowSprite) {
             p.shadowSprite.visible = false;
             p.shadowSprite.bitmap = null;
@@ -920,26 +1011,26 @@
         if (shape === 'line') {
             var w = Number(cfg.width || 0);
             var h = Number(cfg.height || 0);
-            var u = Math.random();
+            var u = rand01();
             ox += -w * 0.5 + w * u;
             oy += -h * 0.5 + h * u;
         } else if (shape === 'rect') {
             var rw = Number(cfg.width || 0);
             var rh = Number(cfg.height || 0);
-            ox += (Math.random() - 0.5) * rw;
-            oy += (Math.random() - 0.5) * rh;
+            ox += (rand01() - 0.5) * rw;
+            oy += (rand01() - 0.5) * rh;
         } else if (shape === 'circle') {
             var radC = Number(cfg.radius != null ? cfg.radius : 32);
-            var thetaC = Math.random() * Math.PI * 2;
-            var distC = radC * Math.sqrt(Math.random());
+            var thetaC = rand01() * Math.PI * 2;
+            var distC = radC * Math.sqrt(rand01());
             ox += Math.cos(thetaC) * distC;
             oy += Math.sin(thetaC) * distC;
             radialAngle = radToDeg(thetaC);
         } else if (shape === 'ring') {
             var outerR = Number(cfg.radius != null ? cfg.radius : 32);
             var innerR = Math.max(0, Math.min(outerR, Number(cfg.innerRadius != null ? cfg.innerRadius : outerR * 0.7)));
-            var thetaR = Math.random() * Math.PI * 2;
-            var distR = innerR + Math.random() * (outerR - innerR);
+            var thetaR = rand01() * Math.PI * 2;
+            var distR = innerR + rand01() * (outerR - innerR);
             ox += Math.cos(thetaR) * distR;
             oy += Math.sin(thetaR) * distR;
             radialAngle = radToDeg(thetaR);
@@ -947,9 +1038,9 @@
             var arcR = Number(cfg.radius != null ? cfg.radius : 32);
             var startDeg = cfg.arcStart != null ? Number(cfg.arcStart) : -45;
             var endDeg = cfg.arcEnd != null ? Number(cfg.arcEnd) : 45;
-            var chosenDeg = startDeg + Math.random() * (endDeg - startDeg);
+            var chosenDeg = startDeg + rand01() * (endDeg - startDeg);
             var thetaA = degToRad(chosenDeg);
-            var distA = arcR * Math.sqrt(Math.random());
+            var distA = arcR * Math.sqrt(rand01());
             ox += Math.cos(thetaA) * distA;
             oy += Math.sin(thetaA) * distA;
             radialAngle = chosenDeg;
@@ -1012,8 +1103,314 @@
             dropped: _statsDropped,
             activeFields: _fields.length,
             collisions: _statsCollisions,
+            trailsSpawned: _statsTrails,
+            subEmittersSpawned: _statsSubEmitters,
+            audioCues: _statsAudio,
+            qualityLevel: _qualityLevel,
+            qualityMode: _qualityMode,
+            frameMs: _frameMsEma,
+            updateMs: _updateMsEma,
+            timeScale: _globalTimeScale,
+            paused: _paused,
             regionFieldIds: Object.keys(REGION_FIELD_DEFAULTS).map(function(k){return Number(k);})
         };
+    }
+
+    // ================================================================
+    // Phase 3: time, performance, audio, validation, debug
+    // ================================================================
+    function priorityOf(cfg) {
+        var p = String((cfg && cfg.priority) || '').toLowerCase();
+        if (['critical','high','normal','low','ambient','residue'].indexOf(p) >= 0) return p;
+        var tag = String((cfg && (cfg.tag || cfg.owner)) || '');
+        if (tag === 'godrays' || tag.indexOf('particlebattle:boss') === 0 || tag.indexOf('boss') >= 0) return 'critical';
+        if (tag.indexOf('residue') >= 0) return 'residue';
+        if (tag.indexOf('ambient') >= 0 || tag.indexOf('particlemap') === 0 || tag.indexOf('weather') >= 0) return 'ambient';
+        if (tag.indexOf('particlepreset:') === 0) return 'low';
+        return 'normal';
+    }
+    function qualityFactor(kind, priority) {
+        var q = _qualityLevel;
+        if (q <= 0 || priority === 'critical') return 1;
+        var table = {
+            trail:[1,0.5,0.25,0], subemitter:[1,0.7,0.4,0.2],
+            ambient:[1,0.7,0.4,0.2], residue:[1,0.8,0.5,0.25],
+            shadow:[1,1,0,0], low:[1,0.75,0.45,0.25],
+            normal:[1,0.9,0.8,0.55], high:[1,1,0.9,0.75]
+        };
+        var row = table[kind] || table[priority] || table.normal;
+        return row[Math.min(3, q)];
+    }
+    function deterministicAccept(factor) {
+        if (factor >= 1) return true;
+        if (factor <= 0) return false;
+        _spawnCounter++;
+        return ((_spawnCounter * 2654435761) % 1000) / 1000 < factor;
+    }
+    function setQuality(level) {
+        if (typeof level === 'string') {
+            var key = level.toLowerCase();
+            if (key === 'auto') { _qualityMode = 'auto'; return getPerformance(); }
+            var map = {high:0, medium:1, low:2, minimal:3};
+            if (map[key] == null) return getPerformance();
+            level = map[key];
+        }
+        _qualityMode = 'manual';
+        _qualityLevel = Math.max(0, Math.min(3, Math.floor(Number(level) || 0)));
+        return getPerformance();
+    }
+    function getPerformance() {
+        return {
+            mode:_qualityMode, qualityLevel:_qualityLevel,
+            quality:['high','medium','low','minimal'][_qualityLevel],
+            frameMs:_frameMsEma, updateMs:_updateMsEma,
+            fps:_frameMsEma > 0 ? 1000 / _frameMsEma : 60,
+            activeParticles:_activeParticles.length, poolSize:_pool.length,
+            spawnedThisFrame:_spawnedThisFrame, dropped:_statsDropped,
+            sceneBudget:_sceneBudget, tagBudgets:cloneNested(_tagBudgets)
+        };
+    }
+    function setTagBudget(tag, max) {
+        if (!tag) return false;
+        if (max == null || Number(max) <= 0) delete _tagBudgets[String(tag)];
+        else _tagBudgets[String(tag)] = Math.floor(Number(max));
+        return true;
+    }
+    function setSceneBudget(max) {
+        _sceneBudget = max == null ? 0 : Math.max(0, Math.floor(Number(max) || 0));
+        return _sceneBudget;
+    }
+    function updatePerformance(stamp, updateMs) {
+        if (_lastUpdateStamp && stamp > _lastUpdateStamp) {
+            var delta = Math.min(100, stamp - _lastUpdateStamp);
+            _frameMsEma += (delta - _frameMsEma) * 0.06;
+        }
+        _lastUpdateStamp = stamp;
+        _updateMsEma += (updateMs - _updateMsEma) * 0.08;
+        if (_qualityMode !== 'auto') return;
+        if (_qualityCooldown > 0) { _qualityCooldown--; return; }
+        var target = _frameMsEma > 32 ? 3 : (_frameMsEma > 24 ? 2 : (_frameMsEma > 19 ? 1 : 0));
+        if (target > _qualityLevel) {
+            _qualityLevel++;
+            _qualityCooldown = 180;
+        } else if (target < _qualityLevel && _frameMsEma < 16.8) {
+            _qualityLevel--;
+            _qualityCooldown = 300;
+        }
+    }
+    function setTimeScale(scale, tag) {
+        var value = clampNumber(scale, 0, 8, 1);
+        if (tag) _tagTimeScales[String(tag)] = value;
+        else _globalTimeScale = value;
+        return value;
+    }
+    function getTimeScale(tag) {
+        if (!tag) return _globalTimeScale;
+        var text = String(tag), best = null, bestLen = -1;
+        for (var key in _tagTimeScales) {
+            if (!Object.prototype.hasOwnProperty.call(_tagTimeScales, key)) continue;
+            if (key === text) return _globalTimeScale * _tagTimeScales[key];
+            if (key.charAt(key.length - 1) === '*' && text.indexOf(key.slice(0, -1)) === 0 && key.length > bestLen) {
+                best = _tagTimeScales[key]; bestLen = key.length;
+            }
+        }
+        return _globalTimeScale * (best == null ? 1 : best);
+    }
+    function pauseParticles() { _paused = true; return true; }
+    function resumeParticles() { _paused = false; return true; }
+    function isPaused() { return _paused; }
+    function registerTextureNames(names) {
+        var list = Object.prototype.toString.call(names) === '[object Array]' ? names : [names], n = 0;
+        for (var i = 0; i < list.length; i++) if (list[i]) { _knownTextures[String(list[i]).replace(/\.(png|jpg|jpeg)$/i,'')] = true; n++; }
+        return n;
+    }
+    function registerAudioNames(names) {
+        var list = Object.prototype.toString.call(names) === '[object Array]' ? names : [names], n = 0;
+        for (var i = 0; i < list.length; i++) if (list[i]) { _knownAudio[String(list[i]).replace(/\.(ogg|m4a)$/i,'')] = true; n++; }
+        return n;
+    }
+    function audioCueSpec(audio, phase) {
+        if (!audio) return null;
+        var cue = audio[phase];
+        if (!cue) return null;
+        if (typeof cue === 'string') cue = {name:cue};
+        if (!cue.name) return null;
+        return {
+            name:String(cue.name),
+            volume:cue.volume != null ? Number(cue.volume) : (audio.volume != null ? Number(audio.volume) : 70),
+            pitch:cue.pitch != null ? Number(cue.pitch) : (audio.pitch != null ? Number(audio.pitch) : 100),
+            pitchVar:cue.pitchVar != null ? Number(cue.pitchVar) : (audio.pitchVar != null ? Number(audio.pitchVar) : 0),
+            cooldown:cue.cooldown != null ? Number(cue.cooldown) : (audio.cooldown != null ? Number(audio.cooldown) : 12),
+            maxConcurrent:cue.maxConcurrent != null ? Number(cue.maxConcurrent) : (audio.maxConcurrent != null ? Number(audio.maxConcurrent) : 2),
+            distance:cue.distance != null ? Number(cue.distance) : (audio.distance != null ? Number(audio.distance) : 700)
+        };
+    }
+    function playAudioCue(cueOrAudio, point, phase) {
+        var spec = phase ? audioCueSpec(cueOrAudio, phase) :
+            audioCueSpec({cue:cueOrAudio}, 'cue');
+        if (!spec || typeof AudioManager === 'undefined' || !AudioManager.playSe) return false;
+        var state = _audioState[spec.name] || {last:-9999, stamps:[]};
+        _audioState[spec.name] = state;
+        if (_frame - state.last < Math.max(0, spec.cooldown)) return false;
+        state.stamps = state.stamps.filter(function(f){ return _frame - f < 30; });
+        if (state.stamps.length >= Math.max(1, spec.maxConcurrent)) return false;
+        var x = point && isFinite(point.x) ? Number(point.x) : (Graphics.width || 960) / 2;
+        var y = point && isFinite(point.y) ? Number(point.y) : (Graphics.height || 540) / 2;
+        var cx = (Graphics.width || 960) / 2, cy = (Graphics.height || 540) / 2;
+        if (point && point.space === 'world' && typeof $gamePlayer !== 'undefined' && $gamePlayer) {
+            var tw = ($gameMap && $gameMap.tileWidth) ? $gameMap.tileWidth() : 48;
+            var th = ($gameMap && $gameMap.tileHeight) ? $gameMap.tileHeight() : 48;
+            cx = ($gamePlayer._realX != null ? $gamePlayer._realX : $gamePlayer.x) * tw + tw / 2;
+            cy = ($gamePlayer._realY != null ? $gamePlayer._realY : $gamePlayer.y) * th + th / 2;
+        }
+        var dist = Math.sqrt((x-cx)*(x-cx) + (y-cy)*(y-cy));
+        var atten = spec.distance > 0 ? Math.max(0, 1 - dist / spec.distance) : 1;
+        if (atten <= 0.01) return false;
+        var pitch = spec.pitch + (spec.pitchVar ? (rand01() * 2 - 1) * spec.pitchVar : 0);
+        AudioManager.playSe({
+            name:spec.name,
+            volume:Math.max(0, Math.min(100, Math.round(spec.volume * atten))),
+            pitch:Math.max(50, Math.min(150, Math.round(pitch))),
+            pan:Math.max(-100, Math.min(100, Math.round((x - cx) / Math.max(1, cx) * 60)))
+        });
+        state.last = _frame;
+        state.stamps.push(_frame);
+        _statsAudio++;
+        return true;
+    }
+    function validateConfig(config, seenPresets) {
+        var errors = [], warnings = [];
+        if (!config || typeof config !== 'object') return {ok:false, errors:['config must be an object'], warnings:[]};
+        var images = [];
+        if (config.image || config.texture) images.push(config.image || config.texture);
+        if (config.images) images = images.concat(config.images);
+        if (!images.length) warnings.push('no image/images specified');
+        for (var i = 0; i < images.length; i++) {
+            var img = String(images[i]).replace(/\.(png|jpg|jpeg)$/i,'');
+            if (!_knownTextures[img] && !_bitmapCache[img]) warnings.push('unknown texture: ' + img);
+        }
+        if (config.count > 512 || config.burstCount > 512 || config.initialBurst > 512) warnings.push('burst count exceeds 512 cap');
+        if (config.maxParticles > POOL_SIZE) warnings.push('maxParticles exceeds pool size ' + POOL_SIZE);
+        if (config.life > MAX_PARTICLE_LIFE || config.lifeMax > MAX_PARTICLE_LIFE) warnings.push('life exceeds cap ' + MAX_PARTICLE_LIFE);
+        var region = config.regionId != null ? config.regionId : config.region;
+        if (region != null && (Number(region) < 0 || Number(region) > 255)) errors.push('invalid region id: ' + region);
+        if (config.fields) {
+            var fields = Object.prototype.toString.call(config.fields) === '[object Array]' ? config.fields : [config.fields];
+            var types = ['wind','vortex','attractor','repulsor','turbulence','updraft','downdraft','damping','path'];
+            for (var f = 0; f < fields.length; f++) {
+                if (types.indexOf(String(fields[f].type || 'wind').toLowerCase()) < 0) errors.push('invalid field type: ' + fields[f].type);
+                if (fields[f].regionId != null && (fields[f].regionId < 0 || fields[f].regionId > 255)) errors.push('invalid field region id: ' + fields[f].regionId);
+            }
+        }
+        if (config.collide && config.collide.response &&
+            ['bounce','slide','stick','kill','splash'].indexOf(String(config.collide.response).toLowerCase()) < 0) {
+            errors.push('invalid collision response: ' + config.collide.response);
+        }
+        if (config.subEmitters) {
+            if (config.subEmitters.length > 16) warnings.push('more than 16 sub-emitters');
+            for (var s = 0; s < config.subEmitters.length; s++) {
+                var sub = config.subEmitters[s] || {};
+                if (sub.count > 64 || sub.countMax > 64) warnings.push('sub-emitter count exceeds 64 cap');
+                if (sub.maxDepth > MAX_DESCENDANT_DEPTH) warnings.push('sub-emitter maxDepth exceeds ' + MAX_DESCENDANT_DEPTH);
+                var presetName = sub.preset || (typeof sub.config === 'string' ? sub.config : null);
+                if (presetName) {
+                    if (!hasPreset(presetName)) errors.push('unknown sub-emitter preset: ' + presetName);
+                    else if (seenPresets && seenPresets[presetName]) warnings.push('recursive sub-emitter preset: ' + presetName);
+                }
+                if (sub.config && typeof sub.config === 'object') {
+                    var child = validateConfig(sub.config, seenPresets);
+                    errors = errors.concat(child.errors);
+                    warnings = warnings.concat(child.warnings);
+                }
+            }
+        }
+        if (config.trail && config.trail.recursive) warnings.push('recursive trail enabled; bounded by descendant depth');
+        if (config.audio) {
+            var phases = ['spawn','travel','collision','impact','residue','expire'];
+            for (var a = 0; a < phases.length; a++) {
+                var spec = audioCueSpec(config.audio, phases[a]);
+                if (spec && !_knownAudio[spec.name]) warnings.push('unknown audio cue: ' + spec.name);
+            }
+        }
+        return {ok:errors.length === 0, errors:errors, warnings:warnings};
+    }
+    function validatePreset(name) {
+        var preset = getPreset(name);
+        if (!preset) return {ok:false, errors:['unknown preset: ' + name], warnings:[]};
+        var seen = {}; seen[String(name)] = true;
+        var result = validateConfig(preset, seen);
+        result.name = String(name);
+        return result;
+    }
+    function getDebugStats() {
+        var stats = getStats(), shadows = 0, residue = 0, orphans = 0;
+        for (var i = 0; i < _activeParticles.length; i++) {
+            var p = _activeParticles[i];
+            if (p.shadowSprite && p.shadowSprite.visible) shadows++;
+            if (String(p.tag || '').indexOf('residue') >= 0) residue++;
+            if (!p.sprite || !p.sprite.parent) orphans++;
+        }
+        stats.trailsSpawned = _statsTrails;
+        stats.subEmittersSpawned = _statsSubEmitters;
+        stats.audioCues = _statsAudio;
+        stats.activeShadows = shadows;
+        stats.activeResidue = residue;
+        stats.orphans = orphans;
+        stats.performance = getPerformance();
+        stats.timeScale = _globalTimeScale;
+        stats.paused = _paused;
+        stats.frame = _frame;
+        return stats;
+    }
+    function setDebugOverlay(enabled) {
+        _debugOverlay = !!enabled;
+        if (!_debugOverlay && _debugSprite) _debugSprite.visible = false;
+        return _debugOverlay;
+    }
+    function updateDebugOverlay() {
+        if (!_debugOverlay) return;
+        var scene = SceneManager._scene;
+        if (!scene || typeof Bitmap === 'undefined') return;
+        if (!_debugSprite) {
+            _debugBitmap = new Bitmap(Graphics.width || 960, Graphics.height || 540);
+            _debugSprite = new Sprite(_debugBitmap);
+            _debugSprite.name = 'ParticleCore_DebugOverlay';
+        }
+        if (_debugSprite.parent !== scene) {
+            if (_debugSprite.parent) _debugSprite.parent.removeChild(_debugSprite);
+            scene.addChild(_debugSprite);
+        }
+        _debugSprite.visible = true;
+        if (_frame % 12 !== 0) return;
+        var b = _debugBitmap, st = getDebugStats(), perf = st.performance;
+        b.clear();
+        b.fillRect(8, 8, 392, 188, 'rgba(8,12,18,0.82)');
+        b.fillRect(8, 8, 392, 1, '#7fd4ff'); b.fillRect(8, 195, 392, 1, '#7fd4ff');
+        b.fillRect(8, 8, 1, 188, '#7fd4ff'); b.fillRect(399, 8, 1, 188, '#7fd4ff');
+        b.fontFace = 'GameFont'; b.fontSize = 14; b.textColor = '#ffffff'; b.outlineColor = '#000000'; b.outlineWidth = 2;
+        var lines = [
+            'PARTICLES ' + st.activeParticles + '/' + st.poolSize + ' emitters ' + st.activeEmitters + ' fields ' + st.activeFields,
+            'quality ' + perf.quality + ' (' + perf.mode + ') frame ' + perf.frameMs.toFixed(1) + 'ms update ' + perf.updateMs.toFixed(2) + 'ms',
+            'spawned ' + st.spawned + ' dropped ' + st.dropped + ' queue ' + st.queuedSpawns,
+            'trails ' + st.trailsSpawned + ' sub ' + st.subEmittersSpawned + ' collisions ' + st.collisions,
+            'residue ' + st.activeResidue + ' shadows ' + st.activeShadows + ' audio ' + st.audioCues + ' orphans ' + st.orphans,
+            'time x' + st.timeScale + (st.paused ? ' PAUSED' : '') + ' frame ' + st.frame
+        ];
+        for (var i = 0; i < lines.length; i++) b.drawText(lines[i], 16, 14 + i * 22, 376, 20, 'left');
+        for (var f = 0; f < _fields.length; f++) {
+            var field = _fields[f];
+            if (field.space !== 'screen') continue;
+            var fw = field.width || (field.radius ? field.radius * 2 : 24);
+            var fh = field.height || (field.radius ? field.radius * 2 : 24);
+            b.fillRect(field.x - fw / 2, field.y - fh / 2, fw, 1, 'rgba(127,212,255,0.65)');
+            b.fillRect(field.x - fw / 2, field.y + fh / 2, fw, 1, 'rgba(127,212,255,0.65)');
+            b.fillRect(field.x - fw / 2, field.y - fh / 2, 1, fh, 'rgba(127,212,255,0.65)');
+            b.fillRect(field.x + fw / 2, field.y - fh / 2, 1, fh, 'rgba(127,212,255,0.65)');
+        }
+        for (var pIdx = 0; pIdx < Math.min(200, _activeParticles.length); pIdx++) {
+            var p = _activeParticles[pIdx];
+            if (p.sprite) b.fillRect(p.sprite.x - 1, p.sprite.y - 1, 2, 2, '#ffd76a');
+        }
     }
 
     function mergeConfig(presetOrConfig, opts) {
@@ -1024,7 +1421,7 @@
         var nested = {
             images: true, imageWeights: true, palette: true,
             trail: true, subEmitters: true, data: true, fields: true,
-            collide: true, shadow: true, depthScale: true, depthOpacity: true
+            collide: true, shadow: true, depthScale: true, depthOpacity: true, audio: true
         };
         for (var k in base) {
             if (Object.prototype.hasOwnProperty.call(base, k)) {
@@ -1041,7 +1438,7 @@
         return out;
     }
 
-    function queueDescendant(config, opts, ownerEmitter, delay, depth, trailToken) {
+    function queueDescendant(config, opts, ownerEmitter, delay, depth, trailToken, rng) {
         if (_spawnQueue.length >= SPAWN_QUEUE_CAP) {
             _statsDropped++;
             return false;
@@ -1052,7 +1449,8 @@
             ownerEmitter: ownerEmitter || null,
             delay: Math.max(0, Math.floor(clampNumber(delay, 0, 36000, 0))),
             depth: depth,
-            trailToken: trailToken || null
+            trailToken: trailToken || null,
+            rng: rng || _currentRng || null
         });
         return true;
     }
@@ -1084,6 +1482,7 @@
             Math.floor(clampNumber(trail.maxDepth, 0, MAX_DESCENDANT_DEPTH, MAX_DESCENDANT_DEPTH)));
         if (p.depth + 1 > maxDepth) return;
 
+        _statsTrails++;
         var state = captureParticleState(p);
         var velocityFactor = inheritanceFactor(trail.inheritVelocity, 0);
         var cfg = {
@@ -1144,7 +1543,7 @@
             cfg.subEmitters = cloneNested(p._subEmitterConfig || []);
         }
         var owner = trail.owner === 'emitter' ? p.emitter : null;
-        if (queueDescendant(cfg, {}, owner, 0, p.depth + 1, p.trailToken)) {
+        if (queueDescendant(cfg, {}, owner, 0, p.depth + 1, p.trailToken, p._rng)) {
             p.trailToken.alive++;
         }
     }
@@ -1154,7 +1553,7 @@
             Math.floor(clampNumber(entry.maxDepth, 0, MAX_DESCENDANT_DEPTH, 3)));
         if (p.depth + 1 > maxDepth) return;
         var probability = clampNumber(entry.probability, 0, 1, 1);
-        if (probability <= 0 || Math.random() > probability) return;
+        if (probability <= 0 || rand01() > probability) return;
 
         var base = null;
         if (typeof entry.preset === 'string') {
@@ -1178,7 +1577,8 @@
         var count;
         if (entry.count != null) count = Number(entry.count);
         else count = randIntRange(entry.countMin, entry.countMax, 1);
-        count = Math.floor(clampNumber(count, 0, 64, 1));
+        count = Math.floor(clampNumber(count, 0, 64, 1) * qualityFactor('subemitter', p.priority));
+        _statsSubEmitters += count;
 
         var velocityFactor = inheritanceFactor(entry.inheritVelocity, 0) *
             clampNumber(entry.velocityScale, -16, 16, 1);
@@ -1199,7 +1599,7 @@
             if (entry.inheritColor && !hasExplicitColor) child.tint = state.tint;
             if (!entry.allowProtected) child.protected = false;
             if (child.fieldResponse == null) child.fieldResponse = p.fieldResponse;
-            queueDescendant(child, {}, null, entry.delay || 0, p.depth + 1, null);
+            queueDescendant(child, {}, null, entry.delay || 0, p.depth + 1, null, p._rng);
         }
     }
 
@@ -1216,7 +1616,9 @@
                 entry._fired = true;
             } else if (trigger === 'interval') {
                 var interval = Math.max(1, Math.floor(clampNumber(entry.interval, 1, 36000, 10)));
-                if (p.age <= 0 || p.age % interval !== 0) continue;
+                var step = Math.floor(p.age / interval);
+                if (p.age <= 0 || step <= (entry._lastStep || 0)) continue;
+                entry._lastStep = step;
             } else if (trigger === 'birth') {
                 if (entry._fired) continue;
                 entry._fired = true;
@@ -1233,7 +1635,7 @@
             var item = _spawnQueue.shift();
             processed++;
             if (item.delay > 0) {
-                item.delay--;
+                item.delay -= Math.max(0.05, _globalTimeScale);
                 _spawnQueue.push(item);
                 continue;
             }
@@ -1242,7 +1644,8 @@
                 depth: item.depth,
                 descendant: true,
                 trailToken: item.trailToken,
-                bypassOwnerCap: !!item.trailToken
+                bypassOwnerCap: !!item.trailToken,
+                rng: item.rng || null
             });
             if (!spawned && item.trailToken) {
                 item.trailToken.alive = Math.max(0, item.trailToken.alive - 1);
@@ -1323,7 +1726,7 @@
             if((f.ownerEmitter&&!f.ownerEmitter.active)||(f.ownerParticle&&!f.ownerParticle.active)){_fields.splice(i,1);continue;}
             var pos=fieldFollowPos(f);
             if(pos){f.x=pos.x+f.followOffsetX;f.y=pos.y+f.followOffsetY;}
-            f.age++;
+            f.age += getTimeScale(f.tags && f.tags[0]);
             if(f.life>0&&f.age>=f.life)_fields.splice(i,1);
         }
     }
@@ -1437,7 +1840,7 @@
         return !!(scene&&(scene._battleField||(scene._spriteset&&scene._spriteset._battleField)||
             (typeof Scene_Battle==='function'&&scene instanceof Scene_Battle)));
     }
-    function applyRegionField(p) {
+    function applyRegionField(p, dt) {
         if(p.space!=='world'||isBattleSceneNow())return;
         if(typeof $gameMap==='undefined'||!$gameMap||typeof $gameMap.regionId!=='function')return;
         var tw=$gameMap.tileWidth?$gameMap.tileWidth():48,th=$gameMap.tileHeight?$gameMap.tileHeight():48;
@@ -1449,15 +1852,16 @@
         if(tags&&tags.indexOf(p.tag)<0)return;
         var center=cfg.center||{x:p.x,y:p.y};
         var pseudo={age:Graphics.frameCount||0,scale:cfg.scale||0.012,speed:cfg.speed||0.025,path:cfg.path};
-        applyFieldForce(p,cfg.type,center.x,center.y,cfg.angle||0,cfg.strength,1,pseudo);
+        applyFieldForce(p,cfg.type,center.x,center.y,cfg.angle||0,cfg.strength * (dt == null ? 1 : dt),1,pseudo);
     }
-    function applyFields(p) {
+    function applyFields(p, dt) {
         if(!p.fieldResponse)return;
+        var scale = dt == null ? 1 : dt;
         for(var i=0;i<_fields.length;i++){
             var f=_fields[i];if(!f.enabled)continue;
-            var w=fieldWeight(f,p);if(w>0)applyFieldForce(p,f.type,f.x,f.y,f.angle,f.strength,w,f);
+            var w=fieldWeight(f,p);if(w>0)applyFieldForce(p,f.type,f.x,f.y,f.angle,f.strength * scale,w,f);
         }
-        applyRegionField(p);
+        applyRegionField(p, scale);
     }
     function createEmbeddedFields(cfg,ownerEmitter,ownerParticle) {
         if(!cfg||!cfg.fields)return [];
@@ -1478,6 +1882,7 @@
     function collisionHit(p,info) {
         var c=p.collide;
         _statsCollisions++;
+        if (p.audio) playAudioCue(p.audio, p, 'collision');
         p._collideCooldown=Math.max(0,Math.floor(Number(c.cooldown||0)));
         if(c.once)p._collidedOnce=true;
         if(typeof c.onCollide==='function')c.onCollide(p,info);
@@ -1500,7 +1905,7 @@
     function applyCollision(p) {
         var c=p.collide;
         if(!c||c.enabled===false)return true;
-        if(p._collideCooldown>0){p._collideCooldown--;return true;}
+        if(p._collideCooldown>0)return true;
         if(c.once&&p._collidedOnce)return true;
         var r=Math.max(0,Number(c.radius||0));
         var groundY=c.groundY!=null?Number(c.groundY):(c.floorY!=null?Number(c.floorY):null);
@@ -1541,13 +1946,25 @@
         return Math.max(0,Math.min(1,(p.y-p.depthFarY)/span));
     }
 
-    function spawn(presetOrConfig, opts, ownerEmitter, internalContext) {
+    function spawnInternal(presetOrConfig, opts, ownerEmitter, internalContext) {
         if (typeof presetOrConfig === 'string' && !getPreset(presetOrConfig)) {
             console.warn('[ParticleCore] Unknown preset "' + presetOrConfig + '"; spawn skipped.');
             _statsDropped++;
             return null;
         }
         var cfg = mergeConfig(presetOrConfig, opts);
+        var priority = priorityOf(cfg);
+        var spawnTag = cfg.tag || cfg.owner || null;
+        if (priority !== 'critical') {
+            var frameCap = [240,160,96,48][_qualityLevel];
+            if (_spawnedThisFrame >= frameCap) { _statsDropped++; return null; }
+            if (_sceneBudget > 0 && _activeParticles.length >= _sceneBudget) { _statsDropped++; return null; }
+            if (spawnTag && _tagBudgets[spawnTag] && (_tagCounts[spawnTag] || 0) >= _tagBudgets[spawnTag]) {
+                _statsDropped++; return null;
+            }
+            var acceptKind = priority === 'ambient' ? 'ambient' : (priority === 'residue' ? 'residue' : priority);
+            if (!deterministicAccept(qualityFactor(acceptKind, priority))) { _statsDropped++; return null; }
+        }
         var layerName = cfg.layer || 'overlay';
         var container = getLayerContainer(layerName);
         if (!container) { _statsDropped++; return null; }
@@ -1574,7 +1991,12 @@
         spr.anchor.y = cfg.anchorY != null ? Number(cfg.anchorY) : 0.5;
 
         p.emitter = ownerEmitter || null;
-        p.tag = cfg.tag || cfg.owner || null;
+        p.tag = spawnTag;
+        p.priority = priority;
+        p.audio = cfg.audio && typeof cfg.audio === 'object' ? cloneNested(cfg.audio) : null;
+        p._rng = _currentRng || (ownerEmitter && ownerEmitter._rng) || null;
+        p._lastTrailStep = 0;
+        p._lastTravelStep = 0;
         p.protected = !!cfg.protected;
         p.opacity = null;
         p.tint = null;
@@ -1605,7 +2027,7 @@
 
         var finalAngle = cfg.alignToShapeAngle ? shapeSample.radialAngle : baseAngle;
         if (cfg.angleSpread != null && Number(cfg.angleSpread) !== 0) {
-            finalAngle += (Math.random() - 0.5) * Number(cfg.angleSpread);
+            finalAngle += (rand01() - 0.5) * Number(cfg.angleSpread);
         }
 
         var speed = cfg.speed != null ? Number(cfg.speed) : randRange(cfg.speedMin, cfg.speedMax, 0);
@@ -1629,7 +2051,7 @@
 
         p.waveAmp = Number(cfg.waveAmp || 0);
         p.waveFreq = Number(cfg.waveFreq || 0);
-        p.wavePhase = cfg.wavePhase != null ? Number(cfg.wavePhase) : Math.random() * Math.PI * 2;
+        p.wavePhase = cfg.wavePhase != null ? Number(cfg.wavePhase) : rand01() * Math.PI * 2;
         var vLen = Math.sqrt(p.vx * p.vx + p.vy * p.vy);
         if (vLen > 0.0001) {
             p.perpX = -p.vy / vLen;
@@ -1697,7 +2119,7 @@
         p.frameMode = ['loop','once','pingpong','random','life'].indexOf(requestedMode) >= 0 ?
             requestedMode : 'loop';
         if (cfg.frameOffset === 'random') {
-            p.frameOffset = Math.floor(Math.random() * (p.frameEnd - p.frameStart + 1));
+            p.frameOffset = Math.floor(rand01() * (p.frameEnd - p.frameStart + 1));
         } else {
             p.frameOffset = clampNumber(cfg.frameOffset, -100000, 100000, 0);
         }
@@ -1720,7 +2142,7 @@
         p.depthFarY = cfg.depthFarY != null ? Number(cfg.depthFarY) : 0;
         p.depthScale = cfg.depthScale ? cloneNested(cfg.depthScale) : null;
         p.depthOpacity = cfg.depthOpacity ? cloneNested(cfg.depthOpacity) : null;
-        p.shadow = cfg.shadow && typeof cfg.shadow === 'object' ? cloneNested(cfg.shadow) : null;
+        p.shadow = cfg.shadow && typeof cfg.shadow === 'object' && qualityFactor('shadow', priority) > 0 ? cloneNested(cfg.shadow) : null;
         p.baseZIndex = cfg.zIndex != null ? Number(cfg.zIndex) : 0;
 
         p.active = true;
@@ -1760,8 +2182,12 @@
             }
         }
         _activeParticles.push(p);
+        p._counted = true;
+        if (p.tag) _tagCounts[p.tag] = (_tagCounts[p.tag] || 0) + 1;
+        _spawnedThisFrame++;
         if (!ownerEmitter) createEmbeddedFields(cfg, null, p);
         _statsSpawned++;
+        if (p.audio) playAudioCue(p.audio, p, 'spawn');
 
         if (typeof cfg.onSpawn === 'function') {
             cfg.onSpawn(p, ownerEmitter || null);
@@ -1771,7 +2197,22 @@
         return p;
     }
 
-    function createEmitter(presetOrConfig, opts) {
+    function spawn(presetOrConfig, opts, ownerEmitter, internalContext) {
+        var cfgSeed = null;
+        if (opts && opts.seed != null) cfgSeed = opts.seed;
+        else if (presetOrConfig && typeof presetOrConfig === 'object' && presetOrConfig.seed != null) cfgSeed = presetOrConfig.seed;
+        else if (typeof presetOrConfig === 'string') {
+            var preset = getPreset(presetOrConfig);
+            if (preset && preset.seed != null) cfgSeed = preset.seed;
+        }
+        var rng = (internalContext && internalContext.rng) ||
+            (ownerEmitter && ownerEmitter._rng) ||
+            (cfgSeed != null ? makeRng(cfgSeed) : _currentRng);
+        return withRng(rng, function() {
+            return spawnInternal(presetOrConfig, opts, ownerEmitter, internalContext);
+        });
+    }
+    function createEmitterInternal(presetOrConfig, opts) {
         if (typeof presetOrConfig === 'string' && !getPreset(presetOrConfig)) {
             console.warn('[ParticleCore] Unknown preset "' + presetOrConfig + '"; emitter skipped.');
             return null;
@@ -1813,7 +2254,9 @@
             timer: 0,
             age: 0,
             active: true,
-            ephemeral: true
+            ephemeral: true,
+            priority: priorityOf(cfg),
+            _rng: cfg.seed != null ? makeRng(cfg.seed) : _currentRng
         };
         if (emitter.burstMax < emitter.burstMin) emitter.burstMax = emitter.burstMin;
 
@@ -1842,13 +2285,28 @@
         return emitter;
     }
 
+    function createEmitter(presetOrConfig, opts) {
+        var seed = null;
+        if (opts && opts.seed != null) seed = opts.seed;
+        else if (presetOrConfig && typeof presetOrConfig === 'object' && presetOrConfig.seed != null) seed = presetOrConfig.seed;
+        else if (typeof presetOrConfig === 'string') {
+            var preset = getPreset(presetOrConfig);
+            if (preset && preset.seed != null) seed = preset.seed;
+        }
+        var rng = seed != null ? makeRng(seed) : _currentRng;
+        var emitter = withRng(rng, function() { return createEmitterInternal(presetOrConfig, opts); });
+        if (emitter && rng) emitter._rng = rng;
+        return emitter;
+    }
     function computeNextInterval(emitter) {
         if (!emitter.intervalJitter) return emitter.baseInterval;
         var delta = emitter.baseInterval * emitter.intervalJitter;
-        return Math.max(1, Math.round(emitter.baseInterval + (Math.random() * 2 - 1) * delta));
+        return withRng(emitter._rng, function() {
+            return Math.max(1, Math.round(emitter.baseInterval + (rand01() * 2 - 1) * delta));
+        });
     }
 
-    function syncEmitterPosition(emitter) {
+    function syncEmitterPosition(emitter, dt) {
         if (!emitter) return;
         var layerName = emitter.config.layer || 'overlay';
         var followed = resolveFollowTarget(emitter.follow, layerName);
@@ -1876,12 +2334,18 @@
             emitter.y = by;
             return;
         }
-        emitter.x += emitter.vx;
-        emitter.y += emitter.vy;
+        emitter.x += emitter.vx * (dt == null ? 1 : dt);
+        emitter.y += emitter.vy * (dt == null ? 1 : dt);
     }
 
     function emitCount(emitter, count) {
         if (!emitter || !emitter.active) return;
+        if (emitter.priority && emitter.priority !== 'critical') {
+            var kind = emitter.priority === 'ambient' ? 'ambient' :
+                (emitter.priority === 'residue' ? 'residue' : emitter.priority);
+            count = Math.floor(count * qualityFactor(kind, emitter.priority));
+            if (count <= 0 && qualityFactor(kind, emitter.priority) > 0) count = deterministicAccept(qualityFactor(kind, emitter.priority)) ? 1 : 0;
+        }
         for (var i = 0; i < count; i++) {
             if (!emitter.active) break;
             if (emitter.maxParticles > 0 && countEmitterParticles(emitter) >= emitter.maxParticles) {
@@ -1896,7 +2360,9 @@
 
     function emitNow(emitter) {
         if (!emitter || !emitter.active) return;
-        var count = randIntRange(emitter.burstMin, emitter.burstMax, 1);
+        var count = withRng(emitter._rng, function() {
+            return randIntRange(emitter.burstMin, emitter.burstMax, 1);
+        });
         emitCount(emitter, count);
     }
 
@@ -1962,6 +2428,8 @@
         _regionCache = null;
         _variantState = Object.create(null);
         _variantStateCount = 0;
+        _tagCounts = Object.create(null);
+        if (_debugSprite) _debugSprite.visible = false;
         _layers = null;
         _attachedScene = null;
     }
@@ -1989,7 +2457,9 @@
         var scene = SceneManager._scene;
         if (!scene) return;
         ensureSceneLayers(scene);
-        if (isBattleHitStopBlocking(scene)) return;
+        _frame++;
+        _spawnedThisFrame = 0;
+        if (_paused || isBattleHitStopBlocking(scene)) { updateDebugOverlay(); return; }
 
         updateFields();
         for (var eIdx = _activeEmitters.length - 1; eIdx >= 0; eIdx--) {
@@ -1998,8 +2468,10 @@
                 _activeEmitters.splice(eIdx, 1);
                 continue;
             }
-            em.age++;
-            syncEmitterPosition(em);
+            var emitterDt = getTimeScale(em.config && em.config.tag);
+            if (emitterDt <= 0) continue;
+            em.age += emitterDt;
+            syncEmitterPosition(em, emitterDt);
 
             if (em.age > em.delay) {
                 if (em._pendingInitialBurst > 0) {
@@ -2007,7 +2479,7 @@
                     em._pendingInitialBurst = 0;
                     em.timer = computeNextInterval(em);
                 }
-                em.timer--;
+                em.timer -= emitterDt;
                 if (em.timer <= 0) {
                     emitNow(em);
                     em.timer = computeNextInterval(em);
@@ -2027,12 +2499,17 @@
                 continue;
             }
 
-            p.age++;
+            var dt = getTimeScale(p.tag);
+            if (dt <= 0) continue;
+            p.age += dt;
             if (p.age >= p.maxLife) {
                 // Natural death only. Capture/fire before pool release so
                 // descendants retain position, velocity, color, layer, tag.
                 fireSubEmitters(p, 'lifeFraction');
                 fireSubEmitters(p, 'death');
+                if (p.audio) {
+                    playAudioCue(p.audio, p, String(p.tag || '').indexOf('residue') >= 0 ? 'residue' : 'expire');
+                }
                 releaseParticle(p, true);
                 continue;
             }
@@ -2041,23 +2518,25 @@
             var t = applyEasing(rawT, p.easing);
 
             if (p.orbitEnabled) {
-                p.orbitAngle += p.orbitSpeed;
-                p.orbitRadius = Math.max(0, p.orbitRadius + p.orbitRadiusRate);
+                p.orbitAngle += p.orbitSpeed * dt;
+                p.orbitRadius = Math.max(0, p.orbitRadius + p.orbitRadiusRate * dt);
                 p.x = p.orbitCx + Math.cos(p.orbitAngle) * p.orbitRadius;
                 p.y = p.orbitCy + Math.sin(p.orbitAngle) * p.orbitRadius;
             } else {
                 if (p.swirl !== 0) {
                     var spd = Math.sqrt(p.vx * p.vx + p.vy * p.vy);
                     if (spd > 0.0001) {
-                        p.vx += (-p.vy / spd) * p.swirl;
-                        p.vy += (p.vx / spd) * p.swirl;
+                        p.vx += (-p.vy / spd) * p.swirl * dt;
+                        p.vy += (p.vx / spd) * p.swirl * dt;
                     }
                 }
-                applyFields(p);
-                p.vx = (p.vx + p.ax) * p.damping;
-                p.vy = (p.vy + p.ay) * p.damping;
-                p.x += p.vx;
-                p.y += p.vy;
+                applyFields(p, dt);
+                var damp = Math.pow(Math.max(0, p.damping), dt);
+                p.vx = (p.vx + p.ax * dt) * damp;
+                p.vy = (p.vy + p.ay * dt) * damp;
+                p.x += p.vx * dt;
+                p.y += p.vy * dt;
+                if (p._collideCooldown > 0) p._collideCooldown = Math.max(0, p._collideCooldown - dt);
                 if (!applyCollision(p)) continue;
             }
 
@@ -2072,7 +2551,7 @@
             if (p.faceVelocity && !p.orbitEnabled && (Math.abs(p.vx) > 0.0001 || Math.abs(p.vy) > 0.0001)) {
                 p.rotation = Math.atan2(p.vy, p.vx);
             } else {
-                p.rotation += p.vRot;
+                p.rotation += p.vRot * dt;
             }
 
             if (p.onUpdate) {
@@ -2141,15 +2620,29 @@
             }
             spr.applyFrame(p);
 
-            if (p.trail) {
-                var trailInterval = Math.max(1, Math.floor(clampNumber(p.trail.interval, 1, 36000, 2)));
-                if (p.age % trailInterval === 0) queueTrailGhost(p);
+            if (p.trail && qualityFactor('trail', p.priority) > 0) {
+                var trailInterval = Math.max(1, Math.floor(clampNumber(p.trail.interval, 1, 36000, 2) /
+                    Math.max(0.05, qualityFactor('trail', p.priority))));
+                var trailStep = Math.floor(p.age / trailInterval);
+                if (trailStep > p._lastTrailStep) {
+                    p._lastTrailStep = trailStep;
+                    queueTrailGhost(p);
+                }
+            }
+            if (p.audio && p.audio.travel) {
+                var travelInterval = Math.max(1, Number(p.audio.travelInterval || 30));
+                var travelStep = Math.floor(p.age / travelInterval);
+                if (travelStep > p._lastTravelStep) {
+                    p._lastTravelStep = travelStep;
+                    playAudioCue(p.audio, p, 'travel');
+                }
             }
             fireSubEmitters(p, 'interval');
             fireSubEmitters(p, 'lifeFraction');
         }
 
         processSpawnQueue();
+        updateDebugOverlay();
     }
 
     // ================================================================
@@ -2171,7 +2664,10 @@
     Scene_Base.prototype.update = function() {
         _Scene_Base_update.call(this);
         if (SceneManager._scene === this) {
+            var stamp = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
             updateParticlesAndEmitters();
+            var endStamp = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+            updatePerformance(stamp, Math.max(0, endStamp - stamp));
         }
     };
 
@@ -2208,6 +2704,23 @@
         setRegionField:       setRegionField,
         getRegionFields:      getRegionFields,
         refreshRegionFields:  refreshRegionFields,
+        setTimeScale:         setTimeScale,
+        getTimeScale:         getTimeScale,
+        pauseParticles:       pauseParticles,
+        resumeParticles:      resumeParticles,
+        isPaused:             isPaused,
+        setQuality:           setQuality,
+        getPerformance:       getPerformance,
+        setTagBudget:         setTagBudget,
+        setSceneBudget:       setSceneBudget,
+        validateConfig:       validateConfig,
+        validatePreset:       validatePreset,
+        setDebugOverlay:      setDebugOverlay,
+        getDebugStats:        getDebugStats,
+        registerTextureNames: registerTextureNames,
+        registerAudioNames:   registerAudioNames,
+        playAudioCue:         playAudioCue,
+        makeRng:              makeRng,
         getStats:             getStats
     };
 })();

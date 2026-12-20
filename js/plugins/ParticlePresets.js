@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.0.0 General particle preset library: weather, ambience, residue, fields, collision and depth.
+ * @plugindesc v2.0.0 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.
  * @help
  * ParticlePresets registers reusable ParticleCore presets and provides
  * start/stop handles for continuous effects.
@@ -10,6 +10,9 @@
  *   ParticlePresets.start(name,x,y,opts)  Continuous handle {emitters,fields,tag,stop()}.
  *   ParticlePresets.stop(handleOrTag)
  *   ParticlePresets.registerAll()
+ * opts may include seed, priority, tag, density-independent overrides and
+ * audio:{spawn,travel,collision,impact,residue,expire,...}. Selected
+ * presets carry opt-in audio defaults; pass audio:false to silence a call.
  *
  * Presets: rain, snow, waterfall_mist, torch, chimney_smoke, pollen,
  * fireflies, dust_shaft, magic_ambience, leaf_drift, ember_rise,
@@ -50,7 +53,8 @@
             scaleStart: 0.55, scaleEnd: 1.15, opacityStart: 120, opacityEnd: 0,
             colorStart: colors[0], colorMid: colors[1], colorEnd: colors[2],
             depthSort: true, depthScale: [0.75, 1.05], depthOpacity: [0.65, 1],
-            fields: [{type:'damping', radius:90, strength:0.035, life:300}]
+            fields: [{type:'damping', radius:90, strength:0.035, life:300}],
+            audio:{residue:'Fire1',expire:'Wind1',volume:28,pitch:92,pitchVar:10,cooldown:90,maxConcurrent:1,distance:620}
         }, extra || {});
     }
 
@@ -60,7 +64,7 @@
                 interval:1,burstCount:5,duration:-1,maxParticles:180,shape:'rect',width:1000,height:20,
                 lifeMin:34,lifeMax:48,vxMin:1.2,vxMax:2.2,vyMin:11,vyMax:15,scaleStart:0.32,scaleEnd:0.32,
                 opacityStart:150,opacityEnd:120,colorStart:0xbdd8ff,colorEnd:0x6f9fd8,
-                collide:{screenBounds:true,response:'splash',cooldown:4},
+                collide:{screenBounds:true,response:'splash',cooldown:4},audio:{collision:'Splash',volume:18,pitch:110,pitchVar:12,cooldown:24,maxConcurrent:1},
                 subEmitters:[{trigger:'collision',count:1,config:{images:['splash_a','splash_b'],life:16,scaleStart:0.25,scaleEnd:0.55,opacityStart:120,opacityEnd:0,blend:'screen'}}]},
             snow: {images:['snow_a','snow_b'],layer:'overlay',space:'screen',interval:3,burstCount:2,
                 duration:-1,maxParticles:130,shape:'rect',width:1000,height:20,lifeMin:260,lifeMax:420,
@@ -77,7 +81,7 @@
                 scaleStart:0.55,scaleEnd:0.12,opacityStart:210,opacityEnd:0,
                 colorStart:0xfff2b0,colorMid:0xff8a2a,colorEnd:0x7a1600,
                 trail:{interval:3,life:16,images:['smoke_a','smoke_b'],opacityStart:55,opacityEnd:0,scaleStart:0.35,scaleEnd:0.8},
-                shadow:{image:'glow',offsetY:20,scaleX:1.4,scaleY:0.32,opacity:70,tint:0x000000}},
+                shadow:{image:'glow',offsetY:20,scaleX:1.4,scaleY:0.32,opacity:70,tint:0x000000},audio:{spawn:'Fire1',travel:'Fire2',volume:24,pitch:96,pitchVar:8,cooldown:120,travelInterval:150,maxConcurrent:1}},
             chimney_smoke: {images:['smoke_a','smoke_b','smoke_c'],imageMode:'cycle',layer:'world',space:'world',
                 interval:7,burstCount:2,duration:-1,maxParticles:70,shape:'circle',radius:10,
                 lifeMin:150,lifeMax:260,vxMin:0.18,vxMax:0.55,vyMin:-0.85,vyMax:-0.45,
@@ -140,30 +144,30 @@
                 interval:4,burstCount:3,duration:150,maxParticles:70,shape:'circle',radius:55,
                 lifeMin:55,lifeMax:110,vxMin:-0.35,vxMax:0.35,vyMin:-0.95,vyMax:-0.4,
                 scaleStart:0.45,scaleEnd:0.85,opacityStart:210,opacityEnd:0,
-                colorStart:0xffffff,colorMid:0xaef2c0,colorEnd:0x2e9a62},
+                colorStart:0xffffff,colorMid:0xaef2c0,colorEnd:0x2e9a62,audio:{spawn:'Heal1',expire:'Heal2',volume:42,pitch:104,pitchVar:6,cooldown:45,maxConcurrent:1}},
             buff_rise: {images:['diamond_a','diamond_b','spark_b','mote'],layer:'world',space:'world',blend:'add',
                 interval:5,burstCount:2,duration:180,maxParticles:55,shape:'rect',width:90,height:18,
                 lifeMin:70,lifeMax:130,vxMin:-0.2,vxMax:0.2,vyMin:-1.05,vyMax:-0.55,
                 scaleStart:0.42,scaleEnd:0.7,opacityStart:200,opacityEnd:0,
-                colorStart:0xffffff,colorMid:0xffd76a,colorEnd:0xb86a12},
+                colorStart:0xffffff,colorMid:0xffd76a,colorEnd:0xb86a12,audio:{spawn:'Powerup',volume:40,pitch:102,pitchVar:5,cooldown:45,maxConcurrent:1}},
             debuff_sink: {images:['diamond_a','smoke_b','mote_b'],layer:'world',space:'world',blend:'screen',
                 interval:6,burstCount:2,duration:180,maxParticles:55,shape:'rect',width:90,height:18,
                 lifeMin:80,lifeMax:150,vxMin:-0.2,vxMax:0.2,vyMin:0.35,vyMax:0.8,
                 scaleStart:0.45,scaleEnd:0.8,opacityStart:180,opacityEnd:0,
-                colorStart:0xd8c8ff,colorMid:0x7a4ac9,colorEnd:0x24103f},
+                colorStart:0xd8c8ff,colorMid:0x7a4ac9,colorEnd:0x24103f,audio:{spawn:'Darkness1',volume:38,pitch:94,pitchVar:5,cooldown:45,maxConcurrent:1}},
             ground_splash: {images:['droplet_a','droplet_b','splash_a','splash_b'],layer:'world',space:'world',blend:'screen',
                 interval:999,burstCount:26,duration:2,maxParticles:40,lifeMin:24,lifeMax:48,
                 speedMin:1.2,speedMax:3.4,angleMin:-155,angleMax:-25,gravityY:0.14,
                 scaleStart:0.45,scaleEnd:0.7,opacityStart:210,opacityEnd:0,
                 colorStart:0xe8f8ff,colorEnd:0x4a90c9,depthSort:true,
                 collide:{response:'splash',cooldown:5},
-                subEmitters:[{trigger:'collision',count:1,config:{image:'ring_a',life:22,scaleXStart:0.3,scaleXEnd:1.1,scaleYStart:0.12,scaleYEnd:0.4,opacityStart:150,opacityEnd:0,blend:'screen'}}]},
+                subEmitters:[{trigger:'collision',count:1,config:{image:'ring_a',life:22,scaleXStart:0.3,scaleXEnd:1.1,scaleYStart:0.12,scaleYEnd:0.4,opacityStart:150,opacityEnd:0,blend:'screen'}}],audio:{spawn:'Splash',impact:'Water1',collision:'Splash',volume:48,pitch:100,pitchVar:8,cooldown:30,maxConcurrent:2}},
             impact_sparks: {images:['spark_a','spark_b','spark_c','shard_a'],layer:'world',space:'world',blend:'add',
                 interval:999,burstCount:30,duration:2,maxParticles:48,lifeMin:20,lifeMax:46,
                 speedMin:1.6,speedMax:4.6,angleMin:0,angleMax:360,gravityY:0.09,damping:0.985,
                 scaleStart:0.5,scaleEnd:0.12,opacityStart:255,opacityEnd:0,
                 colorStart:0xffffff,colorMid:0xffc94a,colorEnd:0xb83a08,
-                trail:{interval:2,life:12,opacityStart:130,opacityEnd:0,scaleStart:0.35,scaleEnd:0.05}},
+                trail:{interval:2,life:12,opacityStart:130,opacityEnd:0,scaleStart:0.35,scaleEnd:0.05},audio:{spawn:'Crash',impact:'Explosion1',volume:52,pitch:104,pitchVar:8,cooldown:30,maxConcurrent:2}},
             residue_fire: residue(['ember_a','ember_b','flame_a','smoke_b'],[0xffd76a,0xff6a1a,0x3a0d00],{blend:'add'}),
             residue_water: residue(['droplet_a','bubble_a','splash_a','ring_a'],[0xe8f8ff,0x55aee8,0x174a7a],{blend:'screen'}),
             residue_earth: residue(['dust_a','dust_b','shard_b','smoke_c'],[0xe8d0a0,0xa67c46,0x3f2c18],{blend:'normal',gravityY:0.025}),
@@ -201,7 +205,13 @@
         var key = normalize(name);
         if (!definitions()[key]) { console.warn('[ParticlePresets] Unknown preset "' + name + '".'); return null; }
         var cfg = merge({x:Number(x || 0), y:Number(y || 0), tag:'particlepreset:' + key}, opts || {});
-        return pc.createEmitter('particlepreset_' + key, cfg);
+        var preset = pc.getPreset ? pc.getPreset('particlepreset_' + key) : null;
+        if (cfg.audio === false) cfg.audio = null;
+        var emitter = pc.createEmitter('particlepreset_' + key, cfg);
+        if (emitter && cfg.audio !== false && preset && preset.audio && pc.playAudioCue) {
+            pc.playAudioCue(cfg.audio || preset.audio, {x:cfg.x, y:cfg.y, space:preset.space}, 'impact');
+        }
+        return emitter;
     }
     function start(name, x, y, opts) {
         var key = normalize(name);

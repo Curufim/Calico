@@ -1,9 +1,9 @@
 /*:
- * @plugindesc v2.0.0 Battle particles: cast, projectiles, impacts, lingering residue, auras, counter, death, boss ambience.
+ * @plugindesc v2.1.0 Battle particle presets and boss ambience; skill/status effects are manual-authoring only.
  * @author
  *
  * @help
- * ParticleBattle.js v2.0.0
+ * ParticleBattle.js v2.1.0
  * ===================================
  * Load order:
  *   ParticleCore.js -> ParticleBeams.js -> ParticleDecals.js ->
@@ -13,48 +13,17 @@
  * exist at load time and never changes damage, healing, or turn timing.
  *
  * Automatic behaviour:
- *   $magical cast hold  Elemental charge motes converge on the caster with
- *                       a ground rune/ring pulse; released on completion,
- *                       immediately before _beginAction runs.
- *   _beginAction        One travelling projectile (trail + spark
- *                       sub-emitter, arced, live target anchor) per target
- *                       for magical / $ranged / elemental non-melee actions.
- *   applyDamage         Elemental impact burst + flipbook accent per hit,
- *                       scaled by style (crit/graze) and multi-hit index.
- *   Heal / revive       Rising heal burst; revive adds halo + rune.
- *   Status auras        Low-rate emitters reconciled from _svStatusTurns and
- *                       state notes: poison, blind, silence, regen, sleep,
- *                       fury, immune, haste, slow, counter/counter_stance.
- *                       Maximum two auras per battler, by priority.
- *   Counter             Gold diamond/ring flash when a counter is queued,
- *                       slash flare when the counter step executes.
- *   Death               One dissolution burst augmenting the existing
- *                       vaporize/shatter animation (subtle for allies,
- *                       stronger for enemies). Never repeats per death.
  *   Boss ambience       $boss enemies only: ember/mote aura plus an
  *                       occasional expanding ring, following the boss.
- * Lingering residue: elemental/status/heal/death ground pools, rings,
- * smoke, embers, frost and bubbles fade over seconds. Caps: 3 residue
- * handles per battler, 12 globally. Battle end/terminate clears residue.
+ *   Battle cleanup      Manual ParticleBattle effects are cleared on
+ *                       battle end/terminate.
  *
- * Skill / item note tags:
- *   $element:fire|water|earth|air|holy|shadow|poison|heal|physical
- *   $fire $water $air $earth $holy $shadow $poison $heal $physical
- *                       Element shorthand (also $ice, $lightning, $light,
- *                       $dark, $nature aliases).
- *   $magical / $ranged  Projectile-eligible. $melee suppresses projectiles.
- *   $castfx:preset      Override cast-charge preset.
- *   $projectilefx:preset Override projectile head preset.
- *   $impactfx:preset    Override impact burst preset.
- *   $noresidue          Disable lingering residue for this action.
- *   $residuefx:preset   Override residue preset.
- *   $noparticles        Disable all automatic ParticleBattle effects.
- *   $particlebattle:off Same as $noparticles.
- *   $particlebattle:on  Force ParticleBattle projectile/impact even when a
- *                       legacy $fx / $beamFile / $beam effect is present.
- * Legacy rule: an action carrying $fx:, $beamFile: or $beam: keeps its
- * authored effect and does not also receive a ParticleBattle projectile or
- * impact (cast charge still applies) unless $particlebattle:on is present.
+ * Detached authoring model:
+ *   Skill/item $tags and status effects do not automatically spawn cast,
+ *   projectile, impact, heal/revive, status-aura, counter, death, or
+ *   lingering-residue particles. Those effects will be authored later.
+ *   All presets and public manual APIs below remain available for that
+ *   authoring and for Map005 manual stations.
  *
  * Presets (registered on load, textures preloaded):
  *   particlebattle_<element>_cast / _projectile / _impact / _aura
@@ -1501,138 +1470,9 @@
         if (proto._particleBattleHooksInstalled) return true;
         proto._particleBattleHooksInstalled = true;
 
-        if (typeof proto._updateMagicalCastResolve === 'function') {
-            var origCast = proto._updateMagicalCastResolve;
-            proto._updateMagicalCastResolve = function() {
-                var action = this._pendingAction;
-                var attacker = attackerFor(this, action);
-                var before = this._magicalCastState;
-                // Completion on this call runs _beginAction inside the
-                // original; release first so charge resolves into travel.
-                if (before && !before.completed && before.animsDone &&
-                    before.extraElapsed >= before.extraDelay && attacker) {
-                    releaseCast(this, attacker, action);
-                }
-                var result = origCast.call(this);
-                if (!before && this._magicalCastState && attacker &&
-                    action && isMagical(action, attacker)) {
-                    castCharge(this, attacker, action);
-                }
-                return result;
-            };
-        }
-
-        if (typeof proto._beginAction === 'function') {
-            var origBegin = proto._beginAction;
-            proto._beginAction = function(action) {
-                var attacker = attackerFor(this, action);
-                var st = sceneState(this);
-                var duplicate = action && st.lastProjectileAction === action &&
-                    (st.frame - st.lastProjectileFrame) < 120;
-                if (action && attacker && !duplicate) {
-                    st.lastProjectileAction = action;
-                    st.lastProjectileFrame = st.frame;
-                    // Spawn before resolution so heads are visible the same
-                    // frame; damage/heal timing is untouched.
-                    fireProjectilesForAction(this, action, attacker);
-                }
-                return origBegin.call(this, action);
-            };
-        }
-
-        if (typeof proto.applyDamage === 'function') {
-            var origDamage = proto.applyDamage;
-            proto.applyDamage = function(attacker, target, damage, style, hitIndex, totalHits, action) {
-                var wasDead = isDead(target);
-                var result = origDamage.call(this, attacker, target, damage, style, hitIndex, totalHits, action);
-                var act = action || this._pendingAction;
-                if (target && Number(damage) > 0) {
-                    var kind = (act && act.source === 'status') ? 'status' : 'damage';
-                    impact(this, attacker, target, act, style, hitIndex, totalHits, kind);
-                }
-                if (target && !wasDead && isDead(target)) {
-                    deathDissolution(this, target);
-                }
-                return result;
-            };
-        }
-
-        if (typeof proto._fireHit === 'function') {
-            var origFireHit = proto._fireHit;
-            proto._fireHit = function(hit) {
-                var result = origFireHit.call(this, hit);
-                if (hit && hit.kind === 'heal' && hit.target && hit.healAmount > 0) {
-                    var action = this._pendingAction;
-                    healImpact(this, attackerFor(this, action), hit.target, action, 'heal');
-                }
-                return result;
-            };
-        }
-
-        if (typeof proto._resolveHealTarget === 'function') {
-            var origHeal = proto._resolveHealTarget;
-            proto._resolveHealTarget = function(attacker, action, dbObj, target, animId, multiHitEntries, frameStep, maxTriggerRef) {
-                var queueBefore = (this._hitQueue || []).length;
-                var result = origHeal.call(this, attacker, action, dbObj, target, animId,
-                    multiHitEntries, frameStep, maxTriggerRef);
-                // Multi-hit heals fire through _fireHit; immediate heals land here.
-                var queued = (this._hitQueue || []).length > queueBefore;
-                var undeadDamage = !!(target && target.isUndead && target.isUndead() &&
-                    dbObj && dbObj.damage && dbObj.damage.type === 3);
-                if (!queued && !undeadDamage && target) {
-                    healImpact(this, attacker, target, action, 'heal');
-                }
-                return result;
-            };
-        }
-
-        if (typeof proto._resolveReviveTarget === 'function') {
-            var origRevive = proto._resolveReviveTarget;
-            proto._resolveReviveTarget = function(attacker, action, target, animId) {
-                var wasDead = isDead(target);
-                var result = origRevive.call(this, attacker, action, target, animId);
-                if (target) {
-                    var st = sceneState(this);
-                    if (wasDead && isAlive(target)) {
-                        delete st.deathSeen[battlerUid(this, target)];
-                    }
-                    healImpact(this, attacker, target, action, wasDead ? 'revive' : 'heal');
-                }
-                return result;
-            };
-        }
-
-        if (typeof proto._maybeQueueCounterAttack === 'function') {
-            var origQueueCounter = proto._maybeQueueCounterAttack;
-            proto._maybeQueueCounterAttack = function(attacker, target, damage, action) {
-                var queueBefore = Array.isArray(this._turnQueue) ? this._turnQueue.length : 0;
-                var headBefore = (this._turnQueue && this._turnQueue[0]) || null;
-                var result = origQueueCounter.call(this, attacker, target, damage, action);
-                var queueAfter = Array.isArray(this._turnQueue) ? this._turnQueue.length : 0;
-                var headAfter = (this._turnQueue && this._turnQueue[0]) || null;
-                var queued = queueAfter > queueBefore ||
-                    (headAfter && headAfter !== headBefore && headAfter.kind === 'counter_attack');
-                if (queued && target) counterFlash(this, target, 'queue');
-                return result;
-            };
-        }
-
-        if (typeof proto._runCounterAttackStep === 'function') {
-            var origRunCounter = proto._runCounterAttackStep;
-            proto._runCounterAttackStep = function(step) {
-                var counterer = step && step.counterer;
-                var queueBefore = Array.isArray(this._turnQueue) ? this._turnQueue.length : 0;
-                var result = origRunCounter.call(this, step);
-                var queueAfter = Array.isArray(this._turnQueue) ? this._turnQueue.length : 0;
-                // The original inserts an action_execute step only when the
-                // counter truly executes (stance/MP/target all valid).
-                if (counterer && queueAfter > queueBefore) {
-                    counterFlash(this, counterer, 'execute');
-                }
-                return result;
-            };
-        }
-
+        // Automatic battle integration is intentionally limited to boss
+        // ambience and cleanup. Skill/item tags and status effects are
+        // detached; their presets/APIs remain for later manual authoring.
         if (typeof proto.update === 'function') {
             var origUpdate = proto.update;
             proto.update = function() {
@@ -1641,9 +1481,7 @@
                 updateFollowAnchors(this);
                 if (st.frame - st.lastReconcile >= RECONCILE_INTERVAL) {
                     st.lastReconcile = st.frame;
-                    reconcileAuras(this);
                     reconcileBossAmbience(this);
-                    reconcileDeaths(this);
                 }
                 var result = origUpdate.call(this);
                 if (this._phase === 'end') {
