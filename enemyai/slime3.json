@@ -1,0 +1,7 @@
+{
+  "name": "<slime>",
+  "rules": [
+    "IF turn = 1 USE skill 23 ON target"
+  ],
+  "fallback": "USE skill 26 ON formation"
+}

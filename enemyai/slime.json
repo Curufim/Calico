@@ -1,10 +1,6 @@
 {
   "name": "<slime>",
   "rules": [
-    "IF 1 ally present USE flee",
-    "IF self hp <= 40 USE skill 4 ON self",
-    "IF turn = 3 USE skill 10 ON random",
-    "IF self hp > 50 USE skill 17 ON formation"
   ],
-  "fallback": "USE skill 17 ON formation"
+  "fallback": "USE skill 25 ON formation"
 }
