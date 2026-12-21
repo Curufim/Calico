@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.11 DoctrineCore Phase 4 Party Menu Relic Grid Sub-View: fixed relic states, icon-or-color mode, locked fixed relics, smooth tint/open transitions, wheel scroll, live snake cursor, and compact tooltip.
+ * @plugindesc v1.11 DoctrineCore Phase 4 Party Menu Relic Grid Sub-View: fixed relic states, icon-or-color mode, locked fixed relics, equip-mode cell dimming, smooth open transitions, wheel scroll, live snake cursor, and compact tooltip.
  * @author
  *
  * @param Image Directory
@@ -38,13 +38,11 @@
     var KEY_RIGHT_TAB  = Number(params['Right Arrow Key'] != null ? params['Right Arrow Key'] : 69); // E
     var KEY_ROTATE     = Number(params['Rotate Key'] != null ? params['Rotate Key'] : 82);         // R
 
-    var EDIT_GRAYSCALE_INTENSITY  = 1.00;
-    var EDIT_GREEN_TINT_INTENSITY = 0.25;
-    var EDIT_GREEN_TINT_RGB       = { r: 95, g: 235, b: 135 };
-    var EDIT_TINT_EASE_SPEED      = 0.10;
-
     var UNLOCK_INV_DIM_OPACITY    = 180;
+    // Equip mode: locked/possible cells (and fixed_locked cell +
+    // piece) drop to this opacity; window skin is never desaturated.
     var EDIT_DIM_CELL_OPACITY     = 180;
+    var EDIT_DIM_FADE_STEP        = 13; // ~6 frames = S19 fast 100ms
 
     var MODE_EDIT_COLOR           = '#9cf5b2';
     var MODE_UNLOCK_COLOR         = '#ffd83b';
@@ -239,28 +237,6 @@
                 ctx.stroke();
                 ctx.restore();
             });
-    }
-
-    // Edit-mode window tint: DoctrineCore desaturation (grayscale)
-    // plus the consumer green blend. Equip = green, unlock = yellow
-    // accents elsewhere are unchanged.
-    function applyProgressiveEditTintToSprite(sprite, amt) {
-        if (!sprite) return;
-        var clamped = DC.motion.clamp01(amt || 0);
-        if (clamped <= 0.0005) {
-            DC.state.clearDesaturation(sprite);
-            sprite.setBlendColor([0, 0, 0, 0]);
-            return;
-        }
-        var grayAmt = DC.motion.clamp01(EDIT_GRAYSCALE_INTENSITY) * clamped;
-        DC.state.setDesaturation(sprite, grayAmt);
-        var tintAmt = DC.motion.clamp01(EDIT_GREEN_TINT_INTENSITY) * clamped;
-        sprite.setBlendColor([
-            Math.round(EDIT_GREEN_TINT_RGB.r),
-            Math.round(EDIT_GREEN_TINT_RGB.g),
-            Math.round(EDIT_GREEN_TINT_RGB.b),
-            Math.round(255 * tintAmt)
-        ]);
     }
 
     // Core mode-button width: preserve legacy repeated-middle layout.
@@ -563,12 +539,6 @@
         return getFallbackCellBitmap(kind);
     };
 
-    // S15 exception: 400 tiles keep the engine color-tone grayscale;
-    // a DoctrineCore ColorMatrixFilter per tile would break the
-    // frame budget. Window/piece/portrait desaturation uses core.
-    var TILE_TONE_NONE = [0, 0, 0, 0];
-    var TILE_TONE_GRAY = [0, 0, 0, 255];
-
     Sprite_GridCellTile.prototype.applyState = function(kind, isSelected, isDimmedInEdit) {
         var sel = (kind === 'possible') ? !!isSelected : false;
         var dim = !!isDimmedInEdit;
@@ -590,10 +560,8 @@
             }
             this._lastAppliedBmp = bmp;
         }
-        if (this._flashFrames <= 0 && this._appliedDim !== dim) {
-            this._appliedDim = dim;
-            this.setColorTone(dim ? TILE_TONE_GRAY : TILE_TONE_NONE);
-        }
+        // Opacity eases toward the dim target in update() (P1/S1);
+        // no grayscale/color-tone is applied to cells in equip mode.
     };
 
     Sprite_GridCellTile.prototype.triggerUnlockConfirmEffect = function() {
@@ -618,27 +586,21 @@
         this.scale.y = 1;
         this.opacity = 255;
         this.setBlendColor([0, 0, 0, 0]);
-        this.setColorTone(TILE_TONE_NONE);
-        this._appliedDim = false;
     };
 
     Sprite_GridCellTile.prototype.update = function() {
         Sprite.prototype.update.call(this);
         // MAJOR-23: 400 tiles exist while the scene exists; inactive
         // (relic view closed) tiles do no work, and idle active tiles
-        // skip tone allocation / transform writes entirely.
+        // skip transform writes entirely.
         if (!this._gridViewActive) return;
+        var targetOpacity = this._dimmedInEdit ? EDIT_DIM_CELL_OPACITY : 255;
         var animating = this._flashFrames > 0 || this._pendingDrop ||
             Math.abs(this._dropOffsetY) > 0.01 || Math.abs(this._dropVelY) > 0.01 ||
+            this.opacity !== targetOpacity ||
             this._liftAmt !== ((this._stateKind === 'possible' && this._selectedForUnlock) ? 1 : 0);
         var bmpPending = !!this._bmpPending;
-        if (!animating && !bmpPending) {
-            if (this._appliedDim !== this._dimmedInEdit) {
-                this._appliedDim = this._dimmedInEdit;
-                this.setColorTone(this._dimmedInEdit ? TILE_TONE_GRAY : TILE_TONE_NONE);
-            }
-            return;
-        }
+        if (!animating && !bmpPending) return;
 
         if (this._flashFrames <= 0 && bmpPending) {
             var desiredBmp = this._resolveBitmapForKind(this._stateKind);
@@ -691,12 +653,13 @@
         this.scale.x = scaleVal;
         this.scale.y = scaleVal;
 
-        // Equip mode: locked/possible cells desaturate to grayscale
-        // at full opacity instead of dimming; unlocked stay colored.
-        this.opacity = 255;
-        if (this._flashFrames <= 0 && this._appliedDim !== this._dimmedInEdit) {
-            this._appliedDim = this._dimmedInEdit;
-            this.setColorTone(this._dimmedInEdit ? TILE_TONE_GRAY : TILE_TONE_NONE);
+        // Equip mode: locked/possible cells ease to lower opacity
+        // (no grayscale); unlocked/occupied cells stay at 255.
+        if (this.opacity !== targetOpacity) {
+            var diff = targetOpacity - this.opacity;
+            var step = diff > 0 ? Math.min(diff, EDIT_DIM_FADE_STEP)
+                                : Math.max(diff, -EDIT_DIM_FADE_STEP);
+            this.opacity += step;
         }
     };
 
@@ -770,17 +733,14 @@
             this._rebuildBitmap(relic, shapeData, boxW, boxH, this._isGhost, isValidPlacement, drawDot, hasIcon, iBmp);
         }
 
-        // MAJOR-14/23: placed fixed_locked piece in edit mode takes the
-        // same full grayscale as its cell (grayscale rule); in unlock
-        // mode it keeps the muted tone distinguishing locked fixed.
+        // MAJOR-14/23: fixed_locked piece keeps its muted tone in
+        // both modes (locked-fixed identity); equip mode adds no
+        // grayscale, only lower opacity matching its cell below.
         // Tone applied only on change (drag ghost configures per frame).
-        var toneKey = dimInEdit ? 'edit-gray' : (this._fixedLocked ? 'fixed-muted' : 'none');
+        var toneKey = this._fixedLocked ? 'fixed-muted' : 'none';
         if (this._appliedToneKey !== toneKey) {
             this._appliedToneKey = toneKey;
-            if (toneKey === 'edit-gray') {
-                DC.state.setDesaturation(this, 1);
-                this.setBlendColor([0, 0, 0, 0]);
-            } else if (toneKey === 'fixed-muted') {
+            if (toneKey === 'fixed-muted') {
                 DC.state.setDesaturation(this, 225 / 255);
                 this.setBlendColor([135, 142, 152, 95]);
             } else {
@@ -793,7 +753,9 @@
             this.x = Math.round(this._baseX);
             this.y = Math.round(this._baseY + this._dropOffsetY);
         }
-        this.opacity = this._isGhost ? 225 : ((this._fixedLocked && !dimInEdit) ? 195 : 255);
+        this.opacity = this._isGhost ? 225
+            : (dimInEdit ? EDIT_DIM_CELL_OPACITY
+            : (this._fixedLocked ? 195 : 255));
     };
 
     Sprite_RelicBlockPiece.prototype._rebuildBitmap = function(relic, shapeData, boxW, boxH, isGhost, isValidPlacement, drawDot, hasIcon, iBmp) {
@@ -928,8 +890,6 @@
             document.addEventListener('wheel', this._onWheel, { passive: true });
         }
 
-        this._editTintTarget = 0;
-        this._editTintCurrent = 0;
         this._snakeRect = { x: 0, y: 0, w: 64, h: 32, init: false };
         this._lastMouseX = -1;
         this._lastMouseY = -1;
@@ -942,33 +902,6 @@
 
     PartyMenu_RelicGridSubViewController.prototype._resetHoverTooltip = function() {
         if (this._tooltipSpr) this._tooltipSpr.hide();
-    };
-
-    PartyMenu_RelicGridSubViewController.prototype._setEditModeTarget = function(isEditMode, instant) {
-        this._editTintTarget = isEditMode ? 1 : 0;
-        if (instant) {
-            this._editTintCurrent = this._editTintTarget;
-            this._applyEditTint();
-        }
-    };
-
-    PartyMenu_RelicGridSubViewController.prototype._applyEditTint = function() {
-        if (!this._bgWindow || !this._bgWindow._parts) return;
-        for (var i = 0; i < this._bgWindow._parts.length; i++) {
-            applyProgressiveEditTintToSprite(
-                this._bgWindow._parts[i], this._editTintCurrent);
-        }
-    };
-
-    PartyMenu_RelicGridSubViewController.prototype._updateEditTint = function() {
-        if (Math.abs(this._editTintTarget - this._editTintCurrent) > 0.001) {
-            this._editTintCurrent +=
-                (this._editTintTarget - this._editTintCurrent) * EDIT_TINT_EASE_SPEED;
-            if (Math.abs(this._editTintTarget - this._editTintCurrent) <= 0.001) {
-                this._editTintCurrent = this._editTintTarget;
-            }
-            this._applyEditTint();
-        }
     };
 
     PartyMenu_RelicGridSubViewController.prototype._syncButtonFeedback = function() {
@@ -1085,9 +1018,10 @@
         var rightColX = gridX + gridBoardW + COL_GAP_X;
         var rightColW = Math.max(240, innerX + innerW - rightColX);
 
-        // One mode button toggles Equip/Unlock. It is created with the
-        // wider "Unlock" label so its width remains stable when the label
-        // swaps to "Equip"; _syncModeButtons sets the current label.
+        // One mode button toggles Equip/Unlock; its label names the
+        // target mode (equip mode shows "Unlock", unlock mode shows
+        // "Equip"). Created with the wider "Unlock" label so its
+        // width remains stable; _syncModeButtons sets the label.
         this._btnMode   = createModeButton('Unlock', 'btn_mode');
         this._btnCancel = createModeButton('Cancel', 'btn_cancel');
         this._btnSave   = createModeButton('Save',   'btn_save');
@@ -1350,8 +1284,6 @@
         this._hoverRelic = null;
         this._resetHoverTooltip();
 
-        this._setEditModeTarget(true, true);
-
         for (var r = 0; r < GRID_DIM; r++) {
             for (var c = 0; c < GRID_DIM; c++) {
                 if (this._cellSprites[r] && this._cellSprites[r][c]) {
@@ -1468,7 +1400,6 @@
         this._mode = nextMode;
         this._selectedUnlockCell = null;
         this._focusTarget = 'btn_mode';
-        this._setEditModeTarget(this._mode === 'edit', false);
         this._syncModeButtons();
         if (changed && !silent) {
             DC.audio.confirm();
@@ -1479,7 +1410,7 @@
     PartyMenu_RelicGridSubViewController.prototype._syncModeButtons = function() {
         var activeColor = getModeAccentColor(this._mode);
         var defs = [
-            { btn: this._btnMode, label: this._mode === 'unlock' ? 'Unlock' : 'Equip',
+            { btn: this._btnMode, label: this._mode === 'unlock' ? 'Equip' : 'Unlock',
               selected: true, focused: this._focusTarget === 'btn_mode' },
             { btn: this._btnCancel, label: 'Cancel',
               selected: false, focused: this._focusTarget === 'btn_cancel' },
@@ -1738,8 +1669,6 @@
         var pts = state ? (state.unlockPoints || 0) : 0;
         var modeColor = getModeAccentColor(this._mode);
 
-        this._setEditModeTarget(this._mode === 'edit', false);
-
         var fBmp = (this._frameBmp && this._frameBmp.isReady() && this._frameBmp.width > 0)
             ? this._frameBmp
             : DC.skin.fallbackRect(PORTRAIT_BOX_SIZE, PORTRAIT_BOX_SIZE, 'rgba(20, 26, 42, 0.95)', 'rgba(190, 210, 240, 0.65)');
@@ -1796,7 +1725,7 @@
         mBmp.textColor = modeColor;
         mBmp.outlineColor = 'rgba(0, 0, 0, 0.88)';
         mBmp.outlineWidth = TEXT_OUTLINE_WIDTH;
-        mBmp.drawText(this._mode === 'unlock' ? 'UNLOCK MODE' : 'EDIT MODE', 0, 0, mBmp.width, mBmp.height, 'right');
+        mBmp.drawText(this._mode === 'unlock' ? 'UNLOCK MODE' : 'EQUIP MODE', 0, 0, mBmp.width, mBmp.height, 'right');
         mBmp._setDirty();
     };
 
@@ -2707,7 +2636,6 @@
             this._openProgress = Math.min(1, this._openProgress + PAGE_TRANS_SPEED);
         }
         this._applyTransition(this._openProgress);
-        this._updateEditTint();
         this._syncButtonFeedback();
         this._updateInventoryDimming();
         this._refreshRotateSprite();

@@ -244,7 +244,7 @@
         this.stage.y = top;
         this.root.addChild(this.stage);
 
-        this.buildSparkles(totalH);
+        this.buildFireflies();
 
         // Header: result_frame three-slice, segments slide together.
         this.header = new Sprite();
@@ -322,23 +322,37 @@
         this.frameRight.bitmap = src; this.frameRight.setFrame(58, 0, 19, 48);
     };
 
-    EndScreen.prototype.buildSparkles = function(totalH) {
-        this.sparkles = [];
-        var bmp = DC.sparkle.bitmap(10, '#ffffff');
-        for (var i = 0; i < 26; i++) {
-            var sp = new Sprite(bmp);
-            sp.anchor.x = 0.5; sp.anchor.y = 0.5;
-            sp._sx = (Math.random() - 0.5) * (WIN_W + 220);
-            sp._sy = Math.random() * (totalH + 60) - 30;
-            sp._speed = 0.15 + Math.random() * 0.35;
-            sp._phase = Math.random() * Math.PI * 2;
-            sp._size = 0.5 + Math.random() * 0.9;
-            sp.tint = Math.random() < 0.5 ? 0xffd83b : 0xffffff;
-            sp.opacity = 0;
-            this.stage.addChild(sp);
-            this.sparkles.push(sp);
-        }
-        this._sparkleSpan = totalH + 60;
+    // Fireflies preset across the whole screen, behind the windows:
+    // screen-space emitter centered on Graphics, spawn rect covering
+    // the full frame. Particle sprites are reparented into root
+    // above the dim and below the stage (index 1) on spawn, so they
+    // stay behind header/status/loot and exempt from applyFade,
+    // which would fade the shared particle layer container to 0.
+    // Density: preset max is 42 over 520x300; 72 over the full
+    // frame is about half that density. Burst 2 / interval 3 fills
+    // in ~108f with spread opacity-pulse phases (an initialBurst
+    // would pulse in unison). Victory/defeat only: buildStage is
+    // not called for gameover, whose black sequence is unchanged.
+    // Stopped in destroy(), so nothing leaks into Scene_Map; the
+    // exit snapshot still carries the fireflies in its fade.
+    EndScreen.prototype.buildFireflies = function() {
+        this._fireflies = null;
+        if (!window.ParticlePresets || !window.ParticlePresets.start) return;
+        var self = this;
+        this._fireflies = window.ParticlePresets.start('fireflies',
+            Graphics.width / 2, Graphics.height / 2, {
+                tag: 'battleendscreen:fireflies', priority: 'high',
+                layer: 'overlay', space: 'screen', depthSort: false,
+                width: Graphics.width, height: Graphics.height,
+                interval: 3, burstCount: 2, maxParticles: 72,
+                onSpawn: function(p) {
+                    if (!self.root || !p || !p.sprite) return;
+                    if (p.sprite.parent === self.root) return;
+                    if (p.sprite.parent) p.sprite.parent.removeChild(p.sprite);
+                    self.root.addChildAt(p.sprite,
+                        Math.min(1, self.root.children.length));
+                }
+            });
     };
 
     EndScreen.prototype.buildRow = function(a, ry) {
@@ -530,6 +544,21 @@
 
     EndScreen.prototype.update = function() {
         this.updateParallax();
+        // Inner-update gates (TopMessageStrip message gate,
+        // BattleTransition phases) can stall the inner battle
+        // update, so Scene_Base (and with it the ParticleCore
+        // clock) never ticks and the fireflies would freeze at
+        // their initial burst. The wrapper's parallax probe
+        // detects the stall; drive Scene_Base once per frame in
+        // that case, as updateParallax drives drift. render()'s
+        // applyFade below re-fades battlers/windows after their
+        // updates. Gameover has no fireflies and is not driven.
+        if (this._fireflies && (this._parallaxStalled ||
+            (typeof $gameMessage !== 'undefined' &&
+            $gameMessage.isBusy && $gameMessage.isBusy() &&
+            !($gameMessage.scrollMode && $gameMessage.scrollMode())))) {
+            Scene_Base.prototype.update.call(this.scene);
+        }
         if (this._coinSyncs) {
             for (var i = 0; i < this._coinSyncs.length; i++) this._coinSyncs[i]();
         }
@@ -548,7 +577,7 @@
             }
             this.render(false);
         } else {
-            // Idle clock keeps sparkles/snake/hover alive indefinitely
+            // Idle clock keeps snake/hover alive indefinitely
             // after the sequence completes; frame stays at total.
             this.idleFrame++;
             this.render(true);
@@ -596,21 +625,8 @@
         this.dim.setTarget(Math.round(DIM_ALPHA * dimT), true);
         this.applyFade(dimT);
 
-        // Sparkles drift and twinkle behind the windows. Idle clock
-        // keeps them moving after the sequence finishes.
-        var af = f + this.idleFrame;
-        for (var s = 0; s < this.sparkles.length; s++) {
-            var sp = this.sparkles[s];
-            var yy = sp._sy - (af * sp._speed) % this._sparkleSpan;
-            if (yy < -30) yy += this._sparkleSpan;
-            sp.x = sp._sx + Math.sin(af / 26 + sp._phase) * 7;
-            sp.y = yy;
-            var tw = 0.5 + 0.5 * Math.sin(af / 11 + sp._phase * 3);
-            sp.opacity = Math.round(150 * dimT * tw);
-            var sc = sp._size * (0.8 + 0.35 * tw);
-            sp.scale.x = sc; sp.scale.y = sc;
-            sp.rotation = af / 90 + sp._phase;
-        }
+        // Fireflies run on the particle core clock behind the
+        // windows; no per-frame work here.
 
         // Header frame segments slide together, title stamps in.
         this.syncFrameBitmap();
@@ -823,6 +839,12 @@
     };
 
     EndScreen.prototype.destroy = function() {
+        // Stop the firefly emitter and kill its particles before the
+        // root goes, so none survive into Scene_Map / Scene_Title.
+        if (this._fireflies) {
+            if (this._fireflies.stop) this._fireflies.stop();
+            this._fireflies = null;
+        }
         if (this.root && this.root.parent) this.root.parent.removeChild(this.root);
         this.root = null;
     };

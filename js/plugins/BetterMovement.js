@@ -114,7 +114,11 @@
  * during events, messages, menus and forced move routes. Followers
  * teleport-catch-up after a dash.
  *
- * Dash charges are shown top-left as plumes (img/battle/plume.png).
+ * Dash charges are shown top-left as plumes (img/battle/plume.png),
+ * shifted right to leave room for a 32x32 circular cooldown gauge at
+ * the far left: gray disc (opacity 180) with a blue fill sweep that
+ * fills as the dash cooldown elapses. The gauge is visible only while
+ * the dash is on cooldown and hides the frame the dash is ready.
  * A consumed plume desaturates, falls and fades; charges refill
  * sequentially and a restored plume pops in above its slot and settles.
  * Charges and refill timer persist in save data.
@@ -1138,16 +1142,29 @@
     }
     Sprite_DashPlumes.prototype = Object.create(Sprite.prototype);
     Sprite_DashPlumes.prototype.constructor = Sprite_DashPlumes;
+    // HUD geometry: cooldown gauge 32x32 at (12,12), center (28,28).
+    // Plume row shifted right by gauge width + 6px gap (38px, one plume
+    // pitch): centers 66/104/142 at y 28, first plume left edge x 50.
+    var GAUGE_X = 12;
+    var GAUGE_Y = 12;
+    var GAUGE_SIZE = 32;
     Sprite_DashPlumes.prototype.initialize = function() {
         Sprite.prototype.initialize.call(this);
         this.z = 60;
         this._slots = [];
+        this._gauge = new Sprite(new Bitmap(GAUGE_SIZE, GAUGE_SIZE));
+        this._gauge.x = GAUGE_X;
+        this._gauge.y = GAUGE_Y;
+        this._gauge.visible = false;
+        this._gaugeFrame = 0;      // entrance fade frames elapsed
+        this._gaugeCooldown = -1;  // last drawn cooldown; -1 forces draw
+        this.addChild(this._gauge);
         var bitmap = ImageManager.loadBitmap('img/battle/', 'plume');
         for (var i = 0; i < MAX_CHARGES; i++) {
             var spr = new Sprite(bitmap);
             spr.anchor.x = 0.5;
             spr.anchor.y = 0.5;
-            spr.x = 12 + 16 + i * 38;
+            spr.x = 12 + GAUGE_SIZE + 6 + 16 + i * 38;
             spr.y = 12 + 16;
             this.addChild(spr);
             this._slots.push({ sprite: spr, mode: 'full', frame: 0,
@@ -1196,6 +1213,58 @@
         for (var i = 0; i < this._slots.length; i++) {
             this.updateSlot(this._slots[i]);
         }
+        this.updateGauge();
+    };
+    // Circular cooldown gauge: visible only while the dash cooldown
+    // runs; hides the frame the dash is ready. Blue pie sweep from
+    // 12 o'clock, clockwise, filling as the cooldown elapses over a
+    // gray disc at opacity 180. The sweep itself is a truthful timer
+    // readout (linear in elapsed frames, redrawn every frame at
+    // 3 degrees per frame on the 120f default); the entrance fades in
+    // ease-out over 6f (S19 fast). Redraw only when the cooldown value
+    // changes, so an idle HUD costs nothing (S15).
+    Sprite_DashPlumes.prototype.updateGauge = function() {
+        var cooldown = $gamePlayer._bmCooldown;
+        if (cooldown <= 0 || DASH_COOLDOWN <= 0) {
+            this._gauge.visible = false;
+            this._gaugeFrame = 0;
+            this._gaugeCooldown = -1;
+            return;
+        }
+        if (!this._gauge.visible) {
+            this._gauge.visible = true;
+            this._gaugeFrame = 0;
+        }
+        if (this._gaugeFrame < 6) {
+            this._gaugeFrame++;
+            this._gauge.opacity = Math.round(
+                255 * easeOutCubic(this._gaugeFrame / 6));
+        } else {
+            this._gauge.opacity = 255;
+        }
+        if (cooldown === this._gaugeCooldown) return;
+        this._gaugeCooldown = cooldown;
+        var bmp = this._gauge.bitmap;
+        var ctx = bmp.context;
+        var r = GAUGE_SIZE / 2;
+        var progress = DC.motion.clamp01(1 - cooldown / DASH_COOLDOWN);
+        bmp.clear();
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(r, r, r, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(128,128,128,' + (180 / 255) + ')';
+        ctx.fill();
+        if (progress > 0) {
+            ctx.beginPath();
+            ctx.moveTo(r, r);
+            ctx.arc(r, r, r, -Math.PI / 2,
+                    -Math.PI / 2 + progress * Math.PI * 2);
+            ctx.closePath();
+            ctx.fillStyle = '#2e7fe8';
+            ctx.fill();
+        }
+        ctx.restore();
+        bmp._setDirty();
     };
     Sprite_DashPlumes.prototype.updateSlot = function(slot) {
         var spr = slot.sprite;

@@ -345,6 +345,62 @@
         return m ? m[1] : '';
     }
 
+    // Filter-area bounds for empty container sprites. Shipped PIXI
+    // Sprite.getBounds measures only the sprite's own texture frame
+    // and ignores children; a bitmap-less container (party plate
+    // row, diamond node) therefore reports 0x0. WebGLFilterManager
+    // uses getBounds as the filter area, so attaching the
+    // DoctrineCore desaturation filter to such a container rendered
+    // every child into a 0x0 filter texture: unselected diamond
+    // options and non-turn party plates vanished, while the
+    // selected/active one (desaturation 0, filter detached) stayed
+    // visible. Override getBounds on those containers with the
+    // recursive union of visible descendant leaf bounds so the
+    // filter area covers the whole plate/node (S10: dimmed state
+    // stays legible; S15: area stays element-sized, not fullscreen).
+    function collectLeafBounds(node, acc) {
+        if (!node || node.visible === false) return;
+        var frame = node.texture && node.texture.frame;
+        if (frame && frame.width > 0 && frame.height > 0 &&
+                typeof PIXI !== 'undefined' && PIXI.Sprite) {
+            var b = PIXI.Sprite.prototype.getBounds.call(node);
+            if (b.width > 0 && b.height > 0) {
+                if (b.x < acc.minX) acc.minX = b.x;
+                if (b.y < acc.minY) acc.minY = b.y;
+                if (b.x + b.width > acc.maxX) acc.maxX = b.x + b.width;
+                if (b.y + b.height > acc.maxY) acc.maxY = b.y + b.height;
+            }
+        }
+        var kids = node.children || [];
+        for (var i = 0; i < kids.length; i++) {
+            collectLeafBounds(kids[i], acc);
+        }
+    }
+
+    function installFilterBounds(sprite) {
+        if (!sprite || sprite._battleUiUnionBounds) return;
+        sprite._battleUiUnionBounds = true;
+        sprite.getBounds = function() {
+            var acc = { minX: Infinity, minY: Infinity,
+                        maxX: -Infinity, maxY: -Infinity };
+            collectLeafBounds(this, acc);
+            var rect;
+            if (acc.maxX > acc.minX && acc.maxY > acc.minY) {
+                // 2px pad: filter viewport truncates float size.
+                rect = { x: acc.minX - 2, y: acc.minY - 2,
+                         width: acc.maxX - acc.minX + 4,
+                         height: acc.maxY - acc.minY + 4 };
+            } else {
+                rect = { x: 0, y: 0, width: 0, height: 0 };
+            }
+            if (typeof PIXI !== 'undefined' && PIXI.Rectangle) {
+                return new PIXI.Rectangle(rect.x, rect.y,
+                    rect.width, rect.height);
+            }
+            return rect;
+        };
+    }
+
     // Desaturation via DoctrineCore.state, applied only on amount
     // change (discrete amounts; identity filter never attached).
     // Canvas fallback tone is cleared explicitly on return to 0.
@@ -1986,6 +2042,7 @@
             container.x = 0;
             container.y = rowTop;
             container.z = 2;
+            installFilterBounds(container);
             this.addChild(container);
 
             var portrait = new Sprite_AllyPortrait(actor);
@@ -2247,6 +2304,7 @@
 
     Sprite_DiamondActionNode.prototype.initialize = function(config) {
         Sprite.prototype.initialize.call(this);
+        installFilterBounds(this);
         this._symbol   = config.symbol;
         this._label    = config.label || '';
         this._iconId   = config.iconId || 1;

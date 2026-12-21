@@ -6,10 +6,10 @@
 [DONE] BatteMenu_SubView: in the list of skills swap the yellow star for 4 pointed diamond.
 [DONE] BattleEnemyHealth: move the roman numareals + tiny diamond for suplus health indicators to be left of the hearts(Numers - diamonds - hearts)
 [DONE] BattleEndScreen: Write battle result text in white instead of black.
-RelicGrid_SubView: swap unlock/equip button labels during unlock/equip modes. and fix 'EDIT MODE' label to 'EQUIP MODE'.
-PartyMenu_ItemSubView: in Scene_PartyMenu icons in item window have the # amount in the top left corner, while in ItemSubView/BattleEndScren # is in bottom right coner, normalize this so they all are top left corner just like in Scene_PartyMenu(read how it was done there before editing the others).
-PartyMenu_RelicGridSubView: Window is being desaturated on equip mode when its not supposed to happen. Redo lower opacity on cells grid when equip mode is on. On formation window remove the yellow lines around icons/frames.
-BattleUI: Diamond action menu only current hovered/highlighted option is visible, 3 others are not visible. Only current GameParty taking turn has Icon/Frame, HP/MP/action gauges and numbers visible the other 2 are not visible
-magica_casting preset: change the blend mode to normal.
-BattleEndScren: replace the diamond particles behind the windows with fireflies preset across the whole screen.
-BetterMovement: move plumes to the right and add a circular(32x32 px) gauge(blue fill & gray 180 opacity back) that is only visible when dash in on cooldown to show its cooldown.
+[DONE] RelicGrid_SubView: swap unlock/equip button labels during unlock/equip modes. and fix 'EDIT MODE' label to 'EQUIP MODE'.
+[DONE] PartyMenu_ItemSubView: in Scene_PartyMenu icons in item window have the # amount in the top left corner, while in ItemSubView/BattleEndScren # is in bottom right coner, normalize this so they all are top left corner just like in Scene_PartyMenu(read how it was done there before editing the others).
+[DONE] PartyMenu_RelicGridSubView: Window is being desaturated on equip mode when its not supposed to happen. Redo lower opacity on cells grid when equip mode is on. On formation window remove the yellow lines around icons/frames.
+[DONE] BattleUI: Diamond action menu only current hovered/highlighted option is visible, 3 others are not visible. Only current GameParty taking turn has Icon/Frame, HP/MP/action gauges and numbers visible the other 2 are not visible
+[DONE] magica_casting preset: change the blend mode to normal.
+[DONE] BattleEndScren: replace the diamond particles behind the windows with fireflies preset across the whole screen.
+[DONE] BetterMovement: move plumes to the right and add a circular(32x32 px) gauge(blue fill & gray 180 opacity back) that is only visible when dash in on cooldown to show its cooldown.

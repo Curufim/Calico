@@ -1051,9 +1051,8 @@
         row.addChild(row._plateSpr);
         // No shadow plate: OP removed the black background behind
         // icon + frame in every state, including drag/carry lift
-        // (audit 4.2). Lift reads through scale, the yellow plate
-        // outline drawn in _refreshFormation, and the insertion
-        // line instead.
+        // (audit 4.2), and the yellow lines around icon/frame.
+        // Lift reads through scale and the insertion line instead.
         // empty_icon_frame (48x48, img/battle/) behind the actor icon.
         row._frameSpr = new Sprite(loadUiBitmap('empty_icon_frame'));
         row.addChild(row._frameSpr);
@@ -1133,35 +1132,17 @@
             row._targetX = pos.x;
             row._targetY = pos.y;
             var isActive = active && actor.actorId() === active.actorId();
-            var isCursor = this._currentFocusKey() === 'formation' &&
-                i === this._formationCursor;
             var depth = i; // 0 front .. deeper = smaller/darker
             var rowH = this._formationRowH(count);
-            // No plate background: icon + frame render directly on
-            // the tinted block skin. Plate bitmap carries only the
-            // cursor/active indicator bars.
+            // No plate background and no yellow lines around
+            // icon/frame (cursor bars and drag/carry outline
+            // removed per OP): icon + frame render directly on
+            // the tinted block skin. Plate bitmap carries only
+            // the current-actor indicator bar.
             var plate = row._plateBmp;
             plate.clear();
-            if (isCursor) {
-                plate.fillRect(0, 0, FORMATION_ROW_W, 2, '#ffd83b');
-                plate.fillRect(0, rowH - 2, FORMATION_ROW_W,
-                    2, '#ffd83b');
-            }
             if (isActive) {
                 plate.fillRect(0, 0, 3, rowH, '#ffd83b');
-            }
-            // Lifted row (drag/carry): yellow outline replaces the
-            // removed black shadow rectangle (audit 4.2, S10).
-            var isLifted = (this._formationDrag &&
-                    this._formationDrag.actorId === row._actorId) ||
-                this._formationCarry === row._actorId;
-            if (isLifted) {
-                plate.fillRect(0, 0, FORMATION_ROW_W, 2, '#ffd83b');
-                plate.fillRect(0, rowH - 2, FORMATION_ROW_W,
-                    2, '#ffd83b');
-                plate.fillRect(0, 0, 2, rowH, '#ffd83b');
-                plate.fillRect(FORMATION_ROW_W - 2, 0, 2, rowH,
-                    '#ffd83b');
             }
             plate._setDirty();
             // Framed actor icon depth-staggers as one unit: frame

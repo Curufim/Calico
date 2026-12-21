@@ -52,7 +52,7 @@
     'use strict';
     if (window.ParticlePresets && window.ParticlePresets._installed) return;
 
-    var TEXTURES = ['ray','shaft','vignette','leaf','footprint','beam','mote','glow','ring',
+    var TEXTURES = ['ray','shaft','vignette','leaf','footprint','beam','beam_a','beam_b','mote','glow','ring',
         'smoke_a','smoke_b','smoke_c','ember_a','ember_b','spark_a','spark_b','spark_c',
         'shard_a','shard_b','shard_c','leaf_a','leaf_b','leaf_c','mote_a','mote_b',
         'ring_a','ring_b','star_a','star_b','droplet_a','droplet_b','splash_a','splash_b',
@@ -198,7 +198,7 @@
             // Sequenced in spawnMagicalCast; this entry registers the name,
             // list() membership and phase-A config for validation.
             magical_cast: {image:'rune_flip',frameCols:8,frameRows:1,frameMode:'once',animSpeed:0.20,
-                layer:'ground',space:'world',blend:'add',interval:999,burstCount:1,duration:2,
+                layer:'ground',space:'world',blend:'normal',interval:999,burstCount:1,duration:2,
                 maxParticles:1,life:140,scaleStart:1,scaleEnd:1,opacityStart:255,opacityEnd:255,
                 colorStart:0xcfe8ff,colorEnd:0xcfe8ff,fieldResponse:0,
                 audio:{spawn:'Magic1',volume:70,pitch:100,cooldown:0,maxConcurrent:2}},
@@ -393,7 +393,7 @@
                             : ((i % 2) ? 'mote_a' : 'mote_b'),
                         x: x, y: y, life: total,
                         layer: 'overlay', space: space,
-                        blend: opts.blend || 'add',
+                        blend: opts.blend || 'normal',
                         tag: tag, priority: opts.priority || 'high',
                         fieldResponse: 0,
                         scaleStart: size, scaleEnd: size * 0.6,
@@ -453,7 +453,7 @@
                 var p = pc.spawn({
                     image: image, x: x, y: y, life: total,
                     layer: 'ground', space: space,
-                    blend: opts.blend || 'add',
+                    blend: opts.blend || 'normal',
                     tag: tag, priority: opts.priority || 'high',
                     fieldResponse: 0,
                     scaleStart: size, scaleEnd: size,
@@ -591,7 +591,7 @@
             image: 'rune_flip', frameCols: 8, frameRows: 1,
             frameMode: 'once', animSpeed: 0.20,
             x: x, y: y, life: total,
-            layer: 'ground', space: space, blend: opts.blend || 'add',
+            layer: 'ground', space: space, blend: opts.blend || 'normal',
             tag: tag, priority: opts.priority || 'high', seed: opts.seed,
             fieldResponse: 0,
             scaleStart: 1 * mult, scaleEnd: 1 * mult,

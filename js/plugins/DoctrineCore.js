@@ -1483,9 +1483,12 @@
         this._icon.anchor.x = 0.5; this._icon.anchor.y = 0.5;
         this._icon.x = 0; this._icon.y = 0;
         this.addChild(this._icon);
-        this._qty = new Sprite(new Bitmap(this._size, 16));
+        // Quantity badge: top-left corner, normalized with the
+        // Scene_PartyMenu item preview (inset x+2, top edge, 13px
+        // text box). Shared by ItemSubView and BattleEndScreen loot.
+        this._qty = new Sprite(new Bitmap(this._size, 13));
         this._qty.x = -this._size / 2;
-        this._qty.y = this._size / 2 - 16;
+        this._qty.y = -this._size / 2;
         this.addChild(this._qty);
         this.anchor.x = 0.5; this.anchor.y = 0.5;
     };
@@ -1500,8 +1503,8 @@
             bmp.fontSize = 11;
             bmp.textColor = '#ffd83b';
             bmp.outlineColor = 'rgba(0,0,0,0.92)';
-            bmp.outlineWidth = 2;
-            bmp.drawText(String(qty), 2, 0, this._size - 4, 16, 'right');
+            bmp.outlineWidth = 3;
+            bmp.drawText(String(qty), 2, 0, this._size - 4, 13, 'left');
         }
         bmp._setDirty();
     };
