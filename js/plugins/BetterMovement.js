@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.1 BetterMovement: 8-direction movement, constant walk speed, shift dash with plume charges, red pathfinding line.
+ * @plugindesc v1.2 BetterMovement: 8-direction movement, constant walk speed, shift dash with plume charges, red pathfinding line.
  * @author Ozma
  *
  * @param EnableCardinalFallback
@@ -39,7 +39,7 @@
  * @param Dash Dip Frames
  * @type number
  * @text Speed Dip (frames)
- * @desc Frames of reduced speed after a dash; input locked meanwhile.
+ * @desc Frames of reduced walk speed after a dash; dash locked meanwhile.
  * @default 10
  *
  * @param Dash Dip Factor
@@ -95,8 +95,10 @@
  * held input direction (facing direction when none is held), diagonals
  * allowed. The dash stops at the last passable tile before an obstacle
  * (events included) and still consumes its charge; a dash fully blocked
- * at the first tile consumes no charge and starts no cooldown. Input is locked until
- * the post-dash speed dip ends; a cooldown applies between dashes.
+ * at the first tile consumes no charge and starts no cooldown. Walking
+ * continues at reduced speed through the post-dash dip (dash itself stays
+ * locked); a cooldown applies between dashes. Dash starts only from a
+ * standstill; shift tapped mid-step is buffered and fires on arrival.
  * Random encounter steps count normally during a dash. Dash is disabled
  * during events, messages, menus and forced move routes. Followers
  * teleport-catch-up after a dash.
@@ -109,10 +111,12 @@
  * Click-to-move pathfinding visual replaces the stock flashing tile:
  * a brush-stroke red X paints itself in stroke by stroke at the
  * destination, a red dashed line draws itself from the X toward the
- * player along the actual pathfinding route (far destinations included),
- * strips vanish as the player passes, and the X pops on arrival.
- * Unreachable targets flash a gray X. Directional input cancels;
- * a new click redraws.
+ * player along the actual pathfinding route (far destinations included);
+ * movement follows that same route. Clicking an event or counter marks it
+ * with the red X and routes to the interaction tile beside it. Strips
+ * vanish as the player passes, and the X pops on arrival. Genuinely
+ * unreachable targets flash a gray X and do not move the player.
+ * Directional input cancels; a new click redraws.
  * ============================================================================
  */
 
@@ -175,6 +179,7 @@
         this._bmDash = null;      // transient dash state
         this._bmBufferDir = 0;
         this._bmBufferFrames = 0;
+        this._bmDashBuffer = 0;
     };
     function ensureState(player) {
         if (player._bmCharges === undefined) {
@@ -185,7 +190,9 @@
             player._bmDash = null;
             player._bmBufferDir = 0;
             player._bmBufferFrames = 0;
+            player._bmDashBuffer = 0;
         }
+        if (player._bmDashBuffer === undefined) player._bmDashBuffer = 0;
         if (player._bmCharges > MAX_CHARGES) player._bmCharges = MAX_CHARGES;
     }
     // Transient dash state never survives a load.
@@ -198,6 +205,7 @@
             $gamePlayer._bmDip = 0;
             $gamePlayer._bmBufferDir = 0;
             $gamePlayer._bmBufferFrames = 0;
+            $gamePlayer._bmDashBuffer = 0;
         }
         PathVisual.clear(true);
     };
@@ -221,7 +229,9 @@
     var _Game_Player_canMove = Game_Player.prototype.canMove;
     Game_Player.prototype.canMove = function() {
         if (this._bmDash && this._bmDash.active) return false;
-        if (this._bmDip > 0) return false;
+        // Dip does not lock walking: steps may start during the dip and
+        // distancePerFrame shapes their speed (70% recovering to 100%).
+        // Only dashing is locked through the dip (see canDash).
         return _Game_Player_canMove.call(this);
     };
 
@@ -270,10 +280,65 @@
             }
         }
         if ($gameTemp.isDestinationValid() && !this.isMoving() && this.canMove()) {
+            // Movement follows the drawn route: one route authority for
+            // line and walking, recomputed when the next tile is blocked
+            // or the route no longer starts beside the player.
             var x = $gameTemp.destinationX();
             var y = $gameTemp.destinationY();
-            var dir = this.findDirectionTo(x, y);
-            if (dir > 0) this.executeMove(dir);
+            for (var attempt = 0; attempt < 2; attempt++) {
+                var s = PathVisual.state();
+                if (s && s.x === x && s.y === y && s.mode === 'unreachable') {
+                    // Touch re-asserting an unreachable destination:
+                    // clear it without resetting the gray X animation.
+                    _Game_Temp_clearDestination.call($gameTemp);
+                    return;
+                }
+                if (!s || s.x !== x || s.y !== y || !s.route) {
+                    var resolved = resolveRoute(this, x, y);
+                    if (!resolved) {
+                        PathVisual.markUnreachable(x, y);
+                        _Game_Temp_clearDestination.call($gameTemp);
+                        return;
+                    }
+                    PathVisual.adoptRoute(x, y, resolved);
+                    s = PathVisual.state();
+                }
+                while (s.route.length > 0 &&
+                       s.route[0].x === this.x && s.route[0].y === this.y) {
+                    s.route.shift();
+                }
+                if (s.route.length === 0) {
+                    // At the walk goal. Beside an event/counter target,
+                    // face it so stock triggerTouchAction interacts.
+                    var fdx = $gameMap.deltaX(x, this.x);
+                    var fdy = $gameMap.deltaY(y, this.y);
+                    var fdist = Math.abs(fdx) + Math.abs(fdy);
+                    if (fdist === 1 || (fdist === 2 &&
+                        (fdx === 0 || fdy === 0))) {
+                        // Adjacent event, or event behind a counter.
+                        this.setDirection(fdx > 0 ? 6 : fdx < 0 ? 4 :
+                                          fdy > 0 ? 2 : 8);
+                    }
+                    return;
+                }
+                var next = s.route[0];
+                var dx = $gameMap.deltaX(next.x, this.x);
+                var dy = $gameMap.deltaY(next.y, this.y);
+                var dir = (Math.abs(dx) + Math.abs(dy) === 1)
+                    ? (dx > 0 ? 6 : dx < 0 ? 4 : dy > 0 ? 2 : 8) : 0;
+                if (dir > 0 && this.canPass(this.x, this.y, dir)) {
+                    this.executeMove(dir);
+                    return;
+                }
+                // Blocked or stale route: recompute once, then step.
+                var again = resolveRoute(this, x, y);
+                if (!again) {
+                    PathVisual.markUnreachable(x, y);
+                    _Game_Temp_clearDestination.call($gameTemp);
+                    return;
+                }
+                PathVisual.adoptRoute(x, y, again);
+            }
         }
     };
 
@@ -377,12 +442,30 @@
 
     function canDash(player) {
         if (player._bmDash && player._bmDash.active) return false;
+        // Stationary gate: dashing mid-step would anchor two tiles from
+        // the stepped-onto tile (~3 tiles travel) and skip that tile's
+        // onPlayerWalk/encounter accounting. Shift tapped mid-step is
+        // buffered instead and fires on arrival (see update).
+        if (player.isMoving()) return false;
         if (player._bmDip > 0) return false;
         if (player._bmCooldown > 0) return false;
         if (player._bmCharges <= 0) return false;
         if (player.isInVehicle()) return false;
         if ($gameMap.isDashDisabled()) return false;
         // canMove covers events, messages, forced routes, gathering.
+        if (!_Game_Player_canMove.call(player)) return false;
+        return true;
+    }
+    // Mid-step shift buffer eligibility: everything except the
+    // stationary gate already satisfied, so the dash can fire cleanly
+    // the frame the current step lands.
+    function dashBufferEligible(player) {
+        if (player._bmDash && player._bmDash.active) return false;
+        if (player._bmDip > 0) return false;
+        if (player._bmCooldown > 0) return false;
+        if (player._bmCharges <= 0) return false;
+        if (player.isInVehicle()) return false;
+        if ($gameMap.isDashDisabled()) return false;
         if (!_Game_Player_canMove.call(player)) return false;
         return true;
     }
@@ -479,6 +562,7 @@
             player._bmDip--;
         }
         if (player._bmBufferFrames > 0) player._bmBufferFrames--;
+        if (player._bmDashBuffer > 0) player._bmDashBuffer--;
         if (player._bmCharges < MAX_CHARGES) {
             if (player._bmRefill <= 0) player._bmRefill = REFILL_FRAMES;
             player._bmRefill--;
@@ -524,13 +608,22 @@
         ensureState(this);
         updateTimers(this);
         // Buffer directions tapped mid-step so a turn pressed just before
-        // tile arrival executes on arrival. Locked states (dash, dip,
+        // tile arrival executes on arrival. Locked states (dash,
         // message, event) report canMove()=false and never buffer.
+        // Walking during the dip buffers normally; speed is shaped.
         if (sceneActive && this.canMove() && Input.dir8 > 0) {
             this._bmBufferDir = Input.dir8;
             this._bmBufferFrames = BUFFER_FRAMES;
         }
-        if (sceneActive && Input.isTriggered('shift') && canDash(this)) {
+        if (sceneActive && Input.isTriggered('shift')) {
+            if (canDash(this)) {
+                this._bmDashBuffer = 0;
+                startDash(this);
+            } else if (this.isMoving() && dashBufferEligible(this)) {
+                this._bmDashBuffer = BUFFER_FRAMES;
+            }
+        } else if (sceneActive && this._bmDashBuffer > 0 && canDash(this)) {
+            this._bmDashBuffer = 0;
             startDash(this);
         }
         updateDash(this);
@@ -552,101 +645,128 @@
     };
 
     //=========================================================================
-    // Pathfinding route (mirrors Game_Character.findDirectionTo search)
+    // Pathfinding route: single authority for drawn line and walking.
+    // A* over cardinal steps with stock canPass semantics. The search
+    // bound is the map tile count: every tile closes at most once, so
+    // the search always either reaches a goal or fully exhausts the
+    // reachable region. No truncation, therefore no partial routes and
+    // no misclassified enclosed targets: null means genuinely
+    // unreachable (gray X), a route means reachable however far.
+    // Cost: best-node scan is O(tiles^2) worst case (980 tiles on the
+    // largest current map), run once per click / tile change, never
+    // per frame.
     //=========================================================================
-    function findRoute(player, goalX, goalY) {
-        if (player.x === goalX && player.y === goalY) return [];
-        // Independent of the stock 12-step searchLimit: far clicks must
-        // route and walk. 96 steps covers every current map diagonal
-        // with detours; expansions are bounded by map tile count and
-        // the search runs once per click / tile change, not per frame.
-        var searchLimit = 96;
+    function findRoute(player, goals) {
         var mapWidth = $gameMap.width();
+        var searchLimit = mapWidth * $gameMap.height();
+        var goalSet = {};
+        var i;
+        for (i = 0; i < goals.length; i++) {
+            goalSet[goals[i].y * mapWidth + goals[i].x] = goals[i];
+            if (player.x === goals[i].x && player.y === goals[i].y) {
+                return { route: [], goalX: goals[i].x, goalY: goals[i].y };
+            }
+        }
+        function heuristic(x, y) {
+            var best = Infinity;
+            for (var k = 0; k < goals.length; k++) {
+                var d = $gameMap.distance(x, y, goals[k].x, goals[k].y);
+                if (d < best) best = d;
+            }
+            return best;
+        }
         var nodeList = [];
-        var openList = [];
-        var closedList = [];
+        var openNodes = {};
+        var closed = {};
         var start = { parent: null, x: player.x, y: player.y, g: 0,
-                      f: $gameMap.distance(player.x, player.y, goalX, goalY) };
-        var best = null;
-        var bestProgress = start;
-        var bestHeuristic = start.f;
-        var truncated = false;
+                      f: heuristic(player.x, player.y) };
         nodeList.push(start);
-        openList.push(start.y * mapWidth + start.x);
+        openNodes[start.y * mapWidth + start.x] = start;
+        var best = null;
         while (nodeList.length > 0) {
             var bestIndex = 0;
-            for (var i = 0; i < nodeList.length; i++) {
+            for (i = 0; i < nodeList.length; i++) {
                 if (nodeList[i].f < nodeList[bestIndex].f) bestIndex = i;
             }
             var current = nodeList[bestIndex];
             var x1 = current.x;
             var y1 = current.y;
             var pos1 = y1 * mapWidth + x1;
-            var g1 = current.g;
             nodeList.splice(bestIndex, 1);
-            openList.splice(openList.indexOf(pos1), 1);
-            closedList.push(pos1);
-            if (current.x === goalX && current.y === goalY) {
-                best = current;
-                break;
-            }
-            var heuristic = current.f - g1;
-            if (heuristic < bestHeuristic) {
-                bestHeuristic = heuristic;
-                bestProgress = current;
-            }
-            if (g1 >= searchLimit) { truncated = true; continue; }
+            delete openNodes[pos1];
+            closed[pos1] = true;
+            if (goalSet[pos1]) { best = current; break; }
+            if (current.g >= searchLimit) continue;
             for (var j = 0; j < 4; j++) {
                 var direction = 2 + j * 2;
                 var x2 = $gameMap.roundXWithDirection(x1, direction);
                 var y2 = $gameMap.roundYWithDirection(y1, direction);
                 var pos2 = y2 * mapWidth + x2;
-                if (closedList.indexOf(pos2) >= 0) continue;
+                if (closed[pos2]) continue;
                 if (!player.canPass(x1, y1, direction)) continue;
-                var g2 = g1 + 1;
-                var index2 = openList.indexOf(pos2);
-                if (index2 < 0 || g2 < nodeList[index2].g) {
-                    var node;
-                    if (index2 >= 0) {
-                        node = nodeList[index2];
-                    } else {
-                        node = {};
-                        nodeList.push(node);
-                        openList.push(pos2);
-                    }
+                var g2 = current.g + 1;
+                var node = openNodes[pos2];
+                if (!node) {
+                    node = { parent: current, x: x2, y: y2, g: g2,
+                             f: g2 + heuristic(x2, y2) };
+                    nodeList.push(node);
+                    openNodes[pos2] = node;
+                } else if (g2 < node.g) {
                     node.parent = current;
-                    node.x = x2;
-                    node.y = y2;
                     node.g = g2;
-                    node.f = g2 + $gameMap.distance(x2, y2, goalX, goalY);
+                    node.f = g2 + heuristic(x2, y2);
                 }
             }
         }
-        if (!best) {
-            if (!truncated) return null; // fully explored: unreachable
-            // Goal beyond the route limit but search was cut short, not
-            // exhausted: partial route toward the best-progress node,
-            // destination retained, redrawn per tile as the player
-            // advances (stock walk-toward behavior, with the line).
-            best = bestProgress;
-            var partial = [];
-            var pnode = best;
-            while (pnode && pnode.parent) {
-                partial.unshift({ x: pnode.x, y: pnode.y });
-                pnode = pnode.parent;
-            }
-            partial.partial = true;
-            return partial;
-        }
+        if (!best) return null; // reachable region exhausted: unreachable
         var route = [];
         var node2 = best;
         while (node2 && node2.parent) {
             route.unshift({ x: node2.x, y: node2.y });
             node2 = node2.parent;
         }
-        return route;
+        return { route: route, goalX: best.x, goalY: best.y };
     }
 
+    // Resolve a click destination to a walk route. Direct route onto
+    // the clicked tile first (open ground, below/above-priority
+    // events). If the tile itself cannot be entered but holds an event
+    // or is a counter, route to the nearest interaction tile beside it
+    // in one multi-goal search; the X stays on the clicked tile and
+    // stock triggerTouchAction interacts on arrival (D2 event, D3
+    // counter with event behind). Null only when neither the tile nor
+    // any interaction tile is reachable.
+    function resolveRoute(player, x, y) {
+        var direct = findRoute(player, [{ x: x, y: y }]);
+        if (direct) return direct;
+        var interactive = $gameMap.eventsXy(x, y).length > 0 ||
+                          $gameMap.isCounter(x, y);
+        if (!interactive) return null;
+        var goals = [];
+        var seen = {};
+        for (var j = 0; j < 4; j++) {
+            var direction = 2 + j * 2;
+            var gx = $gameMap.roundXWithDirection(x, direction);
+            var gy = $gameMap.roundYWithDirection(y, direction);
+            var key = gy * $gameMap.width() + gx;
+            if (!seen[key]) {
+                seen[key] = true;
+                goals.push({ x: gx, y: gy });
+            }
+            // Event behind a counter: interaction tile is beyond the
+            // counter, two tiles from the click (stock D3 reach).
+            if ($gameMap.isCounter(gx, gy)) {
+                var cx = $gameMap.roundXWithDirection(gx, direction);
+                var cy = $gameMap.roundYWithDirection(gy, direction);
+                var ckey = cy * $gameMap.width() + cx;
+                if (!seen[ckey]) {
+                    seen[ckey] = true;
+                    goals.push({ x: cx, y: cy });
+                }
+            }
+        }
+        return findRoute(player, goals);
+    }
     //=========================================================================
     // Path visual state
     //=========================================================================
@@ -661,23 +781,51 @@
                 this._state.fadeFrame = 0;
             }
         },
-        setTarget: function(x, y) {
-            if (this._state && this._state.x === x && this._state.y === y &&
-                (this._state.mode === 'active' || this._state.mode === 'drawing')) {
-                return; // touch held: same destination, keep drawing
-            }
-            var route = findRoute($gamePlayer, x, y);
-            if (route === null) {
-                this._state = { x: x, y: y, route: null, mode: 'unreachable',
-                                frame: 0, fadeFrame: 0 };
-                // No stock walk-toward-best for truly unreachable tiles,
-                // but keep destination for event/counter touch interaction.
-                var interactive = $gameMap.eventsXy(x, y).length > 0 ||
-                                  $gameMap.isCounter(x, y);
-                if (!interactive) _Game_Temp_clearDestination.call($gameTemp);
+        // Route recomputed mid-walk (tile change / dynamic obstacle):
+        // adopt it without restarting the X spawn or strip reveal.
+        adoptRoute: function(x, y, resolved) {
+            var s = this._state;
+            if (s && s.x === x && s.y === y &&
+                (s.mode === 'active' || s.mode === 'drawing')) {
+                s.route = resolved.route;
+                s.goalX = resolved.goalX;
+                s.goalY = resolved.goalY;
+                s.lastPlayerX = $gamePlayer.x;
+                s.lastPlayerY = $gamePlayer.y;
             } else {
-                this._state = { x: x, y: y, route: route, mode: 'drawing',
-                                frame: 0, fadeFrame: 0,
+                this._state = { x: x, y: y, route: resolved.route,
+                                goalX: resolved.goalX, goalY: resolved.goalY,
+                                mode: 'drawing', frame: 0, fadeFrame: 0,
+                                lastPlayerX: $gamePlayer.x,
+                                lastPlayerY: $gamePlayer.y };
+            }
+        },
+        markUnreachable: function(x, y) {
+            this._state = { x: x, y: y, route: null, goalX: x, goalY: y,
+                            mode: 'unreachable', frame: 0, fadeFrame: 0 };
+        },
+        setTarget: function(x, y) {
+            var s = this._state;
+            if (s && s.x === x && s.y === y &&
+                (s.mode === 'active' || s.mode === 'drawing' ||
+                 s.mode === 'unreachable' || s.mode === 'arrival')) {
+                // Touch held on the same tile: keep current state. In
+                // particular an unreachable result is cached for its
+                // 48f life instead of rerunning the search every frame
+                // and freezing the gray X spawn/flash.
+                return;
+            }
+            var resolved = resolveRoute($gamePlayer, x, y);
+            if (!resolved) {
+                this.markUnreachable(x, y);
+                // Genuinely unreachable: gray X, no walking. Event and
+                // counter clicks resolve to an interaction tile above,
+                // so they never land here while reachable.
+                _Game_Temp_clearDestination.call($gameTemp);
+            } else {
+                this._state = { x: x, y: y, route: resolved.route,
+                                goalX: resolved.goalX, goalY: resolved.goalY,
+                                mode: 'drawing', frame: 0, fadeFrame: 0,
                                 lastPlayerX: $gamePlayer.x,
                                 lastPlayerY: $gamePlayer.y };
             }
@@ -695,33 +843,73 @@
                 if (s.fadeFrame >= 14) this._state = null;
                 return;
             }
-            // Arrival.
-            if ($gamePlayer.x === s.x && $gamePlayer.y === s.y &&
-                !$gamePlayer.isMoving()) {
+            // Arrival at the walk goal (clicked tile, or interaction
+            // tile beside an event/counter). Frame gate lets the brush
+            // X finish painting on short or already-there clicks.
+            if (s.frame >= 20 && $gamePlayer.x === s.goalX &&
+                $gamePlayer.y === s.goalY && !$gamePlayer.isMoving()) {
                 s.mode = 'arrival';
                 s.fadeFrame = 0;
                 return;
             }
-            // Directional cancel.
-            if (Input.dir8 > 0) {
-                this.clear(false);
-                return;
-            }
-            // Recalculate remaining route when the player changes tile.
+            // No directional cancel here: cancellation happens in
+            // moveByInput when a direction actually executes (held or
+            // buffered), clearing destination and visual together. A
+            // brief tap mid-step that expires cancels neither.
+            // Recalculate remaining route when the player changes tile,
+            // unless the remaining route is still valid: keeping it
+            // prevents equal-length tie routes from swapping the drawn
+            // line mid-walk, so walked path equals drawn path. A blocked
+            // or non-adjacent next tile (dynamic obstacle) recomputes.
             if ($gamePlayer.x !== s.lastPlayerX ||
                 $gamePlayer.y !== s.lastPlayerY) {
                 s.lastPlayerX = $gamePlayer.x;
                 s.lastPlayerY = $gamePlayer.y;
-                var route = findRoute($gamePlayer, s.x, s.y);
-                if (route !== null) s.route = route;
+                while (s.route.length > 0 &&
+                       s.route[0].x === $gamePlayer.x &&
+                       s.route[0].y === $gamePlayer.y) {
+                    s.route.shift();
+                }
+                var routeValid = false;
+                if (s.route.length === 0) {
+                    routeValid = ($gamePlayer.x === s.goalX &&
+                                  $gamePlayer.y === s.goalY);
+                } else {
+                    var ndx = $gameMap.deltaX(s.route[0].x, $gamePlayer.x);
+                    var ndy = $gameMap.deltaY(s.route[0].y, $gamePlayer.y);
+                    if (Math.abs(ndx) + Math.abs(ndy) === 1) {
+                        var ndir = ndx > 0 ? 6 : ndx < 0 ? 4 :
+                                   ndy > 0 ? 2 : 8;
+                        routeValid = $gamePlayer.canPass(
+                            $gamePlayer.x, $gamePlayer.y, ndir);
+                    }
+                }
+                if (routeValid) {
+                    if (s.mode === 'drawing' &&
+                        s.frame >= stripCount(s.route, s.x, s.y) * 2 + 4) {
+                        s.mode = 'active';
+                    }
+                    return;
+                }
+                var resolved = resolveRoute($gamePlayer, s.x, s.y);
+                if (resolved) {
+                    s.route = resolved.route;
+                    s.goalX = resolved.goalX;
+                    s.goalY = resolved.goalY;
+                } else if (!$gameMap.isEventRunning()) {
+                    // Route sealed by a dynamic obstacle: gray X and
+                    // destination cleared together, no lineless walking.
+                    this.markUnreachable(s.x, s.y);
+                    _Game_Temp_clearDestination.call($gameTemp);
+                    return;
+                }
             }
             if (s.mode === 'drawing' &&
-                s.frame >= stripCount(s.route) * 2 + 4) {
+                s.frame >= stripCount(s.route, s.x, s.y) * 2 + 4) {
                 s.mode = 'active';
             }
         }
     };
-
     function tileCenterPx(tx, ty) {
         var tw = $gameMap.tileWidth();
         var th = $gameMap.tileHeight();
@@ -731,12 +919,20 @@
         };
     }
     // Dash strips along route segments, ordered from goal toward player.
-    function buildStrips(route) {
-        if (!route || route.length === 0) return [];
+    function buildStrips(route, endX, endY) {
+        if (!route) return [];
         var points = [{ x: $gamePlayer._realX, y: $gamePlayer._realY }];
         for (var i = 0; i < route.length; i++) {
             points.push({ x: route[i].x, y: route[i].y });
         }
+        // Event/counter click: walk goal is the interaction tile beside
+        // the target, but the line runs to the X on the clicked tile.
+        var last = points[points.length - 1];
+        if (endX !== undefined &&
+            (Math.round(last.x) !== endX || Math.round(last.y) !== endY)) {
+            points.push({ x: endX, y: endY });
+        }
+        if (points.length < 2) return [];
         var strips = [];
         var tw = $gameMap.tileWidth();
         for (var s = 0; s < points.length - 1; s++) {
@@ -758,7 +954,9 @@
         strips.reverse(); // reveal from X toward player
         return strips;
     }
-    function stripCount(route) { return buildStrips(route).length; }
+    function stripCount(route, endX, endY) {
+        return buildStrips(route, endX, endY).length;
+    }
 
     //=========================================================================
     // Sprites: path visual + plume HUD, attached to Scene_Map
@@ -796,7 +994,7 @@
         ctx.save();
         // Strips.
         if (s.route) {
-            var strips = buildStrips(s.route);
+            var strips = buildStrips(s.route, s.x, s.y);
             var reveal = (s.mode === 'drawing')
                 ? Math.floor(s.frame / 2) : strips.length;
             for (var i = 0; i < strips.length && i < reveal; i++) {
