@@ -77,7 +77,7 @@
     var FLIP_PARTY          = Number(params['Flip Party']          || -1);
     var FLIP_ENEMY          = Number(params['Flip Enemy']          || -1);
     var CTB_CHARGE_BASE     = Number(params['Charge Base']         || 16000);
-    var GAUGE_OFFSET_Y      = Number(params['Gauge Offset Y']      || 18);
+    var GAUGE_OFFSET_Y      = Number(params['Gauge Offset Y']      || 11);
     var ENEMY_READY_SE      = String(params['Enemy Ready SE']      || '');
     var BASE_CRIT_RATE      = Math.max(0, Math.min(1, Number(params['Base Critical Rate'] || 10) / 100));
 
@@ -1404,27 +1404,8 @@
         this._tickSprite.x = -ENEMY_ACTION_W / 2;
         this.addChild(this._tickSprite);
 
-        this._capSprite = new Sprite(new Bitmap(9, ENEMY_ACTION_H));
-        var capCtx = this._capSprite.bitmap._context;
-        capCtx.save();
-        capCtx.beginPath();
-        capCtx.moveTo(4, 0);
-        capCtx.lineTo(8, 0);
-        capCtx.lineTo(4, ENEMY_ACTION_H - 1);
-        capCtx.lineTo(0, ENEMY_ACTION_H - 1);
-        capCtx.closePath();
-        capCtx.fillStyle = '#100e0e';
-        capCtx.fill();
-        capCtx.strokeStyle = '#6b5847';
-        capCtx.lineWidth = 2;
-        capCtx.stroke();
-        capCtx.restore();
-        this._capSprite.bitmap._setDirty();
-        this._capSprite.x = ENEMY_ACTION_W / 2 - 9;
-        this.addChild(this._capSprite);
-
-        // Raise fill above the end cap so the arrowhead point is
-        // never covered; ghost/ticks stay above the fill.
+        // Fill above background; ghost/ticks stay above the fill.
+        // Right-end cap notch removed per OP order.
         this.addChild(this._prevFillSprite);
         this.addChild(this._fillSprite);
         this.addChild(this._ghostSprite);

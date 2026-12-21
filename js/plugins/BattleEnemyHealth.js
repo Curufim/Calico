@@ -32,7 +32,7 @@
  *
  * @param Hearts Y Offset
  * @desc Distance below enemy feet to draw the hearts row (above the gauge).
- * @default 3
+ * @default -4
  *
  * @help
  * BattleEnemyHealth.js (v1.1)
@@ -68,7 +68,7 @@
     var NORMALIZE_BASE  = String(params['Normalize Base']      || 'true') === 'true';
     var HEART_SIZE      = Number(params['Heart Size']          || 12);
     var HEART_GAP       = Number(params['Heart Gap']           || 2);
-    var HEARTS_Y_OFFSET = Number(params['Hearts Y Offset']     || 3);
+    var HEARTS_Y_OFFSET = Number(params['Hearts Y Offset']     || -4);
 
     var LAYER_COLORS = [
         '#e02020',  // 0: Red     (0–80 HP)

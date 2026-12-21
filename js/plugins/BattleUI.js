@@ -125,7 +125,7 @@
     // Plate span: portrait 48 + gauges to x358 (see row layout).
     var PARTY_X = 18;
     var PARTY_W = 380;
-    var PARTY_H = 214;
+    var PARTY_H = 188;
     var PARTY_Y = SCREEN_H - PARTY_H - 6;
     var PARTY_MAX_MEMBERS = 3;
 
@@ -384,11 +384,20 @@
         if (frame && frame.width > 0 && frame.height > 0 &&
                 typeof PIXI !== 'undefined' && PIXI.Sprite) {
             var b = PIXI.Sprite.prototype.getBounds.call(node);
-            if (b.width > 0 && b.height > 0) {
-                if (b.x < acc.minX) acc.minX = b.x;
-                if (b.y < acc.minY) acc.minY = b.y;
-                if (b.x + b.width > acc.maxX) acc.maxX = b.x + b.width;
-                if (b.y + b.height > acc.maxY) acc.maxY = b.y + b.height;
+            // Flipped sprites (scale.x < 0, diamond left cap/icon)
+            // report negative width in shipped PIXI; normalize so
+            // they are not excluded from the filter area (that
+            // exclusion clipped Attack/Magic left caps while
+            // unselected/desaturated).
+            var bx1 = Math.min(b.x, b.x + b.width);
+            var bx2 = Math.max(b.x, b.x + b.width);
+            var by1 = Math.min(b.y, b.y + b.height);
+            var by2 = Math.max(b.y, b.y + b.height);
+            if (bx2 > bx1 && by2 > by1) {
+                if (bx1 < acc.minX) acc.minX = bx1;
+                if (by1 < acc.minY) acc.minY = by1;
+                if (bx2 > acc.maxX) acc.maxX = bx2;
+                if (by2 > acc.maxY) acc.maxY = by2;
             }
         }
         var kids = node.children || [];
@@ -2036,7 +2045,7 @@
         this.opacity = 0;
         this.backOpacity = 0;
         this._lastFull = {};
-        this._rowHeight = 74;
+        this._rowHeight = 62;
         this._rowSprites = [];
         this._lastStateSig = '';
         this._highlightedActor = null;
@@ -2082,7 +2091,7 @@
         }
         this._rowSprites = [];
         var members = $gameParty.battleMembers();
-        this._rowHeight = 74;
+        this._rowHeight = 62;
 
         for (var idx = 0; idx < members.length && idx < PARTY_MAX_MEMBERS; idx++) {
             var actor = members[idx];
@@ -2099,10 +2108,15 @@
             portrait.y = 2;
             container.addChild(portrait);
 
-            var nameSprite = new Sprite(DoctrineCore.text.bitmap(
-                BAR_ACT_W, 14, actor.name(), 12, '#ffffff', 'left'));
-            nameSprite.x = 54;
-            nameSprite.y = 0;
+            // Inset bitmap: outlineWidth 3 drawn at bitmap edge
+            // clipped name left/top. Draw inside padded bitmap.
+            var nameBmp = new Bitmap(BAR_ACT_W, 18);
+            DoctrineCore.text.draw(nameBmp, actor.name(), 3, 1,
+                BAR_ACT_W - 6, 16, 12, '#ffffff', 'left');
+            nameBmp._setDirty();
+            var nameSprite = new Sprite(nameBmp);
+            nameSprite.x = 51;
+            nameSprite.y = -2;
             container.addChild(nameSprite);
 
             // HP left, MP right on the same row, touching at the
