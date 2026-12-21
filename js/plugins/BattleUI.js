@@ -220,23 +220,22 @@
     var ACTION_MOTE_LIFE      = 28;
     var RATIO_EPSILON         = 0.001;
 
-    // Status icons below action gauge, drawn at the IconSet cell's
-    // native 32x32 (1:1 blt, no downscale). Cap 6: span
-    // 6*32 + 5*2 = 202px, inside the 299px gauge span.
-    var STATUS_ICON_SIZE = 32;
+    // Status icons below action gauge at 24x24 (OP order; 32 was
+    // too large, 16 too small). Cap 6: span 6*24 + 5*2 = 154px,
+    // inside the 299px gauge span.
+    var STATUS_ICON_SIZE = 24;
     var STATUS_ICON_GAP  = 2;
     var STATUS_OFFSET_X  = 0;
     var STATUS_OFFSET_Y  = 2;
     var STATUS_MAX_ICONS = 6;
 
     // Party row geometry (container-relative): HP top 14, HP 14 +
-    // gap 2 + action 8 ends at 38, status row 40..72. Row pitch
-    // 74 = content bottom 72 + 2, leaving 2px to the next row's
+    // gap 2 + action 8 ends at 38, status row 40..64. Row pitch
+    // 66 = content bottom 64 + 2, leaving 2px to the next row's
     // name bitmap top (y -2) and 4px to its portrait top (y 2);
-    // no overlap between rows. Window height 228 = 4 top pad +
-    // 2 pitches (148) + last row content (72) + 4 bottom pad, so
-    // PARTY_Y = 306 at 540 height (was pitch 62 / H 188 / Y 346
-    // with 16px icons ending at 56).
+    // no overlap between rows. Window height 204 = 4 top pad +
+    // 2 pitches (132) + last row content (64) + 4 bottom pad, so
+    // PARTY_Y = 330 at 540 height.
     var PARTY_ROW_CONTENT_H = BAR_HP_OFFSET_Y + BAR_HP_H + BAR_GAP_Y +
         BAR_ACT_H + STATUS_OFFSET_Y + STATUS_ICON_SIZE;
     var PARTY_ROW_H = PARTY_ROW_CONTENT_H + 2;
@@ -2182,7 +2181,7 @@
             queueSprite.y = -9;
             container.addChild(queueSprite);
 
-            // Status icons below the action gauge, full 32x32.
+            // Status icons below the action gauge, 24x24.
             var statusW = STATUS_MAX_ICONS * STATUS_ICON_SIZE +
                 (STATUS_MAX_ICONS - 1) * STATUS_ICON_GAP;
             var statusSprite = new Sprite(
