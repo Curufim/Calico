@@ -15,7 +15,7 @@
  * @default -6
  *
  * @param Popup Offset Y
- * @desc Vertical offset above target sprite top where numbers spawn.
+ * @desc Vertical offset above party sprite top where numbers spawn. Enemy (troop) popups spawn closer to the sprite; see ENEMY_POPUP_OFFSET_Y in code.
  * @default 26
  *
  * @param Crit Exclamation
@@ -57,6 +57,10 @@
     var TOTAL_DURATION_FRAMES = Math.max(36, Number(params['Total Duration Frames'] || 120));
     var GLYPH_SPACING         = Number(params['Glyph Spacing'] != null ? params['Glyph Spacing'] : -6);
     var POPUP_OFFSET_Y        = Number(params['Popup Offset Y'] != null ? params['Popup Offset Y'] : 26);
+    // Troop popups spawn closer to the enemy sprite top than party
+    // popups (OP order): popup center sits this many px above the
+    // sprite top instead of POPUP_OFFSET_Y. Party spawn unchanged.
+    var ENEMY_POPUP_OFFSET_Y  = 6;
     var CRIT_EXCLAMATION      = String(params['Crit Exclamation'] || 'true').toLowerCase() === 'true';
     var POOL_SIZE             = Math.max(8, Number(params['Pool Size'] || 32));
     var COMBO_RESET_FRAMES    = Math.max(10, Number(params['Combo Reset Frames'] || 165));
@@ -674,9 +678,11 @@
         var fh = (sp._frame && sp._frame.height) ? sp._frame.height : 64;
         var scaleY = Math.abs(sp.scale.y || 1);
         var topY = sp.y - fh * scaleY;
+        var offsetY = (target && target.isEnemy && target.isEnemy())
+            ? ENEMY_POPUP_OFFSET_Y : POPUP_OFFSET_Y;
         return {
             x: sp.x,
-            y: topY - POPUP_OFFSET_Y
+            y: topY - offsetY
         };
     };
 

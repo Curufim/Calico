@@ -221,19 +221,6 @@
             });
     }
 
-    function getSoulDiamondBitmap(color, boss) {
-        var r = boss ? 11 : 8;
-        var c = r + 2;
-        return DC.cache.bitmap(
-            'deathSoul|' + color + '|' + (boss ? 'boss' : 'std'),
-            r * 2 + 4, r * 2 + 4, function(bmp, ctx) {
-                ctx.save();
-                DC.diamond.draw(ctx, c, c, r, r,
-                    'rgba(16,14,14,0.85)', color, 2);
-                DC.diamond.draw(ctx, c, c, r * 0.45, r * 0.45, color, null);
-                ctx.restore();
-            });
-    }
 
     // Sample opaque pixel colors AND their positions from the current
     // sprite frame, so shards burst from where the body actually was.
@@ -351,14 +338,6 @@
 
         this._buildParticles(battlerSprite);
 
-        // Soul diamond rises from the center in the final stretch.
-        this._soulSprite = new Sprite(getSoulDiamondBitmap(this._sideColor, this._isBoss));
-        this._soulSprite.anchor.x = 0.5;
-        this._soulSprite.anchor.y = 0.5;
-        this._soulSprite.x = this._centerX;
-        this._soulSprite.y = this._centerY;
-        this._soulSprite.opacity = 0;
-        this.addChild(this._soulSprite);
     };
 
     Sprite_DeathEffect.prototype._buildParticles = function(battlerSprite) {
@@ -503,7 +482,6 @@
         if (sp) this._applyBattlerMotion(sp, t);
         this._updateMotes();
         this._updateRing();
-        this._updateSoul();
 
         if (this._frame >= this._totalDuration) {
             this._finish();
@@ -694,25 +672,6 @@
         this._ringSprite.opacity = 255;
     };
 
-    Sprite_DeathEffect.prototype._updateSoul = function() {
-        var start = Math.round(this._duration * 0.35);
-        var soulT = stageT(this._frame, start, Math.max(1, this._duration - start));
-        if (soulT <= 0) {
-            this._soulSprite.opacity = 0;
-            return;
-        }
-        var rise = Ease.outCubic(soulT) * (this._dispH * 0.85 + 18);
-        this._soulSprite.x = Math.round(this._centerX +
-            Math.sin(soulT * Math.PI * 2) * 3);
-        this._soulSprite.y = Math.round(this._centerY - rise);
-        var pop = Ease.outBack(Math.min(1, soulT * 3));
-        this._soulSprite.scale.x = Math.max(0.01, pop);
-        this._soulSprite.scale.y = Math.max(0.01, pop);
-        this._soulSprite.rotation = Math.sin(soulT * Math.PI * 2) * 0.18;
-        var fade = soulT < 0.7 ? Ease.outQuad(soulT / 0.7 * 0.7 + 0.3)
-            : Math.max(0, 1 - Ease.inQuad((soulT - 0.7) / 0.3));
-        this._soulSprite.opacity = Math.round(255 * Math.min(1, fade));
-    };
 
     // ================================================================
     // Battler death trigger & state tracking

@@ -122,11 +122,11 @@
     var COMBO_FADE_FRAMES     = 12;
 
     // Bottom HUD layout: party plates bottom-left, stacked.
-    // Plate span: portrait 48 + gauges to x358 (see row layout).
+    // Plate span: portrait 48 + gauges to x353 (see row layout).
+    // PARTY_H / PARTY_Y / PARTY_ROW_H are derived from the gauge
+    // and status-icon geometry below (after STATUS_ICON_SIZE).
     var PARTY_X = 18;
     var PARTY_W = 380;
-    var PARTY_H = 188;
-    var PARTY_Y = SCREEN_H - PARTY_H - 6;
     var PARTY_MAX_MEMBERS = 3;
 
     var CMD_W = 220;
@@ -194,11 +194,12 @@
     var BAR_SEAM_OVERLAP = BAR_SKEW + 1;
     var BAR_HP_OFFSET_Y = 14;
     var BAR_GAP_Y       = 2;
-    // HP/MP fills desaturated ~20% from the DoctrineCore palettes
-    // (S14: less vivid red/blue on the plates only; other gauge
-    // consumers keep the shared palette).
-    var BAR_HP_PALETTE  = ['#f07a7f', '#e04c53', '#5a1e1f'];
-    var BAR_MP_PALETTE  = ['#97e4f4', '#49bfd5', '#1f4c55'];
+    // HP/MP fills use the shared DoctrineCore palettes at their
+    // original vivid shades (OP revert of the desaturated set):
+    // hp ['#ff6b72', '#f23a42', '#621618'],
+    // mp ['#8cecff', '#37cbe7', '#18515c'].
+    var BAR_HP_PALETTE  = DoctrineCore.gauge.palettes.hp;
+    var BAR_MP_PALETTE  = DoctrineCore.gauge.palettes.mp;
 
     // Gauge motion & pulse tuning
     var BAR_LERP_SPEED        = 0.18;
@@ -219,12 +220,29 @@
     var ACTION_MOTE_LIFE      = 28;
     var RATIO_EPSILON         = 0.001;
 
-    // Status icons below action gauge
-    var STATUS_ICON_SIZE = 16;
+    // Status icons below action gauge, drawn at the IconSet cell's
+    // native 32x32 (1:1 blt, no downscale). Cap 6: span
+    // 6*32 + 5*2 = 202px, inside the 299px gauge span.
+    var STATUS_ICON_SIZE = 32;
     var STATUS_ICON_GAP  = 2;
     var STATUS_OFFSET_X  = 0;
     var STATUS_OFFSET_Y  = 2;
     var STATUS_MAX_ICONS = 6;
+
+    // Party row geometry (container-relative): HP top 14, HP 14 +
+    // gap 2 + action 8 ends at 38, status row 40..72. Row pitch
+    // 74 = content bottom 72 + 2, leaving 2px to the next row's
+    // name bitmap top (y -2) and 4px to its portrait top (y 2);
+    // no overlap between rows. Window height 228 = 4 top pad +
+    // 2 pitches (148) + last row content (72) + 4 bottom pad, so
+    // PARTY_Y = 306 at 540 height (was pitch 62 / H 188 / Y 346
+    // with 16px icons ending at 56).
+    var PARTY_ROW_CONTENT_H = BAR_HP_OFFSET_Y + BAR_HP_H + BAR_GAP_Y +
+        BAR_ACT_H + STATUS_OFFSET_Y + STATUS_ICON_SIZE;
+    var PARTY_ROW_H = PARTY_ROW_CONTENT_H + 2;
+    var PARTY_H = 4 + (PARTY_MAX_MEMBERS - 1) * PARTY_ROW_H +
+        PARTY_ROW_CONTENT_H + 4;
+    var PARTY_Y = SCREEN_H - PARTY_H - 6;
 
     var HUD_REVEAL_FADE_SPEED = 12;
     var _hudRevealAlpha = 0;
@@ -384,15 +402,36 @@
         if (frame && frame.width > 0 && frame.height > 0 &&
                 typeof PIXI !== 'undefined' && PIXI.Sprite) {
             var b = PIXI.Sprite.prototype.getBounds.call(node);
-            // Flipped sprites (scale.x < 0, diamond left cap/icon)
-            // report negative width in shipped PIXI; normalize so
-            // they are not excluded from the filter area (that
-            // exclusion clipped Attack/Magic left caps while
-            // unselected/desaturated).
             var bx1 = Math.min(b.x, b.x + b.width);
             var bx2 = Math.max(b.x, b.x + b.width);
             var by1 = Math.min(b.y, b.y + b.height);
             var by2 = Math.max(b.y, b.y + b.height);
+            // Shipped PIXI (2.2.9) Sprite.getBounds takes the
+            // absolute value of a negative world scale in its
+            // axis-aligned branch, so a flipped sprite (diamond
+            // left cap, scale.x = -1, anchor 0) reports bounds
+            // mirrored to the wrong side of its origin: the cap
+            // renders at [tx - width, tx] but reports
+            // [tx, tx + width]. The filter area then starts
+            // inside the cap and clips its left edge while the
+            // node is unselected/desaturated (selected nodes
+            // detach the filter, so hover looked correct).
+            // Mirror the reported interval back around the
+            // world origin on any negative axis. The rotated
+            // branch (b/c nonzero) already uses true corners.
+            var wt = node.worldTransform;
+            if (wt && wt.b === 0 && wt.c === 0) {
+                if (wt.a < 0) {
+                    var mx1 = 2 * wt.tx - bx2;
+                    bx2 = 2 * wt.tx - bx1;
+                    bx1 = mx1;
+                }
+                if (wt.d < 0) {
+                    var my1 = 2 * wt.ty - by2;
+                    by2 = 2 * wt.ty - by1;
+                    by1 = my1;
+                }
+            }
             if (bx2 > bx1 && by2 > by1) {
                 if (bx1 < acc.minX) acc.minX = bx1;
                 if (by1 < acc.minY) acc.minY = by1;
@@ -2045,7 +2084,7 @@
         this.opacity = 0;
         this.backOpacity = 0;
         this._lastFull = {};
-        this._rowHeight = 62;
+        this._rowHeight = PARTY_ROW_H;
         this._rowSprites = [];
         this._lastStateSig = '';
         this._highlightedActor = null;
@@ -2091,7 +2130,7 @@
         }
         this._rowSprites = [];
         var members = $gameParty.battleMembers();
-        this._rowHeight = 62;
+        this._rowHeight = PARTY_ROW_H;
 
         for (var idx = 0; idx < members.length && idx < PARTY_MAX_MEMBERS; idx++) {
             var actor = members[idx];
@@ -2143,9 +2182,12 @@
             queueSprite.y = -9;
             container.addChild(queueSprite);
 
-            // Status icons below the action gauge.
-            var statusSprite = new Sprite(new Bitmap(112, 16));
-            statusSprite.x = 54;
+            // Status icons below the action gauge, full 32x32.
+            var statusW = STATUS_MAX_ICONS * STATUS_ICON_SIZE +
+                (STATUS_MAX_ICONS - 1) * STATUS_ICON_GAP;
+            var statusSprite = new Sprite(
+                new Bitmap(statusW, STATUS_ICON_SIZE));
+            statusSprite.x = 54 + STATUS_OFFSET_X;
             statusSprite.y = actionBar.y + BAR_ACT_H + STATUS_OFFSET_Y;
             container.addChild(statusSprite);
 
@@ -2271,10 +2313,13 @@
         });
         var key = iconStates.join(',') + '|' + Math.max(0, states.length - iconStates.length);
         if (key === row.lastStatusKey) return;
+        var iconBmp = ImageManager.loadSystem('IconSet');
+        // IconSet not loaded yet: leave the key uncached so the
+        // next update retries instead of caching a blank row.
+        if (iconStates.length > 0 && !(iconBmp && iconBmp.isReady())) return;
         row.lastStatusKey = key;
         var bmp = row.statusSprite.bitmap;
         bmp.clear();
-        var iconBmp = ImageManager.loadSystem('IconSet');
         if (iconBmp && iconBmp.isReady()) {
             iconStates.forEach(function(iconIndex, i) {
                 bmp.blt(iconBmp, (iconIndex % 16) * 32,

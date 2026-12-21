@@ -1268,6 +1268,199 @@ N41. Sub-pixel interpolation renders shimmer [Conditional]
              transforms glide.
   Fix scope: none required; OP in-game judgment decides.
 
+----------------------------------------------------------------------------------------------------
+BATTLEUI AUDIT 2026-12-21 (commits 0b1b6d6 + 88c4bcd, logged at OP order, no fixes applied)
+Source: workspace/proactivity/2026-12-21-battleui-audit/battleui-audit.txt
+Scope: BattleUI.js, BattleEnemyHealth.js, BattleEngine.js charge gauge, DoctrineCore.js
+gauge/snake/text/state, BattleTarget.js, CustomResolution.js, plugins.js, Actors/Troops/
+Enemies data. Screenshot 14 inspected; headless probes troop 2, WebGL, zero page errors.
+Native OP runtime untested.
+Counts: 5 major (N42-N46), 8 minor (N47-N54), 4 conditional (N55-N58).
+----------------------------------------------------------------------------------------------------
+
+N42. Boss name struck through by enemy action gauge [Major, introduced by 88c4bcd]
+  Mechanism: Boss name sprite at bossSprite.y + 3, height 15: feet+3..feet+18
+             (BattleUI.js:1078). Enemy action gauge moved 18 -> 11 in 88c4bcd:
+             feet+11..feet+19. Overlap 7px vertical, same center x, name width 220
+             over gauge width 110; name draws over gauge, band crosses glyph lower
+             half. Entrance slide adds up to +6 further overlap.
+  Evidence: Screenshot Slime C (enemy 3, $boss) name with gauge through it. Probe:
+            boss sprite y 310, gauge y 321, name span 313..328. Before 88c4bcd gauge
+            at feet+18 touched name bottom with no overlap.
+  Fix scope: move boss name to feet+20 or above hearts line, or exclude boss from
+             gauge offset change. Retest troop 2 screenshot.
+
+N43. Diamond hit area does not match visual node [Major]
+  Mechanism: Hit test is 128x44 box centered on node anchor/icon center
+             (BattleUI.js:275-276, 3044-3052). Visual node is 160x32, extending left
+             for Attack/Magic, right for Special/Items. Label halves dead to hover/
+             click; empty compass space beside icon selects. Hit test uses base
+             position, ignoring selected +4 / unselected -3 offset, scale 1.03,
+             wiggle. Boundary x700 belongs to Magic by iteration order; Escape hint
+             top y515 inside Items hit box bottom edge.
+  Evidence: Focus bounds Attack x556..716, Magic 492..652, Special 748..908, Items
+            684..844 vs hit boxes Attack 636..764, Magic 572..700, Special 700..828,
+            Items 636..764. Probe: (580,381) Attack label no hit, (750,381) empty
+            selects Attack; same pattern all four nodes.
+  Fix scope: hit test against getFocusBounds (BattleUI.js:2588) plus small pad, using
+             current x/y/scale. Retest label-edge clicks on all four nodes.
+
+N44. Negative gauge preview hidden under fill [Major]
+  Mechanism: Sprite_AllyBar child order background, preview, trail, fill, impact,
+             gain, ghost, ticks, numeric (BattleUI.js:1477-1525). Preview added
+             before trail and fill, so preview overlapping current fill is covered.
+             Damage preview and MP-cost preview are exactly that region; positive
+             heal preview extends past fill and remains visible.
+  Evidence: Probe preview sprite visible=true, correct segment geometry, z-order under
+            fill. Inferred from child order; no pixel capture of submenu state.
+  Fix scope: raise preview above fill and trail, below ticks and numeric. Retest skill
+             MP cost, ally damage target, heal target.
+
+N45. Diamond nodes rebuild every frame [Major]
+  Mechanism: setEnabled early-return compares _builtKey against label + ':' + flag
+             (BattleUI.js:2499-2504), but _rebuildBar stores label + ':' + flag +
+             ':' + repeatCount (2553). Comparison never matches; every setEnabled
+             rebuilds. Window_BattleCommand.update calls _refreshNodeStates every
+             frame (3263), setEnabled on all four nodes. Removed parts/bitmaps not
+             disposed.
+  Evidence: 60 command updates produced 240 label bitmap creations, 4 per frame; each
+            rebuild also 5 body sprites, 1 border, 1 text sprite, new 120x32 label
+            Bitmap. At 60 FPS menu open: 240 bitmap allocations/uploads per second.
+  Fix scope: correct built-key comparison or guard on flag change only. Retest zero
+             rebuilds per 60 unchanged updates, one rebuild on enabled toggle.
+
+N46. Announcement banner rebuilds every frame [Major]
+  Mechanism: Announcement update refreshes text whenever ann.timer changes
+             (BattleUI.js:1273). Timer decrements every frame for 180 frames
+             (BattleEngine.js:107, 916). Each refresh rebuilds mid slices with new
+             sprites and new text Bitmap (BattleUI.js:1224-1248), old not disposed.
+             Choose-target state timer 0 does not trigger this path.
+  Evidence: 60 banner updates with decrementing timer produced 60 refreshes; one
+            announcement costs up to 180 bitmap allocations and slice rebuilds.
+  Fix scope: refresh only when action text changes or sheet readiness flips. Retest
+             counter at 1 per announcement.
+
+N47. Preview segments are rectangles over slanted gauges [Minor]
+  Mechanism: _placeSegment draws axis-aligned scaled 1x1 segment, not clipped to gauge
+             polygon (BattleUI.js:1608-1617). At HP/MP seam MP segment from ratio 0
+             paints triangular wedge over HP top rows; HP segment ending ratio 1
+             leaves track wedge at seam top; left-edge segments spill left of slanted
+             edge up to ~3px at top rows. Visible once N44 fixed; already visible for
+             heal preview at edges.
+  Fix scope: clip segment to gauge polygon or inset segment x by slant at segment rows.
+
+N48. Portrait corner marker stack, snake corner covered [Minor]
+  Mechanism: Queue diamond 22x22 at container (-9,-9) added after portrait covers turn
+             snake top-left corner. Portrait ready diamond 12x12 at (0,0) entirely
+             inside queue diamond footprint, contributes nothing at full charge.
+             Guard badge (-3,34) covers snake left band. Snake no outline; yellow
+             band over bright battleback low contrast at top/bottom edges. State
+             legible via queue numeral, row slide, dimming (S10 by redundancy).
+  Fix scope: if wanted, suppress portrait ready diamond when queue rank shows; add
+             dark edge to snake band.
+
+N49. Action fill half-pixel rim, enemy gauge border asymmetry [Minor]
+  Mechanism: Ally action fill path inset 0.5px every side (DoctrineCore.js:695-724,
+             borderless suppresses stroke only); at full charge fill edges 0.5px
+             inside track, darkened AA row at gauge top in screenshot probe. Enemy
+             action gauge retains full border strokes (BattleEngine.js:1215-1305)
+             while ally gauges borderless. Enemy ready diamond overlaps queue diamond
+             by 3px when full and ranked. Visual inconsistency only.
+
+N50. Enemy status strip clips, exact HP and cast icon overlap [Minor]
+  Mechanism: Enemy status bitmap 110 wide, max 8 icons 16px + 2 gap = 142px centered
+             negative dx (BattleEnemyHealth.js:112, 285, 395-420). Seven icons outer
+             half-clipped; eight icons first/last entirely outside bitmap. Exact HP
+             overlaps status row at 4+ icons. Cast icon overlaps status row and
+             sprite lower body during casting (BattleEngine.js:1445). Conditional on
+             state count and casting; geometry verified, live state not probed.
+
+N51. Status overflow silent, load-ready latches [Minor]
+  Mechanism: Party status max 6 icons, seventh and later omitted, no overflow
+             indicator (BattleUI.js:227, 2268-2295). Party _drawStatusIcons stores
+             lastStatusKey before IconSet readiness check; sheet not ready on first
+             draw leaves icons blank until state set changes. Enemy hearts render
+             placeholder squares if bitmaps not ready, redraw key blocks refresh
+             until HP changes (BattleEnemyHealth.js:190-215, 668-700). Load timing
+             conditional; normally ready before first battle frame.
+
+N52. Numeric and name condensation at scale [Minor]
+  Mechanism: Numeric bitmap 76px font 11; 999/999 measures 77, 9999/9999 99,
+             12345/12345 121; canvas drawText maxWidth condenses, three-digit max
+             already squeezes, four-digit ~77% horizontal scale. Authored 9 HP /
+             11 MP clean. Name 30 chars condenses 360 -> 293, outline right edge may
+             clip ~1px. Name descenders fall into HP/MP row, covered by gauge track;
+             no descender name in authored party.
+
+N53. Dead actor ready marker, low-HP pulse weakness [Minor]
+  Mechanism: Ally action ready diamond, full-charge particles, motes key on charge
+             ratio only, no dead check (BattleUI.js:1740-1770); portrait ready and
+             snake check dead. Full-charge actor killed during resolution shows ready
+             action gauge until next charge phase. Low-HP pulse opacity 220..255
+             subtle alone; portrait frame, heart marker, face tint carry state.
+
+N54. Diamond selection motion instant [Minor]
+  Mechanism: Selected scale 1.03 and radial offset +4/-3 apply in one frame, no easing;
+             desaturation attaches/detaches discretely while opacity lerps
+             (BattleUI.js:2650-2720). Doctrine S1/S7 deviation retained from before
+             rearrangement. Press vibration, confirm bounce, flash remain.
+
+N55. Party size and row staleness [Conditional]
+  Mechanism: Party window fixed 188 high, rows pitch 62 top-anchored. One member ends
+             screen 406, 128px empty below; two members 66px empty; plates read
+             bottom-left only at three. PARTY_MAX_MEMBERS 3 (BattleUI.js:130) vs
+             stock maxBattleMembers 4: fourth battle member no plate/readout while
+             acting. Rows build once at initialize; mid-battle composition, rename,
+             portrait change leaves stale rows. Authored party exactly 3.
+
+N56. Resolution fixed at 960x540 in BattleUI [Conditional]
+  Mechanism: BattleUI captures SCREEN_W/SCREEN_H at plugin load before
+             CustomResolution applies, fallback 960x540 (BattleUI.js:91-92). Shipped
+             960x540 clean. Changing CustomResolution scales battler formation but
+             HUD stays 960 coordinates; at 816x624 Special node and TP bar clip
+             off-screen. Fullscreen fractional scale with CrispPixelArt disabled
+             blurs/shimmers (S11/S12).
+
+N57. Enemy formation and sprite size extremes [Conditional]
+  Mechanism: Hearts/gauge fixed 110 wide regardless sprite size. Boss hearts, status
+             icons, exact HP suppressed as children of hidden hearts sprite; boss
+             states no readout anywhere. Formations 4/5 battlers y375/396 enter
+             diamond menu footprint; Attack visual overlaps formation-4 gauge corner,
+             ring overlaps formation-5 hearts. Authored troops at most 3 enemies.
+
+N58. Canvas renderer and shared snake bitmap [Conditional]
+  Mechanism: Canvas fallback desaturation is recursive tone on amount change; diamond
+             parts rebuilt every frame (N45) are new sprites without tone and
+             _applySaturationFilter early-returns on unchanged amount, unselected
+             node body/label lose grayscale in canvas while icon retains it. Rect
+             snake bitmaps shared cache keyed by size (DoctrineCore.js:953-968);
+             second visible 52x52 rect snake shares portrait snake bitmap, both show
+             last redrawn phase. Single active portrait snake clean; shipped probe
+             renderer WebGL.
+
+N59. Diamond Attack/Magic left cap clipping persisted after 88c4bcd [Major]
+  STATUS: FIXED-IN-CODE locally unpushed 2026-12-21, pending OP native test.
+  Mechanism: OP native test still showed Attack/Magic left caps cut while
+             unhovered/unselected after the 88c4bcd filter-bounds fix. Root
+             cause: shipped PIXI 2.2.9 Sprite.getBounds takes absolute value
+             of negative world scale in its axis-aligned branch. Flipped left
+             cap (scale.x=-1, anchor 0) renders at [tx-8, tx] but reported
+             bounds [tx, tx+8], mirrored to the wrong side of origin; width
+             was positive, x was wrong. Desaturation filter area started
+             inside the cap, clipping its left 6px while unselected.
+             Selected node detaches the filter, so hovered state looked
+             correct. Probe before fix: Magic cap renders x495-503, node
+             filter bounds x501 w156.
+  Fix: BattleUI collectLeafBounds mirrors the reported interval back around
+       world origin on any negative axis; rotated branch untouched. After
+       fix Magic bounds x493 w164, cap fully inside; Attack bounds likewise
+       widened. Generic fix also covers party-plate containers using the
+       same bounds installer. Headless WebGL + canvas verified both
+       selection states, left cap ornaments fully visible on all four
+       nodes, zero page errors. Same local batch reverted HP/MP gauge
+       colors to pre-desaturation shades per OP order (HP #ff6b72/#f23a42/
+       #621618, MP #8cecff/#37cbe7/#18515c); palette revert is an OP
+       preference change, not a defect.
 
 TEST CHECKLIST (check off during at-home testing)
 ----------------------------------------------------------------------------------------------------
@@ -1320,7 +1513,7 @@ TEST CHECKLIST (check off during at-home testing)
 [ ] 44. (M30) W/Q/E in actor menu -- pass: W moves Up; Q previous tab; E next tab
 [ ] 45. (m1) Idle battle/menu frame profile -- pass: No per-frame rebuilds
 
-End of file. 63 audit findings: K1-K4, C1-C11, M1-M30, m1-m18; plus N1-N9 reported by OP 2026-12-18, N10-N11 reported by OP 2026-12-19, N12 reported by OP 2026-12-20, N13-N15 audit-confirmed 2026-12-20 logged at OP order, N16-N35 laser preset audit 2026-12-21 logged at OP order (4 live, 9 minor, 7 conditional; no fixes applied), and N36-N41 FramePacing audit 2026-12-21 logged at OP order (1 major, 3 minor, 2 conditional; no fixes applied).
+End of file. 63 audit findings: K1-K4, C1-C11, M1-M30, m1-m18; plus N1-N9 reported by OP 2026-12-18, N10-N11 reported by OP 2026-12-19, N12 reported by OP 2026-12-20, N13-N15 audit-confirmed 2026-12-20 logged at OP order, N16-N35 laser preset audit 2026-12-21 logged at OP order (4 live, 9 minor, 7 conditional; no fixes applied), N36-N41 FramePacing audit 2026-12-21 logged at OP order (1 major, 3 minor, 2 conditional; no fixes applied), and N42-N58 BattleUI audit 2026-12-21 logged at OP order (5 major, 8 minor, 4 conditional; no fixes applied), plus N59 diamond cap clipping reported by OP 2026-12-21, FIXED-IN-CODE locally unpushed pending OP native test.
 
 ----------------------------------------------------------------------------------------------------
 CORRECTION SUMMARY 2026-12-21 (BattleUI rearrangement batch)

@@ -19,7 +19,7 @@
  * @default heart_empty
  *
  * @param Normalize Base
- * @desc Force-normalize heart PNGs to white/black before tinting. Enable if PNGs are pre-colored. Disable if PNGs are already white.
+ * @desc Force-normalize heart PNGs to grayscale (shading preserved) before tinting. Enable if PNGs are pre-colored. Disable if PNGs are already white/grey.
  * @default true
  *
  * @param Heart Size
@@ -106,10 +106,22 @@
     var HEARTS_DEATH_FADE_FRAMES = 26;
     var HEARTS_DEATH_FADE_DRIFT  = 0.35;
 
-    var ENEMY_STATUS_ICON_SIZE = 16;
+    // Full-size 32x32 status icons (OP order), left-aligned row
+    // starting at the roman-numeral/pip gauge left edge, bottom
+    // edge ENEMY_STATUS_OFFSET_Y above the hearts row (action
+    // gauge sits below the hearts, so no overlap either side).
+    var ENEMY_STATUS_ICON_SIZE = 32;
     var ENEMY_STATUS_ICON_GAP  = 2;
     var ENEMY_STATUS_OFFSET_Y  = 2;
     var ENEMY_STATUS_MAX_ICONS = 8;
+    var ENEMY_STATUS_ROW_W     = ENEMY_STATUS_MAX_ICONS * ENEMY_STATUS_ICON_SIZE +
+        (ENEMY_STATUS_MAX_ICONS - 1) * ENEMY_STATUS_ICON_GAP;
+
+    // Heart tint strength: 1 = flat full layer color. Lower mixes
+    // the layer color toward white so the heart PNG shading and
+    // coloring stay visible instead of a flat fill + contour.
+    var HEART_TINT_STRENGTH    = 0.78;
+    var HEART_FILL_LUM_MIN     = 100; // above: tinted fill; at/below: contour/grey kept
 
     var HEART_WAVE_SPEED      = 0.02;
     var HEART_WAVE_SPREAD     = 1.15;
@@ -137,8 +149,12 @@
             var data = imageData.data;
             for (var i = 0; i < data.length; i += 4) {
                 if (data[i + 3] === 0) continue;
+                // Preserve the authored luminance shading (fill
+                // gradient + grey contour); the old >100 threshold
+                // binarized the heart to flat white/black and the
+                // tint then erased all texture (OP report).
                 var lum = data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114;
-                var v = lum > 100 ? 255 : 0;
+                var v = Math.round(lum);
                 data[i]     = v;
                 data[i + 1] = v;
                 data[i + 2] = v;
@@ -158,12 +174,47 @@
         var bmp = new Bitmap(w, h);
         var ctx = bmp._context;
         ctx.drawImage(srcBmp._canvas, 0, 0);
-        ctx.globalCompositeOperation = 'multiply';
-        ctx.fillStyle = color;
-        ctx.fillRect(0, 0, w, h);
-        ctx.globalCompositeOperation = 'destination-in';
-        ctx.drawImage(srcBmp._canvas, 0, 0);
-        ctx.globalCompositeOperation = 'source-over';
+        try {
+            // Soft tint (OP order): only the bright fill takes the
+            // layer color, mixed toward white by HEART_TINT_STRENGTH
+            // and shaded by the pixel luminance so the heart texture
+            // gradient survives. Contour/grey pixels (lum at/below
+            // HEART_FILL_LUM_MIN, incl. the half heart's empty side)
+            // keep their authored grey, slightly darkened, instead
+            // of being multiplied into flat color/black.
+            var cr = parseInt(color.substr(1, 2), 16);
+            var cg = parseInt(color.substr(3, 2), 16);
+            var cb = parseInt(color.substr(5, 2), 16);
+            var tr = 255 + (cr - 255) * HEART_TINT_STRENGTH;
+            var tg = 255 + (cg - 255) * HEART_TINT_STRENGTH;
+            var tb = 255 + (cb - 255) * HEART_TINT_STRENGTH;
+            var imageData = ctx.getImageData(0, 0, w, h);
+            var data = imageData.data;
+            for (var i = 0; i < data.length; i += 4) {
+                if (data[i + 3] === 0) continue;
+                var lum = data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114;
+                if (lum > HEART_FILL_LUM_MIN) {
+                    var shade = lum / 255;
+                    data[i]     = Math.round(tr * shade);
+                    data[i + 1] = Math.round(tg * shade);
+                    data[i + 2] = Math.round(tb * shade);
+                } else {
+                    var grey = Math.round(lum * 0.85);
+                    data[i]     = grey;
+                    data[i + 1] = grey;
+                    data[i + 2] = grey;
+                }
+            }
+            ctx.putImageData(imageData, 0, 0);
+        } catch (e) {
+            console.warn('[BattleEnemyHealth] tintBitmap soft tint failed, multiply fallback:', e.message);
+            ctx.globalCompositeOperation = 'multiply';
+            ctx.fillStyle = color;
+            ctx.fillRect(0, 0, w, h);
+            ctx.globalCompositeOperation = 'destination-in';
+            ctx.drawImage(srcBmp._canvas, 0, 0);
+            ctx.globalCompositeOperation = 'source-over';
+        }
         bmp._setDirty();
         return bmp;
     }
@@ -280,8 +331,8 @@
             this.addChild(hSpr);
         }
 
-        this._statusSprite = new Sprite(new Bitmap(SLOT_SPAN, ENEMY_STATUS_ICON_SIZE));
-        this._statusSprite.x = 0;
+        this._statusSprite = new Sprite(new Bitmap(ENEMY_STATUS_ROW_W, ENEMY_STATUS_ICON_SIZE));
+        this._statusSprite.x = 0; // set per-frame in _refreshStatusIcons
         this._statusSprite.y = -(ENEMY_STATUS_ICON_SIZE + ENEMY_STATUS_OFFSET_Y);
         this.addChild(this._statusSprite);
         this._lastStatusKey = '';
@@ -379,8 +430,33 @@
         return out;
     };
 
+    // Left edge (hearts-local x) of the roman-numeral/pip gauge:
+    // the layer label content ends 4px left of the hearts row and
+    // extends left by its content width (see _refreshLayerLabel).
+    // Single-layer enemies have no numeral gauge, so the status
+    // row starts at the hearts row left edge instead.
+    Sprite_EnemyHearts.prototype._statusRowLeftX = function() {
+        var layers = this._layers();
+        if (layers.length === 0) return 0;
+        // Display ratio, matching _refreshLayerLabel's rendered
+        // gauge during HP lerp (settles to the target layer).
+        var rounded = this._roundedHPFromRatio(this._displayRatio);
+        var layer = this._visibleLayer(rounded, layers) || layers[0];
+        var layerSpan = layer.maxHearts * HEART_SIZE +
+            (layer.maxHearts - 1) * HEART_GAP;
+        var heartsStartX = Math.floor((SLOT_SPAN - layerSpan) / 2);
+        if (layers.length <= 1) return heartsStartX;
+        var current = layer.layerIndex + 1;
+        var roman = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX'][current - 1] || String(current);
+        var romanW = roman.length * 10;
+        var pipCount = Math.min(layers.length, 9);
+        var contentW = romanW + 2 + pipCount * 7;
+        return heartsStartX - 4 - contentW;
+    };
+
     Sprite_EnemyHearts.prototype._refreshStatusIcons = function() {
         if (!this._statusSprite || !this._statusSprite.bitmap) return;
+        this._statusSprite.x = this._statusRowLeftX();
         if (!this._battler || !this._battler.isAlive()) {
             if (this._lastStatusKey !== '') {
                 this._lastStatusKey = '';
@@ -416,8 +492,9 @@
             var iconIndex = iconStates[j];
             var sx = (iconIndex % 16) * 32;
             var sy = Math.floor(iconIndex / 16) * 32;
-            var totalW = iconStates.length * ENEMY_STATUS_ICON_SIZE + Math.max(0, iconStates.length - 1) * ENEMY_STATUS_ICON_GAP;
-            var dx = Math.round((SLOT_SPAN - totalW) / 2) + j * (ENEMY_STATUS_ICON_SIZE + ENEMY_STATUS_ICON_GAP);
+            // Left-aligned from the roman gauge left edge (sprite x),
+            // full 32x32 native icon size (S11 integer scaling).
+            var dx = j * (ENEMY_STATUS_ICON_SIZE + ENEMY_STATUS_ICON_GAP);
             bmp.blt(iconSet, sx, sy, 32, 32, dx, 0, ENEMY_STATUS_ICON_SIZE, ENEMY_STATUS_ICON_SIZE);
         }
 

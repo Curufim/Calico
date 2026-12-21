@@ -13,7 +13,7 @@
 [DONE] magica_casting preset: change the blend mode to normal.
 [DONE] BattleEndScren: replace the diamond particles behind the windows with fireflies preset across the whole screen.
 [DONE] BetterMovement: move plumes to the right and add a circular(32x32 px) gauge(blue fill & gray 180 opacity back) that is only visible when dash in on cooldown to show its cooldown.
-BattleDamage:Decrease the height that damage numbers spawn so they appear closer to game troop sprite,  game party is fine.
-BattleEnemyHealth: when enemies die diamond appears and float up, remove that entirely, particle preset is present now. Tint on Heart sprites is too strong? idk its suppresing sprite texture entirely I can't see sprites coloring only its contour.
-In BattleUI status effects icon should show in the sprite 32x32 full size, adjust position to accomodate this change.
-BattleEnemyHealth: also adjust status effects icons here to show full size, and indent then left starting roman numerals gauge.
+[DONE] BattleDamage:Decrease the height that damage numbers spawn so they appear closer to game troop sprite,  game party is fine.
+[DONE] BattleEnemyHealth: when enemies die diamond appears and float up, remove that entirely, particle preset is present now. Tint on Heart sprites is too strong? idk its suppresing sprite texture entirely I can't see sprites coloring only its contour.
+[DONE] In BattleUI status effects icon should show in the sprite 32x32 full size, adjust position to accomodate this change.
+[DONE] BattleEnemyHealth: also adjust status effects icons here to show full size, and indent then left starting roman numerals gauge.
