@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.1.0 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.
+ * @plugindesc v2.2.0 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.
  * @help
  * ParticlePresets registers reusable ParticleCore presets and provides
  * start/stop handles for continuous effects.
@@ -33,7 +33,17 @@
  * frost_mist, poison_bubbles, holy_motes, shadow_smoke, heal_sparkle,
  * buff_rise, debuff_sink, ground_splash, impact_sparks, residue_fire,
  * residue_water, residue_earth, residue_air, residue_holy,
- * residue_shadow, residue_poison, residue_heal, residue_physical.
+ * residue_shadow, residue_poison, residue_heal, residue_physical,
+ * soul_departure.
+ * soul_departure is a sequenced soul-release burst for defeated
+ * enemies: all three mote variations spawn inside a central 16x16px
+ * area, normal blend, each mote keeping one faint pastel rainbow
+ * color for its whole life, drifting slowly upward while separating
+ * slightly to the sides and leaving small residue. 180 frames total,
+ * no SE. BattleDeathAnim plays it automatically on enemy/boss death
+ * and holds the battle end sequence until it completes. opts.count,
+ * opts.scale, opts.duration (total frames), opts.tint (single-color
+ * override), opts.seed and opts.tag are supported.
  */
 (function() {
     'use strict';
@@ -189,6 +199,14 @@
                 maxParticles:1,life:140,scaleStart:1,scaleEnd:1,opacityStart:255,opacityEnd:255,
                 colorStart:0xcfe8ff,colorEnd:0xcfe8ff,fieldResponse:0,
                 audio:{spawn:'Magic1',volume:70,pitch:100,cooldown:0,maxConcurrent:2}},
+            // Sequenced in spawnSoulDeparture; registers name/list and
+            // base config for validation.
+            soul_departure: {images:['mote','mote_a','mote_b'],imageMode:'cycle',
+                layer:'overlay',space:'world',blend:'normal',interval:999,
+                burstCount:28,duration:180,maxParticles:64,shape:'rect',
+                width:16,height:16,lifeMin:96,lifeMax:132,
+                vyMin:-0.9,vyMax:-0.45,scaleStart:0.24,scaleEnd:0.16,
+                opacityStart:150,opacityEnd:0,fieldResponse:0},
             residue_fire: residue(['ember_a','ember_b','flame_a','smoke_b'],[0xffd76a,0xff6a1a,0x3a0d00],{blend:'add'}),
             residue_water: residue(['droplet_a','bubble_a','splash_a','ring_a'],[0xe8f8ff,0x55aee8,0x174a7a],{blend:'screen'}),
             residue_earth: residue(['dust_a','dust_b','shard_b','smoke_c'],[0xe8d0a0,0xa67c46,0x3f2c18],{blend:'normal',gravityY:0.025}),
@@ -565,6 +583,127 @@
             support:support, motes:motes, active:true};
     }
 
+
+    // soul_departure timeline (frames @60fps, total 180 = 3s):
+    //   28 motes (all three mote variations, cycled so every variant
+    //   is guaranteed present) spawn staggered over 0-64f inside a
+    //   central 16x16px area, normal blend, each holding one faint
+    //   pastel rainbow color sampled across the full spectrum for
+    //   its whole life (alpha fades, hue never changes). Each mote
+    //   drifts slowly upward 74-120px over 96-132f, separating
+    //   slightly to its side as it rises with a soft sway, and
+    //   leaves small short-lived residue via its trail. No SE.
+    var SD_TOTAL_FRAMES = 180, SD_COUNT = 28;
+    function hslToHex(h, sat, light) {
+        var c = (1 - Math.abs(2 * light - 1)) * sat;
+        var x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+        var m = light - c / 2, r = 0, g = 0, b = 0;
+        if (h < 60) { r = c; g = x; }
+        else if (h < 120) { r = x; g = c; }
+        else if (h < 180) { g = c; b = x; }
+        else if (h < 240) { g = x; b = c; }
+        else if (h < 300) { r = x; b = c; }
+        else { r = c; b = x; }
+        return (Math.round((r + m) * 255) << 16) |
+            (Math.round((g + m) * 255) << 8) | Math.round((b + m) * 255);
+    }
+    function spawnSoulDeparture(x, y, opts) {
+        var pc = core(); if (!pc) return null;
+        opts = opts || {};
+        var tag = opts.tag || 'particlepreset:soul_departure';
+        var mult = (opts.scale != null && isFinite(Number(opts.scale)))
+            ? Number(opts.scale) : 1;
+        var count = (opts.count != null && isFinite(Number(opts.count)))
+            ? Math.max(1, Math.min(96, Math.round(Number(opts.count))))
+            : SD_COUNT;
+        var total = (opts.duration != null && isFinite(Number(opts.duration)))
+            ? Math.max(30, Math.round(Number(opts.duration)))
+            : SD_TOTAL_FRAMES;
+        var timeScale = total / SD_TOTAL_FRAMES;
+        var space = opts.space || 'world';
+        var tintOverride = (opts.tint != null)
+            ? parseTint(opts.tint, null) : null;
+        var seed = (opts.seed != null && isFinite(Number(opts.seed)))
+            ? (Number(opts.seed) >>> 0) || 1 : 0;
+        function rnd() {
+            if (!seed) return Math.random();
+            seed = (seed * 1664525 + 1013904223) >>> 0;
+            return seed / 4294967296;
+        }
+        var images = ['mote', 'mote_a', 'mote_b'];
+        var particles = [];
+        for (var i = 0; i < count; i++) {
+            (function(i) {
+                var delay = Math.round(((i / count) * 54 + rnd() * 10) * timeScale);
+                var life = Math.round((96 + rnd() * 36) * timeScale);
+                var ox = (rnd() * 16 - 8) * mult;
+                var oy = (rnd() * 16 - 8) * mult;
+                var rise = (74 + rnd() * 46) * mult;
+                var side = (ox >= 0 ? 1 : -1) * (10 + rnd() * 20) * mult;
+                var swayAmp = (2 + rnd() * 3.5) * mult;
+                var swayFreq = 0.028 + rnd() * 0.02;
+                var phase = rnd() * Math.PI * 2;
+                var size = (0.17 + rnd() * 0.14) * mult;
+                var peak = 120 + Math.round(rnd() * 55);
+                // Full rainbow across the burst: hue walks the whole
+                // spectrum with jitter, pastel and faint, fixed per mote.
+                var hue = ((i / count) * 360 + rnd() * 28) % 360;
+                var tint = (tintOverride != null) ? tintOverride
+                    : hslToHex(hue, 0.52, 0.76);
+                var p = pc.spawn({
+                    image: images[i % 3],
+                    x: x + ox, y: y + oy, life: delay + life,
+                    layer: 'overlay', space: space,
+                    blend: opts.blend || 'normal',
+                    tag: tag, priority: opts.priority || 'high',
+                    fieldResponse: 0,
+                    scaleStart: size, scaleEnd: size * 0.72,
+                    opacityStart: 0, opacityEnd: 0,
+                    colorStart: tint, colorEnd: tint,
+                    onUpdate: function(pp) {
+                        var age = pp.age - delay;
+                        if (age < 0) {
+                            pp.opacity = 0;
+                            pp.x = x + ox; pp.y = y + oy;
+                            pp.tint = tint;
+                            return;
+                        }
+                        if (!pp.trail) {
+                            // Small residue: short faint ghosts in the
+                            // mote's own color and blend, same tag.
+                            pp.trail = {
+                                interval: 6, life: 24, maxCount: 8,
+                                images: images.slice(),
+                                imageMode: 'random',
+                                blend: opts.blend || 'normal',
+                                opacityStart: 52, opacityEnd: 0,
+                                scaleStart: size * 0.55,
+                                scaleEnd: size * 0.18,
+                                fieldResponse: 0
+                            };
+                            pp.trailToken = { alive: 0 };
+                        }
+                        var t = Math.min(1, age / life);
+                        var riseEase = 1 - Math.pow(1 - t, 1.55);
+                        pp.x = x + ox + side * t * t +
+                            Math.sin(age * swayFreq * Math.PI * 2 + phase) *
+                            swayAmp * Math.min(1, t * 3);
+                        pp.y = y + oy - rise * riseEase;
+                        pp.tint = tint;
+                        var fadeIn = Math.min(1, age / 16);
+                        var fadeOut = t < 0.62 ? 1
+                            : Math.max(0, 1 - Math.pow((t - 0.62) / 0.38, 2));
+                        pp.opacity = Math.round(peak *
+                            (1 - (1 - fadeIn) * (1 - fadeIn)) * fadeOut);
+                    }
+                });
+                if (p) particles.push(p);
+            })(i);
+        }
+        return {name:'soul_departure', tag:tag, fields:[],
+            particles:particles, duration:total, active:true};
+    }
+
     function registerAll(force) {
         var pc = core();
         if (!pc || (_registered && !force)) return false;
@@ -588,6 +727,10 @@
         registerAll();
         var key = normalize(name);
         if (!definitions()[key]) { console.warn('[ParticlePresets] Unknown preset "' + name + '".'); return null; }
+        if (key === 'soul_departure') {
+            return spawnSoulDeparture(Number(x || 0), Number(y || 0),
+                merge({tag:'particlepreset:soul_departure'}, opts || {}));
+        }
         if (key === 'magical_cast') {
             return spawnMagicalCast(Number(x || 0), Number(y || 0),
                 merge({tag:'particlepreset:magical_cast'}, opts || {}));
@@ -638,6 +781,7 @@
     registerAll();
     window.ParticlePresets = {
         _installed:true, registerAll:registerAll, list:list, spawn:spawn,
-        start:start, stop:stop, textures:TEXTURES.slice()
+        start:start, stop:stop, textures:TEXTURES.slice(),
+        SOUL_DEPARTURE_FRAMES:SD_TOTAL_FRAMES
     };
 })();

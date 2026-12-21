@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.0 Polished battler death animations, gauge fade on KO, and battle intro slide-in. Requires BattleEngine.
+ * @plugindesc v2.1 Polished battler death animations, gauge fade on KO, and battle intro slide-in. Requires BattleEngine.
  * @author
  *
  * @param Death Style
@@ -52,6 +52,14 @@
  * parameters, note tags and every integration point are unchanged
  * from v1.1.
  *
+ * Enemy and boss deaths also release the soul_departure particle
+ * preset (rainbow motes rising from the body center, no SE) starting
+ * just after the anticipation flash. The death effect then stays
+ * alive until the preset completes (180f), so the death_anim outro
+ * and BattleEndScreen wait for the souls to finish; the shatter
+ * itself keeps its original duration. Ally deaths do not release
+ * souls. $nodeathanim skips the whole effect including souls.
+ *
  * Note tags for enemies/actors:
  *   $deathanim:style      (flash, sink, dissolve, glitch, shatter, implode, vaporize)
  *   $deathduration:N      (override duration in frames)
@@ -70,6 +78,15 @@
     var SHATTER_SPEED        = Math.max(0.2, Number(params['Shatter Speed'] || 3.2));
     var GAUGE_SHATTER_DUR    = Math.max(8, Number(params['Gauge Shatter Duration'] || 26));
     var BATTLE_END_DELAY     = Math.max(0, Number(params['Battle End Delay'] || 16));
+
+    // Soul departure (ParticlePresets.soul_departure): enemy/boss only,
+    // starts after anticipation, holds the outro until complete.
+    var SOUL_START_FRAME = 18;
+    var _soulTagCounter = 0;
+    function soulDepartureFrames() {
+        return (window.ParticlePresets &&
+            window.ParticlePresets.SOUL_DEPARTURE_FRAMES) || 180;
+    }
 
     var VALID_STYLES = ['flash', 'sink', 'dissolve', 'glitch', 'shatter', 'implode', 'vaporize'];
 
@@ -296,6 +313,8 @@
         this._done = false;
         this._motes = [];
         this._sePlayed = false;
+        this._soulsStarted = false;
+        this._soulTag = null;
 
         var battler = battlerSprite && battlerSprite._battler;
         this._isEnemy = !!(battlerSprite && battlerSprite._isEnemy);
@@ -322,6 +341,13 @@
         this._centerY = by - this._dispH * 0.5;
         this._floorY = by;
         this._anticipation = Math.max(4, Math.round(this._duration * 0.10));
+        // Style motion keeps _duration; the effect (and therefore the
+        // death_anim outro / BattleEndScreen) waits for soul departure
+        // to play out on enemy and boss deaths.
+        this._totalDuration = this._isEnemy
+            ? Math.max(this._duration,
+                SOUL_START_FRAME + soulDepartureFrames())
+            : this._duration;
 
         this.x = 0;
         this.y = 0;
@@ -466,6 +492,24 @@
             }
         }
 
+        if (this._isEnemy && !this._soulsStarted &&
+            this._frame >= SOUL_START_FRAME) {
+            this._soulsStarted = true;
+            if (window.ParticlePresets && window.ParticlePresets.spawn) {
+                this._soulTag = 'soul_departure:death:' +
+                    (++_soulTagCounter);
+                window.ParticlePresets.spawn('soul_departure',
+                    this._centerX, this._centerY, {
+                        space: 'screen',
+                        tag: this._soulTag,
+                        count: this._isBoss ? 42 : 28,
+                        scale: this._isBoss ? 1.35 : 1,
+                        battler: this._targetSprite &&
+                            this._targetSprite._battler
+                    });
+            }
+        }
+
         var t = Math.min(1, this._frame / this._duration);
         var sp = this._targetSprite;
         if (sp) this._applyBattlerMotion(sp, t);
@@ -473,7 +517,7 @@
         this._updateRing();
         this._updateSoul();
 
-        if (this._frame >= this._duration) {
+        if (this._frame >= this._totalDuration) {
             this._finish();
         }
     };
@@ -1000,6 +1044,12 @@
             if (this._battlerSprites) {
                 this._battlerSprites.forEach(function(sp) {
                     if (sp && sp._deathEffect) {
+                        if (sp._deathEffect._soulTag &&
+                            window.ParticleCore &&
+                            window.ParticleCore.killByTag) {
+                            window.ParticleCore.killByTag(
+                                sp._deathEffect._soulTag);
+                        }
                         if (sp._deathEffect.parent) {
                             sp._deathEffect.parent.removeChild(sp._deathEffect);
                         }

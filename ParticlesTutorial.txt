@@ -97,7 +97,7 @@ General presets:
   debuff_sink, ground_splash, impact_sparks,
   residue_fire, residue_water, residue_earth, residue_air,
   residue_holy, residue_shadow, residue_poison, residue_heal,
-  residue_physical.
+  residue_physical, soul_departure.
 
 Rain and snow are screen weather. They always spawn from the top edge,
 regardless of the x/y supplied to start/spawn. Pass
@@ -128,6 +128,28 @@ also read; no element tag uses the arcane pale blue default).
 
   ParticlePresets.spawn('magical_cast', 480, 270);
   ParticlePresets.spawn('magical_cast', x, y, { battler: battler });
+
+soul_departure is the soul-release burst for defeated enemies
+(180 frames, no SE). All three mote variations spawn staggered
+inside a central 16x16px area in normal blend mode, each mote
+keeping one faint pastel rainbow color for its whole life. They
+drift slowly upward, separating slightly to the sides as they
+rise, and leave small short-lived residue. Enemy and boss deaths
+play it automatically from BattleDeathAnim, and the battle end
+screen waits for it to finish; ally deaths do not release souls.
+opts.count, opts.scale, opts.duration (total frames), opts.tint
+(single-color override) and opts.seed are supported. Map test
+(world pixels, above the player):
+
+  ParticlePresets.spawn('soul_departure',
+      $gamePlayer._realX * 48 + 24, $gamePlayer._realY * 48);
+
+Battle test (screen pixels, first enemy):
+
+  var e = $gameTroop.members()[0];
+  var spr = SceneManager._scene._spriteFor(e);
+  ParticlePresets.spawn('soul_departure', spr.x, spr.y - 40,
+      { space: 'screen', battler: e });
 
 Useful preset options:
 
