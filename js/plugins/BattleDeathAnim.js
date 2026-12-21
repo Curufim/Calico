@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.1 Polished battler death animations, gauge fade on KO, and battle intro slide-in. Requires BattleEngine.
+ * @plugindesc v2.2 Polished battler death animations, gauge fade on KO, and battle intro slide-in. Requires BattleEngine.
  * @author
  *
  * @param Death Style
@@ -53,9 +53,10 @@
  * from v1.1.
  *
  * Enemy and boss deaths also release the soul_departure particle
- * preset (rainbow motes rising from the body center, no SE) starting
- * just after the anticipation flash. The death effect then stays
- * alive until the preset completes (180f), so the death_anim outro
+ * preset (bright core light plus large rainbow motes carried up on
+ * a breeze from the body center, no SE) starting just after the
+ * anticipation flash. The death effect then stays alive until the
+ * preset completes (240f), so the death_anim outro
  * and BattleEndScreen wait for the souls to finish; the shatter
  * itself keeps its original duration. Ally deaths do not release
  * souls. $nodeathanim skips the whole effect including souls.
@@ -85,7 +86,7 @@
     var _soulTagCounter = 0;
     function soulDepartureFrames() {
         return (window.ParticlePresets &&
-            window.ParticlePresets.SOUL_DEPARTURE_FRAMES) || 180;
+            window.ParticlePresets.SOUL_DEPARTURE_FRAMES) || 240;
     }
 
     var VALID_STYLES = ['flash', 'sink', 'dissolve', 'glitch', 'shatter', 'implode', 'vaporize'];

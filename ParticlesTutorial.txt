@@ -130,11 +130,13 @@ also read; no element tag uses the arcane pale blue default).
   ParticlePresets.spawn('magical_cast', x, y, { battler: battler });
 
 soul_departure is the soul-release burst for defeated enemies
-(180 frames, no SE). All three mote variations spawn staggered
-inside a central 16x16px area in normal blend mode, each mote
-keeping one faint pastel rainbow color for its whole life. They
-drift slowly upward, separating slightly to the sides as they
-rise, and leave small short-lived residue. Enemy and boss deaths
+(240 frames, no SE). One bright core light spawns at the exact
+center and fades out as the last motes leave. All three mote
+variations spawn staggered inside a central 16x16px area in
+normal blend mode, each large mote keeping one faint pastel
+rainbow color for its whole life. They are carried upward on a
+gentle breeze at varying speeds, spreading wide to the sides as
+they rise, and leave long residue trails. Enemy and boss deaths
 play it automatically from BattleDeathAnim, and the battle end
 screen waits for it to finish; ally deaths do not release souls.
 opts.count, opts.scale, opts.duration (total frames), opts.tint

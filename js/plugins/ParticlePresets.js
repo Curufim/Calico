@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.2.0 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.
+ * @plugindesc v2.3.0 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.
  * @help
  * ParticlePresets registers reusable ParticleCore presets and provides
  * start/stop handles for continuous effects.
@@ -37,10 +37,11 @@
  * soul_departure.
  * soul_departure is a sequenced soul-release burst for defeated
  * enemies: all three mote variations spawn inside a central 16x16px
- * area, normal blend, each mote keeping one faint pastel rainbow
- * color for its whole life, drifting slowly upward while separating
- * slightly to the sides and leaving small residue. 180 frames total,
- * no SE. BattleDeathAnim plays it automatically on enemy/boss death
+ * area around one bright core light, normal blend, each mote keeping
+ * one faint pastel rainbow color for its whole life, carried upward
+ * on a gentle breeze at varying speeds, spreading wide to the sides
+ * and leaving long residue trails. The bright core anchors the center
+ * and fades out as the last motes leave. 240 frames total, no SE. BattleDeathAnim plays it automatically on enemy/boss death
  * and holds the battle end sequence until it completes. opts.count,
  * opts.scale, opts.duration (total frames), opts.tint (single-color
  * override), opts.seed and opts.tag are supported.
@@ -203,10 +204,10 @@
             // base config for validation.
             soul_departure: {images:['mote','mote_a','mote_b'],imageMode:'cycle',
                 layer:'overlay',space:'world',blend:'normal',interval:999,
-                burstCount:28,duration:180,maxParticles:64,shape:'rect',
-                width:16,height:16,lifeMin:96,lifeMax:132,
-                vyMin:-0.9,vyMax:-0.45,scaleStart:0.24,scaleEnd:0.16,
-                opacityStart:150,opacityEnd:0,fieldResponse:0},
+                burstCount:29,duration:240,maxParticles:96,shape:'rect',
+                width:16,height:16,lifeMin:110,lifeMax:190,
+                vyMin:-1.5,vyMax:-0.5,scaleStart:0.48,scaleEnd:0.38,
+                opacityStart:165,opacityEnd:0,fieldResponse:0},
             residue_fire: residue(['ember_a','ember_b','flame_a','smoke_b'],[0xffd76a,0xff6a1a,0x3a0d00],{blend:'add'}),
             residue_water: residue(['droplet_a','bubble_a','splash_a','ring_a'],[0xe8f8ff,0x55aee8,0x174a7a],{blend:'screen'}),
             residue_earth: residue(['dust_a','dust_b','shard_b','smoke_c'],[0xe8d0a0,0xa67c46,0x3f2c18],{blend:'normal',gravityY:0.025}),
@@ -584,16 +585,19 @@
     }
 
 
-    // soul_departure timeline (frames @60fps, total 180 = 3s):
-    //   28 motes (all three mote variations, cycled so every variant
-    //   is guaranteed present) spawn staggered over 0-64f inside a
-    //   central 16x16px area, normal blend, each holding one faint
-    //   pastel rainbow color sampled across the full spectrum for
-    //   its whole life (alpha fades, hue never changes). Each mote
-    //   drifts slowly upward 74-120px over 96-132f, separating
-    //   slightly to its side as it rises with a soft sway, and
-    //   leaves small short-lived residue via its trail. No SE.
-    var SD_TOTAL_FRAMES = 180, SD_COUNT = 28;
+    // soul_departure timeline (frames @60fps, total 240 = 4s):
+    //   One bright core light spawns at the exact center and anchors
+    //   the burst, fading out over the final ~78f as the last motes
+    //   leave. 28 large motes (all three mote variations, cycled so
+    //   every variant is guaranteed present) spawn staggered over
+    //   0-84f inside a central 16x16px area, normal blend, each
+    //   holding one faint pastel rainbow color sampled across the
+    //   full spectrum for its whole life (alpha fades, hue never
+    //   changes). Motes are carried upward 90-170px on a gentle
+    //   breeze (shared gust curve plus per-mote sway phase) at widely
+    //   varying speeds (110-190f lives), spreading 34-86px to their
+    //   side as they rise, and leave long residue trails. No SE.
+    var SD_TOTAL_FRAMES = 240, SD_COUNT = 28;
     function hslToHex(h, sat, light) {
         var c = (1 - Math.abs(2 * light - 1)) * sat;
         var x = c * (1 - Math.abs(((h / 60) % 2) - 1));
@@ -632,19 +636,59 @@
         }
         var images = ['mote', 'mote_a', 'mote_b'];
         var particles = [];
+        // Shared breeze: one gust phase per burst so the whole cloud
+        // leans and recovers together; per-mote phase adds variation.
+        var windPhase = rnd() * Math.PI * 2;
+        var windDir = rnd() < 0.5 ? -1 : 1;
+        // Bright middle spawn: one near-white core light at the exact
+        // center. It anchors the burst while motes depart and fades
+        // out over the final stretch as the last particles leave.
+        var coreTint = (tintOverride != null) ? tintOverride : 0xfff6e0;
+        var coreLife = total;
+        var coreFadeStart = Math.round(total * 0.675);
+        var coreParticle = pc.spawn({
+            image: 'glow', x: x, y: y, life: coreLife,
+            layer: 'overlay', space: space,
+            blend: opts.blend || 'normal',
+            tag: tag, priority: opts.priority || 'high',
+            fieldResponse: 0,
+            scaleStart: 1.05 * mult, scaleEnd: 0.62 * mult,
+            opacityStart: 0, opacityEnd: 0,
+            colorStart: coreTint, colorEnd: coreTint,
+            onUpdate: function(pp) {
+                var age = pp.age;
+                pp.x = x + Math.sin(age * 0.021 + windPhase) * 2.2 * mult;
+                pp.y = y - 7 * mult * Math.min(1, age / Math.max(1, total));
+                pp.tint = coreTint;
+                var fadeIn = Math.min(1, age / 12);
+                var fadeOut = age < coreFadeStart ? 1
+                    : Math.max(0, 1 - (age - coreFadeStart) /
+                        Math.max(1, coreLife - coreFadeStart));
+                var pulse = 0.92 + 0.08 *
+                    Math.sin(age * 0.09 + windPhase);
+                pp.opacity = Math.round(235 * fadeIn *
+                    fadeOut * fadeOut * pulse);
+            }
+        });
+        if (coreParticle) { coreParticle._soulCore = true; particles.push(coreParticle); }
         for (var i = 0; i < count; i++) {
             (function(i) {
-                var delay = Math.round(((i / count) * 54 + rnd() * 10) * timeScale);
-                var life = Math.round((96 + rnd() * 36) * timeScale);
+                var delay = Math.round(((i / count) * 72 + rnd() * 12) * timeScale);
+                // Widely varying speeds: lives span 110-190f and rise
+                // height is sampled independently, so some motes rush
+                // ahead while others lag and linger.
+                var life = Math.round((110 + rnd() * 80) * timeScale);
+                if (delay + life > total) life = Math.max(30, total - delay);
                 var ox = (rnd() * 16 - 8) * mult;
                 var oy = (rnd() * 16 - 8) * mult;
-                var rise = (74 + rnd() * 46) * mult;
-                var side = (ox >= 0 ? 1 : -1) * (10 + rnd() * 20) * mult;
-                var swayAmp = (2 + rnd() * 3.5) * mult;
-                var swayFreq = 0.028 + rnd() * 0.02;
+                var rise = (90 + rnd() * 80) * mult;
+                var side = (ox >= 0 ? 1 : -1) * (34 + rnd() * 52) * mult;
+                var swayAmp = (6 + rnd() * 8) * mult;
+                var swayFreq = 0.016 + rnd() * 0.02;
                 var phase = rnd() * Math.PI * 2;
-                var size = (0.17 + rnd() * 0.14) * mult;
-                var peak = 120 + Math.round(rnd() * 55);
+                var gustAmp = (7 + rnd() * 7) * mult;
+                var size = (0.34 + rnd() * 0.28) * mult;
+                var peak = 125 + Math.round(rnd() * 55);
                 // Full rainbow across the burst: hue walks the whole
                 // spectrum with jitter, pastel and faint, fixed per mote.
                 var hue = ((i / count) * 360 + rnd() * 28) % 360;
@@ -657,7 +701,7 @@
                     blend: opts.blend || 'normal',
                     tag: tag, priority: opts.priority || 'high',
                     fieldResponse: 0,
-                    scaleStart: size, scaleEnd: size * 0.72,
+                    scaleStart: size, scaleEnd: size * 0.8,
                     opacityStart: 0, opacityEnd: 0,
                     colorStart: tint, colorEnd: tint,
                     onUpdate: function(pp) {
@@ -669,26 +713,35 @@
                             return;
                         }
                         if (!pp.trail) {
-                            // Small residue: short faint ghosts in the
+                            // Long residue: lingering faint ghosts in the
                             // mote's own color and blend, same tag.
                             pp.trail = {
-                                interval: 6, life: 24, maxCount: 8,
+                                interval: 6, life: Math.round(66 * timeScale),
+                                maxCount: 11,
                                 images: images.slice(),
                                 imageMode: 'random',
                                 blend: opts.blend || 'normal',
-                                opacityStart: 52, opacityEnd: 0,
-                                scaleStart: size * 0.55,
-                                scaleEnd: size * 0.18,
+                                opacityStart: 68, opacityEnd: 0,
+                                scaleStart: size * 0.72,
+                                scaleEnd: size * 0.22,
                                 fieldResponse: 0
                             };
                             pp.trailToken = { alive: 0 };
                         }
                         var t = Math.min(1, age / life);
                         var riseEase = 1 - Math.pow(1 - t, 1.55);
-                        pp.x = x + ox + side * t * t +
+                        // Gentle breeze: shared gust lean plus the
+                        // mote's own sway, both growing as it rises
+                        // and spreading wide to its side.
+                        var gust = windDir * gustAmp *
+                            (Math.sin(age * 0.017 + windPhase) -
+                             Math.sin(windPhase)) * t;
+                        pp.x = x + ox + side * Math.pow(t, 1.6) + gust +
                             Math.sin(age * swayFreq * Math.PI * 2 + phase) *
-                            swayAmp * Math.min(1, t * 3);
-                        pp.y = y + oy - rise * riseEase;
+                            swayAmp * Math.min(1, t * 2.5);
+                        pp.y = y + oy - rise * riseEase +
+                            Math.sin(age * swayFreq * Math.PI + phase) *
+                            2.4 * mult * Math.min(1, t * 2.5);
                         pp.tint = tint;
                         var fadeIn = Math.min(1, age / 16);
                         var fadeOut = t < 0.62 ? 1
