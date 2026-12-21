@@ -188,6 +188,11 @@
         if (!DECAL_SMOOTH_RENDERING && bmp && bmp.baseTexture && typeof PIXI !== 'undefined') {
             bmp.baseTexture.scaleMode = PIXI.SCALE_MODES.NEAREST;
         }
+        // m4: bound cache; decal image set is tiny by design.
+        var cacheKeys = Object.keys(_bitmapCache);
+        if (cacheKeys.length >= 32) {
+            delete _bitmapCache[cacheKeys[0]];
+        }
         _bitmapCache[clean] = bmp;
         return bmp;
     }
@@ -408,15 +413,40 @@
                   (character === $gamePlayer ? 'player' :
                   (character._memberIndex != null ? ('fl_' + character._memberIndex) : 'char'));
         var tracker = _trackerMap[key] || { lastX: null, lastY: null, accumDist: 0, strideSign: 1 };
-        tracker.strideSign = -tracker.strideSign;
+        // m10: candidate stride only; commit after validation so a
+        // rejected stamp does not flip the foot for the next one.
+        var candidateSign = -tracker.strideSign;
 
-        var foot = getCharacterWorldFeet(character, tracker.strideSign);
+        var foot = getCharacterWorldFeet(character, candidateSign);
         var rid = forcedRegionId != null ? Number(forcedRegionId) : foot.regionId;
         var imgName = getRegionImageName(rid);
         if (!imgName) return false;
+        // m10: region 254 is also the water-ripple region. While
+        // ripples run, automatic stamps there would double-draw
+        // rings; manual forced stamps still stamp.
+        if (forcedRegionId == null && rid === REGION_RING_ID &&
+                window.ParticleAtmosphere &&
+                typeof window.ParticleAtmosphere.isWaterRipplesRunning === 'function' &&
+                window.ParticleAtmosphere.isWaterRipplesRunning()) {
+            return false;
+        }
+        // m10: duplicate stamp at (near) the same spot/region, e.g.
+        // repeated manual calls without movement.
+        var charX = character._realX != null ? character._realX : character.x;
+        var charY = character._realY != null ? character._realY : character.y;
+        if (tracker._lastStampX != null &&
+                Math.abs(charX - tracker._lastStampX) < 0.01 &&
+                Math.abs(charY - tracker._lastStampY) < 0.01 &&
+                tracker._lastStampRegion === rid) {
+            return false;
+        }
 
         var bmp = loadDecalBitmap(imgName);
         if (!bmp) return false;
+        tracker.strideSign = candidateSign;
+        tracker._lastStampX = charX;
+        tracker._lastStampY = charY;
+        tracker._lastStampRegion = rid;
 
         var entry = acquireDecalEntry();
         var spr = entry.sprite;
@@ -477,11 +507,23 @@
             var dx = wx - tracker.lastX;
             var dy = wy - tracker.lastY;
             var moved = Math.sqrt(dx * dx + dy * dy);
-            if (moved > 0.0001) {
+            if (moved > STEP_DISTANCE * 4) {
+                // m10: teleport / transfer jump, not walking. Reset
+                // accumulation instead of stamping hundreds at once.
+                tracker.accumDist = 0;
+                tracker._lastStampX = null;
+                tracker._lastStampY = null;
+            } else if (moved > 0.0001) {
                 tracker.accumDist += moved;
-                while (tracker.accumDist >= STEP_DISTANCE) {
+                var stampsThisFrame = 0;
+                while (tracker.accumDist >= STEP_DISTANCE &&
+                        stampsThisFrame < 4) {
                     tracker.accumDist -= STEP_DISTANCE;
                     stampFootprint(character);
+                    stampsThisFrame++;
+                }
+                if (tracker.accumDist >= STEP_DISTANCE) {
+                    tracker.accumDist = STEP_DISTANCE - 1;
                 }
             }
         }

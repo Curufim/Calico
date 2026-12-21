@@ -179,7 +179,7 @@
         if (!actor) return 'actor1';
         var dataActor = actor.actor ? actor.actor() : null;
         var note = dataActor && dataActor.note ? String(dataActor.note) : '';
-        var match = note.match(/\$portrait\s*:\s*([^\s\r\n<>]+)/i);
+        var match = note.match(/\$portrait\s*:\s*([^\s\r\n<>,]+)/i);
         if (match && match[1]) {
             return match[1].replace(/\.png$/i, '').trim();
         }

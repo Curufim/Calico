@@ -121,10 +121,11 @@
     var COMBO_FLOAT_BOB_SPEED = 0.08;
     var COMBO_FADE_FRAMES     = 12;
 
-    // Bottom HUD layout
-    var PARTY_X = 12;
-    var PARTY_W = 268;
-    var PARTY_H = 230;
+    // Bottom HUD layout: party plates bottom-left, stacked.
+    // Plate span: portrait 48 + gauges to x358 (see row layout).
+    var PARTY_X = 18;
+    var PARTY_W = 380;
+    var PARTY_H = 214;
     var PARTY_Y = SCREEN_H - PARTY_H - 6;
     var PARTY_MAX_MEMBERS = 3;
 
@@ -134,13 +135,18 @@
     var CMD_X = Math.floor((SCREEN_W - CMD_W) / 2);
     var BOT_Y = SCREEN_H - BOT_H - 6;
 
-    // Diamond action menu positioning
+    // Diamond action menu positioning: bottom-right ring per the
+    // rearrangement screenshot (Attack top, Magic left, Special
+    // right, Items bottom). With the shipped params (center
+    // 480,450, radii 64,48) the offsets place the effective ring
+    // center at 700,437 with radii 64x56: Attack anchor 700,381,
+    // Magic 636,437, Special 764,437, Items 700,493.
     var DIAMOND_CENTER_X = Number(params['Diamond Center X'] || (CMD_X + Math.floor(CMD_W / 2)));
     var DIAMOND_CENTER_Y = Number(params['Diamond Center Y'] || (BOT_Y + Math.floor(BOT_H / 2)));
     var DIAMOND_RADIUS_X = Number(params['Diamond Radius X'] || 64);
-    var DIAMOND_RADIUS_Y = Number(params['Diamond Radius Y'] || 48);
-    var DIAMOND_OFFSET_X = 0;
-    var DIAMOND_OFFSET_Y = -30;
+    var DIAMOND_RADIUS_Y = Number(params['Diamond Radius Y'] || 48) + 8;
+    var DIAMOND_OFFSET_X = 220;
+    var DIAMOND_OFFSET_Y = -13;
 
     var ACTION_MENU_FILE     = 'actionmenu';
     var ACTION_BODY_W        = 24;
@@ -170,15 +176,29 @@
     var PORTRAIT_OFFSET_Y = 0;
     var GAUGE_OVERLAP_PX  = 1;
 
-    // Gauge sizes: HP/MP = 128x12, Action = 96x8 (order: HP -> MP -> Action)
+    // Gauge sizes: HP and MP side by side, identical 152x14, sharing
+    // one slanted seam. The gauge polygon skews 4px, so the MP
+    // bitmap overlaps the HP bitmap by skew+1 = 5px and the two
+    // polygon edges coincide exactly: touching, no gap, no overlap
+    // of the drawn shapes. Combined drawn span is therefore
+    // 152 + 152 - 5 = 299px, and the action gauge below is exactly
+    // that length (299x8), its left/right slanted edges aligned
+    // with the HP left edge and the MP right edge.
     var BAR_HP_W        = 152;
     var BAR_HP_H        = 14;
     var BAR_MP_W        = 152;
-    var BAR_MP_H        = 12;
-    var BAR_ACT_W       = 152;
+    var BAR_MP_H        = 14;
+    var BAR_ACT_W       = 299;
     var BAR_ACT_H       = 8;
+    var BAR_SKEW        = 4;
+    var BAR_SEAM_OVERLAP = BAR_SKEW + 1;
     var BAR_HP_OFFSET_Y = 14;
     var BAR_GAP_Y       = 2;
+    // HP/MP fills desaturated ~20% from the DoctrineCore palettes
+    // (S14: less vivid red/blue on the plates only; other gauge
+    // consumers keep the shared palette).
+    var BAR_HP_PALETTE  = ['#f07a7f', '#e04c53', '#5a1e1f'];
+    var BAR_MP_PALETTE  = ['#97e4f4', '#49bfd5', '#1f4c55'];
 
     // Gauge motion & pulse tuning
     var BAR_LERP_SPEED        = 0.18;
@@ -482,6 +502,30 @@
     window.BattleHUDQueueRank = hudQueueRank;
     window.BattleHUDIsBoss = isBossEnemy;
     window.BattleHUDFindBoss = findBossEnemy;
+
+    // Upcoming-turn queue diamonds are normalized everywhere: yellow
+    // diamond, black roman numeral (I/II/III), for party and enemy
+    // alike. The party plate already draws DoctrineCore's
+    // queueBitmap; the enemy charge gauge (BattleEngine, loaded
+    // before BattleUI) drew a black diamond with yellow outline and
+    // numeral for ranks II/III, so its pip draw is replaced here
+    // with the same shared queueBitmap.
+    if (window.Sprite_ChargeGauge &&
+            !window.Sprite_ChargeGauge.prototype._battleUiQueueNormalized) {
+        window.Sprite_ChargeGauge.prototype._battleUiQueueNormalized = true;
+        window.Sprite_ChargeGauge.prototype._drawQueuePip = function(rank) {
+            if (this._lastQueueRank === rank) return;
+            this._lastQueueRank = rank;
+            if (!this._queueSprite) return;
+            if (rank > 0) {
+                var numeral = ['', 'I', 'II', 'III'][rank] || String(rank);
+                this._queueSprite.bitmap =
+                    DoctrineCore.diamond.queueBitmap(22, numeral);
+            } else {
+                this._queueSprite.bitmap = null;
+            }
+        };
+    }
 
     var ACTION_SPEED_PALETTES = {
         normal: DoctrineCore.gauge.palettes.action,
@@ -1371,8 +1415,10 @@
     };
 
     // ================================================================
-    // Sprite_AllyBar — aligned 152px HP/MP/action gauges with numeric
-    // readouts, persistent caps, ticks, previews, impact and ghost FX
+    // Sprite_AllyBar — borderless HP/MP gauges (152x14 each, side by
+    // side on a shared slanted seam) over a 299x8 action gauge, with
+    // numeric readouts, ticks, previews, impact and ghost FX.
+    // Fill + back (track) only: no outline, no end cap.
     // ================================================================
     function Sprite_AllyBar() { this.initialize.apply(this, arguments); }
     Sprite_AllyBar.prototype = Object.create(Sprite.prototype);
@@ -1411,7 +1457,12 @@
         this._speedTransition = 0;
         this._actionTipX = -1;
 
-        this._bgSprite = new Sprite(DoctrineCore.gauge.plate(kind, this._barW, this._barH, false));
+        this._palette = kind === 'hp' ? BAR_HP_PALETTE :
+            kind === 'mp' ? BAR_MP_PALETTE :
+            ACTION_SPEED_PALETTES[this._speedState];
+
+        this._bgSprite = new Sprite(DoctrineCore.gauge.plate(kind,
+            this._barW, this._barH, false, this._palette, true));
         this.addChild(this._bgSprite);
 
         this._previewSprite = new Sprite(DoctrineCore.gauge.solid('#9dffb0'));
@@ -1423,7 +1474,7 @@
         this._trailSprite = new Sprite(kind === 'action'
             ? new Bitmap(this._barW, this._barH)
             : DoctrineCore.gauge.plate(kind, this._barW, this._barH, true,
-                kind === 'action' ? ACTION_SPEED_PALETTES[this._speedState] : null));
+                this._palette, true));
         this._trailSprite.opacity = BAR_TRAIL_OPACITY;
         this._trailSprite.visible = false;
         this.addChild(this._trailSprite);
@@ -1431,7 +1482,7 @@
         this._fillSprite = new Sprite(kind === 'action'
             ? new Bitmap(this._barW, this._barH)
             : DoctrineCore.gauge.plate(kind, this._barW, this._barH, true,
-                kind === 'action' ? ACTION_SPEED_PALETTES[this._speedState] : null));
+                this._palette, true));
         this.addChild(this._fillSprite);
 
         this._impactSprite = new Sprite(DoctrineCore.gauge.solid('#ffffff'));
@@ -1450,16 +1501,8 @@
             kind === 'action' ? [0.5, 0.75, 0.9] : []));
         this.addChild(this._tickSprite);
 
-        this._capSprite = new Sprite(DoctrineCore.gauge.cap(this._barH));
-        this._capSprite.x = this._barW - 9;
-        this.addChild(this._capSprite);
-
-        this._lowBorderSprite = new Sprite(new Bitmap(this._barW, this._barH));
-        this._lowBorderSprite.visible = false;
-        this.addChild(this._lowBorderSprite);
-
         if (kind === 'action') {
-            // Raise fill above the end cap so the arrowhead point is
+            // Raise fill above the track so the arrowhead point is
             // never covered; ghost/ticks stay above the fill.
             this.addChild(this._trailSprite);
             this.addChild(this._fillSprite);
@@ -1475,8 +1518,10 @@
         }
 
         if (kind === 'hp' || kind === 'mp') {
+            // Numeric right inside the fill, inset past the slanted
+            // right edge (and, for HP, clear of the MP seam).
             this._numericSprite = new Sprite(new Bitmap(76, this._barH + 2));
-            this._numericSprite.x = this._barW - 78;
+            this._numericSprite.x = this._barW - 82;
             this._numericSprite.y = 0;
             this.addChild(this._numericSprite);
         }
@@ -1573,19 +1618,6 @@
         bmp._setDirty();
     };
 
-    Sprite_AllyBar.prototype._drawLowBorder = function(alpha) {
-        var bmp = this._lowBorderSprite.bitmap;
-        var ctx = bmp._context;
-        bmp.clear();
-        ctx.save();
-        DoctrineCore.gauge.polygon(ctx, 1, 1, this._barW - 2, this._barH - 2, 4);
-        ctx.strokeStyle = 'rgba(255,64,72,' + alpha + ')';
-        ctx.lineWidth = 2;
-        ctx.stroke();
-        ctx.restore();
-        bmp._setDirty();
-    };
-
     Sprite_AllyBar.prototype.update = function() {
         Sprite.prototype.update.call(this);
         if (this._kind === 'action') {
@@ -1645,7 +1677,7 @@
             if (this._fillDrawKey !== fillKey) {
                 this._fillDrawKey = fillKey;
                 this._actionTipX = DoctrineCore.gauge.actionFill(this._fillSprite.bitmap,
-                    fillW, ACTION_SPEED_PALETTES[this._speedState], actionFull);
+                    fillW, ACTION_SPEED_PALETTES[this._speedState], actionFull, true);
             }
             this._fillSprite.visible = fillW > 0;
         } else if (fillW > 0) {
@@ -1663,7 +1695,7 @@
             if (this._trailDrawKey !== trailKey) {
                 this._trailDrawKey = trailKey;
                 DoctrineCore.gauge.actionFill(this._trailSprite.bitmap, fillW,
-                    ACTION_SPEED_PALETTES[this._prevSpeedState], targetRatio >= 1.0);
+                    ACTION_SPEED_PALETTES[this._prevSpeedState], targetRatio >= 1.0, true);
             }
             this._trailSprite.opacity = Math.round(255 * (1 - blend));
             this._trailSprite.visible = fillW > 0;
@@ -1716,14 +1748,14 @@
 
         var lowHp = this._kind === 'hp' && targetRatio > 0 && targetRatio <= LOW_HP_THRESHOLD;
         if (lowHp) {
+            // Borderless gauge: low-HP warning pulses fill opacity
+            // instead of drawing an outline (S10; the portrait
+            // low-HP frame/heart marker also remains).
             this._pulseFrame++;
             var wave = (Math.sin(this._pulseFrame * LOW_HP_PULSE_SPEED * 1.8) + 1) * 0.5;
-            this._drawLowBorder(0.45 + wave * 0.55);
-            this._lowBorderSprite.visible = true;
-            this._fillSprite.opacity = 255;
+            this._fillSprite.opacity = 255 - Math.round(LOW_HP_OPACITY_DELTA * wave);
         } else {
             this._pulseFrame = 0;
-            this._lowBorderSprite.visible = false;
             if (this._kind !== 'action') this._fillSprite.opacity = 255;
         }
 
@@ -1769,6 +1801,8 @@
         this._reactionTimer = 0;
         this._reactionKind = '';
         this._stateKey = '';
+        this._hudActive = false;
+        this._hudTargeted = false;
 
         this._frameSprite = new Sprite(EMPTY_ICON_FRAME_BMP);
         this.addChild(this._frameSprite);
@@ -1781,6 +1815,18 @@
         this._overlaySprite.x = -4;
         this._overlaySprite.y = -4;
         this.addChild(this._overlaySprite);
+
+        // Current-turn marker: yellow DoctrineCore rect snake around
+        // the portrait icon (48x48, pad 2), replacing the former
+        // left-bracket/chevron marker.
+        this._turnSnake = DoctrineCore.snake.createRect({
+            color: 'yellow',
+            thickness: 2,
+            length: 56,
+            speed: 2.2,
+            pad: 2
+        });
+        this.addChild(this._turnSnake);
 
 
         this._guardBadge = new Sprite(new Bitmap(16, 16));
@@ -1837,16 +1883,8 @@
             ctx.lineTo(x, y + dy * 13);
             ctx.stroke();
         }
-        if (active) {
-            for (var ay = 3; ay <= 53; ay += 2) {
-                var alpha = Math.abs(ay + 1 - 28) / 25;
-                ctx.fillStyle = 'rgba(238,216,76,' + alpha.toFixed(3) + ')';
-                ctx.fillRect(2, ay, 3, 2);
-            }
-            ctx.fillStyle = '#eed84c';
-            ctx.fillRect(2, 2, 26, 3);
-            ctx.fillRect(2, 51, 26, 3);
-        }
+        // Active (current turn) is marked by the yellow rect snake
+        // around the portrait, not by an overlay bracket/chevron.
         if (targeted) {
             corner(6, 6, 1, 1, '#60ff80');
             corner(50, 6, -1, 1, '#60ff80');
@@ -1940,6 +1978,17 @@
         this._frameSprite.y = Math.round(offsetY);
         this._faceSprite.x = Math.round(offsetX);
         this._faceSprite.y = Math.round(offsetY);
+
+        if (this._hudActive && !dead) {
+            if (!this._turnSnake.visible) {
+                this._turnSnake.resetTrail();
+                this._turnSnake.showRect(0, 0, PORTRAIT_SIZE, PORTRAIT_SIZE, true);
+            }
+            this._turnSnake.x = -2 + Math.round(offsetX);
+            this._turnSnake.y = -2 + Math.round(offsetY);
+        } else if (this._turnSnake.visible) {
+            this._turnSnake.hide();
+        }
 
         if (dead) {
             this._faceSprite.tint = 0x777777;
@@ -2051,24 +2100,28 @@
             container.addChild(portrait);
 
             var nameSprite = new Sprite(DoctrineCore.text.bitmap(
-                152, 14, actor.name(), 12, '#ffffff', 'left'));
+                BAR_ACT_W, 14, actor.name(), 12, '#ffffff', 'left'));
             nameSprite.x = 54;
             nameSprite.y = 0;
             container.addChild(nameSprite);
 
+            // HP left, MP right on the same row, touching at the
+            // shared slanted seam (MP bitmap overlaps HP by 5px;
+            // drawn polygons meet exactly). Gauges span x54..352.
             var hpBar = new Sprite_AllyBar(actor, 'hp');
             hpBar.x = 54;
-            hpBar.y = 14;
+            hpBar.y = BAR_HP_OFFSET_Y;
             container.addChild(hpBar);
 
             var mpBar = new Sprite_AllyBar(actor, 'mp');
-            mpBar.x = 54;
-            mpBar.y = 28;
+            mpBar.x = 54 + BAR_HP_W - BAR_SEAM_OVERLAP;
+            mpBar.y = BAR_HP_OFFSET_Y;
             container.addChild(mpBar);
 
+            // Action gauge below, exactly the HP+MP combined span.
             var actionBar = new Sprite_AllyBar(actor, 'action');
             actionBar.x = 54;
-            actionBar.y = 40;
+            actionBar.y = BAR_HP_OFFSET_Y + BAR_HP_H + BAR_GAP_Y;
             container.addChild(actionBar);
 
             var queueSprite = new Sprite(new Bitmap(22, 22));
@@ -2076,9 +2129,10 @@
             queueSprite.y = -9;
             container.addChild(queueSprite);
 
+            // Status icons below the action gauge.
             var statusSprite = new Sprite(new Bitmap(112, 16));
             statusSprite.x = 54;
-            statusSprite.y = 50;
+            statusSprite.y = actionBar.y + BAR_ACT_H + STATUS_OFFSET_Y;
             container.addChild(statusSprite);
 
             this._rowSprites.push({
@@ -2758,7 +2812,7 @@
             160, 16, 'F \u2014 Escape', 12, 'rgba(220,226,240,0.85)', 'center'));
         this._escapeHintSpr.anchor.x = 0.5;
         this._escapeHintSpr.x = cx;
-        this._escapeHintSpr.y = cy + ry + 30;
+        this._escapeHintSpr.y = cy + ry + 22;
         this._escapeHintSpr.visible = false;
         this._nodesContainer.addChild(this._escapeHintSpr);
 

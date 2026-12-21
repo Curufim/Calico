@@ -101,6 +101,13 @@
     // for a hard cap. opts.budget overrides the cap.
     var SWARM_BUDGET = 120;
 
+    // m12: NaN opts must not poison timers/spawns.
+    function finiteNum(val, fallback) {
+        if (val == null || val === '') return fallback;
+        var n = Number(val);
+        return isFinite(n) ? n : fallback;
+    }
+
     function getViewport() {
         return {
             w: (typeof Graphics !== 'undefined' && Graphics.width) ? Graphics.width : 960,
@@ -178,19 +185,19 @@
             blend: o.blend || 'add',
             x: x,
             y: y,
-            vx: o.vx != null ? o.vx : RAY_SPEED_X,
-            vy: o.vy != null ? o.vy : RAY_SPEED_Y,
-            rotation: o.rotation != null ? o.rotation : RAY_ANGLE_DEG,
-            life: o.life != null ? o.life : RAY_LIFE,
-            scaleStart: o.scaleStart != null ? o.scaleStart : RAY_SCALE_START,
-            scaleEnd: o.scaleEnd != null ? o.scaleEnd : RAY_SCALE_END,
-            opacityStart: o.opacityStart != null ? o.opacityStart : 12,
-            opacityEnd: o.opacityEnd != null ? o.opacityEnd : 0,
+            vx: finiteNum(o.vx, RAY_SPEED_X),
+            vy: finiteNum(o.vy, RAY_SPEED_Y),
+            rotation: finiteNum(o.rotation, RAY_ANGLE_DEG),
+            life: finiteNum(o.life, RAY_LIFE),
+            scaleStart: finiteNum(o.scaleStart, RAY_SCALE_START),
+            scaleEnd: finiteNum(o.scaleEnd, RAY_SCALE_END),
+            opacityStart: finiteNum(o.opacityStart, 12),
+            opacityEnd: finiteNum(o.opacityEnd, 0),
             easing: o.easing || 'easeInOut',
             onUpdate: function(p) {
                 var progress = p.life > 0 ? (p.age / p.life) : 1;
                 var bell = Math.sin(progress * Math.PI);
-                var peak = o.peakOpacity != null ? o.peakOpacity : RAY_OPACITY_PEAK;
+                var peak = finiteNum(o.peakOpacity, RAY_OPACITY_PEAK);
                 p.opacity = Math.max(0, Math.min(255, Math.round(bell * peak)));
             }
         });
@@ -202,7 +209,7 @@
         _rayState.active = true;
         _rayState.opts = o;
         _rayState.idx = 0;
-        _rayState.timer = Math.max(15, Number(o.interval || RAY_INTERVAL));
+        _rayState.timer = Math.max(15, finiteNum(o.interval, RAY_INTERVAL));
 
         spawnSingleGodRay(o, 0);
         spawnSingleGodRay(o, 1);
@@ -222,7 +229,7 @@
         if (!_rayState.active) return;
         _rayState.timer--;
         if (_rayState.timer > 0) return;
-        var interval = (_rayState.opts && _rayState.opts.interval) ? Number(_rayState.opts.interval) : RAY_INTERVAL;
+        var interval = finiteNum(_rayState.opts && _rayState.opts.interval, RAY_INTERVAL);
         _rayState.timer = Math.max(15, interval);
         spawnSingleGodRay(_rayState.opts, _rayState.idx++);
     }
@@ -255,14 +262,14 @@
         if (_spotState.timer > 0) return;
 
         var o = _spotState.opts || {};
-        _spotState.timer = Math.max(8, Number(o.interval || SPOTLIGHT_INTERVAL));
+        _spotState.timer = Math.max(8, finiteNum(o.interval, SPOTLIGHT_INTERVAL));
 
         var pt = resolveWorldTarget(_spotState.target);
         var wave = Math.sin(_spotState.phase);
-        var baseScale = o.scale != null ? Number(o.scale) : SPOTLIGHT_SCALE_BASE;
-        var pulseAmp = o.pulseAmp != null ? Number(o.pulseAmp) : SPOTLIGHT_PULSE_AMP;
-        var baseOp = o.opacity != null ? Number(o.opacity) : SPOTLIGHT_OPACITY_BASE;
-        var opAmp = o.opacityAmp != null ? Number(o.opacityAmp) : SPOTLIGHT_OPACITY_AMP;
+        var baseScale = finiteNum(o.scale, SPOTLIGHT_SCALE_BASE);
+        var pulseAmp = finiteNum(o.pulseAmp, SPOTLIGHT_PULSE_AMP);
+        var baseOp = finiteNum(o.opacity, SPOTLIGHT_OPACITY_BASE);
+        var opAmp = finiteNum(o.opacityAmp, SPOTLIGHT_OPACITY_AMP);
 
         window.ParticleCore.spawn({
             tag: 'spotlight',
@@ -275,7 +282,7 @@
             x: pt.x + (o.offsetX || 0),
             y: pt.y + (o.offsetY || 0),
             speed: 0,
-            life: o.life != null ? o.life : SPOTLIGHT_LIFE,
+            life: Math.max(1, finiteNum(o.life, SPOTLIGHT_LIFE)),
             scaleStart: Math.max(0.1, baseScale + wave * pulseAmp),
             scaleEnd: Math.max(0.1, baseScale - wave * pulseAmp),
             opacityStart: Math.max(0, Math.min(255, Math.round(baseOp + wave * opAmp))),
@@ -294,13 +301,13 @@
         var sprites = Array.isArray(o.images) && o.images.length > 0 ? o.images : FOLIAGE_SPRITES;
         var img = o.image || sprites[Math.abs(idx) % sprites.length];
 
-        var windX = o.windX != null ? Number(o.windX) : FOLIAGE_WIND_X;
-        var driftY = o.driftY != null ? Number(o.driftY) : FOLIAGE_DRIFT_Y;
-        var swayAmp = o.swayAmp != null ? Number(o.swayAmp) : FOLIAGE_SWAY_AMP;
-        var swayFreq = o.swayFreq != null ? Number(o.swayFreq) : FOLIAGE_SWAY_FREQ;
-        var rotSpeed = o.rotSpeed != null ? Number(o.rotSpeed) : FOLIAGE_ROT_SPEED;
-        var life = Math.max(60, Number(o.life != null ? o.life : FOLIAGE_LIFE));
-        var maxOp = o.opacity != null ? Number(o.opacity) : FOLIAGE_OPACITY_MAX;
+        var windX = finiteNum(o.windX, FOLIAGE_WIND_X);
+        var driftY = finiteNum(o.driftY, FOLIAGE_DRIFT_Y);
+        var swayAmp = finiteNum(o.swayAmp, FOLIAGE_SWAY_AMP);
+        var swayFreq = finiteNum(o.swayFreq, FOLIAGE_SWAY_FREQ);
+        var rotSpeed = finiteNum(o.rotSpeed, FOLIAGE_ROT_SPEED);
+        var life = Math.max(60, finiteNum(o.life, FOLIAGE_LIFE));
+        var maxOp = finiteNum(o.opacity, FOLIAGE_OPACITY_MAX);
 
         var startX = windX >= 0 ? (-30 + Math.random() * (vp.w * 0.65)) : (vp.w * 0.35 + Math.random() * (vp.w * 0.75));
         var startY = -24 + Math.random() * (vp.h * 0.35);
@@ -352,7 +359,7 @@
         _foliageState.active = true;
         _foliageState.opts = o;
         _foliageState.idx = 0;
-        _foliageState.timer = Math.max(6, Number(o.interval || FOLIAGE_INTERVAL));
+        _foliageState.timer = Math.max(6, finiteNum(o.interval, FOLIAGE_INTERVAL));
 
         spawnFoliageLeaf(o, 0, 0.2);
         spawnFoliageLeaf(o, 1, 0.55);
@@ -374,8 +381,8 @@
         _foliageState.timer--;
         if (_foliageState.timer > 0) return;
         var o = _foliageState.opts || {};
-        _foliageState.timer = Math.max(6, Number(o.interval || FOLIAGE_INTERVAL));
-        var burst = Math.max(1, Number(o.burstCount || FOLIAGE_BURST));
+        _foliageState.timer = Math.max(6, finiteNum(o.interval, FOLIAGE_INTERVAL));
+        var burst = Math.max(1, Math.min(32, Math.floor(finiteNum(o.burstCount, FOLIAGE_BURST))));
         for (var i = 0; i < burst; i++) {
             spawnFoliageLeaf(o, _foliageState.idx++, 0);
         }
@@ -445,11 +452,11 @@
         if (!spr) return;
 
         var o = _vigState.opts || {};
-        var pulseSpeed = o.pulseSpeed != null ? Number(o.pulseSpeed) : VIGNETTE_PULSE_SPEED;
-        var minOp = o.opacityMin != null ? Number(o.opacityMin) : VIGNETTE_OPACITY_MIN;
-        var maxOp = o.opacityMax != null ? Number(o.opacityMax) : VIGNETTE_OPACITY_MAX;
-        var minSc = o.scaleMin != null ? Number(o.scaleMin) : VIGNETTE_SCALE_MIN;
-        var maxSc = o.scaleMax != null ? Number(o.scaleMax) : VIGNETTE_SCALE_MAX;
+        var pulseSpeed = finiteNum(o.pulseSpeed, VIGNETTE_PULSE_SPEED);
+        var minOp = finiteNum(o.opacityMin, VIGNETTE_OPACITY_MIN);
+        var maxOp = finiteNum(o.opacityMax, VIGNETTE_OPACITY_MAX);
+        var minSc = finiteNum(o.scaleMin, VIGNETTE_SCALE_MIN);
+        var maxSc = finiteNum(o.scaleMax, VIGNETTE_SCALE_MAX);
 
         _vigState.phase += pulseSpeed;
         // Smooth wave in [0..1]
@@ -479,13 +486,13 @@
     function startSwarm(targetOrPt, opts) {
         stopSwarm();
         var o = opts || {};
-        var count = Math.max(2, Math.min(60, Math.round(o.count != null ? o.count : SWARM_DEFAULT_COUNT)));
+        var count = Math.max(2, Math.min(60, Math.round(finiteNum(o.count, SWARM_DEFAULT_COUNT))));
         var center = resolveWorldTarget(targetOrPt || 'player');
         var boids = [];
 
         for (var i = 0; i < count; i++) {
             var ang = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.4;
-            var rad = 16 + Math.random() * (o.orbitRadius != null ? Number(o.orbitRadius) : SWARM_ORBIT_RADIUS);
+            var rad = 16 + Math.random() * finiteNum(o.orbitRadius, SWARM_ORBIT_RADIUS);
             var spd = 0.5 + Math.random() * 0.7;
             boids.push({
                 x: center.x + Math.cos(ang) * rad,
@@ -502,9 +509,9 @@
         _swarmState.opts = o;
         _swarmState.boids = boids;
         _swarmState.frame = 0;
-        var life = Math.max(1, Number(o.life != null ? o.life : SWARM_PARTICLE_LIFE));
-        _swarmState.budget = Math.max(8, Math.floor(
-            o.budget != null ? Number(o.budget) : SWARM_BUDGET));
+        var life = Math.max(1, finiteNum(o.life, SWARM_PARTICLE_LIFE));
+        _swarmState.budget = Math.max(8, Math.min(480, Math.floor(
+            finiteNum(o.budget, SWARM_BUDGET))));
         _swarmState.spawnInterval = Math.max(1,
             Math.ceil((count * life) / _swarmState.budget));
         if (window.ParticleCore && window.ParticleCore.setTagBudget) {
@@ -531,19 +538,19 @@
         var goal = resolveWorldTarget(_swarmState.target);
         _swarmState.frame++;
 
-        var maxSpeed = o.maxSpeed != null ? Number(o.maxSpeed) : SWARM_MAX_SPEED;
-        var cohW = o.cohesion != null ? Number(o.cohesion) : SWARM_COHESION_W;
-        var sepW = o.separation != null ? Number(o.separation) : SWARM_SEPARATION_W;
-        var sepDist = o.separationDist != null ? Number(o.separationDist) : SWARM_SEPARATION_DIST;
-        var aliW = o.alignment != null ? Number(o.alignment) : SWARM_ALIGNMENT_W;
-        var pullW = o.targetPull != null ? Number(o.targetPull) : SWARM_TARGET_PULL_W;
-        var wanderW = o.wander != null ? Number(o.wander) : SWARM_WANDER_W;
-        var orbitR = o.orbitRadius != null ? Number(o.orbitRadius) : SWARM_ORBIT_RADIUS;
+        var maxSpeed = finiteNum(o.maxSpeed, SWARM_MAX_SPEED);
+        var cohW = finiteNum(o.cohesion, SWARM_COHESION_W);
+        var sepW = finiteNum(o.separation, SWARM_SEPARATION_W);
+        var sepDist = finiteNum(o.separationDist, SWARM_SEPARATION_DIST);
+        var aliW = finiteNum(o.alignment, SWARM_ALIGNMENT_W);
+        var pullW = finiteNum(o.targetPull, SWARM_TARGET_PULL_W);
+        var wanderW = finiteNum(o.wander, SWARM_WANDER_W);
+        var orbitR = finiteNum(o.orbitRadius, SWARM_ORBIT_RADIUS);
 
         var sprites = Array.isArray(o.images) && o.images.length > 0 ? o.images : SWARM_SPRITES;
-        var pLife = o.life != null ? Number(o.life) : SWARM_PARTICLE_LIFE;
-        var pScale = o.scale != null ? Number(o.scale) : SWARM_PARTICLE_SCALE;
-        var pOp = o.opacity != null ? Number(o.opacity) : SWARM_PARTICLE_OPACITY;
+        var pLife = finiteNum(o.life, SWARM_PARTICLE_LIFE);
+        var pScale = finiteNum(o.scale, SWARM_PARTICLE_SCALE);
+        var pOp = finiteNum(o.opacity, SWARM_PARTICLE_OPACITY);
 
         // Compute flock center & average velocity
         var avgX = 0;

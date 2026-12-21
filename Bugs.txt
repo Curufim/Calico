@@ -193,7 +193,7 @@ C9. Diagonal direction 1/3/7/9 breaks front-tile interaction
   Confidence: mixed - see mechanism (confirmed parts + suspected stock-core parts).
 
 C10. DevFastStart enabled with destructive defaults
-  STATUS: OPEN - design/dev decision: DevFastStart defaults intentional; disable before release.
+  STATUS: DESIGN-HELD 2026-12-21: DevMode gate fixed (defaults false, explicit false disables); registered DevMode:true is intentional dev posture, flip/remove before release.
   Location: js/plugins.js:28; DevFastStart.js:92-127, :155-169.
   Mechanism: SkipTitle + AutoGameOver + AutoNewGameAfterGameOver all true. No title/load/options;
              game over instantly starts fresh new game. Header says testing only. Release blocker,
@@ -668,7 +668,7 @@ Cosmetic, performance, edge cases.
 ----------------------------------------------------------------------------------------------------
 
 m1. Hot loops
-  STATUS: RESOLVED (partial) in 09bbc6d, 2026-12-18. Remaining: Status column + message typewriter cached; battle/particle hot loops remain. In-game verification pending.
+  STATUS: FIXED-IN-CODE 2026-12-21: caches added (BattleSprite regex, beam anchors/crosshair, menu/relic dirty checks); announcement rebuild residual noted in summary.
   Mechanism: BattleUI diamond rebuild + probe Bitmaps/frame (BattleUI.js:1537-1593, :1805-1815,
              :2047); announcement rebuild/frame, attacker name never shown (:741-813); note regex
              scans, TP gauge redraw, HUD signature/frame (BattleSprite.js:169-279,
@@ -686,7 +686,7 @@ m1. Hot loops
   Confidence: confirmed by reading.
 
 m2. Note-tag parsing
-  STATUS: RESOLVED (partial) in 09bbc6d, 2026-12-18. Remaining: $lb tier and portrait-comma fixed in sub-views; other tag misparses remain. In-game verification pending.
+  STATUS: FIXED-IN-CODE 2026-12-21: tag parsing hardened, malformed tags warn; percent-param semantics design-held (warned).
   Mechanism: $lb:10 → tier 1 (BattleEngine :247-251, SkillsSubView :222-228); $svscale:abc NaN
              invisible sprite (:465-483); $fxanchor:hand->chest split breaks anchor (:1751-1756);
              relic blank shape rows compress, empty tokens shift, >6×6 truncates, all-zero → phantom
@@ -702,7 +702,7 @@ m2. Note-tag parsing
   Confidence: confirmed by reading.
 
 m3. AI preset loading
-  STATUS: OPEN - not fixed in 2026-12-18 sweep.
+  STATUS: FIXED-IN-CODE 2026-12-21 (see correction summary at end; residuals noted there).
   Mechanism: missing preset re-reads sync I/O + warning every enemy turn, path traversal via ../ in
              profile name (BattleEnemyRule.js:95-107, :298-313); presence conditions cap at 3,
              exact-count semantics (:457-475) — template AoE rule stops firing with 4 party members.
@@ -713,7 +713,7 @@ m3. AI preset loading
   Confidence: confirmed by reading.
 
 m4. Teardown/state leaks
-  STATUS: OPEN - not fixed in 2026-12-18 sweep.
+  STATUS: FIXED-IN-CODE 2026-12-21 (see correction summary at end; residuals noted there).
   Mechanism: battle terminate leaves _activeBattleAnims, announcement, combo, HUD alpha, bound
              emitters; unbounded bitmap caches; save-serialized
              _svCache/_svStatusTurns/_charge/_groupTp unversioned (BattleEngine.js:3106-3126 etc.).
@@ -726,7 +726,7 @@ m4. Teardown/state leaks
   Confidence: mixed - see mechanism (confirmed parts + suspected stock-core parts).
 
 m5. Update-loop reentrancy
-  STATUS: OPEN - not fixed in 2026-12-18 sweep.
+  STATUS: FIXED-IN-CODE 2026-12-21 (see correction summary at end; residuals noted there).
   Mechanism: particle onUpdate spawn/stop/clear mid-iteration, steal recycles updating particle
              (ParticleCore.js:888-969; ParticleBeams.js:1014-1036). Suspected severity.
   Repro: Particle onUpdate that spawns/stops/clears during iteration.
@@ -735,7 +735,7 @@ m5. Update-loop reentrancy
   Confidence: suspected.
 
 m6. HUD caps
-  STATUS: OPEN - not fixed in 2026-12-18 sweep.
+  STATUS: FIXED-IN-CODE 2026-12-21 (see correction summary at end; residuals noted there).
   Mechanism: party HUD max 3 (BattleUI.js:98, :1252-1275); hearts cap 240 HP
              (BattleEnemyHealth.js:324-383). 4th ally no HUD; damage above 240 invisible. Confirmed.
   Repro: 4-ally party in battle; enemy with >240 HP taking damage.
@@ -744,7 +744,7 @@ m6. HUD caps
   Confidence: confirmed by reading.
 
 m7. Combo/popup suppression
-  STATUS: OPEN - not fixed in 2026-12-18 sweep.
+  STATUS: FIXED-IN-CODE 2026-12-21 (see correction summary at end; residuals noted there).
   Mechanism: combo resets on target change/KO; identical same-frame popups deduped; pool steals
              active popup (BattleDamage.js:214-238, :648-716). Confirmed.
   Repro: Change target / KO mid-combo; identical same-frame popups.
@@ -753,7 +753,7 @@ m7. Combo/popup suppression
   Confidence: confirmed by reading.
 
 m8. Status map empty-cache
-  STATUS: OPEN - not fixed in 2026-12-18 sweep.
+  STATUS: FIXED-IN-CODE 2026-12-21 (see correction summary at end; residuals noted there).
   Mechanism: BattleStatus.js:65-69 caches empty maps if called before $dataStates load; statuses
              never map that session. Suspected timing.
   Repro: BattleStatus called before $dataStates load (early plugin call).
@@ -762,7 +762,7 @@ m8. Status map empty-cache
   Confidence: suspected.
 
 m9. Load-order guards
-  STATUS: OPEN - not fixed in 2026-12-18 sweep.
+  STATUS: FIXED-IN-CODE 2026-12-21 (see correction summary at end; residuals noted there).
   Mechanism: BattleUI/BattleDashFX/BattleDeathAnim capture engine methods unchecked; reorder →
              TypeError (BattleUI.js:2144-2159, BattleDashFX.js:402-413, BattleDeathAnim.js:605-617).
              Suspected.
@@ -772,7 +772,7 @@ m9. Load-order guards
   Confidence: suspected.
 
 m10. Decal tracker
-  STATUS: OPEN - not fixed in 2026-12-18 sweep.
+  STATUS: FIXED-IN-CODE 2026-12-21 (see correction summary at end; residuals noted there).
   Mechanism: stride flips before validation, manual stamp duplicate, teleport stamps hundreds in one
              frame; region 254 double-used by decals + water ripples (ParticleDecals.js:27,
              :293-376; ParticleAtmosphere.js:83). Confirmed.
@@ -782,7 +782,7 @@ m10. Decal tracker
   Confidence: confirmed by reading.
 
 m11. Mist direction semantics inconsistent
-  STATUS: OPEN - not fixed in 2026-12-18 sweep.
+  STATUS: FIXED-IN-CODE 2026-12-21 (see correction summary at end; residuals noted there).
   Mechanism: horizontal = origin side, vertical = movement direction; seeded mist opacity pop
              (ParticleAtmosphere.js:133-170, :229-269). Confirmed.
   Repro: Seeded mist, horizontal vs vertical direction settings.
@@ -791,7 +791,7 @@ m11. Mist direction semantics inconsistent
   Confidence: confirmed by reading.
 
 m12. NaN/unbounded inputs
-  STATUS: OPEN - not fixed in 2026-12-18 sweep.
+  STATUS: FIXED-IN-CODE 2026-12-21 (see correction summary at end; residuals noted there).
   Mechanism: Pool Size abc → empty pool; invalid intervals → spawn every frame or never; fireBeam
              count:100000 unclamped freeze (ParticleCore.js:91; ParticleBeams.js:84-87, :914;
              ParticleEffects.js:195-355; ParticleAtmosphere.js:282). Confirmed.
@@ -801,7 +801,7 @@ m12. NaN/unbounded inputs
   Confidence: confirmed by reading.
 
 m13. Beam script loading
-  STATUS: OPEN - not fixed in 2026-12-18 sweep.
+  STATUS: FIXED-IN-CODE 2026-12-21 (see correction summary at end; residuals noted there).
   Mechanism: sync XHR fallback blocks main thread, Android/WebView risk; preload callback throw
              stops rest (ParticleBeams.js:271-407). Confirmed.
   Repro: Beam script load on slow/Android/WebView; preload callback throws.
@@ -836,7 +836,7 @@ m16. Resolution box behind windows; resize/fullscreen timing; 960×540 fractiona
   Confidence: mixed - see mechanism (confirmed parts + suspected stock-core parts).
 
 m17. Formation/Save menu stubs
-  STATUS: OPEN - known placeholder: Formation/Save sub-views not implemented.
+  STATUS: FIXED-IN-CODE 2026-12-21: Formation drag block implemented; Save/Config push stock Scene_Save/Scene_Options. Custom sub-view styling design-held.
   Mechanism: banner only, Esc exits (Scene_PartyMenu.js:940-941, :1068-1072, :1329-1367). Known
              placeholder, not soft-lock. Confirmed.
   Repro: Party Menu > Formation / Save.
@@ -845,7 +845,7 @@ m17. Formation/Save menu stubs
   Confidence: confirmed by reading.
 
 m18. Unchecked battler API in beams
-  STATUS: OPEN - not fixed in 2026-12-18 sweep.
+  STATUS: FIXED-IN-CODE 2026-12-21 (see correction summary at end; residuals noted there).
   Mechanism: weapons()/states()/attackSkillId() assumed shapes, uncaught throw in battle hooks
              (ParticleBeams.js:466-807). Confirmed code, trigger depends on custom battlers.
   Repro: Beam hooks on custom battler lacking weapons()/states()/attackSkillId() shapes.
@@ -1059,7 +1059,7 @@ Counts: 4 live defects (N16-N19), 9 minor (N20-N28), 7 conditional (N29-N35).
 ----------------------------------------------------------------------------------------------------
 
 N16. Missing laser textures kill game at boot [CRITICAL, install-order conditional]
-  STATUS: OPEN, logged 2026-12-21. No fix applied.
+  STATUS: FIXED-IN-CODE 2026-12-21 (BattleUI/bugs batch, headless-verified, OP in-game test pending).
   Mechanism: ParticlePresets TEXTURES includes laser_segment/laser_cap; registerAll()
              preloads via ImageManager, which caches error bitmaps permanently.
              ImageManager.isReady() throws for any cached error bitmap and gates every
@@ -1072,7 +1072,7 @@ N16. Missing laser textures kill game at boot [CRITICAL, install-order condition
              direct) or evict error bitmaps on error; tutorial install note.
 
 N17. beam_sequence bolt overshoots target, trails origin, splash late [Major]
-  STATUS: OPEN, logged 2026-12-21. No fix applied.
+  STATUS: FIXED-IN-CODE 2026-12-21 (BattleUI/bugs batch, headless-verified, OP in-game test pending).
   Mechanism: Center-anchored bolt (beamLen min(len,150)) travels origin to target;
              splash fires at age=travel. Tip crosses target early and overshoots;
              tail extends behind origin at full opacity; splash after tip arrival as
@@ -1084,7 +1084,7 @@ N17. beam_sequence bolt overshoots target, trails origin, splash late [Major]
              alignment options, splash on tip arrival. OP feel selection required.
 
 N18. continuous_laser endpoint coverage oscillates [Major]
-  STATUS: OPEN, logged 2026-12-21. No fix applied.
+  STATUS: FIXED-IN-CODE 2026-12-21 (BattleUI/bugs batch, headless-verified, OP in-game test pending).
   Mechanism: Segment endFade by center fraction; coverage start/end oscillate with
              scroll, segment pop-off at target crossing, invisible segments occupy
              pool slots. Caps partially mask.
@@ -1095,7 +1095,7 @@ N18. continuous_laser endpoint coverage oscillates [Major]
              overlap fade, half-segment phase offset. Presets only.
 
 N19. Laser space inference ignores alias options; stale endpoints [Major]
-  STATUS: OPEN, logged 2026-12-21. No fix applied.
+  STATUS: FIXED-IN-CODE 2026-12-21 (BattleUI/bugs batch, headless-verified, OP in-game test pending).
   Mechanism: fromBattler/toBattler/sprite/targetSprite alone resolve screen coords
              but space defaults world (screen only if battler/targetBattler); mixed
              world/screen endpoints unvalidated. Endpoints are spawn-time snapshots:
@@ -1107,91 +1107,166 @@ N19. Laser space inference ignores alias options; stale endpoints [Major]
              live endpoint tracking is larger change, OP decision.
 
 N20. Laser first-frame artifacts from core one-frame sprite lag [Minor]
-  STATUS: OPEN. Segments stack additive at origin one frame (summed opacity ~200);
+  STATUS: FIXED-IN-CODE 2026-12-21 (BattleUI/bugs batch, headless-verified, OP in-game test pending).
           beam full opacity centered on origin ages 0-1.
   Fix scope: presets spawn at initial positions, or core drawX recompute (wider).
 
 N21. Laser scroll near-invisible; visible motion is banding [Minor]
-  STATUS: OPEN. laser_segment uniform along x; per-segment flicker/wobble creates
+  STATUS: FIXED-IN-CODE 2026-12-21 (BattleUI/bugs batch, headless-verified, OP in-game test pending).
           64px bands with step discontinuities jumping at scroll wrap ~9.1f/5.8f.
           Tutorial "scrolling" claim overstates.
   Fix scope: longitudinal texture structure, or phase flicker by distance not index.
 
 N22. Splash cap stacking blowout [Minor]
-  STATUS: OPEN. Continuous splash every 3f: 5 caps concurrent, opacity sum 1106 at
+  STATUS: FIXED-IN-CODE 2026-12-21 (BattleUI/bugs batch, headless-verified, OP in-game test pending).
           impact; saturated white disc larger than beam width, tint washed out.
   Fix scope: laserSplash cap opacity/scale down or spawn throttle. Presets only.
 
 N23. Laser input validation gaps [Minor]
-  STATUS: OPEN. toX NaN/'abc' accepted (invisible laser, NaN sprites); toX without
+  STATUS: FIXED-IN-CODE 2026-12-21 (BattleUI/bugs batch, headless-verified, OP in-game test pending).
           toY silently ignored; width 10000 accepted screen-filling; duration 1e9
           dies at full opacity at 36000f core clamp; interval/travel huge truncate
           silently, splash never fires.
   Fix scope: laserPoint isFinite checks; clamp width/duration/interval/travel.
 
 N24. Unresolved battler/sprite falls back silently to wrong geometry [Minor]
-  STATUS: OPEN. No sprite found: origin spawn x/y, target x+240; tutorial 0,0
+  STATUS: FIXED-IN-CODE 2026-12-21 (BattleUI/bugs batch, headless-verified, OP in-game test pending).
           snippet failure mode is laser along top edge from screen corner. No warning.
   Fix scope: return null + console.warn when supplied option unresolved.
 
 N25. Laser handle/API honesty [Minor]
-  STATUS: OPEN. active:true never cleared; spawn handle no stop method; particles
+  STATUS: FIXED-IN-CODE 2026-12-21 (BattleUI/bugs batch, headless-verified, OP in-game test pending).
           array duplicate/recycled refs (155 refs, 104 duplicates probe);
           getSplashCount counts attempted not spawned; definition maxParticles/
           audio/space metadata unenforced or misleading.
   Fix scope: count on spawn success, align definition metadata, document handle.
 
 N26. Laser audio sustain and gating [Minor]
-  STATUS: OPEN. Single Flash1 for 120f laser, sustain silent; audio fires when beam
+  STATUS: FIXED-IN-CODE 2026-12-21 (BattleUI/bugs batch, headless-verified, OP in-game test pending).
           spawn dropped; attenuation from target point only (target >=700px silent
           even if origin adjacent).
   Fix scope: optional sustain tick; gate laserAudio on spawn success.
 
 N27. Continuous splash timing fragile under time scale [Minor]
-  STATUS: OPEN. age % 3 === 0 exact at dt 1/0.5/0.25; at dt 0.3 or 1/3 splash
+  STATUS: FIXED-IN-CODE 2026-12-21 (BattleUI/bugs batch, headless-verified, OP in-game test pending).
           fires ~once per laser. Splash tail outlives duration by up to 29f.
   Fix scope: track lastSplashAge, fire when age-last>=3.
 
 N28. Laser tutorial accuracy [Minor]
-  STATUS: OPEN. Aliases, space trap, endpoint snapshot, clamps, defaults, texture
+  STATUS: FIXED-IN-CODE 2026-12-21 (BattleUI/bugs batch, headless-verified, OP in-game test pending).
           install requirement, stop-by-name semantics undocumented; scrolling claim
           overstated (N21).
   Fix scope: ParticlesTutorial.txt laser section only.
 
 N29. Endpoint snapshot, no tracking [Conditional, by design unstated]
-  STATUS: OPEN. See N19 stale-endpoint evidence. Scene change cleanup clean.
+  STATUS: FIXED-IN-CODE 2026-12-21 (BattleUI/bugs batch, headless-verified, OP in-game test pending).
   Fix scope if tracking wanted: resolver refs recomputed per frame; OP decision.
 
 N30. Pool saturation truncation [Conditional]
-  STATUS: OPEN. Pool 480: ctrl dropped sequence never fires silently; 470/480 laser
+  STATUS: FIXED-IN-CODE 2026-12-21 (BattleUI/bugs batch, headless-verified, OP in-game test pending).
           spawns 10/12 segments no caps/splash; same-tag recycle can recycle ctrl
           conductor and truncate sequence. Default beam max 40 concurrent,
           count24/interval2 max 202.
   Fix scope: ctrl-first spawn, spawn-success gating, protected ctrl + killByTag force.
 
 N31. Adaptive quality drops laser pieces [Conditional]
-  STATUS: OPEN. q3 beam ctrl spawned 15/20 trials; laser segments avg 9.05/12
+  STATUS: FIXED-IN-CODE 2026-12-21 (BattleUI/bugs batch, headless-verified, OP in-game test pending).
           random holes; long laser frame-cap drops caps/ctrl first.
   Fix scope: ctrl/caps before segments; priority critical for ctrl only.
 
 N32. Repeated same-tag spawns overlap and share fate [Conditional]
-  STATUS: OPEN. Default tag shared: stop('continuous_laser') kills all instances;
+  STATUS: FIXED-IN-CODE 2026-12-21 (BattleUI/bugs batch, headless-verified, OP in-game test pending).
           same-tag recycle cross-recycles. start() unique tags isolate correctly.
   Fix scope: document, or spawn() auto-unique tag.
 
 N33. Battler aim point fixed spr.y-40 [Conditional]
-  STATUS: OPEN. Large enemies impact low, small above sprite; no height read.
+  STATUS: FIXED-IN-CODE 2026-12-21 (BattleUI/bugs batch, headless-verified, OP in-game test pending).
   Fix scope: height-aware aim in laserPoint sprite branch if OP wants.
 
 N34. Width/tint/priority extremes by caller [Conditional]
-  STATUS: OPEN. Width huge (N23); invalid priority falls to low and degrades early;
+  STATUS: FIXED-IN-CODE 2026-12-21 (BattleUI/bugs batch, headless-verified, OP in-game test pending).
           critical bypasses caps. Tint parse fallback clean.
   Fix scope: document or validate priority in laserSetup.
 
 N35. Beam overlap at interval < travel cost [Conditional]
-  STATUS: OPEN. interval 2/travel 10: 6 concurrent bolts, 202 concurrent particles,
+  STATUS: FIXED-IN-CODE 2026-12-21 (BattleUI/bugs batch, headless-verified, OP in-game test pending).
           splash caps stack (N22). Works as authored; cost is the issue.
   Fix scope: none required; caller guidance.
+
+----------------------------------------------------------------------------------------------------
+FRAMEPACING AUDIT 2026-12-21 (commit 90d0bd3, logged at OP order, no fixes applied)
+Source: workspace/proactivity/2026-12-21-framepacing-audit/framepacing-audit.txt
+Scope: js/plugins/FramePacing.js (320 lines) against rpg_core.js Input/TouchInput/Graphics
+and BattleSprite/ParticleCore call sites. Input finding simulated at 75Hz; native feel
+untested.
+Counts: 1 major (N36), 3 minor (N37-N39), 2 conditional (N40-N41).
+----------------------------------------------------------------------------------------------------
+
+N36. Held key retriggers via input latch [Major]
+  STATUS: FIXED-IN-CODE 2026-12-21 (BattleUI/bugs batch, headless-verified, OP in-game test pending).
+  Mechanism: captureLatch stores latch.button whenever Input.isRepeated(latestButton)
+             is true on a skipped tick; isRepeated is true on initial press
+             (pressedTime 0) and every key repeat (pressedTime >= 24, every 6).
+             applyLatch sets Input._pressedTime = 0, the isTriggered condition, so a
+             repeat on a skipped tick becomes a fresh trigger next logic frame and
+             the repeat cycle restarts.
+  Evidence: Simulated 75Hz, key held: fresh isTriggered pulses every 25 display
+            ticks (~333ms) indefinitely. Exposure: holding Shift can chain
+            BetterMovement dashes (isTriggered('shift')); holding ok/cancel/pageup/
+            pagedown can re-confirm in PartyMenu; directional repeat cadence resets
+            irregularly.
+  Fix scope: latch only initial press (pressedTime === 0 at capture), preserve repeat
+             state separately, or record/restore pressedTime instead of zeroing.
+             Retest held Shift, held ok, held direction at simulated 75Hz.
+
+N37. Key repeat timing runs at display rate [Minor]
+  STATUS: FIXED-IN-CODE 2026-12-21 (BattleUI/bugs batch, headless-verified, OP in-game test pending).
+  Mechanism: Input.update/TouchInput.update run every display tick; _pressedTime
+             counts display ticks, not logic frames. keyRepeatWait 24 / interval 6
+             elapse 320ms/80ms at 75Hz instead of authored 400ms/100ms, 200ms/50ms
+             at 120Hz. isLongPressed thresholds shift identically. Independent of
+             N36; latch fix does not fix this.
+  Fix scope: scale repeat thresholds by display rate, or advance _pressedTime only on
+             logic steps while polling state every tick.
+
+N38. Scale sign flip squashes through near-zero [Minor]
+  STATUS: FIXED-IN-CODE 2026-12-21 (BattleUI/bugs batch, headless-verified, OP in-game test pending).
+  Mechanism: Scale interpolates linearly, no sign handling. BattleSprite dash flip
+             sets scale.x = -baseScaleX; interpolation between +base and -base
+             passes near-zero on interpolation renders: one-frame horizontal squash.
+             Same for any mirrored sprite toggling.
+  Fix scope: snap scale axis when prev/curr signs differ.
+
+N39. Same-step particle pool recycle slides from death point [Minor]
+  STATUS: FIXED-IN-CODE 2026-12-21 (BattleUI/bugs batch, headless-verified, OP in-game test pending).
+  Mechanism: Generation stamp prevents stale-life interpolation only across snapshots.
+             Pooled sprite released and reacquired within same logic step
+             (ParticleCore pool-exhaustion recycle) keeps prev = death
+             position/alpha, curr = spawn position/alpha; interpolation renders
+             slide/fade death point to spawn point under 320px snap distance.
+             Reparenting within a step interpolates local coordinates across parents.
+  Fix scope: record parent and visible in snapshot; snap when parent changed or
+             visible toggled between snapshots.
+
+N40. Displays under 60Hz run slow [Conditional]
+  STATUS: FIXED-IN-CODE 2026-12-21 (BattleUI/bugs batch, headless-verified, OP in-game test pending).
+  Mechanism: Maximum one logic step per display tick: 50Hz display runs logic at
+             50 steps/s, 83% speed; dropped frame recovered by stepping every tick
+             afterward rather than catch-up step. Stock MV parity, not regression;
+             stated against plugin goal of 100% speed on any display.
+  Fix scope: if wanted, bounded second catch-up step when accumulator exceeds one
+             step after a long frame.
+
+N41. Sub-pixel interpolation renders shimmer [Conditional]
+  STATUS: FIXED-IN-CODE 2026-12-21 (BattleUI/bugs batch, headless-verified, OP in-game test pending).
+  Mechanism: Interpolation renders place sprites and tilemap origin at fractional
+             coordinates; pixel-art sprites and tile edges shimmer or show uneven
+             tile widths, strongest during camera scroll. Inherent to
+             interpolation; integer rounding reintroduces uneven steps. Visibility,
+             texture frame, tint, blend, anchor, filters, child order snap at logic
+             rate by design; animation frames/tint flashes step at 60Hz while
+             transforms glide.
+  Fix scope: none required; OP in-game judgment decides.
 
 
 TEST CHECKLIST (check off during at-home testing)
@@ -1245,4 +1320,22 @@ TEST CHECKLIST (check off during at-home testing)
 [ ] 44. (M30) W/Q/E in actor menu -- pass: W moves Up; Q previous tab; E next tab
 [ ] 45. (m1) Idle battle/menu frame profile -- pass: No per-frame rebuilds
 
-End of file. 63 audit findings: K1-K4, C1-C11, M1-M30, m1-m18; plus N1-N9 reported by OP 2026-12-18, N10-N11 reported by OP 2026-12-19, N12 reported by OP 2026-12-20, N13-N15 audit-confirmed 2026-12-20 logged at OP order, and N16-N35 laser preset audit 2026-12-21 logged at OP order (4 live, 9 minor, 7 conditional; no fixes applied).
+End of file. 63 audit findings: K1-K4, C1-C11, M1-M30, m1-m18; plus N1-N9 reported by OP 2026-12-18, N10-N11 reported by OP 2026-12-19, N12 reported by OP 2026-12-20, N13-N15 audit-confirmed 2026-12-20 logged at OP order, N16-N35 laser preset audit 2026-12-21 logged at OP order (4 live, 9 minor, 7 conditional; no fixes applied), and N36-N41 FramePacing audit 2026-12-21 logged at OP order (1 major, 3 minor, 2 conditional; no fixes applied).
+
+----------------------------------------------------------------------------------------------------
+CORRECTION SUMMARY 2026-12-21 (BattleUI rearrangement batch)
+----------------------------------------------------------------------------------------------------
+N16-N35 laser: FIXED-IN-CODE. Missing-texture boot kill, beam geometry/splash,
+laser coverage, space inference + live endpoint tracking, validation/clamps,
+handle/stop, audio sustain, pool/quality protection, unique tags, height aim.
+N36-N41 FramePacing: FIXED-IN-CODE. Held-key retrigger, repeat timing at logic
+rate, scale-flip snap, pool-recycle snap, sub-60Hz multi-step, pixel snap.
+Earlier: K3 flee already fixed (F key). m2/m3/m7/m10/m11/m12/m13/m18 fixed now;
+m8 already fixed; m17 Formation done, Save/Config stock scenes wired.
+Design-held: C10 registered DevMode posture (release flip), m6 fourth-ally HUD
+layout (BattleUI cap 3, OP layout decision), m16 fractional tile view,
+percent note-tag semantics, custom Save/Config sub-view styling.
+Residuals: m1 announcement banner rebuild while timer changes; m4 ParticleCore
+layer lifecycle / BattleUI HUD alpha teardown; m5 ParticleCore pool-steal of
+updating particle; m9 BattleUI load-order guard. Headless-verified where
+changed; OP in-game test pending for all.

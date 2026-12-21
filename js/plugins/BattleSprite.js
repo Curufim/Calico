@@ -177,9 +177,16 @@
     BattlerSV.prototype._stateFrameCount = function(stateName) {
         var cfg = STATES[stateName];
         if (!cfg) return 8;
+        // m1: note regex was re-run per battler per frame (update +
+        // frame apply). Override is static per battler/state; cache.
+        if (!this._frameCountCache) this._frameCountCache = {};
+        if (this._frameCountCache[stateName] != null) {
+            return this._frameCountCache[stateName];
+        }
         var override = readStateFrameOverride(this._battler, stateName);
-        if (override != null) return override;
-        return cfg.frames;
+        var frames = (override != null) ? override : cfg.frames;
+        this._frameCountCache[stateName] = frames;
+        return frames;
     };
 
     // ================================================================

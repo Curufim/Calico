@@ -216,10 +216,8 @@
         if (dmg <= 0) return;
 
         var key = getTargetKey(target);
-        if (_comboState.active && _comboState.targetKey && key && _comboState.targetKey !== key) {
-            _comboState.totalDamage = 0;
-            _comboState.hits = 0;
-        }
+        // m7: combo is a timed damage chain, not per-target. Target
+        // change does not reset it; only timer expiry / battle start.
 
         _comboState.totalDamage += dmg;
         _comboState.lastDamage = dmg;
@@ -230,11 +228,9 @@
     }
 
     function onBattlerKO(target) {
+        // m7: KO does not reset the combo chain (see addComboDamage).
+        // Kept as a no-op API for BattleEngine's KO hook.
         if (!target) return;
-        var key = getTargetKey(target);
-        if (_comboState.targetKey && key === _comboState.targetKey) {
-            resetCombo();
-        }
     }
 
     function updateComboTimer() {
@@ -654,7 +650,20 @@
                 return this._damagePopupPool[i];
             }
         }
-        return this._damagePopupPool[0];
+        // m7: pool exhausted - recycle the oldest popup (largest
+        // elapsed frame; delayed popups count as youngest), not
+        // pool[0] which may have just spawned.
+        var oldest = this._damagePopupPool[0];
+        var oldestAge = -1;
+        for (var j = 0; j < this._damagePopupPool.length; j++) {
+            var cand = this._damagePopupPool[j];
+            var age = (cand._delay > 0) ? -cand._delay : (cand._frame || 0);
+            if (age > oldestAge) {
+                oldestAge = age;
+                oldest = cand;
+            }
+        }
+        return oldest;
     };
 
     Scene_Battle.prototype._getTargetPopupAnchor = function(target) {
@@ -707,13 +716,9 @@
         var hIdx = Math.max(0, Number(hitIndex) || 0);
         var hTotal = Math.max(1, Number(totalHits) || 1);
 
-        var nowFrame = Graphics.frameCount || 0;
-        var battlerKey = getTargetKey(target) || 'U_0';
-        var kindCode = (style === 'mp') ? 'M' : (isHeal ? 'H' : 'D');
-        var dedupeKey = battlerKey + '_' + kindCode + '_' + absVal + '_' + hIdx + '_' + nowFrame;
-        if (!this._recentPopupKeys) this._recentPopupKeys = {};
-        if (this._recentPopupKeys[dedupeKey]) return;
-        this._recentPopupKeys[dedupeKey] = true;
+        // m7: no same-frame dedupe. Identical values from distinct
+        // hits are distinct popups; cascade offsets separate them.
+        // (Single spawn path per hit: BattleDamage applyDamage wrap.)
 
         var anchor = this._getTargetPopupAnchor(target);
         var cascade = this._computeCascadeOffsets(hTotal);

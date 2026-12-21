@@ -100,6 +100,14 @@
     var _cloudTimers = [];
     var _cloudRunning = false;
 
+    // m12: NaN opts must not poison timers (Math.max(10, NaN) is
+    // NaN and a NaN timer never fires / never stops).
+    function finiteNum(val, fallback) {
+        if (val == null || val === '') return fallback;
+        var n = Number(val);
+        return isFinite(n) ? n : fallback;
+    }
+
     var _waterRunning = false;
     var _rippleTimer = 0;
     var _waterTilesCache = null;
@@ -130,18 +138,22 @@
     //   Below, `dir` is the starting side/direction (e.g. 'left'/4 starts on left and
     //   moves right (+1, 0) toward the opposite side; 'right'/6 starts on right and
     //   moves left (-1, 0) toward the opposite side).
+    //   m11: vertical/diagonal use the same origin-side rule:
+    //   'south'/2 starts at the bottom and moves up; 'north'/8
+    //   starts at the top and moves down. (Previously vertical was
+    //   movement-direction while horizontal was origin-side.)
     function resolveEightDirection(dirInput) {
         var norm = String(dirInput == null ? 'left' : dirInput).toLowerCase().trim().replace(/[\s_]+/g, '-');
         var map = {
-            '2': { x: 0, y: 1 },
-            'down': { x: 0, y: 1 },
-            'south': { x: 0, y: 1 },
-            's': { x: 0, y: 1 },
+            '2': { x: 0, y: -1 },
+            'down': { x: 0, y: -1 },
+            'south': { x: 0, y: -1 },
+            's': { x: 0, y: -1 },
 
-            '8': { x: 0, y: -1 },
-            'up': { x: 0, y: -1 },
-            'north': { x: 0, y: -1 },
-            'n': { x: 0, y: -1 },
+            '8': { x: 0, y: 1 },
+            'up': { x: 0, y: 1 },
+            'north': { x: 0, y: 1 },
+            'n': { x: 0, y: 1 },
 
             '4': { x: 1, y: 0 },
             'left': { x: 1, y: 0 },
@@ -153,29 +165,29 @@
             'east': { x: -1, y: 0 },
             'e': { x: -1, y: 0 },
 
-            '1': { x: 1, y: 1 },
-            'down-left': { x: 1, y: 1 },
-            'bottom-left': { x: 1, y: 1 },
-            'southwest': { x: 1, y: 1 },
-            'sw': { x: 1, y: 1 },
+            '1': { x: 1, y: -1 },
+            'down-left': { x: 1, y: -1 },
+            'bottom-left': { x: 1, y: -1 },
+            'southwest': { x: 1, y: -1 },
+            'sw': { x: 1, y: -1 },
 
-            '3': { x: -1, y: 1 },
-            'down-right': { x: -1, y: 1 },
-            'bottom-right': { x: -1, y: 1 },
-            'southeast': { x: -1, y: 1 },
-            'se': { x: -1, y: 1 },
+            '3': { x: -1, y: -1 },
+            'down-right': { x: -1, y: -1 },
+            'bottom-right': { x: -1, y: -1 },
+            'southeast': { x: -1, y: -1 },
+            'se': { x: -1, y: -1 },
 
-            '7': { x: 1, y: -1 },
-            'up-left': { x: 1, y: -1 },
-            'top-left': { x: 1, y: -1 },
-            'northwest': { x: 1, y: -1 },
-            'nw': { x: 1, y: -1 },
+            '7': { x: 1, y: 1 },
+            'up-left': { x: 1, y: 1 },
+            'top-left': { x: 1, y: 1 },
+            'northwest': { x: 1, y: 1 },
+            'nw': { x: 1, y: 1 },
 
-            '9': { x: -1, y: -1 },
-            'up-right': { x: -1, y: -1 },
-            'top-right': { x: -1, y: -1 },
-            'northeast': { x: -1, y: -1 },
-            'ne': { x: -1, y: -1 }
+            '9': { x: -1, y: 1 },
+            'up-right': { x: -1, y: 1 },
+            'top-right': { x: -1, y: 1 },
+            'northeast': { x: -1, y: 1 },
+            'ne': { x: -1, y: 1 }
         };
 
         var raw = map[norm] || { x: 1, y: 0 };
@@ -230,8 +242,8 @@
         if (!window.ParticleCore || typeof window.ParticleCore.spawn !== 'function') return;
         var vp = getViewportSize();
         var dirVec = resolveEightDirection(cfg.direction);
-        var speed = cfg.speed != null ? Number(cfg.speed) : MIST_SPEED;
-        var life = Math.max(60, Number(cfg.life != null ? cfg.life : MIST_LIFE));
+        var speed = finiteNum(cfg.speed, MIST_SPEED);
+        var life = Math.max(60, finiteNum(cfg.life, MIST_LIFE));
 
         var startPt = computeStartPositionForDirection(dirVec, vp, 110);
         var vx = dirVec.moveX * speed;
@@ -260,10 +272,23 @@
             vx: vx,
             vy: vy,
             life: Math.max(30, life - ageOffset),
-            scaleStart: cfg.scaleStart != null ? Number(cfg.scaleStart) : MIST_SCALE_START,
-            scaleEnd: cfg.scaleEnd != null ? Number(cfg.scaleEnd) : MIST_SCALE_END,
-            opacityStart: cfg.opacityStart != null ? Number(cfg.opacityStart) : MIST_OPACITY_START,
-            opacityEnd: cfg.opacityEnd != null ? Number(cfg.opacityEnd) : MIST_OPACITY_END,
+            // m11: seeded particles start at the opacity/scale
+            // their age implies, not full start values (pop).
+            scaleStart: (function() {
+                var a = finiteNum(cfg.scaleStart, MIST_SCALE_START);
+                var b = finiteNum(cfg.scaleEnd, MIST_SCALE_END);
+                var t = seedProgress > 0 ? seedProgress : 0;
+                return a + (b - a) * t;
+            })(),
+            scaleEnd: finiteNum(cfg.scaleEnd, MIST_SCALE_END),
+            opacityStart: (function() {
+                var a = finiteNum(cfg.opacityStart, MIST_OPACITY_START);
+                var b = finiteNum(cfg.opacityEnd, MIST_OPACITY_END);
+                var t = seedProgress > 0 ? seedProgress : 0;
+                var eased = t * t * (3 - 2 * t);
+                return Math.round(a + (b - a) * eased);
+            })(),
+            opacityEnd: finiteNum(cfg.opacityEnd, MIST_OPACITY_END),
             easing: cfg.easing || MIST_EASING
         });
 
@@ -280,14 +305,14 @@
             layer: o.layer || MIST_LAYER,
             space: o.space || MIST_SPACE,
             blend: o.blend || MIST_BLEND_MODE,
-            speed: o.speed != null ? Number(o.speed) : MIST_SPEED,
-            interval: Math.max(10, Number(o.interval != null ? o.interval : MIST_INTERVAL)),
-            burstCount: Math.max(1, Number(o.burstCount != null ? o.burstCount : MIST_BURST_COUNT)),
-            life: Math.max(60, Number(o.life != null ? o.life : MIST_LIFE)),
-            scaleStart: o.scaleStart != null ? Number(o.scaleStart) : MIST_SCALE_START,
-            scaleEnd: o.scaleEnd != null ? Number(o.scaleEnd) : MIST_SCALE_END,
-            opacityStart: o.opacityStart != null ? Number(o.opacityStart) : MIST_OPACITY_START,
-            opacityEnd: o.opacityEnd != null ? Number(o.opacityEnd) : MIST_OPACITY_END,
+            speed: finiteNum(o.speed, MIST_SPEED),
+            interval: Math.max(10, finiteNum(o.interval, MIST_INTERVAL)),
+            burstCount: Math.max(1, Math.min(16, Math.floor(finiteNum(o.burstCount, MIST_BURST_COUNT)))),
+            life: Math.max(60, finiteNum(o.life, MIST_LIFE)),
+            scaleStart: finiteNum(o.scaleStart, MIST_SCALE_START),
+            scaleEnd: finiteNum(o.scaleEnd, MIST_SCALE_END),
+            opacityStart: finiteNum(o.opacityStart, MIST_OPACITY_START),
+            opacityEnd: finiteNum(o.opacityEnd, MIST_OPACITY_END),
             easing: o.easing || MIST_EASING
         };
 
@@ -320,14 +345,14 @@
                 layer: list[i].layer || MIST_LAYER,
                 space: list[i].space || MIST_SPACE,
                 blend: list[i].blend || MIST_BLEND_MODE,
-                speed: list[i].speed != null ? Number(list[i].speed) : (list[i].speedX != null ? Number(list[i].speedX) : MIST_SPEED),
-                interval: Math.max(10, Number(list[i].interval != null ? list[i].interval : MIST_INTERVAL)),
-                burstCount: Math.max(1, Number(list[i].burstCount != null ? list[i].burstCount : MIST_BURST_COUNT)),
-                life: Math.max(60, Number(list[i].life != null ? list[i].life : MIST_LIFE)),
-                scaleStart: list[i].scaleStart != null ? Number(list[i].scaleStart) : MIST_SCALE_START,
-                scaleEnd: list[i].scaleEnd != null ? Number(list[i].scaleEnd) : MIST_SCALE_END,
-                opacityStart: list[i].opacityStart != null ? Number(list[i].opacityStart) : MIST_OPACITY_START,
-                opacityEnd: list[i].opacityEnd != null ? Number(list[i].opacityEnd) : MIST_OPACITY_END,
+                speed: finiteNum(list[i].speed, finiteNum(list[i].speedX, MIST_SPEED)),
+                interval: Math.max(10, finiteNum(list[i].interval, MIST_INTERVAL)),
+                burstCount: Math.max(1, Math.min(16, Math.floor(finiteNum(list[i].burstCount, MIST_BURST_COUNT)))),
+                life: Math.max(60, finiteNum(list[i].life, MIST_LIFE)),
+                scaleStart: finiteNum(list[i].scaleStart, MIST_SCALE_START),
+                scaleEnd: finiteNum(list[i].scaleEnd, MIST_SCALE_END),
+                opacityStart: finiteNum(list[i].opacityStart, MIST_OPACITY_START),
+                opacityEnd: finiteNum(list[i].opacityEnd, MIST_OPACITY_END),
                 easing: list[i].easing || MIST_EASING
             };
 
@@ -360,12 +385,12 @@
             var entry = _cloudTimers[i];
             entry.timer--;
             if (entry.timer <= 0) {
-                var count = Math.max(1, Number(entry.cfg.burstCount || 1));
+                var count = Math.max(1, Math.min(16, Math.floor(finiteNum(entry.cfg.burstCount, 1))));
                 for (var c = 0; c < count; c++) {
                     entry.counter++;
                     spawnMistParticle(entry.cfg, entry.counter, 0);
                 }
-                entry.timer = Math.max(10, Number(entry.cfg.interval || MIST_INTERVAL));
+                entry.timer = Math.max(10, finiteNum(entry.cfg.interval, MIST_INTERVAL));
             }
         }
     }
@@ -410,11 +435,11 @@
             x: worldX,
             y: worldY,
             speed: 0,
-            life: o.life != null ? o.life : RIPPLE_LIFE,
-            scaleStart: o.scaleStart != null ? o.scaleStart : RIPPLE_SCALE_START,
-            scaleEnd: o.scaleEnd != null ? o.scaleEnd : RIPPLE_SCALE_END,
-            opacityStart: o.opacityStart != null ? o.opacityStart : RIPPLE_OPACITY_START,
-            opacityEnd: o.opacityEnd != null ? o.opacityEnd : RIPPLE_OPACITY_END,
+            life: Math.max(1, finiteNum(o.life, RIPPLE_LIFE)),
+            scaleStart: finiteNum(o.scaleStart, RIPPLE_SCALE_START),
+            scaleEnd: finiteNum(o.scaleEnd, RIPPLE_SCALE_END),
+            opacityStart: finiteNum(o.opacityStart, RIPPLE_OPACITY_START),
+            opacityEnd: finiteNum(o.opacityEnd, RIPPLE_OPACITY_END),
             easing: o.easing || RIPPLE_EASING
         });
     }
@@ -608,6 +633,7 @@
         startWaterRipples: startWaterRipples,
         stopWaterRipples:  stopWaterRipples,
         spawnRippleAt:    spawnRippleAt,
-        stopAll:          stopAll
+        stopAll:          stopAll,
+        isWaterRipplesRunning: function() { return !!_waterRunning; }
     };
 })();

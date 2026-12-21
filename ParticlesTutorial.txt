@@ -157,17 +157,84 @@ Battle test (screen pixels, first enemy):
 beam_sequence fires beams at a target in sequence: staggered beam
 bolts travel origin to target (default 5 beams, 14f apart, 10f
 travel), each impact splashing sparks and a cap flash at the hit
-point. continuous_laser sustains a laser origin to target for a
-couple of seconds (default 120f): scrolling laser_segment core and
-halo layers with width flicker, origin and impact laser_cap glows,
-fade in/out, and continuous splash sparks at the hit point while
+point the frame the bolt tip arrives. continuous_laser sustains a
+laser origin to target for a couple of seconds (default 120f
+firing): exactly tiled laser_segment white core and tinted halo
+layers with a brightness/width wave flowing along the beam (the
+segment texture is uniform along its length, so the flow is the
+wave, not texture scroll), origin and impact laser_cap glows,
+fade in/out, and splash sparks at the hit point every 6f while
 firing. Both are manual presets only; no skill hookup.
-Aim: spawn x/y is the origin. Target via opts.toX/toY, opts.to
-{x,y}, opts.targetCharacter (map) or opts.targetBattler (battle).
-Origin may instead come from opts.character / opts.battler.
-Options: count, interval, travel (sequence); duration in frames
-(laser); width (px), tint (hex), space ('world' map / 'screen'
-battle), tag, audio:false.
+
+TEXTURE INSTALL: laser_segment.png and laser_cap.png (and every
+other preset texture) live in img/particles/, which is git-ignored
+and does not travel with code pulls. Install the texture zip into
+img/particles/ before or with pulling preset code. A missing
+texture no longer kills the game at boot: it warns once in the
+console and particles using it render invisible until installed.
+
+Aim: spawn x/y is the origin; the default target is x+240, y.
+Origin options, in precedence order: opts.from {x,y},
+opts.character / opts.fromCharacter (map), opts.sprite,
+opts.battler / opts.fromBattler (battle). Target options:
+opts.to {x,y}, opts.toX + opts.toY (both required, finite),
+opts.targetCharacter / opts.toCharacter (map),
+opts.targetSprite, opts.targetBattler / opts.toBattler (battle).
+Endpoints are LIVE-TRACKED: character, battler, sprite and
+from/to point-object refs are re-resolved every frame, so the
+laser follows movement, dashes and knockback; an endpoint whose
+sprite vanishes (death/removal) freezes at its last point.
+Battler/sprite aim is height-aware (42% down from the sprite
+top); opts.aimOffsetY (px from sprite y) overrides it, and
+opts.aimHeightFraction (0..1, default 0.58) tunes it.
+Space is inferred from the endpoints: any battler/sprite
+endpoint means 'screen', characters and bare points mean
+'world'; opts.space ('world' map / 'screen' battle) overrides.
+Mixed world+screen endpoints are converted through the map
+display offset into the chosen space (a warning is logged).
+A supplied endpoint that cannot resolve (wrong scene, dead and
+removed battler, character without position), non-finite
+coordinates, or toX without toY aborts the spawn: console
+warning, return null, nothing fired. Zero-length (origin equals
+target) is a degenerate point effect at that spot.
+
+Options and clamps (out-of-range values are clamped, non-finite
+values fall back to defaults):
+- count 1..24 (default 5), interval 2..3600f (default 14),
+  travel 3..3600f (default 10) for beam_sequence. At most 3
+  bolts fly at once: interval is raised past (travel+2)/3 when
+  needed. The whole sequence is clamped to fit 36000f.
+- duration 20..35960f firing time (default 120) for
+  continuous_laser. The returned handle.duration adds a 40f
+  splash tail; beam handle.duration likewise includes its tail.
+- width 4..160px (default 26), tint hex (default 0x9fd8ff;
+  invalid tint falls back to the default).
+- priority: critical, high (default), normal, low, ambient or
+  residue; invalid values warn and use high. Caller 'critical'
+  applies to the laser skeleton (conductor, caps, white core);
+  bulk particles run at high so one laser cannot bypass every
+  cap. Under pool saturation or adaptive-quality drops, splash
+  sparks and halo segments degrade first; conductor, caps and
+  core survive. Concurrent particles per laser are capped
+  (beam 160, laser 220); segment count caps at 48 per layer on
+  very long lasers.
+- audio: Flash1 per bolt (pitch 125) and at laser start plus a
+  quieter sustain tick every 30f (pitch 105), anchored at the
+  endpoint nearer the player/screen center. audio:false
+  silences; an audio object overrides name/volume/pitch/etc.,
+  and audio:{sustain:false} disables only the sustain tick.
+  No bolt spawned (pool full) means no bolt sound.
+- tag: each spawn gets a unique tag by default, so overlapping
+  lasers are independent. Supplying opts.tag shares fate by
+  design (same-tag pool recycling and stop). The returned
+  handle has live .active, .stop(), .getSplashCount() (sparks
+  actually spawned) and .getParticles() (currently live).
+  ParticlePresets.stop(handle) or stop(uniqueTag) stops one
+  laser; stop('beam_sequence') / stop('continuous_laser') stops
+  every live instance of that preset. handle.particles is the
+  spawn registry; entries are pool refs, so test p.active and
+  p.tag === handle.tag before trusting one after completion.
+
 Map event Script test (player fires right, world pixels):
 
   var px = $gamePlayer._realX * 48 + 24;
@@ -182,7 +249,12 @@ Map event Script test (player fires right, world pixels):
       { toX: px + 288, toY: py, duration: 120, width: 26,
         tint: 0xff4466 });
 
-Battle test (first actor to first enemy, screen pixels):
+  // Tracked map target (follows the event as it moves):
+  ParticlePresets.spawn('continuous_laser', px, py,
+      { targetCharacter: $gameMap.event(1), duration: 120 });
+
+Battle test (first actor to first enemy, screen pixels; both
+endpoints tracked through dashes and knockback):
 
   ParticlePresets.spawn('continuous_laser', 0, 0, {
       battler: $gameParty.members()[0],

@@ -28,8 +28,9 @@
  *   turn <op> N            (<, >, <=, >=, = ; 1-based turn count for this enemy)
  *   self hp <op> P         (<, >, <=, >=, = ; HP percentage 1-100)
  *   self status = X        (State ID X on acting enemy)
- *   1 foe present / 2 foe present / 3 foe present   (alive $gameParty count)
- *   1 ally present / 2 ally present / 3 ally present (alive $gameTroop count)
+ *   N foe present / N ally present: N=1,2 exact alive count;
+ *   N>=3 means at least N (template AoE/pack rules keep firing
+ *   with 4+ members instead of silently stopping, m3).
  *   foe:status = X         (any alive $gameParty with state X -> matchedTargets)
  *   ally:status = X        (any alive $gameTroop with state X -> matchedTargets)
  *   foe: undead            (any alive $gameParty undead -> matchedTargets)
@@ -497,20 +498,24 @@
         },
         {
             name: 'foe present',
-            regex: /^([123])\s+foe\s+present$/,
+            regex: /^(\d+)\s+foe\s+present$/,
             evalFn: function(match, context) {
                 var expectedCount = Number(match[1]);
                 var foes = getContextFoes(context);
-                return foes.length === expectedCount;
+                return expectedCount >= 3
+                    ? foes.length >= expectedCount
+                    : foes.length === expectedCount;
             }
         },
         {
             name: 'ally present',
-            regex: /^([123])\s+ally\s+present$/,
+            regex: /^(\d+)\s+ally\s+present$/,
             evalFn: function(match, context) {
                 var expectedCount = Number(match[1]);
                 var allies = getContextAllies(context);
-                return allies.length === expectedCount;
+                return expectedCount >= 3
+                    ? allies.length >= expectedCount
+                    : allies.length === expectedCount;
             }
         },
         {

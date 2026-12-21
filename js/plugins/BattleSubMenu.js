@@ -205,7 +205,7 @@
     function resolveEntryCategory(obj, mode) {
         if (mode === 'item') return 'item';
         var note = (obj && obj.note) ? String(obj.note) : '';
-        if (/\$special\b/i.test(note) || /\$lb:[123]/i.test(note)) return 'special';
+        if (/\$special\b/i.test(note) || /\$lb:[123](?![0-9])/i.test(note)) return 'special';
         if (/\$fire\b/i.test(note) || /\$element:fire\b/i.test(note)) return 'fire';
         if (/\$water\b/i.test(note) || /\$element:water\b/i.test(note)) return 'water';
         if (/\$air\b/i.test(note) || /\$element:air\b/i.test(note)) return 'air';
@@ -230,7 +230,7 @@
         }
         if (!skill) return 0;
         if (skill.note) {
-            var m = String(skill.note).match(/\$lb:([123])/i);
+            var m = String(skill.note).match(/\$lb:([123])(?![0-9])/i);
             if (m) return Number(m[1]) * 333;
         }
         return Math.max(0, Math.floor(Number(skill.tpCost) || 0));
@@ -241,7 +241,7 @@
             return BattleEngine.isSpecialSkill(skill);
         }
         if (!skill) return false;
-        if (skill.note && (/\$special\b/i.test(skill.note) || /\$lb:[123]/i.test(skill.note))) {
+        if (skill.note && (/\$special\b/i.test(skill.note) || /\$lb:[123](?![0-9])/i.test(skill.note))) {
             return true;
         }
         return skill.stypeId === 2;

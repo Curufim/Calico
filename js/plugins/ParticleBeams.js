@@ -83,15 +83,17 @@
     var SHOW_ANCHOR_CROSSHAIRS = parseBool(params['Show Anchor Crosshairs'], false);
     var DEFAULT_COUNT     = Math.max(2, Math.min(120,
         Math.round(Number(params['Default Count']) || 24)));
-    var DEFAULT_LIFE      = Math.max(1, Number(params['Default Life'] != null ? params['Default Life'] : 22));
-    var DEFAULT_WAVE_AMP  = Number(params['Default Wave Amp'] != null ? params['Default Wave Amp'] : 6);
-    var DEFAULT_WAVE_FREQ = Number(params['Default Wave Freq'] != null ? params['Default Wave Freq'] : 0.3);
+    var DEFAULT_LIFE      = Math.max(1, isFinite(Number(params['Default Life'])) && params['Default Life'] !== '' && params['Default Life'] != null ? Number(params['Default Life']) : 22);
+    var DEFAULT_WAVE_AMP  = isFinite(Number(params['Default Wave Amp'])) && params['Default Wave Amp'] !== '' && params['Default Wave Amp'] != null ? Number(params['Default Wave Amp']) : 6;
+    var DEFAULT_WAVE_FREQ = isFinite(Number(params['Default Wave Freq'])) && params['Default Wave Freq'] !== '' && params['Default Wave Freq'] != null ? Number(params['Default Wave Freq']) : 0.3;
 
     var ANCHOR_NAMES = ['hand', 'chest', 'head', 'feet'];
     var _activeBeamEmitters = [];
     var _registeredScripts = Object.create(null);
     var _scriptCache = Object.create(null);
     var _loadingCallbacks = Object.create(null);
+    var _beamLoadWarned = Object.create(null);
+    var _beamWarnedKeys = Object.create(null);
     var _anchorOverlay = null;
     var _anchorOverlayParent = null;
 
@@ -290,7 +292,13 @@
             var list = _loadingCallbacks[key] || [];
             delete _loadingCallbacks[key];
             for (var i = 0; i < list.length; i++) {
-                list[i](ok);
+                // m13: one throwing callback must not stop the rest.
+                try {
+                    list[i](ok);
+                } catch (cbErr) {
+                    console.warn('[ParticleBeams] Preload callback error for "' +
+                        key + '":', cbErr);
+                }
             }
         }
 
@@ -356,13 +364,25 @@
         var remaining = scriptNames.length;
         var allOk = true;
         for (var i = 0; i < scriptNames.length; i++) {
-            preloadScript(scriptNames[i], function(ok) {
-                if (!ok) allOk = false;
+            try {
+                preloadScript(scriptNames[i], function(ok) {
+                    if (!ok) allOk = false;
+                    remaining--;
+                    if (remaining <= 0 && typeof callback === 'function') {
+                        try { callback(allOk); } catch (cbErr) {
+                            console.warn('[ParticleBeams] preloadScripts callback error:', cbErr);
+                        }
+                    }
+                });
+            } catch (loadErr) {
+                console.warn('[ParticleBeams] Preload failed for "' +
+                    scriptNames[i] + '":', loadErr);
+                allOk = false;
                 remaining--;
                 if (remaining <= 0 && typeof callback === 'function') {
-                    callback(allOk);
+                    try { callback(allOk); } catch (cbErr2) {}
                 }
-            });
+            }
         }
     }
 
@@ -388,19 +408,20 @@
                 console.error('[ParticleBeams] Error reading beam script:', fullPath, err);
                 return null;
             }
-        } else if (typeof XMLHttpRequest !== 'undefined') {
-            var relUrl = getRelativeScriptUrl(key);
-            try {
-                var xhr = new XMLHttpRequest();
-                xhr.open('GET', relUrl, false);
-                xhr.send();
-                if ((xhr.status === 200 || xhr.status === 0) && xhr.responseText) {
-                    code = xhr.responseText;
-                }
-            } catch (xhrErr) {
-                console.warn('[ParticleBeams] Sync XHR fallback failed for "' + relUrl + '" (consider registerScript or preloadScript on Android):', xhrErr);
-                return null;
+        } else {
+            // m13: no synchronous XHR (blocks main thread; broken on
+            // Android/WebView). Kick off async preload; this shot is
+            // skipped and _beamFired is cleared by the caller so a
+            // later hook/action can fire once loaded. Database
+            // scripts are preloaded at battle create, so this is
+            // only for un-preloaded ad-hoc names.
+            if (!_beamLoadWarned[key]) {
+                _beamLoadWarned[key] = true;
+                console.warn('[ParticleBeams] Beam script "' + key +
+                    '" not preloaded; loading async, shot skipped.');
             }
+            preloadScript(key);
+            return null;
         }
 
         if (!code) return null;
@@ -453,31 +474,42 @@
         }
     }
 
-    function collectBattlerAnchorDefs(battler) {
+    // m18: custom battlers may lack/throw on stock API shapes.
+    function safeBattlerCall(battler, method) {
+        try {
+            if (battler && typeof battler[method] === 'function') {
+                return battler[method]();
+            }
+        } catch (e) {}
+        return null;
+    }
+
+    function collectBattlerAnchorDefsUncached(battler) {
         var defs = Object.create(null);
         if (!battler) return defs;
 
-        if (battler.isActor && battler.isActor() && battler.actor) {
-            var actorObj = battler.actor();
+        if (safeBattlerCall(battler, 'isActor')) {
+            var actorObj = safeBattlerCall(battler, 'actor');
             if (actorObj && actorObj.note) parseAnchorDefinitionsFromNote(actorObj.note, defs);
-            if (battler.currentClass && battler.currentClass() && battler.currentClass().note) {
-                parseAnchorDefinitionsFromNote(battler.currentClass().note, defs);
+            var classObj = safeBattlerCall(battler, 'currentClass');
+            if (classObj && classObj.note) {
+                parseAnchorDefinitionsFromNote(classObj.note, defs);
             }
-            if (battler.weapons) {
-                var weapons = battler.weapons();
+            var weapons = safeBattlerCall(battler, 'weapons');
+            if (Array.isArray(weapons)) {
                 for (var w = 0; w < weapons.length; w++) {
                     if (weapons[w] && weapons[w].note) {
                         parseAnchorDefinitionsFromNote(weapons[w].note, defs);
                     }
                 }
             }
-        } else if (battler.isEnemy && battler.isEnemy() && battler.enemy) {
-            var enemyObj = battler.enemy();
+        } else if (safeBattlerCall(battler, 'isEnemy')) {
+            var enemyObj = safeBattlerCall(battler, 'enemy');
             if (enemyObj && enemyObj.note) parseAnchorDefinitionsFromNote(enemyObj.note, defs);
         }
 
-        if (battler.states) {
-            var states = battler.states();
+        var states = safeBattlerCall(battler, 'states');
+        if (Array.isArray(states)) {
             for (var s = 0; s < states.length; s++) {
                 if (states[s] && states[s].note) {
                     parseAnchorDefinitionsFromNote(states[s].note, defs);
@@ -488,10 +520,52 @@
         return defs;
     }
 
+    // m1: anchor defs were re-parsed (regex over actor/class/weapon/
+    // state notes) on every getBattlerAnchor call - per frame for
+    // beam providers and crosshairs. Cache per battler, keyed by a
+    // cheap identity signature of the note sources.
+    var _anchorDefCache = [];
+    function anchorDefSignature(battler) {
+        var parts = [];
+        var actorObj = safeBattlerCall(battler, 'actor');
+        if (actorObj) parts.push('a' + (actorObj.id || 0));
+        var classObj = safeBattlerCall(battler, 'currentClass');
+        if (classObj) parts.push('c' + (classObj.id || 0));
+        var enemyObj = safeBattlerCall(battler, 'enemy');
+        if (enemyObj) parts.push('e' + (enemyObj.id || 0));
+        var weapons = safeBattlerCall(battler, 'weapons');
+        if (Array.isArray(weapons)) {
+            for (var w = 0; w < weapons.length; w++) {
+                parts.push('w' + (weapons[w] ? (weapons[w].id || 0) : 0));
+            }
+        }
+        var states = safeBattlerCall(battler, 'states');
+        if (Array.isArray(states)) {
+            for (var s = 0; s < states.length; s++) {
+                parts.push('s' + (states[s] ? (states[s].id || 0) : 0));
+            }
+        }
+        return parts.join(',');
+    }
+    function collectBattlerAnchorDefs(battler) {
+        if (!battler) return Object.create(null);
+        var sig = anchorDefSignature(battler);
+        for (var i = 0; i < _anchorDefCache.length; i++) {
+            var entry = _anchorDefCache[i];
+            if (entry.battler === battler && entry.sig === sig) {
+                return entry.defs;
+            }
+        }
+        var defs = collectBattlerAnchorDefsUncached(battler);
+        _anchorDefCache.push({ battler: battler, sig: sig, defs: defs });
+        if (_anchorDefCache.length > 32) _anchorDefCache.shift();
+        return defs;
+    }
+
     function getBattlerSpriteMetrics(battler, scene) {
         var w = (typeof Graphics !== 'undefined' && Graphics.width) ? Graphics.width : 960;
         var h = (typeof Graphics !== 'undefined' && Graphics.height) ? Graphics.height : 540;
-        var isActor = !!(battler && battler.isActor && battler.isActor());
+        var isActor = !!safeBattlerCall(battler, 'isActor');
 
         var sc = scene || SceneManager._scene;
         var sp = (sc && typeof sc._spriteFor === 'function' && battler) ? sc._spriteFor(battler) : null;
@@ -622,7 +696,8 @@
         if (!noteText) return null;
         var m = String(noteText).replace(/\r\n/g, '\n').match(/\$beamFile:\s*([^\r\n]+)/i);
         if (!m) return null;
-        var name = m[1].trim().split(/[,;\s]/)[0];
+        // m2: file names may contain spaces; comma/semicolon end it.
+        var name = m[1].trim().split(/[,;]/)[0].trim();
         return name || null;
     }
 
@@ -630,8 +705,8 @@
         if (!noteText) return null;
         var normalized = String(noteText).replace(/\r\n/g, '\n');
         var fileName = extractBeamFileName(normalized);
-        var m = normalized.match(/\$beam:\s*([^\r\n]+)/i);
-        if (!m && !fileName) return null;
+        var beamMatches = normalized.match(/\$beam:\s*([^\r\n]+)/gi);
+        if (!beamMatches && !fileName) return null;
 
         var spec = {
             scriptFile:   fileName,
@@ -665,8 +740,9 @@
             offsetY2:     0
         };
 
-        if (m) {
-            var body = m[1].trim();
+        if (beamMatches) {
+          for (var bm = 0; bm < beamMatches.length; bm++) {
+            var body = beamMatches[bm].replace(/^\$beam:\s*/i, '').trim();
             var tokens = body.split(/[,;]/);
             for (var i = 0; i < tokens.length; i++) {
                 var tok = tokens[i].trim();
@@ -790,7 +866,29 @@
                     case 'oy2':
                         spec.offsetY2 = parseNum(val, 0);
                         break;
+                    default:
+                        if (!_beamWarnedKeys[key]) {
+                            _beamWarnedKeys[key] = true;
+                            console.warn('[ParticleBeams] Unknown $beam key "' +
+                                key + '"; ignored.');
+                        }
+                        break;
                 }
+            }
+          }
+        }
+        // m2: anchor names are author-defined, but malformed names
+        // silently fell back to chest; warn and normalize.
+        var anchorFields = ['originAnchor', 'targetAnchor'];
+        for (var af = 0; af < anchorFields.length; af++) {
+            var av = String(spec[anchorFields[af]] || 'chest');
+            if (!/^[a-z0-9_-]+$/.test(av)) {
+                if (!_beamWarnedKeys['anchor:' + av]) {
+                    _beamWarnedKeys['anchor:' + av] = true;
+                    console.warn('[ParticleBeams] Invalid anchor name "' +
+                        av + '"; using chest.');
+                }
+                spec[anchorFields[af]] = 'chest';
             }
         }
 
@@ -804,8 +902,9 @@
             dbObj = $dataSkills[action.skillId];
         } else if (action && action.type === 'item' && action.itemId && typeof $dataItems !== 'undefined') {
             dbObj = $dataItems[action.itemId];
-        } else if (attacker && attacker.attackSkillId && typeof $dataSkills !== 'undefined') {
-            dbObj = $dataSkills[attacker.attackSkillId()];
+        } else if (attacker && typeof $dataSkills !== 'undefined') {
+            var atkSkillId = safeBattlerCall(attacker, 'attackSkillId');
+            if (atkSkillId != null) dbObj = $dataSkills[atkSkillId];
         }
 
         if (dbObj && dbObj.note) {
@@ -813,14 +912,20 @@
             if (objSpec) return objSpec;
         }
 
-        if (attacker && attacker.isEnemy && attacker.isEnemy() && attacker.enemy && attacker.enemy().note) {
-            var enemySpec = parseBeamNote(attacker.enemy().note);
-            if (enemySpec) return enemySpec;
+        if (safeBattlerCall(attacker, 'isEnemy')) {
+            var enemyObj2 = safeBattlerCall(attacker, 'enemy');
+            if (enemyObj2 && enemyObj2.note) {
+                var enemySpec = parseBeamNote(enemyObj2.note);
+                if (enemySpec) return enemySpec;
+            }
         }
 
-        if (attacker && attacker.isActor && attacker.isActor() && attacker.actor && attacker.actor().note) {
-            var actorSpec = parseBeamNote(attacker.actor().note);
-            if (actorSpec) return actorSpec;
+        if (safeBattlerCall(attacker, 'isActor')) {
+            var actorObj2 = safeBattlerCall(attacker, 'actor');
+            if (actorObj2 && actorObj2.note) {
+                var actorSpec = parseBeamNote(actorObj2.note);
+                if (actorSpec) return actorSpec;
+            }
         }
 
         return null;
@@ -918,17 +1023,17 @@
             Math.round(Number(spec.count) || DEFAULT_COUNT)));
         var life = Math.max(1, Math.min(600,
             Math.round(Number(spec.life) || DEFAULT_LIFE)));
-        var waveAmp = spec.waveAmp != null ? Number(spec.waveAmp) : DEFAULT_WAVE_AMP;
-        var waveFreq = spec.waveFreq != null ? Number(spec.waveFreq) : DEFAULT_WAVE_FREQ;
-        var wavePhase = Number(spec.wavePhase || 0);
+        var waveAmp = isFinite(Number(spec.waveAmp)) && spec.waveAmp != null ? Number(spec.waveAmp) : DEFAULT_WAVE_AMP;
+        var waveFreq = isFinite(Number(spec.waveFreq)) && spec.waveFreq != null ? Number(spec.waveFreq) : DEFAULT_WAVE_FREQ;
+        var wavePhase = isFinite(Number(spec.wavePhase)) ? Number(spec.wavePhase) : 0;
         var isRibbon = !!spec.ribbon;
         var useTaper = spec.taper !== false;
         var tick = Number(timeTick || 0);
 
-        var baseScaleStart = spec.scaleStart != null ? Number(spec.scaleStart) : 1.0;
-        var baseScaleEnd   = spec.scaleEnd   != null ? Number(spec.scaleEnd)   : 0.2;
-        var baseOpStart    = spec.opacityStart != null ? Number(spec.opacityStart) : 255;
-        var baseOpEnd      = spec.opacityEnd   != null ? Number(spec.opacityEnd)   : 0;
+        var baseScaleStart = isFinite(Number(spec.scaleStart)) && spec.scaleStart != null ? Number(spec.scaleStart) : 1.0;
+        var baseScaleEnd   = isFinite(Number(spec.scaleEnd)) && spec.scaleEnd != null ? Number(spec.scaleEnd)   : 0.2;
+        var baseOpStart    = isFinite(Number(spec.opacityStart)) && spec.opacityStart != null ? Number(spec.opacityStart) : 255;
+        var baseOpEnd      = isFinite(Number(spec.opacityEnd)) && spec.opacityEnd != null ? Number(spec.opacityEnd)   : 0;
 
         for (var i = 0; i < count; i++) {
             var u = count > 1 ? i / (count - 1) : 0;
@@ -991,14 +1096,17 @@
             startProvider: startProvider,
             endProvider:   endProvider,
             spec:          spec,
-            delay:         Math.max(0, Math.round(spec.delay || 0)),
-            duration:      Math.max(0, Math.round(spec.duration || 0)),
-            interval:      Math.max(1, Math.round(spec.interval || 2)),
+            delay:         Math.max(0, Math.round(isFinite(Number(spec.delay)) ? Number(spec.delay) : 0)),
+            duration:      Math.max(0, Math.round(isFinite(Number(spec.duration)) ? Number(spec.duration) : 0)),
+            interval:      Math.max(1, Math.round(isFinite(Number(spec.interval)) && Number(spec.interval) > 0 ? Number(spec.interval) : 2)),
             age:           0,
             timer:         0,
             active:        true
         };
 
+        // m5: register before first fire so a provider/onSpawn
+        // stop during that fire can actually stop this emitter.
+        _activeBeamEmitters.push(handle);
         if (handle.delay === 0) {
             fireBeam(resolvePoint(startProvider, true), resolvePoint(endProvider, false), spec, 0);
             handle.timer = handle.interval;
@@ -1008,7 +1116,6 @@
             handle.timer = 1;
         }
 
-        _activeBeamEmitters.push(handle);
         return handle;
     }
 
@@ -1023,12 +1130,18 @@
         if (scene && typeof scene.isHitStopActive === 'function' && scene.isHitStopActive()) {
             return;
         }
-        for (var i = _activeBeamEmitters.length - 1; i >= 0; i--) {
-            var h = _activeBeamEmitters[i];
+        // m5: snapshot iteration. Providers are author functions and
+        // may start/stop emitters (or a scene goto may clear the
+        // list) mid-update; index-based splice could remove the
+        // wrong handle. Removal goes through stopBeamEmitter.
+        var snapshot = _activeBeamEmitters.slice();
+        for (var i = 0; i < snapshot.length; i++) {
+            var h = snapshot[i];
             if (!h || !h.active) {
-                _activeBeamEmitters.splice(i, 1);
+                stopBeamEmitter(h);
                 continue;
             }
+            if (_activeBeamEmitters.indexOf(h) === -1) continue;
             h.age++;
             if (h.age > h.delay) {
                 h.timer--;
@@ -1037,14 +1150,14 @@
                     h.timer = h.interval;
                 }
             }
+            if (!h.active) continue;
             // M22: duration 0 = single shot (immediate or delayed),
             // not removal before the delayed shot fires.
             var expired = h.duration > 0
                 ? h.age >= h.delay + h.duration
                 : h.age > h.delay;
             if (expired) {
-                h.active = false;
-                _activeBeamEmitters.splice(i, 1);
+                stopBeamEmitter(h);
             }
         }
     }
@@ -1136,10 +1249,9 @@
         var overlay = ensureAnchorOverlay(scene);
         if (!overlay || !overlay.bitmap) return;
 
-        var bmp = overlay.bitmap;
-        bmp.clear();
-
         var battlers = collectBattleBattlers(scene);
+        var points = [];
+        var sigParts = [];
         for (var i = 0; i < battlers.length; i++) {
             var b = battlers[i];
             if (b.isAlive && !b.isAlive()) continue;
@@ -1147,9 +1259,20 @@
             for (var key in anchors) {
                 if (Object.prototype.hasOwnProperty.call(anchors, key)) {
                     var pt = anchors[key];
-                    drawCrosshairOnBitmap(bmp, pt.x, pt.y, key);
+                    points.push({ x: pt.x, y: pt.y, key: key });
+                    sigParts.push(key + ':' + Math.round(pt.x) + ',' + Math.round(pt.y));
                 }
             }
+        }
+        // m1: full-screen bitmap clear+redraw only when a crosshair
+        // actually moved (dev tuning overlay, still per-frame cost).
+        var sig = sigParts.join('|');
+        if (overlay._crosshairSig === sig) return;
+        overlay._crosshairSig = sig;
+        var bmp = overlay.bitmap;
+        bmp.clear();
+        for (var pi = 0; pi < points.length; pi++) {
+            drawCrosshairOnBitmap(bmp, points[pi].x, points[pi].y, points[pi].key);
         }
     }
 
@@ -1200,6 +1323,7 @@
         if (!targets || targets.length === 0) return;
 
         act._beamFired = true;
+        var anyBeamFired = false;
         var selfScene = scene;
         var originName = spec.originAnchor || 'chest';
         var targetName = spec.targetAnchor || 'chest';
@@ -1232,8 +1356,11 @@
                         return getBattlerAnchor(who, selfScene, anchorKey || 'chest', !!fromAttacker);
                     }
                 };
-                runBeamFileScript(spec.scriptFile, ctx);
+                if (runBeamFileScript(spec.scriptFile, ctx)) {
+                    anyBeamFired = true;
+                }
             } else {
+                anyBeamFired = true;
                 startBeamEmitter(
                     function() { return getBattlerPoint(attacker, selfScene, true, originName); },
                     function() { return getBattlerPoint(target, selfScene, false, targetName); },
@@ -1242,6 +1369,9 @@
             }
             })(targets[t]);
         }
+        // m2: a failed/unloaded beam script must not consume the
+        // action's beam; a later hook can retry once loaded.
+        if (!anyBeamFired) act._beamFired = false;
     }
 
     function preloadDatabaseBeamScripts() {
@@ -1296,7 +1426,12 @@
         if (typeof _SB_beginAction === 'function') {
             Scene_Battle.prototype._beginAction = function(action) {
                 _SB_beginAction.call(this, action);
-                triggerBattleActionBeam(this, action);
+                // m18: beam hook must never break the battle action.
+                try {
+                    triggerBattleActionBeam(this, action);
+                } catch (beamErr) {
+                    console.warn('[ParticleBeams] Beam hook error:', beamErr);
+                }
             };
         }
 
@@ -1313,7 +1448,11 @@
                     var ret = _SB_updateResolvePhase.call(this);
                     var stillCasting = !!(this._magicalCastState && !this._magicalCastState.completed);
                     if (!startedBefore && this._actionStarted && !stillCasting) {
-                        triggerBattleActionBeam(this, this._pendingAction);
+                        try {
+                            triggerBattleActionBeam(this, this._pendingAction);
+                        } catch (beamErr) {
+                            console.warn('[ParticleBeams] Beam hook error:', beamErr);
+                        }
                     }
                     return ret;
                 } finally {

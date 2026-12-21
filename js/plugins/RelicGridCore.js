@@ -241,14 +241,21 @@
 
     function parseShapeBlockToGrid(rawBlock) {
         var rawLines = String(rawBlock || '').replace(/\r\n/g, '\n').split('\n');
+        // m2: trim only leading/trailing blank lines (tag formatting);
+        // interior blank rows are shape rows and must not compress.
+        var first = 0;
+        var last = rawLines.length - 1;
+        while (first <= last && rawLines[first].trim().length === 0) first++;
+        while (last >= first && rawLines[last].trim().length === 0) last--;
+        if (first > last) return null;
         var lines = [];
-        for (var i = 0; i < rawLines.length; i++) {
-            var trimmedLine = rawLines[i].trim();
-            if (trimmedLine.length > 0) {
-                lines.push(trimmedLine);
-            }
+        for (var i = first; i <= last; i++) {
+            lines.push(rawLines[i].trim());
         }
-        if (lines.length === 0) return null;
+        if (lines.length > MAX_SHAPE_DIM && window.console && console.warn) {
+            console.warn('[RelicGridCore] RelicShape has ' + lines.length +
+                ' rows; only first ' + MAX_SHAPE_DIM + ' used.');
+        }
 
         var rowCount = Math.min(MAX_SHAPE_DIM, lines.length);
         var grid = [];
@@ -258,10 +265,18 @@
             var line = lines[r];
             var tokens = line.indexOf(',') >= 0 ? line.split(',') : line.split(/\s+/);
             var rowCells = [];
-            if (tokens.length > 1) {
+            if (line.length === 0) {
+                rowCells.push(0);
+            } else if (tokens.length > 1) {
+                if (tokens.length > MAX_SHAPE_DIM && window.console && console.warn) {
+                    console.warn('[RelicGridCore] RelicShape row has ' +
+                        tokens.length + ' cells; only first ' +
+                        MAX_SHAPE_DIM + ' used.');
+                }
                 for (var t = 0; t < Math.min(MAX_SHAPE_DIM, tokens.length); t++) {
+                    // m2: empty token is an empty cell; skipping it
+                    // shifted every later cell left.
                     var tok = tokens[t].trim().toLowerCase();
-                    if (!tok) continue;
                     rowCells.push((tok === '1' || tok === '#' || tok === 'x') ? 1 : 0);
                 }
             } else {
@@ -300,6 +315,21 @@
         }
 
         var parsed = parseShapeBlockToGrid(match[1]);
+        if (parsed) {
+            var anyFilled = false;
+            for (var pr = 0; pr < parsed.length && !anyFilled; pr++) {
+                for (var pc = 0; pc < parsed[pr].length; pc++) {
+                    if (parsed[pr][pc]) { anyFilled = true; break; }
+                }
+            }
+            if (!anyFilled) {
+                if (window.console && console.warn) {
+                    console.warn('[RelicGridCore] RelicShape for item ' +
+                        itemId + ' is all zero; using 1x1 fallback.');
+                }
+                parsed = null;
+            }
+        }
         var normalized = parsed || [[1]];
         _shapeCache[itemId] = normalized;
         return normalized;
@@ -311,13 +341,26 @@
         for (var t = 0; t < tokens.length; t++) {
             var part = tokens[t].trim().toLowerCase();
             if (!part) continue;
-            var m = part.match(/^([a-z]+)\s*([+-]?\d+)$/);
-            if (m) {
+            var m = part.match(/^([a-z]+)\s*([+-]?\d+(?:\.\d+)?)(%?)$/);
+            if (m && m[3] === '%') {
+                // Percent params have no defined base; warn instead
+                // of silently ignoring (m2).
+                if (window.console && console.warn) {
+                    console.warn('[RelicGridCore] Percent RelicParam "' +
+                        part + '" unsupported; ignored.');
+                }
+            } else if (m) {
                 var alias = PARAM_ALIASES[m[1]];
                 var val = Number(m[2]);
-                if (alias && !isNaN(val)) {
-                    targetParams[alias] += val;
+                if (alias && isFinite(val)) {
+                    targetParams[alias] += Math.round(val);
+                } else if (window.console && console.warn) {
+                    console.warn('[RelicGridCore] Unknown RelicParam "' +
+                        part + '"; ignored.');
                 }
+            } else if (window.console && console.warn) {
+                console.warn('[RelicGridCore] Unparseable RelicParam "' +
+                    part + '"; ignored.');
             }
         }
     }
@@ -364,13 +407,18 @@
             }
         }
 
-        var skillMatch = note.match(/<RelicSkill:\s*([^>]+)>/i) || note.match(/<relicSkill:\s*([^>]+)>/i);
-        if (skillMatch) {
-            var sParts = skillMatch[1].split(',');
-            for (var s = 0; s < sParts.length; s++) {
-                var sid = Number(sParts[s].trim());
-                if (sid > 0 && meta.skills.indexOf(sid) === -1) {
-                    meta.skills.push(sid);
+        var skillMatches = note.match(/<RelicSkill:\s*([^>]+)>/gi);
+        if (skillMatches) {
+            for (var sm = 0; sm < skillMatches.length; sm++) {
+                var innerSkills = skillMatches[sm].replace(
+                    /^<RelicSkill:\s*|\s*>$/gi, '');
+                var sParts = innerSkills.split(',');
+                for (var s = 0; s < sParts.length; s++) {
+                    var sid = Math.floor(Number(sParts[s].trim()));
+                    if (sid > 0 && isFinite(sid) &&
+                            meta.skills.indexOf(sid) === -1) {
+                        meta.skills.push(sid);
+                    }
                 }
             }
         }
@@ -381,7 +429,10 @@
 
     function isRelicItem(item) {
         if (!item || !item.note) return false;
-        return /<RelicShape|<RelicParam:|<RelicSkill:|<relicId:|<relicShape|<relicStats:/i.test(String(item.note));
+        // <relicId:> alone is only an identifier (present on real
+        // relics alongside shape/param tags); alone it must not
+        // create a phantom 1x1 relic (m2).
+        return /<RelicShape|<RelicParam:|<RelicSkill:|<relicStats:/i.test(String(item.note));
     }
 
     function createEmptyGrid(size) {

@@ -65,7 +65,7 @@
     var TARGET_WIDTH     = parseIntClamped(params['ScreenWidth'], 960, 320, 4096);
     var TARGET_HEIGHT    = parseIntClamped(params['ScreenHeight'], 540, 240, 4096);
     var START_FULLSCREEN = parseBool(params['StartFullscreen'], false);
-    var SHOW_RES_BOX     = parseBool(params['ShowResolutionBox'], true);
+    var SHOW_RES_BOX     = parseBool(params['ShowResolutionBox'], false);
 
     var _fullscreenApplied = false;
 
@@ -186,6 +186,24 @@
         applyGameResolution();
         resizeDesktopWindow();
     };
+
+    // m16: NW.js window setup / fullscreen can finish after the
+    // boot second pass. Re-apply renderer resolution on resize /
+    // fullscreen change (debounced; does not resize the desktop
+    // window, so no resize loop).
+    var _resSyncTimer = null;
+    function scheduleResolutionSync() {
+        if (_resSyncTimer) clearTimeout(_resSyncTimer);
+        _resSyncTimer = setTimeout(function() {
+            _resSyncTimer = null;
+            applyGameResolution();
+        }, 50);
+    }
+    if (typeof window !== 'undefined' && window.addEventListener) {
+        window.addEventListener('resize', scheduleResolutionSync);
+        document.addEventListener('fullscreenchange', scheduleResolutionSync);
+        document.addEventListener('webkitfullscreenchange', scheduleResolutionSync);
+    }
 
     var _Scene_Boot_start = Scene_Boot.prototype.start;
     Scene_Boot.prototype.start = function() {

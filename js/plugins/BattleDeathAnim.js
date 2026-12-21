@@ -71,18 +71,35 @@
     if (!window.DoctrineCore) {
         throw new Error('BattleDeathAnim requires DoctrineCore loaded first');
     }
+    // m9: load-order guard (see BattleDashFX). Stock Scene_Battle
+    // lacks finishTurn/endBattle/updateStartPhase; capturing those
+    // unchecked bound undefined and crashed on first call.
+    if (!window.BattleEngine || typeof Scene_Battle === 'undefined' ||
+            typeof Scene_Battle.prototype.finishTurn !== 'function' ||
+            typeof Scene_Battle.prototype.endBattle !== 'function' ||
+            typeof Scene_Battle.prototype.updateStartPhase !== 'function') {
+        console.error('[BattleDeathAnim] Requires BattleEngine loaded ' +
+            'before BattleDeathAnim; plugin disabled.');
+        return;
+    }
     var DC = window.DoctrineCore;
 
     var params = PluginManager.parameters('BattleDeathAnim');
+    function numParam(name, fallback) {
+        var v = params[name];
+        if (v == null || v === '') return fallback;
+        var n = Number(v);
+        return isFinite(n) ? n : fallback;
+    }
     var DEFAULT_STYLE        = String(params['Death Style'] || 'shatter').toLowerCase().trim();
-    var DEFAULT_DURATION     = Math.max(12, Number(params['Death Duration'] || 120));
-    var START_ANIM_FRAMES    = Math.max(1, Number(params['Start Anim Frames'] || 36));
-    var START_ANIM_OFFSET    = Number(params['Start Anim Offset'] || 120);
-    var SHATTER_COUNT        = Math.max(8, Math.min(140, Number(params['Shatter Count'] || 52)));
-    var SHATTER_GRAVITY      = Number(params['Shatter Gravity'] != null ? params['Shatter Gravity'] : 0.16);
-    var SHATTER_SPEED        = Math.max(0.2, Number(params['Shatter Speed'] || 3.2));
-    var GAUGE_SHATTER_DUR    = Math.max(8, Number(params['Gauge Shatter Duration'] || 26));
-    var BATTLE_END_DELAY     = Math.max(0, Number(params['Battle End Delay'] || 16));
+    var DEFAULT_DURATION     = Math.max(12, numParam('Death Duration', 120));
+    var START_ANIM_FRAMES    = Math.max(1, numParam('Start Anim Frames', 36));
+    var START_ANIM_OFFSET    = numParam('Start Anim Offset', 120);
+    var SHATTER_COUNT        = Math.max(8, Math.min(140, numParam('Shatter Count', 52)));
+    var SHATTER_GRAVITY      = numParam('Shatter Gravity', 0.16);
+    var SHATTER_SPEED        = Math.max(0.2, numParam('Shatter Speed', 3.2));
+    var GAUGE_SHATTER_DUR    = Math.max(8, numParam('Gauge Shatter Duration', 26));
+    var BATTLE_END_DELAY     = Math.max(0, numParam('Battle End Delay', 16));
 
     // Soul departure (ParticlePresets.soul_departure): enemy/boss only,
     // starts after anticipation, holds the outro until complete.

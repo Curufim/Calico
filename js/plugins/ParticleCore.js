@@ -187,8 +187,11 @@
  *   stopEmitter(emitter, killOwnedParticles)
  *   setEmitterPos(emitter,x,y), setEmitterTarget(emitter,x,y)
  *   setLayerBehindSprite(layerName,targetSprite)
- *   clearSceneParticles(), killByTag(tag), getLayerContainer(layerName)
- *   loadBitmap(filename)
+ *   clearSceneParticles(), killByTag(tag[,force]), getLayerContainer(layerName)
+ *   loadBitmap(filename)  Particle textures bypass the ImageManager cache:
+ *     a missing file warns once and renders invisible instead of throwing
+ *     from ImageManager.isReady() and killing scene start. killByTag force
+ *     also removes protected particles (default: protected exempt).
  *   preloadImages(nameOrArray)    Returns number of names submitted.
  *   createField/removeField/setFieldPos/setFieldStrength/clearFields/getFields
  *   setRegionField(id,cfg), getRegionFields(), refreshRegionFields()
@@ -571,15 +574,49 @@
     // ================================================================
     // Bitmap Cache & 1-Frame / 3-Frame Strip Loader
     // ================================================================
+    // N16: particle textures load through Bitmap.load directly, never
+    // ImageManager. ImageManager caches error bitmaps permanently and
+    // ImageManager.isReady() throws for any of them, gating every scene
+    // start: one missing git-ignored texture (e.g. laser_segment.png
+    // pulled before its zip was installed) killed the game at boot.
+    // Bypassed, a missing texture warns once and its particles render
+    // invisible; the game boots and every other preset is unaffected.
+    // Any stale ImageManager cache entry for the same path (loaded by
+    // other code before this fix) is evicted when it is in error state.
     function loadParticleBitmap(filename) {
         if (!filename) return null;
         var clean = String(filename).trim().replace(/\.(png|jpg|jpeg)$/i, '');
         if (!clean) return null;
         if (_bitmapCache[clean]) return _bitmapCache[clean];
 
-        var bmp = ImageManager.loadBitmap(IMAGE_FOLDER, clean, 0, SMOOTH_RENDERING);
+        var path = IMAGE_FOLDER + encodeURIComponent(clean) + '.png';
+        if (typeof ImageManager !== 'undefined' && ImageManager._cache) {
+            var cached = ImageManager._cache[path + ':0'];
+            if (cached && cached.isError && cached.isError()) {
+                delete ImageManager._cache[path + ':0'];
+            }
+        }
+        var bmp = Bitmap.load(path);
+        bmp.smooth = SMOOTH_RENDERING;
         if (!SMOOTH_RENDERING && bmp && bmp.baseTexture && typeof PIXI !== 'undefined') {
             bmp.baseTexture.scaleMode = PIXI.SCALE_MODES.NEAREST;
+        }
+        if (bmp && bmp._image) {
+            var onError = bmp._image.onerror;
+            bmp._image.onerror = function() {
+                if (onError) onError.call(bmp);
+                if (typeof ImageManager !== 'undefined' && ImageManager._cache &&
+                        ImageManager._cache[path + ':0'] &&
+                        ImageManager._cache[path + ':0'].isError &&
+                        ImageManager._cache[path + ':0'].isError()) {
+                    delete ImageManager._cache[path + ':0'];
+                }
+                if (window.console && console.warn) {
+                    console.warn('[ParticleCore] Missing particle texture "' +
+                        path + '"; particles using it render invisible. ' +
+                        'Install the texture into ' + IMAGE_FOLDER + '.');
+                }
+            };
         }
         _bitmapCache[clean] = bmp;
         return bmp;
@@ -2564,11 +2601,15 @@
         }
     }
 
-    function killParticlesByTag(tag) {
+    // force=true also removes protected particles. Laser conductors,
+    // caps and core segments are protected against pool recycling, so
+    // an explicit stop must force-kill or the skeleton outlives it.
+    function killParticlesByTag(tag, force) {
         if (!tag) return 0;
         var killed = 0;
         for (var i = _activeParticles.length - 1; i >= 0; i--) {
-            if (_activeParticles[i].tag === tag && !_activeParticles[i].protected) {
+            if (_activeParticles[i].tag === tag &&
+                    (force || !_activeParticles[i].protected)) {
                 releaseParticle(_activeParticles[i], true);
                 killed++;
             }
@@ -2726,6 +2767,20 @@
                 p.onUpdate(p, t);
             }
             if (!p.active) continue;
+            // N20: onUpdate is authoritative for position (laser
+            // segments, tracked endpoints, cast runes). Recompute the
+            // draw point after it runs; previously the sprite rendered
+            // the pre-update position, one frame behind, which stacked
+            // freshly spawned segments on the origin for a frame.
+            if (isFinite(p.x) && isFinite(p.y)) {
+                drawX = p.x;
+                drawY = p.y;
+                if (p.waveAmp !== 0 && p.waveFreq !== 0) {
+                    var waveOffset2 = Math.sin(p.age * p.waveFreq + p.wavePhase) * p.waveAmp;
+                    drawX += p.perpX * waveOffset2;
+                    drawY += p.perpY * waveOffset2;
+                }
+            }
 
             var spr = p.sprite;
             var pos = _posScratch;

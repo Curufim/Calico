@@ -18,6 +18,18 @@
 (function() {
     'use strict';
 
+    // m9: load-order guard. Without BattleEngine (Sprite_BattlerSV /
+    // Scene_Battle._resetActionState), captures would bind stock
+    // methods and dash calls would TypeError mid-battle. Fail loud
+    // at load with the required order instead.
+    if (!window.BattleEngine || !window.Sprite_BattlerSV ||
+            typeof Scene_Battle === 'undefined' ||
+            typeof Scene_Battle.prototype._resetActionState !== 'function') {
+        console.error('[BattleDashFX] Requires BattleEngine loaded ' +
+            'before BattleDashFX; plugin disabled.');
+        return;
+    }
+
     // ================================================================
     // Customization — Dash Distance, Speed, Fade & Afterimage Echoes
     // ================================================================
@@ -59,6 +71,11 @@
             // Fallback to raw frame copy if canvas operation fails
         }
         bmp._setDirty();
+        // m4: bound echo bitmap cache (frame rects are few).
+        var echoKeys = Object.keys(_dashEchoTintCache);
+        if (echoKeys.length >= 64) {
+            delete _dashEchoTintCache[echoKeys[0]];
+        }
         _dashEchoTintCache[key] = bmp;
         return bmp;
     }

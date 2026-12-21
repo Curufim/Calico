@@ -1842,9 +1842,21 @@
         } else if (key === 'btn_skills') {
             this._activeSubPanel = 'skills';
         } else if (key === 'btn_config') {
-            this._activeSubPanel = 'config';
+            // m17: stock options scene until a custom Config
+            // sub-view is designed; banner stub retired.
+            SceneManager.push(Scene_Options);
+            return;
         } else if (key === 'btn_save') {
-            this._activeSubPanel = 'save';
+            // m17: stock save scene until a custom Save sub-view
+            // is designed. Respect save-disabled maps/events.
+            if (typeof $gameSystem !== 'undefined' && $gameSystem &&
+                    $gameSystem.isSaveEnabled &&
+                    !$gameSystem.isSaveEnabled()) {
+                DC.audio.buzzer();
+                return;
+            }
+            SceneManager.push(Scene_Save);
+            return;
         }
         this._refreshSubPanelBanner();
     };

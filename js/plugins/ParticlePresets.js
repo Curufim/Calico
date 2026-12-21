@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.4.0 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.
+ * @plugindesc v2.5.0 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.
  * @help
  * ParticlePresets registers reusable ParticleCore presets and provides
  * start/stop handles for continuous effects.
@@ -27,6 +27,12 @@
  * with opts.sprite; on maps it defaults behind the player sprite, in
  * battle behind battler sprites via the ground layer. opts.scale is a
  * size multiplier, opts.tint the rune color, audio:false silences it.
+ *
+ * beam_sequence / continuous_laser are manual sequenced presets
+ * (no skill hookup): live-tracked origin/target endpoints via
+ * from/to points, characters, battlers or sprites, unique tag per
+ * instance, handle {active,stop(),getSplashCount(),getParticles()}.
+ * See ParticlesTutorial.txt laser section for options and clamps.
  *
  * Presets: rain, snow, waterfall_mist, torch, chimney_smoke, pollen,
  * fireflies, dust_shaft, magic_ambience, magical_cast, leaf_drift, ember_rise,
@@ -210,16 +216,20 @@
                 width:16,height:16,lifeMin:110,lifeMax:190,
                 vyMin:-1.5,vyMax:-0.5,scaleStart:0.48,scaleEnd:0.38,
                 opacityStart:165,opacityEnd:0,fieldResponse:0},
+            // Sequenced in spawnBeamSequence/spawnContinuousLaser;
+            // duration is the nominal default total (incl. splash
+            // tail), maxParticles the enforced concurrent cap, space
+            // the no-endpoint-option default (inference overrides).
             beam_sequence: {images:['beam_a','laser_cap','spark_a'],layer:'overlay',space:'world',
-                blend:'add',interval:999,burstCount:1,duration:2,maxParticles:160,
+                blend:'add',interval:999,burstCount:1,duration:106,maxParticles:160,
                 life:14,scaleStart:1,scaleEnd:1,opacityStart:255,opacityEnd:255,
                 colorStart:0x9fd8ff,colorEnd:0x9fd8ff,fieldResponse:0,
                 audio:{spawn:'Flash1',volume:55,pitch:125,cooldown:0,maxConcurrent:3}},
             continuous_laser: {images:['laser_segment','laser_cap','spark_a'],layer:'overlay',space:'world',
-                blend:'add',interval:999,burstCount:1,duration:2,maxParticles:220,
+                blend:'add',interval:999,burstCount:1,duration:160,maxParticles:220,
                 life:120,scaleStart:1,scaleEnd:1,opacityStart:255,opacityEnd:255,
                 colorStart:0x9fd8ff,colorEnd:0x9fd8ff,fieldResponse:0,
-                audio:{spawn:'Flash1',volume:60,pitch:105,cooldown:0,maxConcurrent:2}},
+                audio:{spawn:'Flash1',volume:55,pitch:105,cooldown:0,maxConcurrent:3}},
             residue_fire: residue(['ember_a','ember_b','flame_a','smoke_b'],[0xffd76a,0xff6a1a,0x3a0d00],{blend:'add'}),
             residue_water: residue(['droplet_a','bubble_a','splash_a','ring_a'],[0xe8f8ff,0x55aee8,0x174a7a],{blend:'screen'}),
             residue_earth: residue(['dust_a','dust_b','shard_b','smoke_c'],[0xe8d0a0,0xa67c46,0x3f2c18],{blend:'normal',gravityY:0.025}),
@@ -909,221 +919,555 @@
 
 
     // ---- beam_sequence / continuous_laser (manual presets) ----
-    // Origin = x/y (or opts.from/fromCharacter/fromBattler);
-    // target = opts.toX/toY (or opts.to/targetCharacter/
-    // targetBattler). Map characters resolve to world px, battlers
-    // to battle screen px. Splash = radial sparks + cap flash at
-    // the hit point, biased back along the incoming beam.
-    function laserPoint(opts, x, y, isTarget) {
+    // Origin = x/y (or opts.from/fromCharacter/fromBattler/sprite);
+    // target = opts.toX/toY (or opts.to/targetCharacter/toCharacter/
+    // targetBattler/toBattler/targetSprite). Map characters resolve to
+    // world px, battlers/sprites to screen px; space is inferred from
+    // either endpoint (any screen endpoint => 'screen', else 'world')
+    // unless opts.space overrides. Mixed world/screen endpoints are
+    // converted through the map display offset into the chosen space.
+    // Endpoints are LIVE: character/battler/sprite/point-object refs
+    // are re-resolved every frame by the conductor, so lasers track
+    // moving, dashing or knocked-back endpoints; an endpoint whose
+    // sprite vanishes (death/removal) freezes at its last point.
+    // A supplied endpoint option that cannot resolve, or non-finite
+    // coordinates, aborts the spawn with a warning and returns null
+    // instead of firing along a fallback line.
+    // Degradation order under pool/quality pressure (S15): splash
+    // sparks and halo segments degrade first; conductor, endpoint
+    // caps and the white core segments are critical + protected and
+    // survive. Explicit stop force-kills the protected skeleton.
+    var _laserSeq = 0;
+    var _laserHandles = [];
+    function laserWarn(msg) {
+        if (window.console && console.warn) console.warn('[ParticlePresets] ' + msg);
+    }
+    function laserFinite(v) { return v != null && isFinite(Number(v)); }
+    function laserClamp(v, min, max, def) {
+        var n = Number(v);
+        if (!isFinite(n)) return def;
+        return Math.max(min, Math.min(max, n));
+    }
+    function laserSpriteFor(bt) {
+        var scene = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
+        if (scene && typeof scene._spriteFor === 'function') {
+            try { return scene._spriteFor(bt) || null; } catch (e) { return null; }
+        }
+        return null;
+    }
+    function laserCharacterPoint(ch) {
+        return {x:Number(ch._realX) * 48 + 24, y:Number(ch._realY) * 48 + 12};
+    }
+    // N33: aim by sprite height. Frame height (scaled) and anchor give
+    // the sprite's top; aim sits 42% down from the top (upper-mid
+    // body) for large and small battlers alike, instead of a fixed
+    // spr.y-40. opts.aimOffsetY (px from sprite y) overrides outright;
+    // opts.aimHeightFraction (0..1, height fraction above the aim
+    // point, default 0.58) tunes the height-based point. Sprites with
+    // no measurable height keep the legacy spr.y-40.
+    function laserAimPoint(spr, opts) {
+        if (!spr || !laserFinite(spr.x) || !laserFinite(spr.y)) return null;
+        var x = Number(spr.x), y = Number(spr.y);
+        if (laserFinite(opts.aimOffsetY)) return {x:x, y:y + Number(opts.aimOffsetY)};
+        var fh = 0;
+        if (spr._frame && laserFinite(spr._frame.height)) fh = Number(spr._frame.height);
+        else if (laserFinite(spr.height) && Number(spr.height) > 0) fh = Number(spr.height);
+        else if (spr.bitmap && spr.bitmap.height) fh = Number(spr.bitmap.height);
+        var sy = (spr.scale && laserFinite(spr.scale.y)) ? Math.abs(Number(spr.scale.y)) : 1;
+        fh *= sy;
+        if (fh > 8) {
+            var ay = (spr.anchor && laserFinite(spr.anchor.y)) ? Number(spr.anchor.y) : 1;
+            var frac = laserClamp(opts.aimHeightFraction, 0, 1, 0.58);
+            return {x:x, y:y - ay * fh + (1 - frac) * fh};
+        }
+        return {x:x, y:y - 40};
+    }
+    function laserEndpoint(opts, x, y, isTarget, name) {
+        var label = isTarget ? 'target' : 'origin';
         var pt = isTarget ? opts.to : opts.from;
-        if (pt && isFinite(Number(pt.x)) && isFinite(Number(pt.y)))
-            return {x:Number(pt.x), y:Number(pt.y)};
-        if (isTarget && opts.toX != null && opts.toY != null)
-            return {x:Number(opts.toX), y:Number(opts.toY)};
+        if (pt != null) {
+            if (!laserFinite(pt.x) || !laserFinite(pt.y)) {
+                laserWarn(name + ' ' + label + ' point has non-finite coordinates; spawn aborted.');
+                return null;
+            }
+            return {kind:'point', ref:pt, nativeSpace:null,
+                last:{x:Number(pt.x), y:Number(pt.y)}};
+        }
+        if (isTarget && (opts.toX != null || opts.toY != null)) {
+            if (!laserFinite(opts.toX) || !laserFinite(opts.toY)) {
+                laserWarn(name + ' target needs finite toX and toY together; spawn aborted.');
+                return null;
+            }
+            var tp = {x:Number(opts.toX), y:Number(opts.toY)};
+            return {kind:'point', ref:tp, nativeSpace:null,
+                last:{x:tp.x, y:tp.y}};
+        }
         var ch = isTarget ? (opts.targetCharacter || opts.toCharacter)
             : (opts.character || opts.fromCharacter);
-        if (ch && ch._realX != null)
-            return {x:ch._realX * 48 + 24, y:ch._realY * 48 + 12};
+        if (ch != null) {
+            if (!laserFinite(ch._realX) || !laserFinite(ch._realY)) {
+                laserWarn(name + ' ' + label + ' character unresolved (no _realX/_realY); spawn aborted.');
+                return null;
+            }
+            return {kind:'character', ref:ch, nativeSpace:'world',
+                last:laserCharacterPoint(ch)};
+        }
         var bt = isTarget ? (opts.targetBattler || opts.toBattler)
             : (opts.battler || opts.fromBattler);
         var spr = isTarget ? opts.targetSprite : opts.sprite;
-        if (!spr && bt) {
-            var scene = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
-            if (scene && typeof scene._spriteFor === 'function') {
-                try { spr = scene._spriteFor(bt); } catch (e) { spr = null; }
+        if (spr != null || bt != null) {
+            var aim = laserAimPoint(spr || laserSpriteFor(bt), opts);
+            if (!aim) {
+                laserWarn(name + ' ' + label + ' battler/sprite unresolved in this scene; spawn aborted.');
+                return null;
             }
+            return {kind:(spr != null ? 'sprite' : 'battler'),
+                ref:(spr != null ? spr : bt), nativeSpace:'screen', last:aim};
         }
-        if (spr) return {x:spr.x, y:spr.y - 40};
-        if (!isTarget) return {x:x, y:y};
-        return {x:x + 240, y:y};
+        var def = isTarget ? {x:x + 240, y:y} : {x:x, y:y};
+        return {kind:'point', ref:def, nativeSpace:null,
+            last:{x:def.x, y:def.y}};
+    }
+    function laserEndpointPoint(ep, opts) {
+        var pt = null;
+        if (ep.kind === 'point') {
+            if (laserFinite(ep.ref.x) && laserFinite(ep.ref.y))
+                pt = {x:Number(ep.ref.x), y:Number(ep.ref.y)};
+        } else if (ep.kind === 'character') {
+            if (laserFinite(ep.ref._realX) && laserFinite(ep.ref._realY))
+                pt = laserCharacterPoint(ep.ref);
+        } else if (ep.kind === 'sprite') {
+            pt = laserAimPoint(ep.ref, opts);
+        } else if (ep.kind === 'battler') {
+            var spr = laserSpriteFor(ep.ref);
+            if (spr) pt = laserAimPoint(spr, opts);
+        }
+        if (pt) ep.last = pt; // vanished endpoint freezes at last point
+        return ep.last;
+    }
+    function laserConvert(L, pt, nativeSpace) {
+        if (!nativeSpace || nativeSpace === L.space) return {x:pt.x, y:pt.y};
+        var dx = 0, dy = 0;
+        if (typeof $gameMap !== 'undefined' && $gameMap &&
+                laserFinite($gameMap._displayX) && laserFinite($gameMap._displayY)) {
+            var tw = $gameMap.tileWidth ? $gameMap.tileWidth() : 48;
+            var th = $gameMap.tileHeight ? $gameMap.tileHeight() : 48;
+            dx = Number($gameMap._displayX) * tw;
+            dy = Number($gameMap._displayY) * th;
+        }
+        return nativeSpace === 'world'
+            ? {x:pt.x - dx, y:pt.y - dy}
+            : {x:pt.x + dx, y:pt.y + dy};
+    }
+    function laserRefresh(L) {
+        L.from = laserConvert(L, laserEndpointPoint(L.fromEp, L.opts),
+            L.fromEp.nativeSpace);
+        L.to = laserConvert(L, laserEndpointPoint(L.toEp, L.opts),
+            L.toEp.nativeSpace);
+        var dx = L.to.x - L.from.x, dy = L.to.y - L.from.y;
+        var len = Math.sqrt(dx * dx + dy * dy);
+        L.len = Math.max(1, len);
+        if (len > 0.001) {
+            L.dx = dx / len; L.dy = dy / len;
+            L.angle = Math.atan2(dy, dx);
+        }
+        return L;
     }
     function laserSetup(x, y, opts, name) {
         var pc = core(); if (!pc) return null;
         opts = opts || {};
-        var from = laserPoint(opts, x, y, false);
-        var to = laserPoint(opts, x, y, true);
-        var dx = to.x - from.x, dy = to.y - from.y;
-        var len = Math.max(1, Math.sqrt(dx * dx + dy * dy));
-        return {pc:pc, opts:opts, from:from, to:to, dx:dx / len, dy:dy / len,
-            len:len, angle:Math.atan2(dy, dx),
-            tag:opts.tag || ('particlepreset:' + name),
-            space:opts.space || ((opts.battler || opts.targetBattler) ? 'screen' : 'world'),
-            tint:parseTint(opts.tint != null ? opts.tint : opts.colorStart, 0x9fd8ff),
-            width:Math.max(4, Number(opts.width) || 26),
-            particles:[], splashCount:0};
+        if (!laserFinite(x) || !laserFinite(y)) {
+            laserWarn(name + ' spawn coordinates non-finite; spawn aborted.');
+            return null;
+        }
+        x = Number(x); y = Number(y);
+        var fromEp = laserEndpoint(opts, x, y, false, name);
+        var toEp = laserEndpoint(opts, x, y, true, name);
+        if (!fromEp || !toEp) return null;
+        var space = opts.space;
+        if (space != null && space !== 'world' && space !== 'screen') {
+            laserWarn(name + ' invalid space "' + space + '"; inferring instead.');
+            space = null;
+        }
+        if (!space) {
+            space = (fromEp.nativeSpace === 'screen' ||
+                toEp.nativeSpace === 'screen') ? 'screen' : 'world';
+        }
+        if (fromEp.nativeSpace && toEp.nativeSpace &&
+                fromEp.nativeSpace !== toEp.nativeSpace) {
+            laserWarn(name + ' mixed world/screen endpoints converted ' +
+                'through the map display offset into ' + space + ' space.');
+        }
+        // N34: priority validated; caller 'critical' is honored for the
+        // skeleton only, bulk particles run at 'high' so one laser
+        // cannot bypass every frame/quality cap (N30/N31 reserve).
+        var priority = String(opts.priority || 'high').toLowerCase();
+        if (['critical','high','normal','low','ambient','residue'].indexOf(priority) < 0) {
+            laserWarn(name + ' invalid priority "' + opts.priority + '"; using high.');
+            priority = 'high';
+        }
+        if (priority === 'critical') priority = 'high';
+        var L = {pc:pc, opts:opts, name:name, fromEp:fromEp, toEp:toEp,
+            from:{x:x, y:y}, to:{x:x + 240, y:y}, dx:1, dy:0, len:1, angle:0,
+            // N32: unique tag per instance unless caller supplies one,
+            // so overlapping lasers never share fate or recycle pool.
+            tag:opts.tag || ('particlepreset:' + name + ':' + (++_laserSeq) +
+                ':' + Math.floor(Math.random() * 1000000000)),
+            space:space, priority:priority,
+            tint:parseTint(opts.tint != null ? opts.tint : opts.colorStart,
+                0x9fd8ff) & 0xffffff,
+            width:laserClamp(opts.width, 4, 160, 26),
+            particles:[], splashCount:0, stopped:false, ctrl:null,
+            // String token: core cloneNested deep-clones cfg.data, so
+            // an object token would not survive spawn identity checks.
+            token:'laser-ctrl:' + _laserSeq + ':' +
+                Math.floor(Math.random() * 1000000000),
+            lastCapAge:-999, handle:null,
+            maxParticles:(name === 'beam_sequence' ? 160 : 220)};
+        laserRefresh(L);
+        return L;
     }
-    function laserSplash(L, count, power) {
-        var pc = L.pc, opts = L.opts;
-        L.splashCount += count;
+    function laserLiveCount(L) {
+        var n = 0;
+        for (var i = 0; i < L.particles.length; i++) {
+            var p = L.particles[i];
+            if (p && p.active && p.tag === L.tag) n++;
+        }
+        return n;
+    }
+    // Single spawn gate: enforces the definition maxParticles cap on
+    // bulk particles (skeleton critical spawns always pass), dedupes
+    // the handle particle registry, and reports success honestly.
+    function laserSpawn(L, cfg) {
+        if (L.stopped) return null;
+        if (cfg.priority !== 'critical' &&
+                laserLiveCount(L) >= L.maxParticles) return null;
+        var p = L.pc.spawn(cfg);
+        if (p && L.particles.indexOf(p) < 0) L.particles.push(p);
+        return p;
+    }
+    function laserHandle(L, duration) {
+        var handle = {name:L.name, tag:L.tag, fields:[],
+            particles:L.particles, duration:duration,
+            getSplashCount:function() { return L.splashCount; },
+            getParticles:function() {
+                var out = [];
+                for (var i = 0; i < L.particles.length; i++) {
+                    var p = L.particles[i];
+                    if (p && p.active && p.tag === L.tag) out.push(p);
+                }
+                return out;
+            },
+            stop:function() {
+                if (L.stopped) return false;
+                L.stopped = true;
+                L.pc.killByTag(L.tag, true);
+                return true;
+            }};
+        // N25: active is live state, not a spawn-time constant. It
+        // clears on stop, on conductor death (natural completion or
+        // scene cleanup), and if the conductor slot was recycled.
+        Object.defineProperty(handle, 'active', {enumerable:true,
+            get:function() {
+                return !L.stopped && !!L.ctrl && L.ctrl.active &&
+                    L.ctrl.tag === L.tag &&
+                    !!(L.ctrl.data && L.ctrl.data.laserToken === L.token);
+            }});
+        L.handle = handle;
+        for (var i = _laserHandles.length - 1; i >= 0; i--) {
+            if (!_laserHandles[i].active) _laserHandles.splice(i, 1);
+        }
+        _laserHandles.push(handle);
+        return handle;
+    }
+    // Splash = radial sparks + cap flash at the hit point, biased back
+    // along the incoming beam. N22: cap opacity/scale reduced and cap
+    // spawns throttled to one per 6f, so fast sequences and the
+    // continuous splash no longer stack into a saturated white disc.
+    // getSplashCount counts sparks actually spawned, not attempted.
+    function laserSplash(L, count, power, age) {
+        var opts = L.opts, spawned = 0;
         for (var i = 0; i < count; i++) {
             var back = Math.PI + (Math.random() - 0.5) * 2.2;
             var ang = L.angle + back + (Math.random() - 0.5) * 0.7;
             var spd = (1.2 + Math.random() * 3.4) * power;
-            var p = pc.spawn({
+            var p = laserSpawn(L, {
                 image:['spark_a','spark_b','mote_a'][i % 3],
                 x:L.to.x, y:L.to.y, life:16 + Math.random() * 22,
                 vx:Math.cos(ang) * spd, vy:Math.sin(ang) * spd - 0.4,
                 gravityY:0.06, layer:'overlay', space:L.space, blend:'add',
-                tag:L.tag, priority:opts.priority || 'high', fieldResponse:0,
+                tag:L.tag, priority:L.priority, fieldResponse:0,
                 scaleStart:0.30 + Math.random() * 0.25, scaleEnd:0.05,
                 opacityStart:255, opacityEnd:0,
                 colorStart:0xffffff, colorEnd:L.tint});
-            if (p) L.particles.push(p);
+            if (p) spawned++;
         }
-        var cap = pc.spawn({
-            image:'laser_cap', x:L.to.x, y:L.to.y, life:14,
-            layer:'overlay', space:L.space, blend:'add', tag:L.tag,
-            priority:opts.priority || 'high', fieldResponse:0,
-            scaleStart:L.width / 32, scaleEnd:L.width / 18,
-            opacityStart:230, opacityEnd:0,
-            colorStart:L.tint, colorEnd:L.tint});
-        if (cap) L.particles.push(cap);
+        L.splashCount += spawned;
+        var now = laserFinite(age) ? Number(age) : 0;
+        if (now - L.lastCapAge >= 6) {
+            L.lastCapAge = now;
+            laserSpawn(L, {
+                image:'laser_cap', x:L.to.x, y:L.to.y, life:14,
+                layer:'overlay', space:L.space, blend:'add', tag:L.tag,
+                priority:'critical', protected:true, fieldResponse:0,
+                scaleStart:L.width / 40, scaleEnd:L.width / 26,
+                opacityStart:120, opacityEnd:0,
+                colorStart:L.tint, colorEnd:L.tint});
+        }
+        return spawned;
     }
-    function laserAudio(L, pitch) {
-        if (L.opts.audio === false || !L.pc.playAudioCue) return;
+    // N26: attenuation/pan anchor is the endpoint nearer the listener
+    // (player on maps, screen center in battle), not the target alone,
+    // so a beam fired beside the player is audible at any range.
+    function laserAudio(L, pitch, volumeScale) {
+        if (L.opts.audio === false || !L.pc.playAudioCue) return false;
         var audio = merge({spawn:'Flash1', volume:55, pitch:pitch,
             cooldown:0, maxConcurrent:3},
             (L.opts.audio && typeof L.opts.audio === 'object') ? L.opts.audio : {});
-        L.pc.playAudioCue(audio, {x:L.to.x, y:L.to.y, space:L.space}, 'spawn');
+        if (volumeScale != null && laserFinite(audio.volume))
+            audio.volume = Math.round(Number(audio.volume) * volumeScale);
+        var rx, ry;
+        if (L.space === 'world' && typeof $gamePlayer !== 'undefined' &&
+                $gamePlayer && laserFinite($gamePlayer._realX)) {
+            rx = Number($gamePlayer._realX) * 48 + 24;
+            ry = Number($gamePlayer._realY) * 48 + 12;
+        } else {
+            rx = ((typeof Graphics !== 'undefined' && Graphics.width) || 960) / 2;
+            ry = ((typeof Graphics !== 'undefined' && Graphics.height) || 540) / 2;
+        }
+        var df = (L.from.x - rx) * (L.from.x - rx) + (L.from.y - ry) * (L.from.y - ry);
+        var dt = (L.to.x - rx) * (L.to.x - rx) + (L.to.y - ry) * (L.to.y - ry);
+        var pt = df <= dt ? L.from : L.to;
+        return L.pc.playAudioCue(audio, {x:pt.x, y:pt.y, space:L.space}, 'spawn');
     }
     function spawnBeamSequence(x, y, opts) {
+        opts = opts || {};
         var L = laserSetup(x, y, opts, 'beam_sequence');
         if (!L) return null;
-        var count = Math.max(1, Math.min(24, Math.round(Number(opts.count) || 5)));
-        var interval = Math.max(2, Math.round(Number(opts.interval) || 14));
-        var travel = Math.max(3, Math.round(Number(opts.travel) || 10));
+        var count = Math.round(laserClamp(opts.count, 1, 24, 5));
+        var travel = Math.round(laserClamp(opts.travel, 3, 3600, 10));
+        var interval = Math.round(laserClamp(opts.interval, 2, 3600, 14));
+        // N35: overlap cost cap. At most 3 bolts in flight at once;
+        // faster requested intervals are raised (count/travel kept).
+        var minInterval = Math.max(2, Math.floor((travel + 2) / 3) + 1);
+        if (interval < minInterval) {
+            laserWarn('beam_sequence interval raised to ' + minInterval +
+                ' to cap concurrent bolts at 3.');
+            interval = minInterval;
+        }
+        // N23: total sequence must fit the core 36000f particle life.
+        if (interval * (count - 1) + travel + 40 > 36000) {
+            if (count > 1)
+                interval = Math.max(minInterval,
+                    Math.floor((36000 - 40 - travel) / (count - 1)));
+            if (interval * (count - 1) + travel + 40 > 36000)
+                travel = Math.max(3, 36000 - 40 - interval * (count - 1));
+            laserWarn('beam_sequence timing clamped to fit 36000f: ' +
+                'interval ' + interval + ', travel ' + travel + '.');
+        }
         var total = interval * (count - 1) + travel + 40;
-        var fired = 0, impacted = 0;
-        var ctrl = L.pc.spawn({
+        var fired = 0, impacted = 0, boltOk = [];
+        function spawnBolt() {
+            // N17/N20: tip travels origin->target, tail clipped at the
+            // origin and at most 150px behind the tip. No overshoot,
+            // no tail behind the origin, no full-opacity bolt parked
+            // on the origin; splash fires the frame the tip arrives,
+            // then the bolt shrinks into the impact over 2f.
+            return laserSpawn(L, {
+                image:'beam_a', x:L.from.x, y:L.from.y,
+                life:travel + 2, rotation:L.angle * 180 / Math.PI,
+                layer:'overlay', space:L.space, blend:'add',
+                tag:L.tag, priority:L.priority, fieldResponse:0,
+                scaleXStart:0.01, scaleXEnd:0.01,
+                scaleYStart:L.width / 64, scaleYEnd:L.width / 64,
+                opacityStart:0, opacityEnd:0,
+                colorStart:L.tint, colorEnd:L.tint,
+                onUpdate:function(bp) {
+                    var beamLen = Math.min(L.len, 150);
+                    var tipD, tailD, fade;
+                    if (bp.age <= travel) {
+                        var t = Math.min(1, bp.age / travel);
+                        var ease = 1 - (1 - t) * (1 - t);
+                        tipD = ease * L.len;
+                        tailD = Math.max(0, tipD - beamLen);
+                        fade = 1;
+                    } else {
+                        var u = Math.min(1, (bp.age - travel) / 2);
+                        tipD = L.len;
+                        tailD = Math.max(0, L.len - beamLen);
+                        tailD += (L.len - tailD) * u;
+                        fade = 1 - u;
+                    }
+                    var mid = (tipD + tailD) / 2;
+                    bp.x = L.from.x + L.dx * mid;
+                    bp.y = L.from.y + L.dy * mid;
+                    bp.rotation = L.angle;
+                    bp.tint = L.tint;
+                    bp.startScaleX = bp.endScaleX =
+                        Math.max(0.01, tipD - tailD) / 64;
+                    bp.startScaleY = bp.endScaleY = L.width / 64;
+                    bp.opacity = Math.round(255 * Math.max(0, fade));
+                }});
+        }
+        var ctrl = laserSpawn(L, {
             image:'glow', x:L.from.x, y:L.from.y, life:total,
             layer:'overlay', space:L.space, blend:'add', tag:L.tag,
-            priority:opts.priority || 'high', fieldResponse:0,
+            priority:'critical', protected:true, fieldResponse:0,
+            data:{laserToken:L.token},
             scaleStart:0.01, scaleEnd:0.01, opacityStart:0, opacityEnd:0,
             onUpdate:function(pp) {
+                laserRefresh(L);
+                pp.x = L.from.x; pp.y = L.from.y;
                 while (fired < count && pp.age >= fired * interval) {
+                    var idx = fired;
                     fired++;
-                    (function() {
-                        var beamLen = Math.min(L.len, 150);
-                        var b = L.pc.spawn({
-                            image:'beam_a', x:L.from.x, y:L.from.y,
-                            life:travel, rotation:L.angle * 180 / Math.PI,
-                            layer:'overlay', space:L.space, blend:'add',
-                            tag:L.tag, priority:opts.priority || 'high',
-                            fieldResponse:0,
-                            scaleXStart:beamLen / 64, scaleXEnd:beamLen / 64,
-                            scaleYStart:L.width / 64, scaleYEnd:L.width / 64,
-                            opacityStart:255, opacityEnd:255,
-                            colorStart:L.tint, colorEnd:L.tint,
-                            onUpdate:function(bp) {
-                                var t = Math.min(1, bp.age / travel);
-                                var ease = 1 - (1 - t) * (1 - t);
-                                var d = ease * L.len;
-                                bp.x = L.from.x + L.dx * d;
-                                bp.y = L.from.y + L.dy * d;
-                                bp.rotation = L.angle;
-                                bp.tint = L.tint;
-                                bp.opacity = t < 0.75 ? 255 :
-                                    Math.round(255 * (1 - (t - 0.75) / 0.25));
-                            }});
-                        if (b) L.particles.push(b);
-                        laserAudio(L, 125);
-                    })();
+                    boltOk[idx] = !!spawnBolt();
+                    // N26: no bolt, no sound.
+                    if (boltOk[idx]) laserAudio(L, 125);
                 }
                 while (impacted < count &&
                         pp.age >= impacted * interval + travel) {
+                    var j = impacted;
                     impacted++;
-                    laserSplash(L, 14, 1);
+                    if (boltOk[j]) laserSplash(L, 14, 1, pp.age);
                 }
             }});
-        if (ctrl) L.particles.push(ctrl);
-        return {name:'beam_sequence', tag:L.tag, fields:[],
-            particles:L.particles, duration:total, active:true,
-            getSplashCount:function() { return L.splashCount; }};
+        L.ctrl = ctrl;
+        if (!ctrl)
+            laserWarn('beam_sequence conductor dropped (pool saturated); sequence aborted, no audio.');
+        return laserHandle(L, total);
     }
     function spawnContinuousLaser(x, y, opts) {
+        opts = opts || {};
         var L = laserSetup(x, y, opts, 'continuous_laser');
         if (!L) return null;
-        var duration = Math.max(20, Math.round(Number(opts.duration) || 120));
-        var spacing = 64;
-        var segs = Math.max(1, Math.ceil(L.len / spacing) + 1);
+        // N23: firing duration clamped so duration + splash tail fits
+        // the core 36000f life and the fade-out always plays.
+        var duration = Math.round(laserClamp(opts.duration, 20, 35960, 120));
+        // N18/N31/N35: exact tiling. Segment intervals partition
+        // [0,len] with no gap, overshoot, pop-off or invisible slots;
+        // segment count is capped at 48 per layer by widening the
+        // spacing on very long lasers (uniform texture stretches).
+        // Intervals rescale proportionally as tracked endpoints move.
+        var spacing = Math.max(64, Math.ceil(L.len / 48));
+        var segs = Math.max(1, Math.min(48, Math.ceil(L.len / spacing)));
         function envelope(age) {
             var fadeIn = Math.min(1, age / 8);
             var fadeOut = age > duration - 14 ?
                 Math.max(0, (duration - age) / 14) : 1;
             return fadeIn * fadeOut;
         }
-        function layer(widthMult, opacity, tint, scrollSpeed) {
-            for (var i = 0; i < segs; i++) {
-                (function(i) {
-                    var p = L.pc.spawn({
-                        image:'laser_segment', x:L.from.x, y:L.from.y,
-                        life:duration, rotation:L.angle * 180 / Math.PI,
-                        layer:'overlay', space:L.space, blend:'add',
-                        tag:L.tag, priority:opts.priority || 'high',
-                        fieldResponse:0,
-                        scaleXStart:spacing / 128,
-                        scaleXEnd:spacing / 128,
-                        scaleYStart:L.width * widthMult / 64,
-                        scaleYEnd:L.width * widthMult / 64,
-                        opacityStart:0, opacityEnd:0,
-                        colorStart:tint, colorEnd:tint,
-                        onUpdate:function(pp) {
-                            var scroll = (pp.age * scrollSpeed) % spacing;
-                            var d = i * spacing + scroll;
-                            var frac = d / L.len;
-                            pp.x = L.from.x + L.dx * d;
-                            pp.y = L.from.y + L.dy * d;
-                            pp.rotation = L.angle;
-                            pp.tint = tint;
-                            var endFade = frac > 1 ? 0 :
-                                Math.min(1, (1 - frac) * 6 + 0.25);
-                            var flicker = 0.88 + 0.12 *
-                                Math.sin(pp.age * 0.9 + i * 1.7);
-                            pp.opacity = Math.round(opacity *
-                                envelope(pp.age) * endFade * flicker);
-                            var wob = 1 + 0.10 *
-                                Math.sin(pp.age * 0.7 + i);
-                            pp.startScaleY = pp.endScaleY =
-                                L.width * widthMult * wob / 64;
-                        }});
-                    if (p) L.particles.push(p);
-                })(i);
-            }
+        // Conductor first (N30/N31): critical + protected, so pool
+        // saturation and adaptive quality degrade splash/halo before
+        // the laser skeleton. Life covers the splash tail (N27).
+        var lastSplashAge = 3, lastAudioAge = 0;
+        var ctrl = laserSpawn(L, {
+            image:'glow', x:L.to.x, y:L.to.y, life:duration + 40,
+            layer:'overlay', space:L.space, blend:'add', tag:L.tag,
+            priority:'critical', protected:true, fieldResponse:0,
+            data:{laserToken:L.token},
+            scaleStart:0.01, scaleEnd:0.01, opacityStart:0, opacityEnd:0,
+            onUpdate:function(pp) {
+                laserRefresh(L);
+                pp.x = L.to.x; pp.y = L.to.y;
+                // N27: elapsed-age scheduling, robust at any time
+                // scale (age % 3 fired ~once at dt 0.3).
+                if (pp.age > 6 && pp.age < duration - 8 &&
+                        pp.age - lastSplashAge >= 6) {
+                    lastSplashAge = pp.age;
+                    laserSplash(L, 3, 0.85, pp.age);
+                }
+                // N26: sustain tick every 30f at reduced volume;
+                // opts.audio.sustain:false disables, audio:false
+                // silences everything.
+                if (pp.age >= 30 && pp.age < duration - 10 &&
+                        pp.age - lastAudioAge >= 30 &&
+                        !(L.opts.audio && typeof L.opts.audio === 'object' &&
+                            L.opts.audio.sustain === false)) {
+                    lastAudioAge = pp.age;
+                    laserAudio(L, 105, 0.55);
+                }
+            }});
+        L.ctrl = ctrl;
+        if (!ctrl) {
+            laserWarn('continuous_laser conductor dropped (pool saturated); laser aborted, no audio.');
+            return laserHandle(L, duration + 40);
         }
-        layer(1.9, 150, L.tint, 7);          // halo
-        layer(0.85, 255, 0xffffff, 11);      // white core
-        // Origin + impact caps, life = duration.
-        [L.from, L.to].forEach(function(pt, idx) {
-            var cap = L.pc.spawn({
+        // Origin + impact caps, life = firing duration.
+        [0, 1].forEach(function(idx) {
+            var pt = idx ? L.to : L.from;
+            laserSpawn(L, {
                 image:'laser_cap', x:pt.x, y:pt.y, life:duration,
                 layer:'overlay', space:L.space, blend:'add', tag:L.tag,
-                priority:opts.priority || 'high', fieldResponse:0,
+                priority:'critical', protected:true, fieldResponse:0,
                 scaleStart:L.width / 26, scaleEnd:L.width / 26,
                 opacityStart:0, opacityEnd:0,
                 colorStart:idx ? 0xffffff : L.tint,
                 colorEnd:idx ? 0xffffff : L.tint,
                 onUpdate:function(pp) {
+                    var p = idx ? L.to : L.from;
+                    pp.x = p.x; pp.y = p.y;
                     pp.opacity = Math.round(235 * envelope(pp.age) *
                         (0.9 + 0.1 * Math.sin(pp.age * 1.1 + idx * 2)));
                     pp.tint = idx ? 0xffffff : L.tint;
                 }});
-            if (cap) L.particles.push(cap);
         });
-        // Continuous splash while firing.
-        var ctrl = L.pc.spawn({
-            image:'glow', x:L.to.x, y:L.to.y, life:duration,
-            layer:'overlay', space:L.space, blend:'add', tag:L.tag,
-            priority:opts.priority || 'high', fieldResponse:0,
-            scaleStart:0.01, scaleEnd:0.01, opacityStart:0, opacityEnd:0,
-            onUpdate:function(pp) {
-                if (pp.age > 6 && pp.age < duration - 8 && pp.age % 3 === 0)
-                    laserSplash(L, 3, 0.85);
-            }});
-        if (ctrl) L.particles.push(ctrl);
-        laserAudio(L, 105);
-        return {name:'continuous_laser', tag:L.tag, fields:[],
-            particles:L.particles, duration:duration, active:true,
-            getSplashCount:function() { return L.splashCount; }};
+        function layer(widthMult, opacity, tint, waveSpeed, priority, prot) {
+            var spawned = 0;
+            for (var i = 0; i < segs; i++) {
+                (function(i) {
+                    var u0 = i / segs, u1 = (i + 1) / segs;
+                    var mid0 = (u0 + u1) / 2 * L.len;
+                    var p = laserSpawn(L, {
+                        image:'laser_segment',
+                        x:L.from.x + L.dx * mid0,
+                        y:L.from.y + L.dy * mid0,
+                        life:duration, rotation:L.angle * 180 / Math.PI,
+                        layer:'overlay', space:L.space, blend:'add',
+                        tag:L.tag, priority:priority, protected:prot,
+                        fieldResponse:0,
+                        scaleXStart:(u1 - u0) * L.len / 128,
+                        scaleXEnd:(u1 - u0) * L.len / 128,
+                        scaleYStart:L.width * widthMult / 64,
+                        scaleYEnd:L.width * widthMult / 64,
+                        opacityStart:0, opacityEnd:0,
+                        colorStart:tint, colorEnd:tint,
+                        onUpdate:function(pp) {
+                            var s = u0 * L.len, e = u1 * L.len;
+                            var m = (s + e) / 2;
+                            pp.x = L.from.x + L.dx * m;
+                            pp.y = L.from.y + L.dy * m;
+                            pp.rotation = L.angle;
+                            pp.tint = tint;
+                            // N21: laser_segment is uniform along x,
+                            // so scrolling centers only produced 64px
+                            // flicker bands. Flow is a brightness/
+                            // width wave phased by distance along the
+                            // beam (core ~11px/f, halo ~7px/f), with
+                            // no segment-index steps or wrap jumps.
+                            var phase = pp.age * waveSpeed - m * 0.018;
+                            var flicker = 0.92 + 0.08 * Math.sin(phase);
+                            pp.opacity = Math.round(opacity *
+                                envelope(pp.age) * flicker);
+                            var wob = 1 + 0.06 *
+                                Math.sin(phase * 0.7 + 1.3);
+                            pp.startScaleX = pp.endScaleX =
+                                Math.max(0.01, e - s) / 128;
+                            pp.startScaleY = pp.endScaleY =
+                                L.width * widthMult * wob / 64;
+                        }});
+                    if (p) spawned++;
+                })(i);
+            }
+            return spawned;
+        }
+        // White core before halo: core is critical + protected and
+        // survives quality drops intact; halo degrades first.
+        var coreSpawned = layer(0.85, 255, 0xffffff, 0.20, 'critical', true);
+        layer(1.9, 150, L.tint, 0.13, L.priority, false);
+        if (coreSpawned > 0) laserAudio(L, 105);
+        else laserWarn('continuous_laser core dropped (pool saturated); no audio.');
+        return laserHandle(L, duration + 40);
     }
 
     function registerAll(force) {
@@ -1154,12 +1498,10 @@
                 merge({tag:'particlepreset:soul_departure'}, opts || {}));
         }
         if (key === 'beam_sequence') {
-            return spawnBeamSequence(Number(x || 0), Number(y || 0),
-                merge({tag:'particlepreset:beam_sequence'}, opts || {}));
+            return spawnBeamSequence(x == null ? 0 : x, y == null ? 0 : y, opts || {});
         }
         if (key === 'continuous_laser') {
-            return spawnContinuousLaser(Number(x || 0), Number(y || 0),
-                merge({tag:'particlepreset:continuous_laser'}, opts || {}));
+            return spawnContinuousLaser(x == null ? 0 : x, y == null ? 0 : y, opts || {});
         }
         if (key === 'magical_cast') {
             return spawnMagicalCast(Number(x || 0), Number(y || 0),
@@ -1185,28 +1527,46 @@
         if (!emitter) return null;
         var handle = {name:key, tag:tag, emitters:[emitter], fields:emitter.fields || [],
             stop:function() { return stop(handle); }};
+        Object.defineProperty(handle, 'active', {enumerable:true,
+            get:function() { return !!emitter.active; }});
         _handles.push(handle);
         return handle;
     }
     function stop(handleOrTag) {
         var pc = core(); if (!pc) return false;
         var stopped = false;
+        // Laser instances: exact handle or unique tag stops one;
+        // the preset name stops every live instance of that preset.
+        for (var li = _laserHandles.length - 1; li >= 0; li--) {
+            var lh = _laserHandles[li];
+            if (lh === handleOrTag || lh.tag === handleOrTag ||
+                    lh.name === handleOrTag) {
+                if (!lh.stop()) pc.killByTag(lh.tag, true);
+                _laserHandles.splice(li, 1);
+                stopped = true;
+            }
+        }
         for (var i = _handles.length - 1; i >= 0; i--) {
             var h = _handles[i];
             if (h === handleOrTag || h.tag === handleOrTag || h.name === handleOrTag) {
-                for (var e = 0; e < h.emitters.length; e++) pc.stopEmitter(h.emitters[e], true);
-                pc.killByTag(h.tag);
+                for (var e = 0; e < h.emitters.length; e++) {
+                    var em = h.emitters[e];
+                    if (em && typeof em.stop === 'function') em.stop();
+                    else pc.stopEmitter(em, true);
+                }
+                pc.killByTag(h.tag, true);
                 _handles.splice(i, 1);
                 stopped = true;
             }
         }
         if (!stopped && typeof handleOrTag === 'string') {
-            pc.killByTag(handleOrTag);
-            pc.killByTag('particlepreset:' + normalize(handleOrTag));
+            pc.killByTag(handleOrTag, true);
+            pc.killByTag('particlepreset:' + normalize(handleOrTag), true);
             stopped = true;
         }
         return stopped;
     }
+
 
     registerAll();
     window.ParticlePresets = {

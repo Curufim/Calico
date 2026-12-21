@@ -629,16 +629,20 @@
             });
         }
         ctx.restore();
-        ctx.save();
-        gaugePolygon(ctx, 0.5, 0.5, w - 1, h - 1, skew);
-        ctx.strokeStyle = opts.outline || '#493d34';
-        ctx.lineWidth = 2;
-        ctx.stroke();
-        gaugePolygon(ctx, 1.5, 1.5, w - 3, h - 3, Math.max(0, skew - 1));
-        ctx.strokeStyle = 'rgba(0,0,0,0.9)';
-        ctx.lineWidth = 1;
-        ctx.stroke();
-        ctx.restore();
+        // Borderless plates (opts.borderless): fill + track only, no
+        // outline/track border strokes. Default keeps the outline.
+        if (!opts.borderless) {
+            ctx.save();
+            gaugePolygon(ctx, 0.5, 0.5, w - 1, h - 1, skew);
+            ctx.strokeStyle = opts.outline || '#493d34';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+            gaugePolygon(ctx, 1.5, 1.5, w - 3, h - 3, Math.max(0, skew - 1));
+            ctx.strokeStyle = 'rgba(0,0,0,0.9)';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            ctx.restore();
+        }
         bmp._setDirty();
         return bmp;
     }
@@ -650,12 +654,14 @@
             return drawGaugeInto(new Bitmap(Math.max(1, w), Math.max(1, h)), opts);
         },
         // Cached full/empty plate in BattleUI language.
-        plate: function(kind, w, h, filled, palette) {
+        plate: function(kind, w, h, filled, palette, borderless) {
             var pal = palette || GAUGE_PALETTES[kind] || GAUGE_PALETTES.hp;
             return cachedBitmap('gaugePlate|' + kind + '|' + w + 'x' + h + '|' +
-                filled + '|' + pal.join(','), w, h, function(bmp) {
+                filled + '|' + pal.join(',') + '|' + (borderless ? 1 : 0),
+                w, h, function(bmp) {
                     drawGaugeInto(bmp, { kind: kind, palette: pal,
-                                         ratio: filled ? 1 : 0 });
+                                         ratio: filled ? 1 : 0,
+                                         borderless: !!borderless });
                 });
         },
         cap: function(h) {
@@ -686,7 +692,7 @@
             });
         },
         // Action fill + arrowhead as one path; returns tip x or -1.
-        actionFill: function(bmp, fillW, palette, isFull) {
+        actionFill: function(bmp, fillW, palette, isFull, borderless) {
             var w = bmp.width, h = bmp.height, ctx = bmp._context;
             bmp.clear();
             if (fillW <= 0) { bmp._setDirty(); return -1; }
@@ -715,8 +721,10 @@
             ctx.fillStyle = pal[2];
             ctx.fillRect(0, h - Math.max(2, Math.floor(h * 0.28)), w, h);
             ctx.restore();
-            ctx.strokeStyle = '#493d34'; ctx.lineWidth = 2; ctx.stroke();
-            ctx.strokeStyle = 'rgba(0,0,0,0.9)'; ctx.lineWidth = 1; ctx.stroke();
+            if (!borderless) {
+                ctx.strokeStyle = '#493d34'; ctx.lineWidth = 2; ctx.stroke();
+                ctx.strokeStyle = 'rgba(0,0,0,0.9)'; ctx.lineWidth = 1; ctx.stroke();
+            }
             ctx.restore();
             bmp._setDirty();
             return tipX;

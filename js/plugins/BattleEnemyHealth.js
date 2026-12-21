@@ -44,9 +44,11 @@
  * --------------
  *   Full heart  = 10 HP     Half heart = 5 HP     Empty = 0 HP
  *   Max 8 hearts per layer
- *   Layer 0: 0–80 HP (red)
- *   Layer 1: 81–160 HP (yellow)
- *   Layer 2: 161–240 HP (fuchsia)
+ *   Layer 0: 0-80 HP (red)
+ *   Layer 1: 81-160 HP (yellow)
+ *   Layer 2: 161-240 HP (fuchsia)
+ *   Layers continue past 240 (9 authored colors, then cycle);
+ *   layer numeral/pips show depth. No HP cap (m6).
  *
  *   Only the topmost non-empty layer is visible (overlaid display).
  *   When the top layer depletes, the layer below takes over.
@@ -365,9 +367,14 @@
     Sprite_EnemyHearts.prototype._layers = function() {
         var maxHP = this._battler.mhp;
         var out = [];
-        for (var L = 0; L < LAYER_COLORS.length; L++) {
+        // m6: no 720 HP ceiling. Colors cycle after the authored
+        // palette; numeral distinguishes cycled layers (S10: not
+        // color alone).
+        var layerCount = Math.max(0, Math.ceil(maxHP / HP_PER_LAYER));
+        for (var L = 0; L < layerCount; L++) {
             var cap = Math.min(MAX_HEARTS, Math.max(0, Math.ceil((maxHP - L * HP_PER_LAYER) / HP_PER_HEART)));
-            if (cap > 0) out.push({ layerIndex: L, maxHearts: cap, color: LAYER_COLORS[L] });
+            if (cap > 0) out.push({ layerIndex: L, maxHearts: cap,
+                color: LAYER_COLORS[L % LAYER_COLORS.length] });
         }
         return out;
     };
@@ -421,7 +428,7 @@
         if (!this._battler || this._battler.isDead() || ratio <= 0) return 0;
         var approxHP = ratio * this._battler.mhp;
         var r = Math.round(approxHP / 5) * 5;
-        return Math.max(5, Math.min(HP_PER_LAYER * LAYER_COLORS.length, r));
+        return Math.max(5, Math.min(this._battler.mhp, r));
     };
 
     Sprite_EnemyHearts.prototype._renderHeartsToBitmap = function(targetBmp, roundedHP, layers, silhouette) {
@@ -517,15 +524,20 @@
         if (totalLayers > 1 && current > 0) {
             var roman = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX'][current - 1] || String(current);
             var romanW = roman.length * 10;
-            var contentW = romanW + 2 + totalLayers * 7;
+            // Pips beyond bitmap width would clip; numeral carries
+            // exact depth, pips show at most the last 9 layers.
+            var pipCount = Math.min(totalLayers, 9);
+            var pipStart = totalLayers - pipCount;
+            var contentW = romanW + 2 + pipCount * 7;
             var startX = bmp.width - contentW;
             bmp.fontSize = 10;
             bmp.textColor = '#ffffff';
             bmp.outlineColor = 'rgba(0,0,0,0.95)';
             bmp.outlineWidth = 3;
             bmp.drawText(roman, startX, 0, romanW + 4, 14, 'left');
-            for (var i = 0; i < totalLayers; i++) {
-                var x = startX + romanW + 5 + i * 7;
+            for (var pi = 0; pi < pipCount; pi++) {
+                var i = pipStart + pi;
+                var x = startX + romanW + 5 + pi * 7;
                 var y = 7;
                 ctx.save();
                 ctx.beginPath();
@@ -535,7 +547,7 @@
                 ctx.lineTo(x - 3, y);
                 ctx.closePath();
                 if (i < current) {
-                    ctx.fillStyle = LAYER_COLORS[i];
+                    ctx.fillStyle = LAYER_COLORS[i % LAYER_COLORS.length];
                     ctx.fill();
                 }
                 ctx.strokeStyle = '#100e0e';

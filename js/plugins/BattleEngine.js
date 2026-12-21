@@ -299,7 +299,7 @@
     function getSkillTpCost(skill) {
         if (!skill) return 0;
         if (skill.note) {
-            var m = normalizeNoteText(skill.note).match(/\$lb:([123])/i);
+            var m = normalizeNoteText(skill.note).match(/\$lb:([123])(?![0-9])/i);
             if (m) return Number(m[1]) * 333;
         }
         return Math.max(0, Math.floor(Number(skill.tpCost) || 0));
@@ -334,7 +334,7 @@
     function isSpecialSkill(skill) {
         if (!skill) return false;
         if (skill.note && (/\$special\b/i.test(normalizeNoteText(skill.note)) ||
-                /\$lb:[123]/i.test(normalizeNoteText(skill.note)))) {
+                /\$lb:[123](?![0-9])/i.test(normalizeNoteText(skill.note)))) {
             return true;
         }
         return skill.stypeId === 2;
@@ -581,7 +581,10 @@
         }
         this._svCache = {
             svName:   noteTagValue(note, 'sv'),
-            svScale:  Number(noteTagValue(note, 'svscale') || 1),
+            svScale:  (function() {
+                var v = Number(noteTagValue(note, 'svscale'));
+                return (isFinite(v) && v > 0) ? v : 1;
+            })(),
             svPos:    pos,
             svMirror: noteTagFlag(note, 'svmirror'),
             svRows:   Number(noteTagValue(note, 'svrows') || 0) || null,
@@ -2491,7 +2494,7 @@
 
             var anchorMatch = rawNote.match(/\$fxanchor:\s*([^\r\n]+)/i);
             if (anchorMatch) {
-                var aParts = String(anchorMatch[1]).trim().split(/[,->]/);
+                var aParts = String(anchorMatch[1]).trim().split(/\s*(?:,|->)\s*/);
                 if (aParts[0] && aParts[0].trim()) originAnchor = aParts[0].trim().toLowerCase();
                 if (aParts[1] && aParts[1].trim()) targetAnchor = aParts[1].trim().toLowerCase();
             }
@@ -2770,6 +2773,18 @@
     };
 
     Scene_Battle.prototype._cleanupAllAnimFx = function() {
+        // m4: bound emitters on still-active anim sprites were left
+        // running at battle terminate (only job emitters stopped).
+        if (Array.isArray(this._activeBattleAnims)) {
+            for (var a = this._activeBattleAnims.length - 1; a >= 0; a--) {
+                var animSpr = this._activeBattleAnims[a];
+                if (animSpr) {
+                    this._cleanupAnimFxForSprite(animSpr);
+                    if (animSpr.parent) animSpr.parent.removeChild(animSpr);
+                }
+            }
+            this._activeBattleAnims = [];
+        }
         if (Array.isArray(this._animFxJobs)) {
             for (var i = 0; i < this._animFxJobs.length; i++) {
                 var job = this._animFxJobs[i];
@@ -3997,6 +4012,16 @@
     Scene_Battle.prototype.terminate = function() {
         Scene_Base.prototype.terminate.call(this);
         this._cleanupAllAnimFx();
+        // m4: announcement/combo are module state; do not carry a
+        // stale banner or combo chain into the next battle/scene.
+        if (BattleManager._announcement) {
+            BattleManager._announcement.timer = 0;
+            BattleManager._announcement.name = '';
+            BattleManager._announcement.action = '';
+        }
+        if (window.BattleDamage && typeof BattleDamage.resetCombo === 'function') {
+            BattleDamage.resetCombo();
+        }
         this._resetActionState();
         this._turnQueue = [];
         this._activeStep = null;
@@ -4015,6 +4040,54 @@
         this._magicalCastState = null;
         this._fleeSucceeded = false;
     };
+
+    // m4: battle-transient fields on saved objects. _svCache is a
+    // derived note cache (stale after DB edits / unversioned in old
+    // saves): drop it, it rebuilds on demand. _charge/_groupTp/
+    // _svStatusTurns are clamped to finite in-range values so a
+    // malformed or pre-plugin save cannot poison CTB/TP/status.
+    function sanitizeBattleSaveFields() {
+        var actors = (typeof $gameActors !== 'undefined' && $gameActors &&
+            Array.isArray($gameActors._data)) ? $gameActors._data : [];
+        for (var i = 0; i < actors.length; i++) {
+            var a = actors[i];
+            if (!a) continue;
+            delete a._svCache;
+            var ch = Number(a._charge);
+            a._charge = isFinite(ch) ? Math.max(0, Math.min(1, ch)) : 0;
+            if (a._svStatusTurns && typeof a._svStatusTurns === 'object') {
+                for (var k in a._svStatusTurns) {
+                    if (!Object.prototype.hasOwnProperty.call(a._svStatusTurns, k)) continue;
+                    var turns = Number(a._svStatusTurns[k]);
+                    if (!isFinite(turns) || turns <= 0) {
+                        delete a._svStatusTurns[k];
+                    } else {
+                        a._svStatusTurns[k] = Math.floor(turns);
+                    }
+                }
+            } else if (a._svStatusTurns != null) {
+                a._svStatusTurns = {};
+            }
+        }
+        if (typeof $gameParty !== 'undefined' && $gameParty) {
+            var tp = Number($gameParty._groupTp);
+            $gameParty._groupTp = isFinite(tp) ?
+                Math.max(0, Math.min(999, Math.floor(tp))) : 0;
+        }
+    }
+    if (typeof DataManager !== 'undefined' && DataManager.makeSaveContents &&
+            DataManager.extractSaveContents) {
+        var _BE_makeSaveContents = DataManager.makeSaveContents;
+        DataManager.makeSaveContents = function() {
+            sanitizeBattleSaveFields();
+            return _BE_makeSaveContents.call(this);
+        };
+        var _BE_extractSaveContents = DataManager.extractSaveContents;
+        DataManager.extractSaveContents = function(contents) {
+            _BE_extractSaveContents.call(this, contents);
+            sanitizeBattleSaveFields();
+        };
+    }
 
     window.Scene_Battle = Scene_Battle;
     window.BattleCTB = BattleCTB;

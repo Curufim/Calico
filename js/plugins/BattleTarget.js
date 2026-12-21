@@ -72,7 +72,7 @@
         }
         if (!skill) return 0;
         if (skill.note) {
-            var m = skill.note.match(/\$lb:([123])/i);
+            var m = skill.note.match(/\$lb:([123])(?![0-9])/i);
             if (m) return Number(m[1]) * 333;
         }
         return Math.max(0, Math.floor(Number(skill.tpCost) || 0));
