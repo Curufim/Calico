@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.3.0 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.
+ * @plugindesc v2.4.0 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.
  * @help
  * ParticlePresets registers reusable ParticleCore presets and provides
  * start/stop handles for continuous effects.
@@ -38,9 +38,9 @@
  * soul_departure is a sequenced soul-release burst for defeated
  * enemies: all three mote variations spawn inside a central 16x16px
  * area around one bright core light, normal blend, each mote keeping
- * one faint pastel rainbow color for its whole life, carried upward
- * on a gentle breeze at varying speeds, spreading wide to the sides
- * and leaving long residue trails. The bright core anchors the center
+ * one faint pastel rainbow color for its whole life, drifting upward
+ * a short distance on individual widening x*sin(x)-like curves,
+ * slow at first then gently less slow, leaving visible residue. The bright core anchors the center
  * and fades out as the last motes leave. 240 frames total, no SE. BattleDeathAnim plays it automatically on enemy/boss death
  * and holds the battle end sequence until it completes. opts.count,
  * opts.scale, opts.duration (total frames), opts.tint (single-color
@@ -593,10 +593,13 @@
     //   0-84f inside a central 16x16px area, normal blend, each
     //   holding one faint pastel rainbow color sampled across the
     //   full spectrum for its whole life (alpha fades, hue never
-    //   changes). Motes are carried upward 90-170px on a gentle
-    //   breeze (shared gust curve plus per-mote sway phase) at widely
-    //   varying speeds (110-190f lives), spreading 34-86px to their
-    //   side as they rise, and leave long residue trails. No SE.
+    //   changes). Each mote drifts upward a short 48-92px on its
+    //   own x*sin(x)-like trajectory: lateral offset grows with
+    //   progress times a sine of unique frequency/phase/direction,
+    //   so paths curve outward in widening waves, plus a small net
+    //   side drift. Rise is slow at first, then gently less slow
+    //   (ease 0.7t+0.3t^2) until the alpha fade. Residue ghosts
+    //   persist behind each mote at readable opacity. No SE.
     var SD_TOTAL_FRAMES = 240, SD_COUNT = 28;
     function hslToHex(h, sat, light) {
         var c = (1 - Math.abs(2 * light - 1)) * sat;
@@ -636,10 +639,7 @@
         }
         var images = ['mote', 'mote_a', 'mote_b'];
         var particles = [];
-        // Shared breeze: one gust phase per burst so the whole cloud
-        // leans and recovers together; per-mote phase adds variation.
-        var windPhase = rnd() * Math.PI * 2;
-        var windDir = rnd() < 0.5 ? -1 : 1;
+        var corePhase = rnd() * Math.PI * 2;
         // Bright middle spawn: one near-white core light at the exact
         // center. It anchors the burst while motes depart and fades
         // out over the final stretch as the last particles leave.
@@ -657,7 +657,7 @@
             colorStart: coreTint, colorEnd: coreTint,
             onUpdate: function(pp) {
                 var age = pp.age;
-                pp.x = x + Math.sin(age * 0.021 + windPhase) * 2.2 * mult;
+                pp.x = x + Math.sin(age * 0.021 + corePhase) * 2.2 * mult;
                 pp.y = y - 7 * mult * Math.min(1, age / Math.max(1, total));
                 pp.tint = coreTint;
                 var fadeIn = Math.min(1, age / 12);
@@ -665,7 +665,7 @@
                     : Math.max(0, 1 - (age - coreFadeStart) /
                         Math.max(1, coreLife - coreFadeStart));
                 var pulse = 0.92 + 0.08 *
-                    Math.sin(age * 0.09 + windPhase);
+                    Math.sin(age * 0.09 + corePhase);
                 pp.opacity = Math.round(235 * fadeIn *
                     fadeOut * fadeOut * pulse);
             }
@@ -681,12 +681,16 @@
                 if (delay + life > total) life = Math.max(30, total - delay);
                 var ox = (rnd() * 16 - 8) * mult;
                 var oy = (rnd() * 16 - 8) * mult;
-                var rise = (90 + rnd() * 80) * mult;
-                var side = (ox >= 0 ? 1 : -1) * (34 + rnd() * 52) * mult;
-                var swayAmp = (6 + rnd() * 8) * mult;
-                var swayFreq = 0.016 + rnd() * 0.02;
+                var rise = (48 + rnd() * 44) * mult;
+                // x*sin(x)-like trajectory, unique per mote: lateral
+                // offset = dir * amp * t * sin(omega*t + phase), so
+                // the wave amplitude widens as the mote rises, plus
+                // a small net drift toward its side.
+                var dir = ox >= 0 ? 1 : -1;
+                var waveAmp = (14 + rnd() * 16) * mult;
+                var omega = Math.PI * 2 * (0.6 + rnd() * 0.7);
                 var phase = rnd() * Math.PI * 2;
-                var gustAmp = (7 + rnd() * 7) * mult;
+                var drift = dir * (6 + rnd() * 12) * mult;
                 var size = (0.34 + rnd() * 0.28) * mult;
                 var peak = 125 + Math.round(rnd() * 55);
                 // Full rainbow across the burst: hue walks the whole
@@ -715,33 +719,34 @@
                         if (!pp.trail) {
                             // Long residue: lingering faint ghosts in the
                             // mote's own color and blend, same tag.
+                            // Residue must read on bright ground:
+                            // easeIn keeps ghost opacity high for
+                            // most of its life (the core default
+                            // easeOut burned it off immediately,
+                            // median ghost opacity ~21), and the
+                            // start opacity/scale are raised.
                             pp.trail = {
-                                interval: 6, life: Math.round(66 * timeScale),
-                                maxCount: 11,
+                                interval: 5, life: Math.round(75 * timeScale),
+                                maxCount: 16,
                                 images: images.slice(),
                                 imageMode: 'random',
                                 blend: opts.blend || 'normal',
-                                opacityStart: 68, opacityEnd: 0,
-                                scaleStart: size * 0.72,
-                                scaleEnd: size * 0.22,
+                                easing: 'easeIn',
+                                opacityStart: 118, opacityEnd: 0,
+                                scaleStart: size * 0.85,
+                                scaleEnd: size * 0.35,
                                 fieldResponse: 0
                             };
                             pp.trailToken = { alive: 0 };
                         }
                         var t = Math.min(1, age / life);
-                        var riseEase = 1 - Math.pow(1 - t, 1.55);
-                        // Gentle breeze: shared gust lean plus the
-                        // mote's own sway, both growing as it rises
-                        // and spreading wide to its side.
-                        var gust = windDir * gustAmp *
-                            (Math.sin(age * 0.017 + windPhase) -
-                             Math.sin(windPhase)) * t;
-                        pp.x = x + ox + side * Math.pow(t, 1.6) + gust +
-                            Math.sin(age * swayFreq * Math.PI * 2 + phase) *
-                            swayAmp * Math.min(1, t * 2.5);
-                        pp.y = y + oy - rise * riseEase +
-                            Math.sin(age * swayFreq * Math.PI + phase) *
-                            2.4 * mult * Math.min(1, t * 2.5);
+                        // Slow at first, then slightly less slow:
+                        // derivative 0.7 -> 1.3 across the life.
+                        var riseEase = 0.7 * t + 0.3 * t * t;
+                        pp.x = x + ox + drift * t * t +
+                            dir * waveAmp * t *
+                            Math.sin(omega * t + phase);
+                        pp.y = y + oy - rise * riseEase;
                         pp.tint = tint;
                         var fadeIn = Math.min(1, age / 16);
                         var fadeOut = t < 0.62 ? 1

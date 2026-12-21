@@ -38,7 +38,7 @@ var $plugins =
 {"name":"ParticleAtmosphere","status":true,"description":"v1.0.0 Phase 4 atmosphere engine: layered rolling clouds (cloud1-3) and Region 254 water ripples (ring.png).","parameters":{}},
 {"name":"ParticleEffects","status":true,"description":"v1.0.0 Phase 5 effects: God Rays & Spotlights, Swaying Foliage & Wind Drift, Pulse Vignette, and Swarm/Flock Physics.","parameters":{}},
 {"name":"ParticleBattle","status":true,"description":"v2.1.0 Battle particle presets and boss ambience; skill/status effects are manual-authoring only.","parameters":{}},
-{"name":"ParticlePresets","status":true,"description":"v2.3.0 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.","parameters":{}},
+{"name":"ParticlePresets","status":true,"description":"v2.4.0 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.","parameters":{}},
 {"name":"ParticleMap","status":true,"description":"v1.0.0 Map/event/region/terrain/weather ambient particle integration.","parameters":{}},
 {"name":"ParticlePreview","status":true,"description":"v1.0.0 In-game particle preset authoring preview and config export.","parameters":{}},
 {"name":"ParticleTestGround","status":true,"description":"v3.0.0 Map005 testing ground: Phases 1-3 particles; god rays/footprints preserved.","parameters":{}},
