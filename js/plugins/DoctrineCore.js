@@ -81,6 +81,12 @@
  * @desc S15 bounded bitmap cache size per cache instance.
  * @default 64
  *
+ * @param Frame Cap
+ * @type number
+ * @min 0
+ * @desc S15 logic/render updates per second ceiling. 0 disables.
+ * @default 60
+ *
  * @param Hover SE
  * @desc S9 hover/cursor SE filename. Empty = system cursor SE.
  * @default
@@ -115,7 +121,9 @@
  * DoctrineCore is a hard requirement: visual consumers throw a clear
  * error at load when window.DoctrineCore is absent. No fallbacks.
  * API: window.DoctrineCore.{snake,tooltip,gauge,skin,text,motion,
- * pointer,cache,diamond,state,button,iconCell,dim,sparkle,audio}
+ * pointer,cache,diamond,state,button,iconCell,dim,sparkle,audio,
+ * frameCap}. Frame Cap (default 60, 0 disables) gates logic/render
+ * on >60Hz displays; input still polls every display tick.
  * Snake exemplar: DoctrineCore.snake.createRect({color:'green',
  * thickness:3,length:140,speed:3}) or {color:'red'} etc. Default
  * color is yellow. Contour: DoctrineCore.snake.createContour(opts).
@@ -141,6 +149,7 @@
         hoverLift: Math.max(0, num('Hover Lift', 2)),
         pressDepth: Math.max(0, num('Press Depth', 3)),
         cacheMax: Math.max(8, Math.round(num('Cache Max Entries', 64))),
+        frameCap: Math.max(0, Math.round(num('Frame Cap', 60))),
         seVolume: Math.max(0, Math.min(100, num('SE Volume', 90))),
         sePitch: Math.max(50, Math.min(150, num('SE Pitch', 100))),
         se: {
@@ -1567,6 +1576,99 @@
         gridFill: GRID_FILL_COLOR
     };
 
+    // ---- frame cap (S15/S16) ----
+    // MV SceneManager.update runs once per requestAnimationFrame, so
+    // frame-based logic runs at display refresh (75Hz = 25% fast).
+    // Accumulator gate: logic+render advance at most Frame Cap times
+    // per second; input polls every display tick (S16) with trigger
+    // state latched across skipped ticks so no press is lost.
+    // Maximum catch-up is 1 step per tick and the accumulator clamps
+    // below 2 steps, so lag banks at most one step: no spiral.
+    // Displays at or below the cap step every tick, unchanged.
+    var frameCap = {
+        cap: CFG.frameCap,
+        enabled: false,
+        stepMs: CFG.frameCap > 0 ? 1000 / CFG.frameCap : 0,
+        maxStepsPerTick: 1,
+        ticks: 0, polls: 0, steps: 0
+    };
+    (function installFrameCap() {
+        if (CFG.frameCap <= 0) return;
+        if (typeof SceneManager === 'undefined' || !SceneManager.update) return;
+        var STEP = frameCap.stepMs;
+        var EPS = 0.01;
+        var acc = STEP;
+        var last = null;
+        var latch = { button: null, triggered: false, cancelled: false,
+                      moved: false, released: false, wheelX: 0, wheelY: 0 };
+        function captureLatch() {
+            if (typeof Input !== 'undefined' && Input._latestButton &&
+                    Input.isRepeated(Input._latestButton)) {
+                latch.button = Input._latestButton;
+            }
+            if (typeof TouchInput !== 'undefined') {
+                latch.triggered = latch.triggered || !!TouchInput._triggered;
+                latch.cancelled = latch.cancelled || !!TouchInput._cancelled;
+                latch.moved = latch.moved || !!TouchInput._moved;
+                latch.released = latch.released || !!TouchInput._released;
+                latch.wheelX += TouchInput._wheelX || 0;
+                latch.wheelY += TouchInput._wheelY || 0;
+            }
+        }
+        function applyLatch() {
+            if (latch.button && typeof Input !== 'undefined') {
+                Input._latestButton = latch.button;
+                Input._pressedTime = 0;
+            }
+            if (typeof TouchInput !== 'undefined') {
+                TouchInput._triggered = TouchInput._triggered || latch.triggered;
+                TouchInput._cancelled = TouchInput._cancelled || latch.cancelled;
+                TouchInput._moved = TouchInput._moved || latch.moved;
+                TouchInput._released = TouchInput._released || latch.released;
+                TouchInput._wheelX = (TouchInput._wheelX || 0) + latch.wheelX;
+                TouchInput._wheelY = (TouchInput._wheelY || 0) + latch.wheelY;
+            }
+            latch.button = null;
+            latch.triggered = latch.cancelled = false;
+            latch.moved = latch.released = false;
+            latch.wheelX = latch.wheelY = 0;
+        }
+        SceneManager.update = function(timestamp) {
+            try {
+                var now = (typeof timestamp === 'number' && isFinite(timestamp)) ?
+                    timestamp : nowMs();
+                if (last === null) {
+                    last = now;
+                } else {
+                    var elapsed = now - last;
+                    last = now;
+                    if (elapsed > 0) {
+                        acc = Math.min(acc + elapsed, STEP * 2 - EPS);
+                    }
+                }
+                frameCap.ticks++;
+                this.updateInputData();
+                frameCap.polls++;
+                if (acc >= STEP - EPS) {
+                    acc = Math.max(0, acc - STEP);
+                    applyLatch();
+                    // FPS meter ticks once per logic/render step, so
+                    // it reads the capped rate (60 on a 75Hz display).
+                    this.tickStart();
+                    this.updateMain();
+                    this.tickEnd();
+                    frameCap.steps++;
+                } else {
+                    captureLatch();
+                    this.requestUpdate();
+                }
+            } catch (e) {
+                this.catchException(e);
+            }
+        };
+        frameCap.enabled = true;
+    })();
+
     window.DoctrineCore = {
         version: '1.0',
         config: CFG,
@@ -1577,7 +1679,8 @@
         text: text, motion: motion, pointer: pointer,
         cache: { make: makeCache, shared: sharedCache, bitmap: cachedBitmap },
         diamond: diamond, state: state, button: button,
-        iconCell: iconCell, dim: dim, sparkle: sparkle, audio: audio
+        iconCell: iconCell, dim: dim, sparkle: sparkle, audio: audio,
+        frameCap: frameCap
     };
     // Compatibility export for contour consumers during migration.
     window.Sprite_BattlerEdgeSnake = Sprite_BattlerEdgeSnake;
