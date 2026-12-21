@@ -97,7 +97,7 @@ General presets:
   debuff_sink, ground_splash, impact_sparks,
   residue_fire, residue_water, residue_earth, residue_air,
   residue_holy, residue_shadow, residue_poison, residue_heal,
-  residue_physical, soul_departure.
+  residue_physical, soul_departure, beam_sequence, continuous_laser.
 
 Rain and snow are screen weather. They always spawn from the top edge,
 regardless of the x/y supplied to start/spawn. Pass
@@ -153,6 +153,46 @@ Battle test (screen pixels, first enemy):
   var spr = SceneManager._scene._spriteFor(e);
   ParticlePresets.spawn('soul_departure', spr.x, spr.y - 40,
       { space: 'screen', battler: e });
+
+beam_sequence fires beams at a target in sequence: staggered beam
+bolts travel origin to target (default 5 beams, 14f apart, 10f
+travel), each impact splashing sparks and a cap flash at the hit
+point. continuous_laser sustains a laser origin to target for a
+couple of seconds (default 120f): scrolling laser_segment core and
+halo layers with width flicker, origin and impact laser_cap glows,
+fade in/out, and continuous splash sparks at the hit point while
+firing. Both are manual presets only; no skill hookup.
+Aim: spawn x/y is the origin. Target via opts.toX/toY, opts.to
+{x,y}, opts.targetCharacter (map) or opts.targetBattler (battle).
+Origin may instead come from opts.character / opts.battler.
+Options: count, interval, travel (sequence); duration in frames
+(laser); width (px), tint (hex), space ('world' map / 'screen'
+battle), tag, audio:false.
+Map event Script test (player fires right, world pixels):
+
+  var px = $gamePlayer._realX * 48 + 24;
+  var py = $gamePlayer._realY * 48 + 12;
+  ParticlePresets.spawn('beam_sequence', px, py,
+      { toX: px + 288, toY: py, count: 5, interval: 14,
+        tint: 0x66ccff });
+
+  var px = $gamePlayer._realX * 48 + 24;
+  var py = $gamePlayer._realY * 48 + 12;
+  ParticlePresets.spawn('continuous_laser', px, py,
+      { toX: px + 288, toY: py, duration: 120, width: 26,
+        tint: 0xff4466 });
+
+Battle test (first actor to first enemy, screen pixels):
+
+  ParticlePresets.spawn('continuous_laser', 0, 0, {
+      battler: $gameParty.members()[0],
+      targetBattler: $gameTroop.members()[0],
+      duration: 120, tint: 0x66ccff });
+
+  ParticlePresets.spawn('beam_sequence', 0, 0, {
+      battler: $gameParty.members()[0],
+      targetBattler: $gameTroop.members()[0],
+      count: 5, tint: 0xffcc44 });
 
 Useful preset options:
 

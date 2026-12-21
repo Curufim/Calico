@@ -52,7 +52,7 @@
     'use strict';
     if (window.ParticlePresets && window.ParticlePresets._installed) return;
 
-    var TEXTURES = ['ray','shaft','vignette','leaf','footprint','beam','beam_a','beam_b','mote','glow','ring',
+    var TEXTURES = ['ray','shaft','vignette','leaf','footprint','beam','beam_a','beam_b','laser_segment','laser_cap','mote','glow','ring',
         'smoke_a','smoke_b','smoke_c','ember_a','ember_b','spark_a','spark_b','spark_c',
         'shard_a','shard_b','shard_c','leaf_a','leaf_b','leaf_c','mote_a','mote_b',
         'ring_a','ring_b','star_a','star_b','droplet_a','droplet_b','splash_a','splash_b',
@@ -210,6 +210,16 @@
                 width:16,height:16,lifeMin:110,lifeMax:190,
                 vyMin:-1.5,vyMax:-0.5,scaleStart:0.48,scaleEnd:0.38,
                 opacityStart:165,opacityEnd:0,fieldResponse:0},
+            beam_sequence: {images:['beam_a','laser_cap','spark_a'],layer:'overlay',space:'world',
+                blend:'add',interval:999,burstCount:1,duration:2,maxParticles:160,
+                life:14,scaleStart:1,scaleEnd:1,opacityStart:255,opacityEnd:255,
+                colorStart:0x9fd8ff,colorEnd:0x9fd8ff,fieldResponse:0,
+                audio:{spawn:'Flash1',volume:55,pitch:125,cooldown:0,maxConcurrent:3}},
+            continuous_laser: {images:['laser_segment','laser_cap','spark_a'],layer:'overlay',space:'world',
+                blend:'add',interval:999,burstCount:1,duration:2,maxParticles:220,
+                life:120,scaleStart:1,scaleEnd:1,opacityStart:255,opacityEnd:255,
+                colorStart:0x9fd8ff,colorEnd:0x9fd8ff,fieldResponse:0,
+                audio:{spawn:'Flash1',volume:60,pitch:105,cooldown:0,maxConcurrent:2}},
             residue_fire: residue(['ember_a','ember_b','flame_a','smoke_b'],[0xffd76a,0xff6a1a,0x3a0d00],{blend:'add'}),
             residue_water: residue(['droplet_a','bubble_a','splash_a','ring_a'],[0xe8f8ff,0x55aee8,0x174a7a],{blend:'screen'}),
             residue_earth: residue(['dust_a','dust_b','shard_b','smoke_c'],[0xe8d0a0,0xa67c46,0x3f2c18],{blend:'normal',gravityY:0.025}),
@@ -897,6 +907,225 @@
                 count:count}};
     }
 
+
+    // ---- beam_sequence / continuous_laser (manual presets) ----
+    // Origin = x/y (or opts.from/fromCharacter/fromBattler);
+    // target = opts.toX/toY (or opts.to/targetCharacter/
+    // targetBattler). Map characters resolve to world px, battlers
+    // to battle screen px. Splash = radial sparks + cap flash at
+    // the hit point, biased back along the incoming beam.
+    function laserPoint(opts, x, y, isTarget) {
+        var pt = isTarget ? opts.to : opts.from;
+        if (pt && isFinite(Number(pt.x)) && isFinite(Number(pt.y)))
+            return {x:Number(pt.x), y:Number(pt.y)};
+        if (isTarget && opts.toX != null && opts.toY != null)
+            return {x:Number(opts.toX), y:Number(opts.toY)};
+        var ch = isTarget ? (opts.targetCharacter || opts.toCharacter)
+            : (opts.character || opts.fromCharacter);
+        if (ch && ch._realX != null)
+            return {x:ch._realX * 48 + 24, y:ch._realY * 48 + 12};
+        var bt = isTarget ? (opts.targetBattler || opts.toBattler)
+            : (opts.battler || opts.fromBattler);
+        var spr = isTarget ? opts.targetSprite : opts.sprite;
+        if (!spr && bt) {
+            var scene = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
+            if (scene && typeof scene._spriteFor === 'function') {
+                try { spr = scene._spriteFor(bt); } catch (e) { spr = null; }
+            }
+        }
+        if (spr) return {x:spr.x, y:spr.y - 40};
+        if (!isTarget) return {x:x, y:y};
+        return {x:x + 240, y:y};
+    }
+    function laserSetup(x, y, opts, name) {
+        var pc = core(); if (!pc) return null;
+        opts = opts || {};
+        var from = laserPoint(opts, x, y, false);
+        var to = laserPoint(opts, x, y, true);
+        var dx = to.x - from.x, dy = to.y - from.y;
+        var len = Math.max(1, Math.sqrt(dx * dx + dy * dy));
+        return {pc:pc, opts:opts, from:from, to:to, dx:dx / len, dy:dy / len,
+            len:len, angle:Math.atan2(dy, dx),
+            tag:opts.tag || ('particlepreset:' + name),
+            space:opts.space || ((opts.battler || opts.targetBattler) ? 'screen' : 'world'),
+            tint:parseTint(opts.tint != null ? opts.tint : opts.colorStart, 0x9fd8ff),
+            width:Math.max(4, Number(opts.width) || 26),
+            particles:[], splashCount:0};
+    }
+    function laserSplash(L, count, power) {
+        var pc = L.pc, opts = L.opts;
+        L.splashCount += count;
+        for (var i = 0; i < count; i++) {
+            var back = Math.PI + (Math.random() - 0.5) * 2.2;
+            var ang = L.angle + back + (Math.random() - 0.5) * 0.7;
+            var spd = (1.2 + Math.random() * 3.4) * power;
+            var p = pc.spawn({
+                image:['spark_a','spark_b','mote_a'][i % 3],
+                x:L.to.x, y:L.to.y, life:16 + Math.random() * 22,
+                vx:Math.cos(ang) * spd, vy:Math.sin(ang) * spd - 0.4,
+                gravityY:0.06, layer:'overlay', space:L.space, blend:'add',
+                tag:L.tag, priority:opts.priority || 'high', fieldResponse:0,
+                scaleStart:0.30 + Math.random() * 0.25, scaleEnd:0.05,
+                opacityStart:255, opacityEnd:0,
+                colorStart:0xffffff, colorEnd:L.tint});
+            if (p) L.particles.push(p);
+        }
+        var cap = pc.spawn({
+            image:'laser_cap', x:L.to.x, y:L.to.y, life:14,
+            layer:'overlay', space:L.space, blend:'add', tag:L.tag,
+            priority:opts.priority || 'high', fieldResponse:0,
+            scaleStart:L.width / 32, scaleEnd:L.width / 18,
+            opacityStart:230, opacityEnd:0,
+            colorStart:L.tint, colorEnd:L.tint});
+        if (cap) L.particles.push(cap);
+    }
+    function laserAudio(L, pitch) {
+        if (L.opts.audio === false || !L.pc.playAudioCue) return;
+        var audio = merge({spawn:'Flash1', volume:55, pitch:pitch,
+            cooldown:0, maxConcurrent:3},
+            (L.opts.audio && typeof L.opts.audio === 'object') ? L.opts.audio : {});
+        L.pc.playAudioCue(audio, {x:L.to.x, y:L.to.y, space:L.space}, 'spawn');
+    }
+    function spawnBeamSequence(x, y, opts) {
+        var L = laserSetup(x, y, opts, 'beam_sequence');
+        if (!L) return null;
+        var count = Math.max(1, Math.min(24, Math.round(Number(opts.count) || 5)));
+        var interval = Math.max(2, Math.round(Number(opts.interval) || 14));
+        var travel = Math.max(3, Math.round(Number(opts.travel) || 10));
+        var total = interval * (count - 1) + travel + 40;
+        var fired = 0, impacted = 0;
+        var ctrl = L.pc.spawn({
+            image:'glow', x:L.from.x, y:L.from.y, life:total,
+            layer:'overlay', space:L.space, blend:'add', tag:L.tag,
+            priority:opts.priority || 'high', fieldResponse:0,
+            scaleStart:0.01, scaleEnd:0.01, opacityStart:0, opacityEnd:0,
+            onUpdate:function(pp) {
+                while (fired < count && pp.age >= fired * interval) {
+                    fired++;
+                    (function() {
+                        var beamLen = Math.min(L.len, 150);
+                        var b = L.pc.spawn({
+                            image:'beam_a', x:L.from.x, y:L.from.y,
+                            life:travel, rotation:L.angle * 180 / Math.PI,
+                            layer:'overlay', space:L.space, blend:'add',
+                            tag:L.tag, priority:opts.priority || 'high',
+                            fieldResponse:0,
+                            scaleXStart:beamLen / 64, scaleXEnd:beamLen / 64,
+                            scaleYStart:L.width / 64, scaleYEnd:L.width / 64,
+                            opacityStart:255, opacityEnd:255,
+                            colorStart:L.tint, colorEnd:L.tint,
+                            onUpdate:function(bp) {
+                                var t = Math.min(1, bp.age / travel);
+                                var ease = 1 - (1 - t) * (1 - t);
+                                var d = ease * L.len;
+                                bp.x = L.from.x + L.dx * d;
+                                bp.y = L.from.y + L.dy * d;
+                                bp.rotation = L.angle;
+                                bp.tint = L.tint;
+                                bp.opacity = t < 0.75 ? 255 :
+                                    Math.round(255 * (1 - (t - 0.75) / 0.25));
+                            }});
+                        if (b) L.particles.push(b);
+                        laserAudio(L, 125);
+                    })();
+                }
+                while (impacted < count &&
+                        pp.age >= impacted * interval + travel) {
+                    impacted++;
+                    laserSplash(L, 14, 1);
+                }
+            }});
+        if (ctrl) L.particles.push(ctrl);
+        return {name:'beam_sequence', tag:L.tag, fields:[],
+            particles:L.particles, duration:total, active:true,
+            getSplashCount:function() { return L.splashCount; }};
+    }
+    function spawnContinuousLaser(x, y, opts) {
+        var L = laserSetup(x, y, opts, 'continuous_laser');
+        if (!L) return null;
+        var duration = Math.max(20, Math.round(Number(opts.duration) || 120));
+        var spacing = 64;
+        var segs = Math.max(1, Math.ceil(L.len / spacing) + 1);
+        function envelope(age) {
+            var fadeIn = Math.min(1, age / 8);
+            var fadeOut = age > duration - 14 ?
+                Math.max(0, (duration - age) / 14) : 1;
+            return fadeIn * fadeOut;
+        }
+        function layer(widthMult, opacity, tint, scrollSpeed) {
+            for (var i = 0; i < segs; i++) {
+                (function(i) {
+                    var p = L.pc.spawn({
+                        image:'laser_segment', x:L.from.x, y:L.from.y,
+                        life:duration, rotation:L.angle * 180 / Math.PI,
+                        layer:'overlay', space:L.space, blend:'add',
+                        tag:L.tag, priority:opts.priority || 'high',
+                        fieldResponse:0,
+                        scaleXStart:spacing / 128,
+                        scaleXEnd:spacing / 128,
+                        scaleYStart:L.width * widthMult / 64,
+                        scaleYEnd:L.width * widthMult / 64,
+                        opacityStart:0, opacityEnd:0,
+                        colorStart:tint, colorEnd:tint,
+                        onUpdate:function(pp) {
+                            var scroll = (pp.age * scrollSpeed) % spacing;
+                            var d = i * spacing + scroll;
+                            var frac = d / L.len;
+                            pp.x = L.from.x + L.dx * d;
+                            pp.y = L.from.y + L.dy * d;
+                            pp.rotation = L.angle;
+                            pp.tint = tint;
+                            var endFade = frac > 1 ? 0 :
+                                Math.min(1, (1 - frac) * 6 + 0.25);
+                            var flicker = 0.88 + 0.12 *
+                                Math.sin(pp.age * 0.9 + i * 1.7);
+                            pp.opacity = Math.round(opacity *
+                                envelope(pp.age) * endFade * flicker);
+                            var wob = 1 + 0.10 *
+                                Math.sin(pp.age * 0.7 + i);
+                            pp.startScaleY = pp.endScaleY =
+                                L.width * widthMult * wob / 64;
+                        }});
+                    if (p) L.particles.push(p);
+                })(i);
+            }
+        }
+        layer(1.9, 150, L.tint, 7);          // halo
+        layer(0.85, 255, 0xffffff, 11);      // white core
+        // Origin + impact caps, life = duration.
+        [L.from, L.to].forEach(function(pt, idx) {
+            var cap = L.pc.spawn({
+                image:'laser_cap', x:pt.x, y:pt.y, life:duration,
+                layer:'overlay', space:L.space, blend:'add', tag:L.tag,
+                priority:opts.priority || 'high', fieldResponse:0,
+                scaleStart:L.width / 26, scaleEnd:L.width / 26,
+                opacityStart:0, opacityEnd:0,
+                colorStart:idx ? 0xffffff : L.tint,
+                colorEnd:idx ? 0xffffff : L.tint,
+                onUpdate:function(pp) {
+                    pp.opacity = Math.round(235 * envelope(pp.age) *
+                        (0.9 + 0.1 * Math.sin(pp.age * 1.1 + idx * 2)));
+                    pp.tint = idx ? 0xffffff : L.tint;
+                }});
+            if (cap) L.particles.push(cap);
+        });
+        // Continuous splash while firing.
+        var ctrl = L.pc.spawn({
+            image:'glow', x:L.to.x, y:L.to.y, life:duration,
+            layer:'overlay', space:L.space, blend:'add', tag:L.tag,
+            priority:opts.priority || 'high', fieldResponse:0,
+            scaleStart:0.01, scaleEnd:0.01, opacityStart:0, opacityEnd:0,
+            onUpdate:function(pp) {
+                if (pp.age > 6 && pp.age < duration - 8 && pp.age % 3 === 0)
+                    laserSplash(L, 3, 0.85);
+            }});
+        if (ctrl) L.particles.push(ctrl);
+        laserAudio(L, 105);
+        return {name:'continuous_laser', tag:L.tag, fields:[],
+            particles:L.particles, duration:duration, active:true,
+            getSplashCount:function() { return L.splashCount; }};
+    }
+
     function registerAll(force) {
         var pc = core();
         if (!pc || (_registered && !force)) return false;
@@ -923,6 +1152,14 @@
         if (key === 'soul_departure') {
             return spawnSoulDeparture(Number(x || 0), Number(y || 0),
                 merge({tag:'particlepreset:soul_departure'}, opts || {}));
+        }
+        if (key === 'beam_sequence') {
+            return spawnBeamSequence(Number(x || 0), Number(y || 0),
+                merge({tag:'particlepreset:beam_sequence'}, opts || {}));
+        }
+        if (key === 'continuous_laser') {
+            return spawnContinuousLaser(Number(x || 0), Number(y || 0),
+                merge({tag:'particlepreset:continuous_laser'}, opts || {}));
         }
         if (key === 'magical_cast') {
             return spawnMagicalCast(Number(x || 0), Number(y || 0),
