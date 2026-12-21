@@ -68,6 +68,7 @@
     var PRESET_FOLDER = String(params['Preset Folder'] || 'enemyai').replace(/^\/+|\/+$/g, '');
 
     var _presetCache = Object.create(null);
+    var _presetMissing = {};
     var _booted = false;
 
     // ================================================================
@@ -299,12 +300,16 @@
 
     function loadPreset(profileName) {
         var key = String(profileName || '').trim().replace(/\.json$/i, '');
-        if (!key) return null;
+        // Reject path traversal in profile names (m3).
+        if (!key || /[\\/]/.test(key) || key.indexOf('..') >= 0) return null;
         if (_presetCache[key]) return _presetCache[key];
+        // Negative cache: warn once, not on every enemy turn (m3).
+        if (_presetMissing[key]) return null;
 
         var filePath = getPresetFilePath(key);
         var json = readJsonFileSync(filePath);
         if (!json) {
+            _presetMissing[key] = true;
             console.warn('[BattleEnemyRule] Preset "' + key + '" not found at "' + filePath + '".');
             return null;
         }
@@ -403,7 +408,11 @@
         return arr[Math.floor(Math.random() * arr.length)];
     }
 
-    var FORMATION_TARGET_WEIGHTS = [40, 35, 25];
+    // Three members keep the authored 40/35/25 exactly; four
+    // members use 40/30/20/10 so slot IV is least targetable,
+    // never untargetable (formation audit 3.3).
+    var FORMATION_TARGET_WEIGHTS_3 = [40, 35, 25];
+    var FORMATION_TARGET_WEIGHTS_4 = [40, 30, 20, 10];
 
     function pickFormationTarget(pool) {
         if (!pool || pool.length === 0 || !$gameParty ||
@@ -411,14 +420,18 @@
             return null;
         }
 
+        var partySize = ($gameParty.battleMembers ?
+            $gameParty.battleMembers().length : pool.length);
+        var weights = partySize >= 4 ? FORMATION_TARGET_WEIGHTS_4 :
+            FORMATION_TARGET_WEIGHTS_3;
         var candidates = [];
         var totalWeight = 0;
-        for (var slot = 1; slot <= FORMATION_TARGET_WEIGHTS.length; slot++) {
+        for (var slot = 1; slot <= weights.length; slot++) {
             var actor = $gameParty.actorAtFormationSlot(slot);
             if (!actor || pool.indexOf(actor) < 0 || !isBattlerAlive(actor)) {
                 continue;
             }
-            var weight = FORMATION_TARGET_WEIGHTS[slot - 1];
+            var weight = weights[slot - 1];
             candidates.push({ actor: actor, weight: weight });
             totalWeight += weight;
         }
@@ -452,12 +465,10 @@
                 var turn = 0;
                 if (context && typeof context.turnCount === 'number') {
                     turn = context.turnCount;
-                } else if (context && context.self) {
-                    if (typeof context.self._aiTurnCount === 'number') {
-                        turn = context.self._aiTurnCount;
-                    } else if (typeof context.self.battleTurnCount === 'function') {
-                        turn = context.self.battleTurnCount();
-                    }
+                } else if (context && context.self &&
+                        typeof context.self.battleTurnCount === 'function') {
+                    // MAJOR-18 authoritative turn count.
+                    turn = context.self.battleTurnCount();
                 }
                 return compareValues(turn, op, n);
             }
@@ -774,7 +785,7 @@
     // ================================================================
     var _Scene_Boot_loadSystemImages = Scene_Boot.prototype.loadSystemImages;
     Scene_Boot.prototype.loadSystemImages = function() {
-        _Scene_Boot_loadSystemImages.call(this);
+        if (typeof _Scene_Boot_loadSystemImages === 'function') _Scene_Boot_loadSystemImages.call(this);
         if (!_booted) {
             _booted = true;
             preloadAllPresets();
@@ -783,7 +794,7 @@
 
     var _Scene_Boot_start = Scene_Boot.prototype.start;
     Scene_Boot.prototype.start = function() {
-        _Scene_Boot_start.call(this);
+        if (typeof _Scene_Boot_start === 'function') _Scene_Boot_start.call(this);
         if (!_booted) {
             _booted = true;
             preloadAllPresets();
@@ -800,7 +811,8 @@
         evaluateCondition:      evaluateCondition,
         isActionUsable:         isActionUsable,
         resolveTargets:         resolveTargets,
-        formationTargetWeights: FORMATION_TARGET_WEIGHTS.slice(),
+        formationTargetWeights: FORMATION_TARGET_WEIGHTS_3.slice(),
+        formationTargetWeights4: FORMATION_TARGET_WEIGHTS_4.slice(),
         pickFormationTarget:    pickFormationTarget,
         registerCondition:      registerCondition,
         registerTargetSelector: registerTargetSelector

@@ -91,7 +91,15 @@
     var _spotState = { active: false, timer: 0, phase: 0, target: null, opts: null };
     var _foliageState = { active: false, timer: 0, phase: 0, idx: 0, opts: null };
     var _vigState = { active: false, timer: 0, phase: 0, sprite: null, bitmap: null, opts: null };
-    var _swarmState = { active: false, target: null, opts: null, boids: [] };
+    var _swarmState = { active: false, target: null, opts: null, boids: [],
+        frame: 0, spawnInterval: 1, budget: 120 };
+    // MAJOR-11 swarm budget: boids used to spawn a 36f particle every
+    // frame each (14 boids -> ~504 steady, over the 480 pool alone).
+    // Spawns are now staggered across an interval sized so steady
+    // state stays under SWARM_BUDGET; the ribbon reads sparser
+    // (ghosts every N frames instead of every frame) in exchange
+    // for a hard cap. opts.budget overrides the cap.
+    var SWARM_BUDGET = 120;
 
     function getViewport() {
         return {
@@ -162,6 +170,7 @@
 
         window.ParticleCore.spawn({
             tag: 'godrays',
+            priority: 'critical',
             image: img,
             frames: 1,
             layer: o.layer || 'overlay',
@@ -257,6 +266,7 @@
 
         window.ParticleCore.spawn({
             tag: 'spotlight',
+            priority: 'ambient',
             image: o.image || SPOTLIGHT_SPRITE,
             frames: 1,
             layer: o.layer || 'ground',
@@ -307,6 +317,7 @@
 
         window.ParticleCore.spawn({
             tag: 'foliage',
+            priority: 'ambient',
             image: img,
             frames: 1,
             layer: o.layer || 'overlay',
@@ -490,6 +501,15 @@
         _swarmState.target = targetOrPt || 'player';
         _swarmState.opts = o;
         _swarmState.boids = boids;
+        _swarmState.frame = 0;
+        var life = Math.max(1, Number(o.life != null ? o.life : SWARM_PARTICLE_LIFE));
+        _swarmState.budget = Math.max(8, Math.floor(
+            o.budget != null ? Number(o.budget) : SWARM_BUDGET));
+        _swarmState.spawnInterval = Math.max(1,
+            Math.ceil((count * life) / _swarmState.budget));
+        if (window.ParticleCore && window.ParticleCore.setTagBudget) {
+            window.ParticleCore.setTagBudget('swarm', _swarmState.budget);
+        }
         syncAmbientSaveState();
     }
 
@@ -509,6 +529,7 @@
         var o = _swarmState.opts || {};
         var boids = _swarmState.boids;
         var goal = resolveWorldTarget(_swarmState.target);
+        _swarmState.frame++;
 
         var maxSpeed = o.maxSpeed != null ? Number(o.maxSpeed) : SWARM_MAX_SPEED;
         var cohW = o.cohesion != null ? Number(o.cohesion) : SWARM_COHESION_W;
@@ -595,9 +616,13 @@
             b.x += b.vx;
             b.y += b.vy;
 
+            // Staggered budgeted spawn: each boid emits once per
+            // spawnInterval frames, offset by index.
+            if ((_swarmState.frame + j) % _swarmState.spawnInterval !== 0) continue;
             var img = o.image || sprites[b.spriteIdx % sprites.length];
             window.ParticleCore.spawn({
                 tag: 'swarm',
+                priority: 'ambient',
                 image: img,
                 frames: 1,
                 layer: o.layer || 'world',
@@ -786,6 +811,16 @@
         stopVignette:    stopVignette,
         startSwarm:      startSwarm,
         stopSwarm:       stopSwarm,
-        stopAll:         stopAll
+        stopAll:         stopAll,
+        getSwarmBudgetState: function() {
+            return {active:_swarmState.active,
+                boids:_swarmState.boids.length,
+                budget:_swarmState.budget,
+                spawnInterval:_swarmState.spawnInterval,
+                steadyEstimate: Math.ceil(_swarmState.boids.length *
+                    Math.max(1, Number((_swarmState.opts || {}).life != null
+                        ? _swarmState.opts.life : SWARM_PARTICLE_LIFE)) /
+                    _swarmState.spawnInterval)};
+        }
     };
 })();

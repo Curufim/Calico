@@ -68,6 +68,22 @@
  * @type boolean
  * @default false
  *
+ * @param Appear SE
+ * @desc Legacy alias for Open SE (fallback when Open SE empty).
+ * @default
+ *
+ * @param Disappear SE
+ * @desc Legacy alias for Close SE (fallback when Close SE empty).
+ * @default
+ *
+ * @param Appear SE Volume
+ * @desc Legacy alias for Open SE Volume.
+ * @default 85
+ *
+ * @param Disappear SE Volume
+ * @desc Legacy alias for Close SE Volume.
+ * @default 85
+ *
  * @help
  * TopMessageStrip.js (v3.0) — Floating Dialogue
  * ==============================================
@@ -75,6 +91,26 @@
  * the speaking player, follower, event, actor, or battler sprite. The card
  * is placed once and does not move during that message. Speaker changes
  * travel/morph the existing card to the next speaker.
+ *
+ * Load order: DoctrineCore first (hard requirement; this plugin throws
+ * at load when window.DoctrineCore is absent), below BetterCamera
+ * (cutscene focus is requested through
+ * CameraControl.focusCharacter/releaseFocus; BetterCamera is the single
+ * camera authority and dialogue never writes display position when it
+ * is present), above BattleEndScreen (register BattleEndScreen last).
+ * Wrapper contract: captured previous methods are called through a
+ * typeof guard; Window_NameEdit layout and the Scene_Battle message
+ * gate are deliberate replacements, documented at their definitions.
+ *
+ * State lifecycle: backlog + read flags persist in save data (only
+ * those two fields are saved). Cutscene staging/focus, auto mode,
+ * next-message context, toast/bark queues and wheel delta are
+ * transient: reset on new game and on load, never saved. Speaker
+ * registry and settings are configuration and survive both. Backlog
+ * opened with no active message closes with cancel/escape/ok/click.
+ * Pointer position comes from DoctrineCore.pointer (single document
+ * mousemove tracker); only the backlog wheel listener is scene-scoped,
+ * installed with the dialogue scene and removed on terminate.
  *
  * No portrait is used. No nameplate is shown by default; specify one with
  * \n<Name>, \Nameplate[on], \Nameplate[Custom Name], a plugin command,
@@ -136,6 +172,15 @@
 (function() {
     'use strict';
 
+    if (typeof window === 'undefined' || !window.DoctrineCore) {
+        throw new Error('TopMessageStrip requires DoctrineCore: ' +
+            'load DoctrineCore.js before TopMessageStrip.js.');
+    }
+    var DC = window.DoctrineCore;
+    var clamp = DC.motion.clamp;
+    var easeOutCubic = DC.motion.easeOutCubic;
+    var easeInCubic = DC.motion.easeInCubic;
+
     var rawParams = PluginManager.parameters('TopMessageStrip');
     var params = (rawParams && Object.keys(rawParams).length > 0)
         ? rawParams
@@ -182,15 +227,15 @@
     var SHOUT_FONT_SIZE = 20;
     var LINE_HEIGHT = 26;
     var MAX_LINES = 3;
-    var OPEN_FRAMES = 12;
-    var CLOSE_FRAMES = 12;
-    var TRAVEL_FRAMES = 12;
+    var OPEN_FRAMES = DC.motion.STANDARD;
+    var CLOSE_FRAMES = DC.motion.STANDARD;
+    var TRAVEL_FRAMES = DC.motion.STANDARD;
     var OPEN_SCALE_FROM = 0.72;
     var CHAR_DELAY_FRAMES = 2;
     var COMMA_PAUSE_FRAMES = 8;
     var PERIOD_PAUSE_FRAMES = 20;
     var AUTO_WAIT_FRAMES = 45;
-    var HIDE_GRACE_FRAMES = 6;
+    var HIDE_GRACE_FRAMES = DC.motion.FAST;
     var SCREEN_MARGIN = 16;
     var ANCHOR_GAP = 12;
 
@@ -210,8 +255,6 @@
         cutsceneFocus: '',
         wheelDelta: 0,
         warnings: [],
-        mouseX: -1,
-        mouseY: -1,
         speakers: {
             haroldo: { speaker: 'actor:1', name: 'Haroldo', style: 'normal', kind: 'dialogue', mode: 'floating', accent: '#000000', voice: 'Cursor2', pitch: 92, volume: 32 },
             teresa: { speaker: 'actor:2', name: 'Teresa', style: 'normal', kind: 'dialogue', mode: 'floating', accent: '#000000', voice: 'Cursor2', pitch: 112, volume: 30 },
@@ -278,13 +321,13 @@
         ConfigManager.floatingDialogue = JSON.parse(JSON.stringify(FD.settings));
         var _FD_ConfigManager_makeData = ConfigManager.makeData;
         ConfigManager.makeData = function() {
-            var config = _FD_ConfigManager_makeData.call(this);
+            var config = _FD_ConfigManager_makeData ? _FD_ConfigManager_makeData.call(this) : {};
             config.floatingDialogue = JSON.parse(JSON.stringify(FD.settings));
             return config;
         };
         var _FD_ConfigManager_applyData = ConfigManager.applyData;
         ConfigManager.applyData = function(config) {
-            _FD_ConfigManager_applyData.call(this, config || {});
+            if (_FD_ConfigManager_applyData) _FD_ConfigManager_applyData.call(this, config || {});
             if (config && config.floatingDialogue) {
                 FD.settings = normalizeSettings(config.floatingDialogue);
                 ConfigManager.floatingDialogue = JSON.parse(JSON.stringify(FD.settings));
@@ -292,16 +335,33 @@
         };
     }
 
-    if (document && document.addEventListener) {
-        document.addEventListener('mousemove', function(event) {
-            if (window.Graphics && Graphics.pageToCanvasX) {
-                FD.mouseX = Graphics.pageToCanvasX(event.pageX);
-                FD.mouseY = Graphics.pageToCanvasY(event.pageY);
-            }
-        });
-        document.addEventListener('wheel', function(event) {
+    // Pointer tracking is DoctrineCore.pointer's single document
+    // mousemove listener. The backlog wheel listener stays named and
+    // scene-scoped: installed when a dialogue scene attaches, removed
+    // on scene terminate, never left registered across scenes (MAJOR-13).
+    var dialogueListenersInstalled = false;
+    function onDialogueWheel(event) {
+        // Only accumulate while a backlog is actually open, so wheel
+        // use in menus cannot scroll a later backlog.
+        var scene = window.SceneManager ? SceneManager._scene : null;
+        var dialogue = scene ? scene._floatingDialogue : null;
+        if (dialogue && dialogue._backlogOpen) {
             FD.wheelDelta += event.deltaY || 0;
-        });
+        }
+    }
+    function installDialogueListeners() {
+        if (dialogueListenersInstalled) return;
+        if (!document || !document.addEventListener) return;
+        document.addEventListener('wheel', onDialogueWheel);
+        dialogueListenersInstalled = true;
+    }
+    function removeDialogueListeners() {
+        if (!dialogueListenersInstalled) return;
+        if (document && document.removeEventListener) {
+            document.removeEventListener('wheel', onDialogueWheel);
+        }
+        dialogueListenersInstalled = false;
+        FD.wheelDelta = 0;
     }
 
     function warnDialogue(message) {
@@ -352,20 +412,10 @@
         return entry;
     }
 
-    function clamp(value, min, max) {
-        return Math.max(min, Math.min(max, value));
-    }
-
-    function easeOutCubic(t) {
-        t = clamp(t, 0, 1);
-        return 1 - Math.pow(1 - t, 3);
-    }
-
-    function easeInCubic(t) {
-        t = clamp(t, 0, 1);
-        return t * t * t;
-    }
-
+    // clamp/easeOutCubic/easeInCubic are DoctrineCore.motion aliases
+    // (top of file); text width/truncate are DoctrineCore.text.
+    // Named dialogue SEs (open/close/voice/\SE) keep this helper:
+    // DoctrineCore.audio covers system cursor/ok/cancel/buzzer only.
     function playSe(name, volume, pitch) {
         if (!name) return;
         AudioManager.playSe({
@@ -374,19 +424,6 @@
             pitch: (typeof pitch === 'number' && !isNaN(pitch)) ? pitch : 100,
             pan: 0
         });
-    }
-
-    function dogicaTextWidth(text, fontSize) {
-        var s = String(text == null ? '' : text);
-        s = s.replace(/\\[A-Za-z](\[[^\]]*\])?/g, '');
-        s = s.replace(/[\u0300-\u036f]/g, '');
-        var count = 0;
-        for (var i = 0; i < s.length; i++) {
-            var code = s.charCodeAt(i);
-            if (code >= 0xD800 && code <= 0xDBFF) i++;
-            count++;
-        }
-        return count * fontSize;
     }
 
     function hasDialogueLines() {
@@ -1100,13 +1137,42 @@
                 $gameSystem._floatingDialogue.backlog = [];
             }
             if (!$gameSystem._floatingDialogue.readFlags ||
-                    typeof $gameSystem._floatingDialogue.readFlags !== 'object') {
+                    typeof $gameSystem._floatingDialogue.readFlags !== 'object' ||
+                    Array.isArray($gameSystem._floatingDialogue.readFlags)) {
                 $gameSystem._floatingDialogue.readFlags = {};
             }
+            // Save symmetry (MAJOR-24): backlog + read flags are the
+            // only persisted dialogue fields. Prune anything else a
+            // stale save or another writer left on the saved object
+            // so transient state cannot leak into save data.
+            Object.keys($gameSystem._floatingDialogue).forEach(function(key) {
+                if (key !== 'backlog' && key !== 'readFlags') {
+                    delete $gameSystem._floatingDialogue[key];
+                }
+            });
             FD.backlog = $gameSystem._floatingDialogue.backlog;
             FD.readFlags = $gameSystem._floatingDialogue.readFlags;
         }
         return $gameSystem._floatingDialogue;
+    }
+
+    // Transient dialogue state: reset identically on new game and on
+    // load so nothing leaks across either boundary (MAJOR-13/24).
+    // Backlog/read flags are handled by the caller (empty on new
+    // game, restored from save on load). Speaker registry, settings
+    // and warnings are configuration/diagnostics and are preserved.
+    function resetDialogueTransientState() {
+        FD.cutscene = false;
+        FD.cutsceneStage = [];
+        FD.cutsceneFocus = '';
+        FD.next = {};
+        FD.pendingContext = null;
+        FD.toastQueue = [];
+        FD.barkQueue = [];
+        FD.wheelDelta = 0;
+        FD.messageGen++;
+        setAutoMode('off');
+        releaseCutsceneFocus();
     }
     function addBacklog(entry) {
         ensureDialogueSaveData();
@@ -1119,7 +1185,7 @@
         var value = String(text || '');
         for (var i = 0; i < value.length; i++) {
             hash ^= value.charCodeAt(i);
-            hash = Math.imul(hash, 0x01000193) >>> 0;
+            hash = ((hash & 0xffff) * 0x01000193 + ((hash >>> 16) * 0x01000193 & 0xffff) * 65536) >>> 0;
         }
         return 'msg_' + ('00000000' + hash.toString(16)).slice(-8);
     }
@@ -1144,27 +1210,39 @@
     if (window.DataManager) {
         var _FD_DataManager_createGameObjects = DataManager.createGameObjects;
         DataManager.createGameObjects = function() {
-            _FD_DataManager_createGameObjects.call(this);
+            if (_FD_DataManager_createGameObjects) {
+                _FD_DataManager_createGameObjects.call(this);
+            }
             FD.backlog = [];
             FD.readFlags = {};
-            setAutoMode('off');
+            resetDialogueTransientState();
             ensureDialogueSaveData();
         };
         var _FD_DataManager_makeSaveContents = DataManager.makeSaveContents;
         DataManager.makeSaveContents = function() {
             ensureDialogueSaveData();
-            return _FD_DataManager_makeSaveContents.call(this);
+            return _FD_DataManager_makeSaveContents
+                ? _FD_DataManager_makeSaveContents.call(this) : {};
         };
         var _FD_DataManager_extractSaveContents = DataManager.extractSaveContents;
         DataManager.extractSaveContents = function(contents) {
-            _FD_DataManager_extractSaveContents.call(this, contents);
+            if (_FD_DataManager_extractSaveContents) {
+                _FD_DataManager_extractSaveContents.call(this, contents);
+            }
             if ($gameSystem && $gameSystem._floatingDialogue) {
-                FD.backlog = $gameSystem._floatingDialogue.backlog || [];
-                FD.readFlags = $gameSystem._floatingDialogue.readFlags || {};
+                FD.backlog = Array.isArray($gameSystem._floatingDialogue.backlog)
+                    ? $gameSystem._floatingDialogue.backlog : [];
+                FD.readFlags = ($gameSystem._floatingDialogue.readFlags &&
+                    typeof $gameSystem._floatingDialogue.readFlags === 'object' &&
+                    !Array.isArray($gameSystem._floatingDialogue.readFlags))
+                    ? $gameSystem._floatingDialogue.readFlags : {};
             } else {
                 FD.backlog = [];
                 FD.readFlags = {};
             }
+            // Same transient reset as new game: a loaded save never
+            // inherits the previous session's cutscene/auto/queues.
+            resetDialogueTransientState();
             ensureDialogueSaveData();
         };
     }
@@ -1192,6 +1270,26 @@
         while (FD.barkQueue.length > 20) FD.barkQueue.pop();
         return item;
     }
+    // BetterCamera is the single camera authority. Dialogue requests
+    // focus/release through its API and never writes display position
+    // while that API exists. The display-position path below remains
+    // only as a fallback for running without BetterCamera.
+    function cameraApi() {
+        var api = window.CameraControl;
+        return (api && typeof api.focusCharacter === 'function' &&
+            typeof api.releaseFocus === 'function') ? api : null;
+    }
+    function requestCutsceneFocus(character) {
+        var api = cameraApi();
+        if (!api || !character) return false;
+        return !!api.focusCharacter(character,
+            setting('reduceMotion') ? 1 : 0.08);
+    }
+    function releaseCutsceneFocus() {
+        var api = cameraApi();
+        if (api) api.releaseFocus();
+    }
+
     function applyCutsceneState(value, stage, focus) {
         FD.cutscene = !!value;
         if (Array.isArray(stage)) FD.cutsceneStage = stage.slice();
@@ -1513,11 +1611,16 @@
             }
         });
         this._stagedSprites = [];
-        if (returnCamera && $gamePlayer && $gameMap) {
-            this._cutsceneCameraTarget = {
-                x: $gamePlayer.x - SCREEN_W / ($gameMap.tileWidth ? $gameMap.tileWidth() : 48) / 2 + 0.5,
-                y: $gamePlayer.y - SCREEN_H / ($gameMap.tileHeight ? $gameMap.tileHeight() : 48) / 2 + 0.5
-            };
+        if (returnCamera) {
+            if (cameraApi()) {
+                releaseCutsceneFocus();
+                this._cutsceneCameraTarget = null;
+            } else if ($gamePlayer && $gameMap) {
+                this._cutsceneCameraTarget = {
+                    x: $gamePlayer.x - SCREEN_W / ($gameMap.tileWidth ? $gameMap.tileWidth() : 48) / 2 + 0.5,
+                    y: $gamePlayer.y - SCREEN_H / ($gameMap.tileHeight ? $gameMap.tileHeight() : 48) / 2 + 0.5
+                };
+            }
         }
     };
 
@@ -1530,6 +1633,7 @@
         }
         var activeKey = activeSpeaker ? activeSpeaker.key : FD.cutsceneFocus;
         var self = this;
+        var focused = false;
         specs.forEach(function(spec) {
             var resolved = resolveSpeaker(self._scene, { speaker: spec, name: '' }, null);
             var sprite = resolved.sprite;
@@ -1543,15 +1647,24 @@
             });
             sprite.opacity = active ? 255 : 165;
             if (sprite.tint != null) sprite.tint = active ? 0xffffff : 0x999999;
-            if (active && resolved.character && $gameMap && resolved.character.x != null) {
-                var tileW = $gameMap.tileWidth ? $gameMap.tileWidth() : 48;
-                var tileH = $gameMap.tileHeight ? $gameMap.tileHeight() : 48;
-                self._cutsceneCameraTarget = {
-                    x: resolved.character.x - SCREEN_W / tileW / 2 + 0.5,
-                    y: resolved.character.y - SCREEN_H / tileH / 2 + 0.5
-                };
+            if (active && resolved.character && resolved.character.x != null) {
+                if (requestCutsceneFocus(resolved.character)) {
+                    focused = true;
+                    self._cutsceneCameraTarget = null;
+                } else if ($gameMap) {
+                    var tileW = $gameMap.tileWidth ? $gameMap.tileWidth() : 48;
+                    var tileH = $gameMap.tileHeight ? $gameMap.tileHeight() : 48;
+                    self._cutsceneCameraTarget = {
+                        x: resolved.character.x - SCREEN_W / tileW / 2 + 0.5,
+                        y: resolved.character.y - SCREEN_H / tileH / 2 + 0.5
+                    };
+                    focused = true;
+                }
             }
         });
+        // No staged character resolved: do not leave a stale focus
+        // from an earlier stage holding the camera.
+        if (!focused && cameraApi()) releaseCutsceneFocus();
     };
 
     Sprite_FloatingDialogue.prototype._updateCutsceneStaging = function() {
@@ -1575,21 +1688,28 @@
         if ($gamePlayer.turnTowardCharacter && speaker.character !== $gamePlayer) {
             $gamePlayer.turnTowardCharacter(speaker.character);
         }
-        if ($gameMap && speaker.character.x != null) {
-            var tileW = $gameMap.tileWidth ? $gameMap.tileWidth() : 48;
-            var tileH = $gameMap.tileHeight ? $gameMap.tileHeight() : 48;
-            this._cutsceneCameraTarget = {
-                x: speaker.character.x - SCREEN_W / tileW / 2 + 0.5,
-                y: speaker.character.y - SCREEN_H / tileH / 2 + 0.5
-            };
-            if (setting('reduceMotion') && $gameMap.setDisplayPos) {
-                $gameMap.setDisplayPos(this._cutsceneCameraTarget.x,
-                    this._cutsceneCameraTarget.y);
+        if (speaker.character.x != null) {
+            if (requestCutsceneFocus(speaker.character)) {
+                this._cutsceneCameraTarget = null;
+            } else if ($gameMap) {
+                var tileW = $gameMap.tileWidth ? $gameMap.tileWidth() : 48;
+                var tileH = $gameMap.tileHeight ? $gameMap.tileHeight() : 48;
+                this._cutsceneCameraTarget = {
+                    x: speaker.character.x - SCREEN_W / tileW / 2 + 0.5,
+                    y: speaker.character.y - SCREEN_H / tileH / 2 + 0.5
+                };
+                if (setting('reduceMotion') && $gameMap.setDisplayPos) {
+                    $gameMap.setDisplayPos(this._cutsceneCameraTarget.x,
+                        this._cutsceneCameraTarget.y);
+                }
             }
         }
     };
 
     Sprite_FloatingDialogue.prototype._updateCutsceneCamera = function() {
+        // Fallback only: with BetterCamera present the camera owns
+        // movement and this never writes display position.
+        if (cameraApi()) return;
         var target = this._cutsceneCameraTarget;
         if (!target || !$gameMap || !$gameMap.setDisplayPos) return;
         var currentX = $gameMap.displayX ? $gameMap.displayX() : target.x;
@@ -2005,7 +2125,7 @@
 
         if (this._showNameplate && this._speaker && this._speaker.nameplateText) {
             var name = this._speaker.nameplateText;
-            var nameW = Math.min(w - 24, dogicaTextWidth(name, 15) + 34);
+            var nameW = Math.min(w - 24, DC.text.width(name, 15) + 34);
             var plateX = 12;
             var plateY = -12;
             var radius = 6;
@@ -2145,7 +2265,7 @@
             this._choiceWarned = true;
             if (choices.length > 6) warnDialogue('Choice list has ' + choices.length + ' entries; panel may overflow the screen.');
             choices.forEach(function(choice) {
-                if (dogicaTextWidth(choice.text, 17) > 376) {
+                if (DC.text.width(choice.text, 17) > 376) {
                     warnDialogue('Choice text may overflow the panel: "' + choice.text + '".');
                 }
             });
@@ -2153,7 +2273,7 @@
         var rowH = 34;
         var width = 280;
         for (var i = 0; i < choices.length; i++) {
-            width = Math.max(width, dogicaTextWidth(choices[i].text, 17) + 64);
+            width = Math.max(width, DC.text.width(choices[i].text, 17) + 64);
         }
         width = Math.min(width, 440);
         var height = choices.length * rowH + 20;
@@ -2355,7 +2475,7 @@
             this._typeTimer = 0;
             this._autoTimer = 0;
             this._state = this._typingDone() ? 'waiting' : 'typing';
-            SoundManager.playCursor();
+            DC.audio.cursor();
             this._redrawAll();
             return;
         }
@@ -2374,7 +2494,7 @@
                 this._choiceIndex = (this._choiceIndex + 1) % choices.length;
                 guard++;
             }
-            SoundManager.playCursor();
+            DC.audio.cursor();
             this._redrawAll();
             return;
         }
@@ -2385,7 +2505,7 @@
             return;
         }
         markMessageRead(this._messageId);
-        SoundManager.playOk();
+        DC.audio.confirm();
         this._terminateMessage();
     };
 
@@ -2422,7 +2542,7 @@
             bmp = new Bitmap(width, height);
             ctx = bmp._context;
             ctx.save();
-            var lift = Math.round(Math.sin(Math.min(1, this._inputAnimFrame / 12) * Math.PI / 2) * 2);
+            var lift = Math.round(Math.sin(DC.motion.clamp01(this._inputAnimFrame / DC.motion.STANDARD) * Math.PI / 2) * 2);
             ctx.translate(0, -lift);
             this._drawPaper(ctx, 0, 0, width, height, false);
             ctx.strokeStyle = '#000000';
@@ -2544,11 +2664,7 @@
                     ctx.font = '17px GameFont, sans-serif';
                     ctx.fillStyle = '#000000';
                     ctx.textAlign = 'left';
-                    var itemName = item.name || '';
-                    while (itemName.length > 0 && dogicaTextWidth(itemName, 17) > width - 110) {
-                        itemName = itemName.slice(0, -1);
-                    }
-                    if (itemName !== (item.name || '')) itemName += '…';
+                    var itemName = DC.text.truncate(item.name || '', 17, width - 110);
                     ctx.fillText(itemName, 54, drawY + 18);
                     ctx.textAlign = 'right';
                     var count = $gameParty && $gameParty.numItems ? $gameParty.numItems(item) : '';
@@ -2581,7 +2697,7 @@
     Sprite_FloatingDialogue.prototype._updateInputPanelMouse = function(mouseX, mouseY) {
         var hover = -1;
         for (var i = 0; i < this._inputRects.length; i++) {
-            if (this._pointInRect(mouseX, mouseY, this._inputRects[i])) {
+            if (this._rectHovered(this._inputRects[i], mouseX, mouseY)) {
                 hover = this._inputRects[i].index;
                 break;
             }
@@ -2607,7 +2723,7 @@
         var itemWindow = this._scene._messageWindow._itemWindow;
         if (rect.action === 'digit' && numberWindow) {
             numberWindow.select(rect.index);
-            SoundManager.playCursor();
+            DC.audio.cursor();
         } else if (rect.action === 'up' && numberWindow) {
             numberWindow.changeDigit(true);
         } else if (rect.action === 'down' && numberWindow) {
@@ -2621,7 +2737,7 @@
                 this._inputSprite.visible = false;
             } else {
                 itemWindow.select(rect.index);
-                SoundManager.playCursor();
+                DC.audio.cursor();
             }
         }
         if (this._state === 'input') this._redrawInputPanel();
@@ -2665,11 +2781,11 @@
     Sprite_FloatingDialogue.prototype._selectChoice = function(index) {
         var choices = this._choiceData();
         if (!choices[index] || choices[index].disabled) {
-            SoundManager.playBuzzer();
+            DC.audio.buzzer();
             return;
         }
         addBacklog({ name: 'Choice', text: choices[index].text, style: 'choice', speaker: '', messageId: this._messageId, choice: true });
-        SoundManager.playOk();
+        DC.audio.confirm();
         $gameMessage.onChoice(index);
         this._choiceSprite.visible = false;
         this._terminateMessage();
@@ -2678,10 +2794,10 @@
     Sprite_FloatingDialogue.prototype._cancelChoice = function() {
         var cancelType = $gameMessage.choiceCancelType();
         if (cancelType === -1) {
-            SoundManager.playBuzzer();
+            DC.audio.buzzer();
             return;
         }
-        SoundManager.playCancel();
+        DC.audio.cancel();
         $gameMessage.onChoice(cancelType);
         this._choiceSprite.visible = false;
         this._terminateMessage();
@@ -2697,7 +2813,7 @@
         }
         if (next !== this._choiceIndex) {
             this._choiceIndex = next;
-            SoundManager.playCursor();
+            DC.audio.cursor();
             this._redrawChoices();
         }
     };
@@ -2706,12 +2822,12 @@
         var tr = this._transition;
         if (!tr) return false;
         tr.frame++;
-        var t = clamp(tr.frame / tr.frames, 0, 1);
+        var t = DC.motion.clamp01(tr.frame / tr.frames);
         var eased = this._state === 'closing' ? easeInCubic(t) : easeOutCubic(t);
-        this._card.x = Math.round(tr.fromX + (tr.toX - tr.fromX) * eased);
-        this._card.y = Math.round(tr.fromY + (tr.toY - tr.fromY) * eased);
+        this._card.x = Math.round(DC.motion.lerp(tr.fromX, tr.toX, eased));
+        this._card.y = Math.round(DC.motion.lerp(tr.fromY, tr.toY, eased));
         if (tr.type === 'open') {
-            var scale = OPEN_SCALE_FROM + (1 - OPEN_SCALE_FROM) * eased + Math.sin(t * Math.PI) * 0.025 * eased;
+            var scale = DC.motion.lerp(OPEN_SCALE_FROM, 1, eased) + Math.sin(t * Math.PI) * 0.025 * eased;
             this._card.scale.x = scale;
             this._card.scale.y = scale;
             this._card.opacity = Math.round(255 * eased);
@@ -2722,13 +2838,13 @@
             this._card.opacity = 255;
         } else if (tr.type === 'fade') {
             var fadeScale = t < 0.5
-                ? 1 - (1 - OPEN_SCALE_FROM) * easeInCubic(t * 2)
-                : OPEN_SCALE_FROM + (1 - OPEN_SCALE_FROM) * easeOutCubic((t - 0.5) * 2);
+                ? DC.motion.lerp(1, OPEN_SCALE_FROM, easeInCubic(t * 2))
+                : DC.motion.lerp(OPEN_SCALE_FROM, 1, easeOutCubic((t - 0.5) * 2));
             this._card.scale.x = fadeScale;
             this._card.scale.y = fadeScale;
             this._card.opacity = Math.round(255 * (t < 0.5 ? 1 - t * 2 : (t - 0.5) * 2));
         } else if (tr.type === 'close') {
-            var closeScale = 1 - (1 - OPEN_SCALE_FROM) * eased;
+            var closeScale = DC.motion.lerp(1, OPEN_SCALE_FROM, eased);
             this._card.scale.x = closeScale;
             this._card.scale.y = closeScale;
             this._card.opacity = Math.round(255 * (1 - eased));
@@ -2841,22 +2957,31 @@
         this._redrawCard();
     };
 
-    Sprite_FloatingDialogue.prototype._pointInRect = function(x, y, rect) {
-        return x >= rect.x && x <= rect.x + rect.w && y >= rect.y && y <= rect.y + rect.h;
+    // Hover test: DoctrineCore.pointer.inRect when the pointer is the
+    // position source; inclusive TouchInput fallback before any
+    // mousemove (touch tap selection must keep working).
+    Sprite_FloatingDialogue.prototype._rectHovered = function(rect, mouseX, mouseY) {
+        if (this._pointerActive) {
+            return DC.pointer.inRect(rect.x, rect.y, rect.w, rect.h);
+        }
+        return mouseX >= rect.x && mouseX <= rect.x + rect.w &&
+            mouseY >= rect.y && mouseY <= rect.y + rect.h;
     };
 
     Sprite_FloatingDialogue.prototype._updateInput = function() {
         this._inputConsumed = false;
-        var mouseX = FD.mouseX >= 0 ? FD.mouseX : (TouchInput.x || 0);
-        var mouseY = FD.mouseY >= 0 ? FD.mouseY : (TouchInput.y || 0);
+        var pointerPos = DC.pointer.pos();
+        this._pointerActive = pointerPos.x >= 0 && pointerPos.y >= 0;
+        var mouseX = pointerPos.x >= 0 ? pointerPos.x : (TouchInput.x || 0);
+        var mouseY = pointerPos.y >= 0 ? pointerPos.y : (TouchInput.y || 0);
         var autoRect = { x: this._autoButton.x, y: this._autoButton.y, w: 76, h: 38 };
-        var autoHover = this._autoButton.visible && this._pointInRect(mouseX, mouseY, autoRect);
+        var autoHover = this._autoButton.visible && this._rectHovered(autoRect, mouseX, mouseY);
         this._redrawAutoButton(autoHover, autoHover && TouchInput.isPressed());
         if (autoHover && TouchInput.isTriggered()) {
             setAutoMode(FD.autoMode === 'off' ? 'auto' :
                 (FD.autoMode === 'auto' ? 'skip-read' : 'off'));
             this._autoTimer = 0;
-            SoundManager.playCursor();
+            DC.audio.cursor();
             this._redrawAutoButton(true, true);
             this._inputConsumed = true;
             return;
@@ -2874,14 +2999,14 @@
             }
             if (scrollDelta !== 0) {
                 this._backlogScroll = Math.max(0, (this._backlogScroll || 0) + scrollDelta);
-                SoundManager.playCursor();
+                DC.audio.cursor();
                 this._redrawBacklog();
                 return;
             }
             if (Input.isTriggered('cancel') || Input.isTriggered('escape') || Input.isTriggered('ok') || TouchInput.isTriggered()) {
                 this._backlogOpen = false;
                 this._backlogSprite.visible = false;
-                SoundManager.playCancel();
+                DC.audio.cancel();
                 this._redrawAll();
             }
             return;
@@ -2903,7 +3028,7 @@
             else if (Input.isRepeated('down')) this._moveChoice(1);
             var hoverIndex = -1;
             for (var i = 0; i < this._choiceRects.length; i++) {
-                if (this._pointInRect(mouseX, mouseY, this._choiceRects[i])) hoverIndex = i;
+                if (this._rectHovered(this._choiceRects[i], mouseX, mouseY)) hoverIndex = i;
             }
             if (hoverIndex !== this._choiceHoverIndex) {
                 this._choiceHoverIndex = hoverIndex;
@@ -2912,12 +3037,12 @@
             if (hoverIndex >= 0) {
                 if (this._choiceIndex !== hoverIndex && !this._choiceData()[hoverIndex].disabled) {
                     this._choiceIndex = hoverIndex;
-                    SoundManager.playCursor();
+                    DC.audio.cursor();
                     this._redrawChoices();
                 }
                 if (TouchInput.isTriggered()) {
                     if (this._choiceData()[hoverIndex].disabled) {
-                        SoundManager.playBuzzer();
+                        DC.audio.buzzer();
                     } else {
                         this._choicePressedIndex = hoverIndex;
                         this._pendingChoice = { index: hoverIndex, frames: 5 };
@@ -2932,7 +3057,7 @@
         }
 
         if (this._state === 'input') {
-            this._inputAnimFrame = Math.min(12, (this._inputAnimFrame || 0) + 1);
+            this._inputAnimFrame = Math.min(DC.motion.STANDARD, (this._inputAnimFrame || 0) + 1);
             this._updateInputPanelMouse(mouseX, mouseY);
             if (this._state === 'input') this._redrawInputPanel();
             return;
@@ -2946,7 +3071,7 @@
         if (Input.isTriggered('cancel') || Input.isTriggered('escape') || TouchInput.isCancelled()) {
             this._backlogOpen = true;
             this._backlogScroll = 0;
-            SoundManager.playCursor();
+            DC.audio.cursor();
             this._redrawBacklog();
             this._redrawCard();
             return;
@@ -2955,7 +3080,7 @@
             if (this._pauseForInput) {
                 this._pauseForInput = false;
                 this._typeTimer = 0;
-                SoundManager.playCursor();
+                DC.audio.cursor();
                 this._redrawCard();
             } else if (this._state === 'typing') {
                 this._completePage();
@@ -3050,9 +3175,13 @@
         if (item.nameplate === false && !setting('forceNameplate')) item.showNameplate = false;
         var lines = wrapLine(item.text, 24).slice(0, 3);
         var longest = 0;
-        lines.forEach(function(line) { longest = Math.max(longest, line.length); });
-        if (item.showNameplate) longest = Math.max(longest, item.nameplateText.length);
-        var width = Math.round(clamp(longest * 15 + 28, 150, 330));
+        lines.forEach(function(line) {
+            longest = Math.max(longest, DC.text.width(line, 15));
+        });
+        if (item.showNameplate) {
+            longest = Math.max(longest, DC.text.width(item.nameplateText, 15));
+        }
+        var width = Math.round(clamp(longest + 28, 150, 330));
         var height = lines.length * 20 + 18 + (item.showNameplate ? 18 : 0);
         var anchor = resolved.anchor;
         var candidates = [
@@ -3144,13 +3273,13 @@
     Sprite_FloatingDialogue.prototype._updateLetterbox = function() {
         var target = FD.cutscene ? 1 : 0;
         if (this._letterboxProgress < target) {
-            this._letterboxProgress = setting('reduceMotion') ? target : Math.min(target, this._letterboxProgress + 1 / 12);
+            this._letterboxProgress = setting('reduceMotion') ? target : Math.min(target, this._letterboxProgress + 1 / DC.motion.STANDARD);
         } else if (this._letterboxProgress > target) {
-            this._letterboxProgress = setting('reduceMotion') ? target : Math.max(target, this._letterboxProgress - 1 / 12);
+            this._letterboxProgress = setting('reduceMotion') ? target : Math.max(target, this._letterboxProgress - 1 / DC.motion.STANDARD);
         }
         var eased = easeOutCubic(this._letterboxProgress);
-        this._letterboxTop.y = Math.round(-54 + 54 * eased);
-        this._letterboxBottom.y = Math.round(SCREEN_H - 54 * eased);
+        this._letterboxTop.y = Math.round(DC.motion.lerp(-54, 0, eased));
+        this._letterboxBottom.y = Math.round(DC.motion.lerp(SCREEN_H, SCREEN_H - 54, eased));
         this._letterboxTop.visible = this._letterboxProgress > 0;
         this._letterboxBottom.visible = this._letterboxProgress > 0;
     };
@@ -3162,9 +3291,16 @@
         this._updateBarks();
         this._updateCutsceneStaging();
         this._updateCutsceneCamera();
-        if (this._state === 'hidden') return;
+        if (this._state === 'hidden') {
+            // Backlog opened with no active message must still close.
+            if (this._backlogOpen) this._updateInput();
+            return;
+        }
         this._updateTransition();
-        if (this._state === 'opening' || this._state === 'closing') return;
+        if (this._state === 'opening' || this._state === 'closing') {
+            if (this._backlogOpen) this._updateInput();
+            return;
+        }
         this._effectFrame = (this._effectFrame || 0) + 1;
         this._updateTypewriter();
         this._updateInput();
@@ -3226,12 +3362,14 @@
     if (window.Scene_Name) {
         var _FD_Scene_Name_create = Scene_Name.prototype.create;
         Scene_Name.prototype.create = function() {
-            _FD_Scene_Name_create.call(this);
+            if (_FD_Scene_Name_create) _FD_Scene_Name_create.call(this);
             applyDialogueWindowStyle(this._editWindow);
             applyDialogueWindowStyle(this._inputWindow);
         };
     }
     if (window.Window_NameEdit) {
+        // Deliberate layout replacement (not wrappers): name entry is
+        // centered at dialogue font sizes; stock layout is not called.
         Window_NameEdit.prototype.left = function() {
             var nameWidth = (this._maxLength + 1) * this.charWidth();
             return Math.max(0, (this.contentsWidth() - nameWidth) / 2);
@@ -3255,6 +3393,7 @@
 
     function attachFloatingDialogue(scene) {
         if (!scene) return null;
+        installDialogueListeners();
         if (!scene._floatingDialogue) {
             scene._floatingDialogue = new Sprite_FloatingDialogue(scene);
             scene.addChild(scene._floatingDialogue);
@@ -3311,21 +3450,52 @@
         }
     }
 
+    function detachFloatingDialogue(scene) {
+        var dialogue = scene ? scene._floatingDialogue : null;
+        if (dialogue) {
+            dialogue._clearCutsceneStaging(true);
+            dialogue._backlogOpen = false;
+            if (dialogue._backlogSprite) dialogue._backlogSprite.visible = false;
+        }
+        removeDialogueListeners();
+    }
+
     var _FD_Scene_Map_createAllWindows = Scene_Map.prototype.createAllWindows;
     Scene_Map.prototype.createAllWindows = function() {
-        _FD_Scene_Map_createAllWindows.call(this);
+        if (_FD_Scene_Map_createAllWindows) {
+            _FD_Scene_Map_createAllWindows.call(this);
+        }
         attachFloatingDialogue(this);
     };
 
     var _FD_Scene_Map_update = Scene_Map.prototype.update;
     Scene_Map.prototype.update = function() {
-        _FD_Scene_Map_update.call(this);
+        if (_FD_Scene_Map_update) _FD_Scene_Map_update.call(this);
         updateFloatingDialogue(this);
+    };
+
+    // Backlog owns cancel/escape while open: without this, the same
+    // Escape that closes an empty backlog also calls the menu
+    // (core treats escape as menu/cancel). Event-running dialogue
+    // already disables the menu; this covers backlog with no message.
+    var _FD_Scene_Map_isMenuEnabled = Scene_Map.prototype.isMenuEnabled;
+    Scene_Map.prototype.isMenuEnabled = function() {
+        if (this._floatingDialogue && this._floatingDialogue._backlogOpen) {
+            return false;
+        }
+        return _FD_Scene_Map_isMenuEnabled
+            ? _FD_Scene_Map_isMenuEnabled.call(this) : false;
+    };
+
+    var _FD_Scene_Map_terminate = Scene_Map.prototype.terminate;
+    Scene_Map.prototype.terminate = function() {
+        detachFloatingDialogue(this);
+        if (_FD_Scene_Map_terminate) _FD_Scene_Map_terminate.call(this);
     };
 
     var _FD_Scene_Battle_create = Scene_Battle.prototype.create;
     Scene_Battle.prototype.create = function() {
-        _FD_Scene_Battle_create.call(this);
+        if (_FD_Scene_Battle_create) _FD_Scene_Battle_create.call(this);
         if (!this._messageWindow) {
             this._messageWindow = new Window_Message();
             this.addChild(this._messageWindow);
@@ -3336,6 +3506,16 @@
         attachFloatingDialogue(this);
     };
 
+    var _FD_Scene_Battle_terminate = Scene_Battle.prototype.terminate;
+    Scene_Battle.prototype.terminate = function() {
+        detachFloatingDialogue(this);
+        if (_FD_Scene_Battle_terminate) _FD_Scene_Battle_terminate.call(this);
+    };
+
+    // Deliberate gate, not a plain wrapper: while a non-scroll message
+    // is busy in battle, dialogue consumes the frame and the battle
+    // update does not run (floating dialogue design). Otherwise the
+    // captured update runs first, guarded like every wrapper here.
     var _FD_Scene_Battle_update = Scene_Battle.prototype.update;
     Scene_Battle.prototype.update = function() {
         if ($gameMessage.isBusy() && !$gameMessage.scrollMode()) {
@@ -3343,7 +3523,7 @@
             if (this._floatingDialogue) this._floatingDialogue.update();
             return;
         }
-        _FD_Scene_Battle_update.call(this);
+        if (_FD_Scene_Battle_update) _FD_Scene_Battle_update.call(this);
         updateFloatingDialogue(this);
     };
 
@@ -3360,14 +3540,14 @@
         var original = Game_Interpreter.prototype['command' + code];
         Game_Interpreter.prototype['command' + code] = function() {
             captureInterpreter(this);
-            return original.call(this);
+            return original ? original.call(this) : true;
         };
     });
 
     var _FD_Game_Message_add = Game_Message.prototype.add;
     Game_Message.prototype.add = function(text) {
         if (this._texts.length === 0) FD.messageGen++;
-        _FD_Game_Message_add.call(this, text);
+        if (_FD_Game_Message_add) _FD_Game_Message_add.call(this, text);
     };
 
     var _FD_Window_Message_update = Window_Message.prototype.update;
@@ -3385,16 +3565,16 @@
             }
             if ($gameMessage.isNumberInput() || $gameMessage.isItemChoice()) {
                 this.visible = false;
-                _FD_Window_Message_update.call(this);
+                if (_FD_Window_Message_update) _FD_Window_Message_update.call(this);
                 return;
             }
         }
-        _FD_Window_Message_update.call(this);
+        if (_FD_Window_Message_update) _FD_Window_Message_update.call(this);
     };
 
     var _FD_Game_Interpreter_pluginCommand = Game_Interpreter.prototype.pluginCommand;
     Game_Interpreter.prototype.pluginCommand = function(command, args) {
-        _FD_Game_Interpreter_pluginCommand.call(this, command, args);
+        if (_FD_Game_Interpreter_pluginCommand) _FD_Game_Interpreter_pluginCommand.call(this, command, args);
         if (command !== 'FloatingDialogue' && command !== 'TopMessageStrip') return;
         var action = String(args[0] || '').toLowerCase();
         var value = args.slice(1).join(' ');
@@ -3543,6 +3723,18 @@
         },
         speakers: function() { return JSON.parse(JSON.stringify(FD.speakers)); },
         warnings: function() { return FD.warnings.slice(); },
+        state: function() {
+            return {
+                cutscene: FD.cutscene,
+                cutsceneStage: FD.cutsceneStage.slice(),
+                cutsceneFocus: FD.cutsceneFocus,
+                autoMode: FD.autoMode,
+                toastQueue: FD.toastQueue.length,
+                barkQueue: FD.barkQueue.length,
+                listenersInstalled: dialogueListenersInstalled
+            };
+        },
+        resetTransientState: resetDialogueTransientState,
         validate: function(text) {
             var before = FD.warnings.length;
             var parsed = parseMessage(text);

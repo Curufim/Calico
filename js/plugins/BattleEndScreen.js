@@ -2,7 +2,7 @@
 // BattleEndScreen.js
 //=============================================================================
 /*:
- * @plugindesc v2.1 Battle end screen: dynamic result frame, EXP slot phase, interactive loot, game over sequence.
+ * @plugindesc v2.1 Requires DoctrineCore. Battle end screen: dynamic result frame, EXP slot phase, interactive loot, game over sequence.
  * @author Calico
  *
  * @param Victory ME
@@ -30,7 +30,10 @@
  * @default 90
  *
  * @help
- * Wraps Scene_Battle.finishBattle (register last). Victory grants
+ * Wraps Scene_Battle.finishBattle. Load DoctrineCore FIRST; register LAST, below
+ * BattleTransition and TopMessageStrip, so finishBattle/update/
+ * terminate wrap theirs. Wrapper contract: captured previous methods
+ * are called through a typeof guard. Victory grants
  * rewards once (rolled, cached, displayed); defeat/escape grant
  * nothing, matching BattleEngine semantics. Click/action finishes
  * the sequence instantly; second input exits by fading a snapshot
@@ -42,6 +45,10 @@
  */
 (function() {
     'use strict';
+    if (!window.DoctrineCore) {
+        throw new Error('BattleEndScreen requires DoctrineCore loaded first');
+    }
+    var DC = window.DoctrineCore;
 
     var PLUGIN_NAME = 'BattleEndScreen';
     var params = PluginManager.parameters(PLUGIN_NAME);
@@ -79,27 +86,18 @@
     var HP_GAUGE_H = 11;
     var MP_GAUGE_H = 10;
 
+    // Retained only for the direct result_frame Bitmap.load below
+    // (ImageManager cache would stall on a missing asset).
     var _cache = {};
-    function loadBmp(name) {
-        if (!_cache[name]) _cache[name] = ImageManager.loadBitmap(IMG_DIR, name, 0, true);
-        return _cache[name];
-    }
-    function dogicaWidth(text, size) { return String(text).length * size; }
-    function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
-    function easeOutCubic(t) { t = clamp(t, 0, 1); return 1 - Math.pow(1 - t, 3); }
-    function easeInCubic(t) { t = clamp(t, 0, 1); return t * t * t; }
-    function easeInOut(t) { t = clamp(t, 0, 1); return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2; }
-    function easeOutBack(t) {
-        t = clamp(t, 0, 1);
-        var c = 1.70158;
-        return 1 + (c + 1) * Math.pow(t - 1, 3) + c * Math.pow(t - 1, 2);
-    }
+    function loadBmp(name) { return DC.skin.load(IMG_DIR, name); }
+    var clamp = DC.clamp;
+    var easeOutCubic = DC.motion.easeOutCubic;
+    var easeOutBack = DC.motion.easeOutBack;
+    // Normalized: quad in-out replaced by the core cubic in-out.
+    var easeInOut = DC.motion.easeInOutCubic;
     function textSprite(w, h, size, color, outlineW) {
-        var bmp = new Bitmap(w, h);
-        bmp.fontSize = size;
-        bmp.textColor = color;
-        bmp.outlineColor = 'rgba(0,0,0,0.85)';
-        bmp.outlineWidth = outlineW != null ? outlineW : 2;
+        var bmp = DC.text.bitmap(w, h, '', size, color, 'left',
+            outlineW != null ? outlineW : 2);
         var spr = new Sprite(bmp);
         spr._bmp = bmp;
         return spr;
@@ -132,98 +130,6 @@
             out += v.length < 2 ? '0' + v : v;
         }
         return out;
-    }
-
-    // Nine-slice sprite: 96x96 sheet, 32px corners (PartyMenu subviews).
-    function NineSlice() { this.initialize.apply(this, arguments); }
-    NineSlice.prototype = Object.create(Sprite.prototype);
-    NineSlice.prototype.constructor = NineSlice;
-    NineSlice.prototype.initialize = function(sheetName) {
-        Sprite.prototype.initialize.call(this);
-        this._srcBmp = loadBmp(sheetName);
-        this._winW = 256; this._winH = 96; this._parts = []; this._dirty = true;
-        for (var i = 0; i < 9; i++) { var sp = new Sprite(); this._parts.push(sp); this.addChild(sp); }
-    };
-    NineSlice.prototype.setSize = function(w, h) {
-        this._winW = Math.max(CORNER * 2, Math.round(w));
-        this._winH = Math.max(CORNER * 2, Math.round(h));
-        this._dirty = true;
-    };
-    NineSlice.prototype.update = function() {
-        Sprite.prototype.update.call(this);
-        var bmp = this._srcBmp;
-        if (!bmp || !bmp.isReady() || bmp.width < 96) return;
-        if (bmp !== this._lastBmp) { this._lastBmp = bmp; this._dirty = true; }
-        if (!this._dirty) return;
-        var c = CORNER, mid = 96 - c * 2;
-        var innerW = Math.max(0, this._winW - c * 2);
-        var innerH = Math.max(0, this._winH - c * 2);
-        var sx = innerW / mid, sy = innerH / mid;
-        var layout = [
-            [0,0,0,0,1,1],[c,0,c,0,sx,1],[c*2,0,c+innerW,0,1,1],
-            [0,c,0,c,1,sy],[c,c,c,c,sx,sy],[c*2,c,c+innerW,c,1,sy],
-            [0,c*2,0,c+innerH,1,1],[c,c*2,c,c+innerH,sx,1],[c*2,c*2,c+innerW,c+innerH,1,1]
-        ];
-        for (var i = 0; i < 9; i++) {
-            var p = this._parts[i], L = layout[i];
-            p.bitmap = bmp;
-            p.setFrame(L[0], L[1], c, c);
-            p.x = L[2]; p.y = L[3]; p.scale.x = L[4]; p.scale.y = L[5];
-            p.visible = L[4] > 0 && L[5] > 0;
-        }
-        this._dirty = false;
-    };
-
-    // BattleUI gauge language: skewed polygon, #100e0e track, banded
-    // fill (34% light / 28% dark), #493d34 outline + black inner stroke.
-    function hudPolygon(ctx, x, y, w, h, skew) {
-        ctx.beginPath();
-        ctx.moveTo(x + skew, y);
-        ctx.lineTo(x + w - 1, y);
-        ctx.lineTo(x + w - 1 - skew, y + h - 1);
-        ctx.lineTo(x, y + h - 1);
-        ctx.closePath();
-    }
-    var GAUGE_PALETTES = {
-        hp: ['#ff6b72', '#f23a42', '#621618'],
-        mp: ['#8cecff', '#37cbe7', '#18515c']
-    };
-    function drawMiniGauge(bmp, kind, ratio, shineX) {
-        var w = bmp.width, h = bmp.height, ctx = bmp._context;
-        var colors = GAUGE_PALETTES[kind];
-        ctx.save();
-        ctx.clearRect(0, 0, w, h);
-        hudPolygon(ctx, 0, 0, w, h, 4);
-        ctx.fillStyle = '#100e0e';
-        ctx.fill();
-        ctx.clip();
-        ctx.fillStyle = 'rgba(73,61,52,0.55)';
-        ctx.fillRect(0, h - 2, w, 2);
-        var fw = Math.floor((w - 5) * clamp(ratio, 0, 1));
-        if (fw > 0) {
-            ctx.fillStyle = colors[1];
-            ctx.fillRect(0, 0, fw + 4, h);
-            ctx.fillStyle = colors[0];
-            ctx.fillRect(0, 0, fw + 4, Math.max(2, Math.floor(h * 0.34)));
-            ctx.fillStyle = colors[2];
-            ctx.fillRect(0, h - Math.max(2, Math.floor(h * 0.28)), fw + 4, h);
-            if (shineX != null && shineX >= 0 && shineX <= fw + 4) {
-                var grad = ctx.createLinearGradient(shineX - 14, 0, shineX + 14, 0);
-                grad.addColorStop(0, 'rgba(255,255,255,0)');
-                grad.addColorStop(0.5, 'rgba(255,255,255,0.55)');
-                grad.addColorStop(1, 'rgba(255,255,255,0)');
-                ctx.fillStyle = grad;
-                ctx.fillRect(shineX - 14, 0, 28, h);
-            }
-        }
-        ctx.restore();
-        ctx.save();
-        hudPolygon(ctx, 0.5, 0.5, w - 1, h - 1, 4);
-        ctx.strokeStyle = '#493d34'; ctx.lineWidth = 2; ctx.stroke();
-        hudPolygon(ctx, 1.5, 1.5, w - 3, h - 3, 3);
-        ctx.strokeStyle = 'rgba(0,0,0,0.9)'; ctx.lineWidth = 1; ctx.stroke();
-        ctx.restore();
-        bmp._setDirty();
     }
 
     function expRatio(actor, level, exp) {
@@ -259,18 +165,7 @@
         this.mePlayed = false;
         this.levelSePlayed = {};
         this.hoverKey = null;
-        this.hoverFrames = 0;
         this.idleFrame = 0;
-        this.mouseX = -999; this.mouseY = -999;
-        // MV TouchInput only updates coords while the mouse is pressed,
-        // so hover needs its own mousemove listener (BattleUI/SubView
-        // convention). Removed in destroy().
-        var self = this;
-        this._onHoverMove = function(event) {
-            self.mouseX = Graphics.pageToCanvasX(event.pageX);
-            self.mouseY = Graphics.pageToCanvasY(event.pageY);
-        };
-        document.addEventListener('mousemove', this._onHoverMove);
         this.build();
     }
 
@@ -298,10 +193,7 @@
         var scene = this.scene;
         this.root = new Sprite();
         scene.addChild(this.root);
-        var dimBmp = new Bitmap(Graphics.width, Graphics.height);
-        dimBmp.fillRect(0, 0, Graphics.width, Graphics.height, '#000000');
-        this.dim = new Sprite(dimBmp);
-        this.dim.opacity = 0;
+        this.dim = DC.dim.create({ opacity: 0 });
         this.root.addChild(this.dim);
         if (this.state === 'gameover') this.buildGameover();
         else this.buildStage();
@@ -328,13 +220,8 @@
         ctx.fillStyle = '#faf8f2';
         ctx.strokeStyle = '#100e0e'; ctx.lineWidth = 3;
         ctx.fillRect(2, 2, 73, 44); ctx.strokeRect(2, 2, 73, 44);
-        ctx.fillStyle = '#f2b01e';
-        var dia = function(cx) {
-            ctx.beginPath();
-            ctx.moveTo(cx - 7, 24); ctx.lineTo(cx, 15); ctx.lineTo(cx + 7, 24); ctx.lineTo(cx, 33);
-            ctx.closePath(); ctx.fill(); ctx.stroke();
-        };
-        dia(10); dia(67);
+        DC.diamond.draw(ctx, 10, 24, 7, 9, '#f2b01e', '#100e0e', 3);
+        DC.diamond.draw(ctx, 67, 24, 7, 9, '#f2b01e', '#100e0e', 3);
         ctx.restore();
         bmp._setDirty();
         return bmp;
@@ -365,7 +252,7 @@
         this.stage.addChild(this.header);
         var titleText = this.state === 'victory' ? 'VICTORY' : 'DEFEAT';
         var titleSize = 24;
-        var textW = dogicaWidth(titleText, titleSize);
+        var textW = DC.text.width(titleText, titleSize);
         var midW = Math.max(39, textW + 28);
         var frameW = 19 + midW + 19;
         this.frameW = frameW; this.frameMidW = midW;
@@ -394,9 +281,9 @@
         this.statusCont = new Sprite();
         this.statusCont.y = statusCY;
         this.stage.addChild(this.statusCont);
-        this.statusWin = new NineSlice('status_window');
+        this.statusWin = DC.skin.createNineSlice(IMG_DIR, 'status_window',
+            { fallbackKind: 'status', corner: CORNER, width: WIN_W, height: statusH });
         this.statusWin.x = -WIN_W / 2; this.statusWin.y = -statusH / 2;
-        this.statusWin.setSize(WIN_W, statusH);
         this.statusCont.addChild(this.statusWin);
         this.rowSprites = [];
         for (var i = 0; i < rows; i++) {
@@ -411,14 +298,14 @@
             this.lootCont = new Sprite();
             this.lootCont.y = lootCY;
             this.stage.addChild(this.lootCont);
-            this.lootWin = new NineSlice('item_window');
+            this.lootWin = DC.skin.createNineSlice(IMG_DIR, 'item_window',
+                { fallbackKind: 'item', corner: CORNER, width: WIN_W, height: lootH });
             this.lootWin.x = -WIN_W / 2; this.lootWin.y = -lootH / 2;
-            this.lootWin.setSize(WIN_W, lootH);
             this.lootCont.addChild(this.lootWin);
             this.buildLoot(entries, lootH);
         }
-        this.tooltip = new Sprite(new Bitmap(220, 22));
-        this.tooltip.visible = false;
+        this.tooltip = DC.tooltip.create(
+            { delay: 24, fontSize: 14, border: '#ffd83b' });
         this.root.addChild(this.tooltip);
     };
 
@@ -437,13 +324,7 @@
 
     EndScreen.prototype.buildSparkles = function(totalH) {
         this.sparkles = [];
-        var bmp = new Bitmap(10, 10), ctx = bmp._context;
-        ctx.save();
-        ctx.fillStyle = '#ffffff';
-        ctx.beginPath();
-        ctx.moveTo(5, 0); ctx.lineTo(10, 5); ctx.lineTo(5, 10); ctx.lineTo(0, 5);
-        ctx.closePath(); ctx.fill();
-        ctx.restore(); bmp._setDirty();
+        var bmp = DC.sparkle.bitmap(10, '#ffffff');
         for (var i = 0; i < 26; i++) {
             var sp = new Sprite(bmp);
             sp.anchor.x = 0.5; sp.anchor.y = 0.5;
@@ -470,13 +351,13 @@
         var px = -WIN_W / 2 + WIN_PAD_X;
         // Name + Lv. on one line above the icon: 'Harold Lv. 5'.
         var nameText = a.name;
-        row.nameSpr = textSprite(dogicaWidth(nameText, 15) + 4, 20, 15,
+        row.nameSpr = textSprite(DC.text.width(nameText, 15) + 4, 20, 15,
             a.dead ? '#9aa3b2' : '#f7f9ff', 2);
         row.nameSpr.x = px; row.nameSpr.y = -4;
         setText(row.nameSpr, nameText);
         cont.addChild(row.nameSpr);
         row.lv = textSprite(280, 20, 13, '#ffd83b', 2);
-        row.lv.x = px + dogicaWidth(nameText, 15) + 10; row.lv.y = -2;
+        row.lv.x = px + DC.text.width(nameText, 15) + 10; row.lv.y = -2;
         cont.addChild(row.lv);
         // Icon; gauges touch its right edge like BattleUI plates.
         var frame = new Sprite(loadBmp('empty_icon_frame'));
@@ -486,7 +367,7 @@
         var portrait = new Sprite(loadBmp(portraitName(a.actor)));
         portrait.x = px; portrait.y = 18;
         portrait.opacity = a.dead ? 105 : 255;
-        if (a.dead) portrait.setColorTone([0, 0, 0, 255]);
+        if (a.dead) DC.state.setDesaturation(portrait, 1);
         cont.addChild(portrait);
         row.portrait = portrait;
         var gx = px + PORTRAIT_SIZE + 2;
@@ -522,44 +403,12 @@
         row.targetDigits = tDigits;
         row._hpDrawn = -1; row._mpDrawn = -1;
         this.rowSprites.push(row);
-        this.drawExpGauge(row, expRatio(a.actor, a.preLevel, a.preExp), 0, -1);
-        drawMiniGauge(row.hpBmp, 'hp', 0, -1);
-        drawMiniGauge(row.mpBmp, 'mp', 0, -1);
+        DC.gauge.draw(row.expBmp, { kind: 'exp', rainbow: true, hue: 0,
+            ratio: expRatio(a.actor, a.preLevel, a.preExp) });
+        DC.gauge.draw(row.hpBmp, { kind: 'hp', ratio: 0 });
+        DC.gauge.draw(row.mpBmp, { kind: 'mp', ratio: 0 });
         setText(row.lv, 'Lv. ' + a.preLevel);
         setText(row.digits, '+' + row.slotStart.join('') + ' EXP');
-    };
-
-    EndScreen.prototype.drawExpGauge = function(row, ratio, hueShift, shineX) {
-        var bmp = row.expBmp, ctx = bmp._context;
-        var w = EXP_GAUGE_W, h = EXP_GAUGE_H;
-        ctx.save();
-        ctx.clearRect(0, 0, w, h);
-        hudPolygon(ctx, 0, 0, w, h, 4);
-        ctx.clip();
-        for (var x = 0; x < w; x++) {
-            var hue = ((x / w) * 300 + hueShift) % 360;
-            ctx.fillStyle = 'hsl(' + hue + ',85%,55%)';
-            ctx.fillRect(x, 0, 1, h);
-        }
-        ctx.fillStyle = '#282424';
-        ctx.fillRect(2, 2, w - 4, h - 4);
-        var fw = Math.floor((w - 4) * clamp(ratio, 0, 1));
-        if (fw > 0) {
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(2, 2, fw, 4);
-            ctx.fillStyle = '#e1e4eb';
-            ctx.fillRect(2, 6, fw, h - 8);
-            if (shineX >= 0) {
-                var grad = ctx.createLinearGradient(shineX - 16, 0, shineX + 16, 0);
-                grad.addColorStop(0, 'rgba(255,255,255,0)');
-                grad.addColorStop(0.5, 'rgba(255,255,255,0.75)');
-                grad.addColorStop(1, 'rgba(255,255,255,0)');
-                ctx.fillStyle = grad;
-                ctx.fillRect(shineX - 16, 0, 32, h);
-            }
-        }
-        ctx.restore();
-        bmp._setDirty();
     };
 
     EndScreen.prototype.buildLoot = function(entries, lootH) {
@@ -570,6 +419,20 @@
         var startY = -lootH / 2 + 18;
         var maxCells = this.lootCols * 3;
         var shown = Math.min(entries.length, maxCells);
+        // Empty-slot grid under loot cells (loot window only exists
+        // when hasLoot; zero loot stays collapsed, no window/grid).
+        var lootRows = Math.min(3, Math.max(1,
+            Math.ceil(entries.length / this.lootCols)));
+        var lootGrid = DC.iconCell.grid({
+            cols: this.lootCols, rows: lootRows,
+            cellW: CELL_SIZE, cellH: CELL_SIZE,
+            pitchX: CELL_SIZE + CELL_GAP,
+            pitchY: CELL_SIZE + CELL_GAP
+        });
+        lootGrid.x = startX;
+        lootGrid.y = startY;
+        this.lootCont.addChild(lootGrid);
+        this.lootGrid = lootGrid;
         for (var i = 0; i < shown; i++) {
             var entry = entries[i];
             var col = i % this.lootCols, r = Math.floor(i / this.lootCols);
@@ -578,48 +441,41 @@
             cell._baseY = startY + r * (CELL_SIZE + CELL_GAP) + CELL_SIZE / 2;
             cell.x = cell._baseX; cell.y = cell._baseY;
             cell.opacity = 0;
-            // Cell frame: soft plate + border, brightens on hover.
-            var frameBmp = new Bitmap(CELL_SIZE, CELL_SIZE);
-            cell._frameBmp = frameBmp;
-            var frameSpr = new Sprite(frameBmp);
-            frameSpr.anchor.x = 0.5; frameSpr.anchor.y = 0.5;
-            cell.addChild(frameSpr);
-            cell._frameSpr = frameSpr;
-            this.drawCellFrame(cell, false);
-            var icon;
+            var iconCell = DC.iconCell.create({
+                size: CELL_SIZE,
+                plateFill: 'rgba(10,15,24,0.35)',
+                plateStroke: 'rgba(247,249,255,0.45)'
+            });
+            cell.addChild(iconCell);
+            cell._iconCell = iconCell;
             if (entry.gold) {
-                icon = new Sprite(loadBmp('coin'));
-                icon.anchor.x = 0.5; icon.anchor.y = 0.5;
+                iconCell.setIcon(loadBmp('coin'));
+                var coinIcon = iconCell._icon;
                 var syncCoin = function(spr) {
                     if (spr.bitmap && spr.bitmap.isReady() && spr.bitmap.width > 0) {
-                        var s = 30 / spr.bitmap.width;
-                        spr.scale.x = s; spr.scale.y = s;
+                        var sc = 30 / spr.bitmap.width;
+                        spr.scale.x = sc; spr.scale.y = sc;
                     }
                 };
-                syncCoin(icon);
+                syncCoin(coinIcon);
                 if (!this._coinSyncs) this._coinSyncs = [];
-                this._coinSyncs.push(function() { syncCoin(icon); });
+                this._coinSyncs.push(function() { syncCoin(coinIcon); });
             } else {
-                icon = new Sprite(iconSet);
                 var idx = entry.item.iconIndex || 0;
-                icon.setFrame((idx % 16) * 32, Math.floor(idx / 16) * 32, 32, 32);
-                icon.anchor.x = 0.5; icon.anchor.y = 0.5;
+                iconCell.setIcon(iconSet, {
+                    x: (idx % 16) * 32, y: Math.floor(idx / 16) * 32,
+                    width: 32, height: 32
+                });
             }
-            cell.addChild(icon);
-            cell._icon = icon;
-            var cnt = textSprite(CELL_SIZE, 13, 11, '#ffd83b', 2);
-            cnt.x = -CELL_SIZE / 2 + 2; cnt.y = -CELL_SIZE / 2;
-            setText(cnt, entry.gold ? String(entry.count) : 'x' + entry.count);
-            cell.addChild(cnt);
-            // Snake highlight: two gold snakes chasing the cell border,
-            // BattleUI edge-snake language (head #fff25c, tail #ffbe00).
-            var snakeBmp = new Bitmap(CELL_SIZE + 8, CELL_SIZE + 8);
-            var snakeSpr = new Sprite(snakeBmp);
-            snakeSpr.anchor.x = 0.5; snakeSpr.anchor.y = 0.5;
-            snakeSpr.visible = false;
-            cell.addChild(snakeSpr);
-            cell._snakeSpr = snakeSpr;
-            cell._snakeBmp = snakeBmp;
+            iconCell.setQuantity(entry.gold ? String(entry.count)
+                : 'x' + entry.count);
+            // Gold snake highlight chasing the cell border (core rect
+            // snake, gold semantics preserved).
+            cell._snakeSpr = DC.snake.createRect({
+                color: 'gold', thickness: 3, length: 26, speed: 2,
+                pad: 2, glide: 1, autoUpdate: false
+            });
+            cell.addChild(cell._snakeSpr);
             cell._entry = entry;
             cell._index = i;
             cell._hoverT = 0;
@@ -633,29 +489,6 @@
             this.lootCont.addChild(more);
         }
     };
-
-    EndScreen.prototype.drawCellFrame = function(cell, hovered) {
-        var bmp = cell._frameBmp, ctx = bmp._context;
-        ctx.save();
-        ctx.clearRect(0, 0, CELL_SIZE, CELL_SIZE);
-        ctx.fillStyle = hovered ? 'rgba(255,216,59,0.28)' : 'rgba(10,15,24,0.35)';
-        ctx.strokeStyle = hovered ? '#ffd83b' : 'rgba(247,249,255,0.45)';
-        ctx.lineWidth = hovered ? 2 : 1;
-        roundRect(ctx, 1, 1, CELL_SIZE - 2, CELL_SIZE - 2, 5);
-        ctx.fill(); ctx.stroke();
-        ctx.restore();
-        bmp._setDirty();
-        cell._frameHovered = hovered;
-    };
-    function roundRect(ctx, x, y, w, h, r) {
-        ctx.beginPath();
-        ctx.moveTo(x + r, y);
-        ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
-        ctx.lineTo(x + w, y + h - r); ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-        ctx.lineTo(x + r, y + h); ctx.quadraticCurveTo(x, y + h, x, y + h - r);
-        ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y);
-        ctx.closePath();
-    }
 
     EndScreen.prototype.playMe = function(name) {
         if (!name) return;
@@ -760,7 +593,7 @@
         var f = this.frame;
         if (this.state === 'gameover') { this.renderGameover(f, final); return; }
         var dimT = easeOutCubic(f / DIM_FRAMES);
-        this.dim.opacity = Math.round(DIM_ALPHA * dimT);
+        this.dim.setTarget(Math.round(DIM_ALPHA * dimT), true);
         this.applyFade(dimT);
 
         // Sparkles drift and twinkle behind the windows. Idle clock
@@ -808,7 +641,7 @@
         this.statusCont.opacity = Math.round(255 * easeOutCubic(winT));
         for (var i = 0; i < this.rowSprites.length; i++) {
             var row = this.rowSprites[i];
-            var rt = clamp((f - DIM_FRAMES - 14 - i * 9) / 24, 0, 1);
+            var rt = DC.motion.staggerT(f - DIM_FRAMES - 14, i * 3, 24);
             row.cont.x = -46 * (1 - easeOutCubic(rt));
             row.cont.opacity = Math.round(255 * easeOutCubic(rt));
             var ps = 0.7 + 0.3 * easeOutBack(rt);
@@ -834,7 +667,7 @@
             this.lootCont.opacity = Math.round(255 * easeOutCubic(lwT));
             for (var j = 0; j < this.lootCells.length; j++) {
                 var cell = this.lootCells[j];
-                var ct = clamp((lootF - 10 - j * LOOT_STAGGER) / 20, 0, 1);
+                var ct = DC.motion.staggerT(lootF - 10, j * (LOOT_STAGGER / 3), 20);
                 var ce = easeOutBack(ct);
                 cell.opacity = Math.round(255 * easeOutCubic(ct));
                 cell._popScale = Math.max(0.01, ce);
@@ -853,9 +686,13 @@
         var hpRatio = a.hpRate * fillT, mpRatio = a.mpRate * fillT;
         var shine = expT < 0.3 ? (expT / 0.3) * GAUGE_W : -1;
         var hpKey = Math.round(hpRatio * 200) + '|' + Math.round(shine);
-        if (row._hpDrawn !== hpKey) { row._hpDrawn = hpKey; drawMiniGauge(row.hpBmp, 'hp', hpRatio, shine); }
+        if (row._hpDrawn !== hpKey) { row._hpDrawn = hpKey;
+            DC.gauge.draw(row.hpBmp, { kind: 'hp', ratio: hpRatio,
+                shineX: shine >= 0 ? shine : null }); }
         var mpKey = Math.round(mpRatio * 200) + '|' + Math.round(shine);
-        if (row._mpDrawn !== mpKey) { row._mpDrawn = mpKey; drawMiniGauge(row.mpBmp, 'mp', mpRatio, shine); }
+        if (row._mpDrawn !== mpKey) { row._mpDrawn = mpKey;
+            DC.gauge.draw(row.mpBmp, { kind: 'mp', ratio: mpRatio,
+                shineX: shine >= 0 ? shine : null }); }
 
         var preProg = a.preLevel + expRatio(a.actor, a.preLevel, a.preExp);
         var postProg = a.postLevel + expRatio(a.actor, a.postLevel, a.postExp);
@@ -864,7 +701,9 @@
         if (expT >= 1) ratio = expRatio(a.actor, a.postLevel, a.postExp);
         var hue = expT < 1 ? (frame * 1.2) % 360 : 0;
         var expShine = expT < 1 ? ((frame * 3) % (EXP_GAUGE_W + 80)) - 40 : -1;
-        this.drawExpGauge(row, ratio, hue, expShine);
+        DC.gauge.draw(row.expBmp, { kind: 'exp', ratio: ratio,
+            rainbow: true, hue: hue,
+            shineX: expShine >= 0 ? expShine : null });
 
         var settleAt = [0.72, 0.86, 1.0];
         var chars = [];
@@ -926,7 +765,7 @@
             this.playMe(GAMEOVER_ME);
         }
         var dimT = easeInOut(f / GAMEOVER_DIM_FRAMES);
-        this.dim.opacity = Math.round(255 * dimT);
+        this.dim.setTarget(Math.round(255 * dimT), true);
         this.applyFade(dimT);
         var fadeT = clamp((f - GAMEOVER_DIM_FRAMES * 0.7) / GAMEOVER_FADE_FRAMES, 0, 1);
         var bmp = this.goImage.bitmap;
@@ -941,10 +780,11 @@
 
     EndScreen.prototype.updateHover = function() {
         if (!this.tooltip || !this.hasLoot() || this.frame < this.lootStart() + 16) {
-            if (this.tooltip) this.tooltip.visible = false;
+            if (this.tooltip) this.tooltip.hide();
             return;
         }
-        var px = this.mouseX, py = this.mouseY;
+        var pos = DC.pointer.pos();
+        var px = pos.x, py = pos.y;
         var hovered = null;
         for (var i = 0; i < this.lootCells.length; i++) {
             var cell = this.lootCells[i];
@@ -961,89 +801,28 @@
             var target = (c === hovered) ? 1 : 0;
             c._hoverT += (target - c._hoverT) * 0.35;
             if (Math.abs(target - c._hoverT) < 0.02) c._hoverT = target;
-            var wantFrame = c._hoverT > 0.4;
-            if (c._frameHovered !== wantFrame) this.drawCellFrame(c, wantFrame);
             var cs = (c._popScale || 1) * (1 + c._hoverT * 0.14);
             c.scale.x = cs; c.scale.y = cs;
             c.y = c._baseY - c._hoverT * 4;
-            this.drawCellSnake(c, c === hovered);
-        }
-        if (!hovered) {
-            this.hoverKey = null; this.hoverFrames = 0;
-            this.tooltip.visible = false;
-            return;
-        }
-        if (this.hoverKey !== hovered._index) {
-            this.hoverKey = hovered._index; this.hoverFrames = 0;
-            this.tooltip.visible = false;
-            return;
-        }
-        this.hoverFrames++;
-        if (this.hoverFrames < 24) return;
-        var text = hovered._entry.item.name + ' · x' + hovered._entry.count;
-        var boxW = Math.max(40, dogicaWidth(text, 14) + 16);
-        var boxH = 22;
-        if (this.tooltip.bitmap.width !== boxW || this.tooltip.bitmap.height !== boxH) {
-            this.tooltip.bitmap = new Bitmap(boxW, boxH);
-        }
-        var bmp = this.tooltip.bitmap;
-        bmp.clear();
-        bmp.fillRect(0, 0, boxW, boxH, 'rgba(10,15,24,0.95)');
-        bmp.fillRect(0, 0, boxW, 1, '#ffd83b');
-        bmp.fillRect(0, boxH - 1, boxW, 1, '#ffd83b');
-        bmp.fillRect(0, 0, 1, boxH, '#ffd83b');
-        bmp.fillRect(boxW - 1, 0, 1, boxH, '#ffd83b');
-        bmp.fontSize = 14; bmp.textColor = '#ffffff';
-        bmp.outlineColor = 'rgba(0,0,0,0.9)'; bmp.outlineWidth = 2;
-        bmp.drawText(text, 8, 2, boxW - 16, boxH - 4, 'center');
-        bmp._setDirty();
-        this.tooltip.x = clamp(px + 12, 8, Graphics.width - boxW - 8);
-        this.tooltip.y = clamp(py - boxH - 8, 8, Graphics.height - boxH - 8);
-        this.tooltip.visible = true;
-    };
-
-    // Two gold snakes chasing opposite points of the cell border.
-    EndScreen.prototype.drawCellSnake = function(cell, active) {
-        var spr = cell._snakeSpr;
-        if (!spr) return;
-        if (!active) { spr.visible = false; return; }
-        var bmp = cell._snakeBmp, ctx = bmp._context;
-        var size = CELL_SIZE + 8, inset = 2;
-        var side = size - inset * 2;
-        var perim = side * 4;
-        var head = Math.floor(((this.frame + this.idleFrame) * 2) % perim);
-        var len = 26, thick = 3;
-        bmp.clear();
-        ctx.save();
-        for (var k = 0; k < 2; k++) {
-            var h0 = head + k * Math.floor(perim / 2);
-            for (var i = 0; i < len; i++) {
-                var frac = len > 1 ? i / (len - 1) : 0;
-                var idx = ((h0 - i) % perim + perim) % perim;
-                var x, y;
-                if (idx < side) { x = inset + idx; y = inset; }
-                else if (idx < side * 2) { x = inset + side; y = inset + (idx - side); }
-                else if (idx < side * 3) { x = inset + side - (idx - side * 2); y = inset + side; }
-                else { x = inset; y = inset + side - (idx - side * 3); }
-                var r = 255;
-                var g = Math.round(242 + (190 - 242) * frac);
-                var b = Math.round(92 + (0 - 92) * frac);
-                var alpha = 1.0 + (0.12 - 1.0) * frac;
-                ctx.fillStyle = 'rgba(' + r + ',' + g + ',' + b + ',' + alpha.toFixed(3) + ')';
-                ctx.fillRect(Math.round(x - thick / 2), Math.round(y - thick / 2), thick, thick);
+            if (c === hovered) {
+                c._snakeSpr.showRect(-CELL_SIZE / 2, -CELL_SIZE / 2,
+                    CELL_SIZE, CELL_SIZE, true);
+            } else {
+                c._snakeSpr.hide();
             }
         }
-        ctx.restore();
-        bmp._setDirty();
-        spr.visible = true;
-        cell._snakeHead = head;
+        if (!hovered) {
+            this.hoverKey = null;
+            this.tooltip.hide();
+            return;
+        }
+        this.hoverKey = hovered._index;
+        this.tooltip.updateHover(hovered._index,
+            hovered._entry.item.name + ' \u00b7 x' + hovered._entry.count,
+            px, py);
     };
 
     EndScreen.prototype.destroy = function() {
-        if (this._onHoverMove) {
-            document.removeEventListener('mousemove', this._onHoverMove);
-            this._onHoverMove = null;
-        }
         if (this.root && this.root.parent) this.root.parent.removeChild(this.root);
         this.root = null;
     };
@@ -1059,7 +838,7 @@
     var _pendingReveal = null;
     var _BES_Map_start = Scene_Map.prototype.start;
     Scene_Map.prototype.start = function() {
-        _BES_Map_start.call(this);
+        if (_BES_Map_start) _BES_Map_start.call(this);
         if (_pendingReveal) {
             var spr = new Sprite(_pendingReveal);
             spr.opacity = 255;
@@ -1079,7 +858,7 @@
             this._besReveal = { spr: spr2, frame: 0 };
             _pendingReveal = null;
         }
-        _BES_Map_update.call(this);
+        if (_BES_Map_update) _BES_Map_update.call(this);
         var reveal = this._besReveal;
         if (!reveal) return;
         reveal.frame++;
@@ -1114,7 +893,7 @@
     var _BES_finishBattle = Scene_Battle.prototype.finishBattle;
     Scene_Battle.prototype.finishBattle = function() {
         if (this._battleEndScreen || this._battleEndExiting) {
-            if (this._battleEndExiting) _BES_finishBattle.call(this);
+            if (this._battleEndExiting && _BES_finishBattle) _BES_finishBattle.call(this);
             return;
         }
         var result = resultOf(this);
@@ -1183,7 +962,7 @@
                 }
             }
         }
-        _BES_update.call(this);
+        if (_BES_update) _BES_update.call(this);
         var screen = this._battleEndScreen;
         if (!screen) return;
         if (probe) screen._parallaxStalled = (probe.origin.x === probeOx);
@@ -1204,6 +983,10 @@
                 // Snapshot result screen; it fades out over Scene_Map.
                 try { _pendingReveal = Bitmap.snap(this); }
                 catch (e) { _pendingReveal = null; window.BattleEndScreen._snapError = String(e && e.message || e); }
+                // N12: battler updates reset opacity each frame; hide the
+                // field so the exit-frame render cannot flash party sprites
+                // before the map reveal snapshot attaches.
+                if (this._battleField) this._battleField.visible = false;
                 screen.destroy();
                 this._battleEndScreen = null;
                 if ($dataSystem && $dataSystem.victoryMe) {
@@ -1212,7 +995,7 @@
                 }
                 window.BattleEndScreenSuppressReturn = true;
                 this._battleEndExiting = true;
-                _BES_finishBattle.call(this);
+                if (_BES_finishBattle) _BES_finishBattle.call(this);
             }
         }
     };
@@ -1227,6 +1010,6 @@
             $dataSystem.victoryMe = this._besSavedVictoryMe;
             this._besSavedVictoryMe = null;
         }
-        _BES_terminate.call(this);
+        if (_BES_terminate) _BES_terminate.call(this);
     };
 })();

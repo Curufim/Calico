@@ -30,7 +30,12 @@
  * ============================================================================
  * Eight-Direction 17x8 Sprite Reader (RPG Maker MV)
  * ============================================================================
- * Place BELOW EightDirectionMovement.js in the Plugin Manager.
+ * Load order: place BELOW BetterMovement.js in the Plugin Manager
+ * (EightDirectionMovement/AWSDMovement no longer exist; movement and
+ * diagonal facing are governed by BetterMovement, this plugin reads
+ * the resulting direction/pattern state). Wrapper contract: captured
+ * previous methods are called through a typeof guard with a neutral
+ * fallback for value-returning pattern methods.
  *
  * Expected '$' single-character sheet layout (17 columns x 8 rows, 64x64 px,
  * 1088x512 px total):
@@ -181,7 +186,7 @@
     //-------------------------------------------------------------------------
     var _GCB_initMembers = Game_CharacterBase.prototype.initMembers;
     Game_CharacterBase.prototype.initMembers = function() {
-        _GCB_initMembers.call(this);
+        if (_GCB_initMembers) _GCB_initMembers.call(this);
         this._state17x8 = STATE_STAND;
         this._col17x8 = 0;
         this._tick17x8 = 0;
@@ -201,11 +206,11 @@
     Game_CharacterBase.prototype.setDirection = function(d) {
         if (this.isEightDir17x8Sheet()) {
             if (typeof this.isDirectionFixed === 'function' && this.isDirectionFixed()) {
-                _GCB_setDirection.call(this, d);
+                if (_GCB_setDirection) _GCB_setDirection.call(this, d);
                 return;
             }
             var prevDir = this._lockedDiagDir17x8 || this._direction;
-            _GCB_setDirection.call(this, d);
+            if (_GCB_setDirection) _GCB_setDirection.call(this, d);
 
             if (d === 1 || d === 3 || d === 7 || d === 9) {
                 this._lockedDiagDir17x8 = d;
@@ -220,7 +225,7 @@
             this._lastDir17x8 = activeDir;
             return;
         }
-        _GCB_setDirection.call(this, d);
+        if (_GCB_setDirection) _GCB_setDirection.call(this, d);
     };
 
     var _GCB_moveStraight = Game_CharacterBase.prototype.moveStraight;
@@ -228,7 +233,7 @@
         if (this.isEightDir17x8Sheet()) {
             this._lockedDiagDir17x8 = 0;
         }
-        _GCB_moveStraight.call(this, d);
+        if (_GCB_moveStraight) _GCB_moveStraight.call(this, d);
     };
 
     var _GCB_moveDiagonally = Game_CharacterBase.prototype.moveDiagonally;
@@ -238,10 +243,10 @@
         if (this.isEightDir17x8Sheet() && diagDir > 0 && !dirFixed) {
             this._lockedDiagDir17x8 = diagDir;
         }
-        _GCB_moveDiagonally.call(this, horz, vert);
+        if (_GCB_moveDiagonally) _GCB_moveDiagonally.call(this, horz, vert);
         if (this.isEightDir17x8Sheet() && diagDir > 0 && !dirFixed) {
             this._lockedDiagDir17x8 = diagDir;
-            _GCB_setDirection.call(this, diagDir);
+            if (_GCB_setDirection) _GCB_setDirection.call(this, diagDir);
         }
     };
 
@@ -263,12 +268,12 @@
                 return;
             }
         }
-        _Game_Follower_chaseCharacter.call(this, character);
+        if (_Game_Follower_chaseCharacter) _Game_Follower_chaseCharacter.call(this, character);
     };
 
     var _GCB_update = Game_CharacterBase.prototype.update;
     Game_CharacterBase.prototype.update = function() {
-        _GCB_update.call(this);
+        if (_GCB_update) _GCB_update.call(this);
         if (this._state17x8 === undefined) {
             // Character restored from a pre-plugin save: init state fields.
             this._state17x8 = STATE_STAND;
@@ -380,7 +385,7 @@
         if (this.isEightDir17x8Sheet()) {
             return;
         }
-        _GCB_resetPattern.call(this);
+        if (_GCB_resetPattern) _GCB_resetPattern.call(this);
     };
 
     //-------------------------------------------------------------------------
@@ -391,7 +396,7 @@
         if (this._character && this._character.isEightDir17x8Sheet()) {
             return this.bitmap ? this.bitmap.width / 17 : 64;
         }
-        return _Sprite_Character_patternWidth.call(this);
+        return _Sprite_Character_patternWidth ? _Sprite_Character_patternWidth.call(this) : 64;
     };
 
     var _Sprite_Character_patternHeight = Sprite_Character.prototype.patternHeight;
@@ -399,7 +404,7 @@
         if (this._character && this._character.isEightDir17x8Sheet()) {
             return this.bitmap ? this.bitmap.height / 8 : 64;
         }
-        return _Sprite_Character_patternHeight.call(this);
+        return _Sprite_Character_patternHeight ? _Sprite_Character_patternHeight.call(this) : 64;
     };
 
     var _Sprite_Character_characterPatternX = Sprite_Character.prototype.characterPatternX;
@@ -407,7 +412,7 @@
         if (this._character && this._character.isEightDir17x8Sheet()) {
             return this._character._col17x8 || 0;
         }
-        return _Sprite_Character_characterPatternX.call(this);
+        return _Sprite_Character_characterPatternX ? _Sprite_Character_characterPatternX.call(this) : 0;
     };
 
     var _Sprite_Character_characterPatternY = Sprite_Character.prototype.characterPatternY;
@@ -420,7 +425,7 @@
             var row = DIR_TO_ROW[dir];
             return row !== undefined ? row : 0;
         }
-        return _Sprite_Character_characterPatternY.call(this);
+        return _Sprite_Character_characterPatternY ? _Sprite_Character_characterPatternY.call(this) : 0;
     };
 
     Sprite_Character.prototype._apply17x8Frame = function() {
@@ -467,7 +472,7 @@
 
     var _Sprite_Character_updateBitmap = Sprite_Character.prototype.updateBitmap;
     Sprite_Character.prototype.updateBitmap = function() {
-        _Sprite_Character_updateBitmap.call(this);
+        if (_Sprite_Character_updateBitmap) _Sprite_Character_updateBitmap.call(this);
         if (this._character && this._character.isEightDir17x8Sheet()) {
             this._apply17x8Frame();
         }
@@ -478,7 +483,7 @@
         if (this._apply17x8Frame()) {
             return;
         }
-        _Sprite_Character_updateFrame.call(this);
+        if (_Sprite_Character_updateFrame) _Sprite_Character_updateFrame.call(this);
     };
 
 })();

@@ -300,7 +300,9 @@
     // Density-scaled opts for ParticlePresets.start/spawn
     // ---------------------------------------------------------------
     function densityOpts(def, extra) {
-        var opts = { tag: def.tag };
+        // Explicit ambient priority: global ambient budget applies
+        // (MAJOR-11) instead of relying on tag inference in core.
+        var opts = { tag: def.tag, priority: 'ambient' };
         var density = def.density || 1;
         if (density !== 1) {
             var pc = core();

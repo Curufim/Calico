@@ -1,6 +1,48 @@
 /*:
- * @plugindesc v1.1.0 Distance-spaced footprint decals driven by Region IDs (255/254/253), layered below the player sprite, stamped 10px above the foot point.
+ * @plugindesc v1.1.0 Distance-spaced footprint decals driven by Region IDs (255/254/253), layered below the player sprite, stamped 10px above the foot point. Params wired (MAJOR-05).
  * @author
+ *
+ * @param Image
+ * @desc Image for Region 254 ring decals (255=footprint, 253=glow fixed).
+ * @default ring
+ * @param Step Spacing
+ * @desc World pixels traveled per footprint stamp.
+ * @default 28
+ * @param Stride Offset
+ * @desc Left/right foot separation in pixels.
+ * @default 6
+ * @param Ground Offset Y
+ * @desc Stamp Y adjustment. Registered -4 is neutral: stamp sits exactly 10px above the foot point (OP spec). +1 moves stamp 1px down.
+ * @default -4
+ * @param Decal Life
+ * @desc Total decal lifetime in frames (0 = until map/scene change).
+ * @default 90
+ * @param Max Decals
+ * @desc Maximum active decals; oldest recycled when reached.
+ * @default 96
+ * @param Scale Start
+ * @desc Decal scale at stamp time, easing to Scale End over life.
+ * @default 0.35
+ * @param Scale End
+ * @desc Decal scale at end of life.
+ * @default 0.25
+ * @param Opacity Start
+ * @desc Decal opacity (0-255) at stamp time, easing to Opacity End.
+ * @default 150
+ * @param Opacity End
+ * @desc Decal opacity at end of life.
+ * @default 0
+ * @param Blend Mode
+ * @desc normal | add | multiply | screen.
+ * @default normal
+ * @param Enable Player
+ * @desc Player movement stamps decals on region tiles.
+ * @type boolean
+ * @default true
+ * @param Enable Events by Default
+ * @desc Map events stamp decals on region tiles.
+ * @type boolean
+ * @default true
  *
  * @help
  * ParticleDecals.js
@@ -20,46 +62,67 @@
     'use strict';
 
     // ================================================================
-    // Top-Level Tunable Parameters
+    // Registered parameters (MAJOR-05: all 13 wired to code; the
+    // registered values in js/plugins.js are the effective values)
     // ================================================================
+    var _params = (typeof PluginManager !== 'undefined' &&
+        PluginManager.parameters) ? PluginManager.parameters('ParticleDecals') : {};
+    function paramNumber(name, fallback) {
+        var v = _params[name];
+        if (v == null || v === '') return fallback;
+        var n = Number(v);
+        return isFinite(n) ? n : fallback;
+    }
+    function paramBool(name, fallback) {
+        var v = _params[name];
+        if (v == null || v === '') return fallback;
+        return String(v).toLowerCase() === 'true';
+    }
     var DECAL_IMAGE_FOLDER     = 'img/particles/';
     var REGION_FOOTPRINT_ID    = 255; // -> footprint.png
-    var REGION_RING_ID         = 254; // -> ring.png
+    var REGION_RING_ID         = 254; // -> Image param (ring.png)
     var REGION_GLOW_ID         = 253; // -> glow.png
 
     var DECAL_IMAGES = Object.create(null);
     DECAL_IMAGES[REGION_FOOTPRINT_ID] = 'footprint';
-    DECAL_IMAGES[REGION_RING_ID]      = 'ring';
+    DECAL_IMAGES[REGION_RING_ID]      =
+        String(_params['Image'] || 'ring').replace(/\.(png|jpg|jpeg)$/i, '');
     DECAL_IMAGES[REGION_GLOW_ID]      = 'glow';
 
-    var STEP_DISTANCE          = 24;   // World pixels traveled per footprint across any speed
-    var STRIDE_LATERAL_OFFSET  = 4;    // Left/right foot separation in pixels
-    var MAX_ACTIVE_DECALS      = 120;  // Oldest recycled when reached
-    var DECAL_DURATION         = 240;  // Total lifetime in frames (0 = until map/scene change)
-    var DECAL_FADE_FRAMES      = 60;   // Frames at end of life used to fade opacity to 0
-    var DECAL_SCALE_X          = 0.8;
-    var DECAL_SCALE_Y          = 0.8;
-    var DECAL_OPACITY          = 170;  // 0..255
-    var DECAL_BLEND_MODE       = 'normal'; // 'normal' | 'add' | 'multiply' | 'screen'
+    var STEP_DISTANCE          = Math.max(1, paramNumber('Step Spacing', 28));
+    var STRIDE_LATERAL_OFFSET  = paramNumber('Stride Offset', 6);
+    var MAX_ACTIVE_DECALS      = Math.max(1, Math.floor(paramNumber('Max Decals', 96)));
+    var DECAL_DURATION         = Math.max(0, Math.floor(paramNumber('Decal Life', 90)));
+    var DECAL_SCALE_START      = paramNumber('Scale Start', 0.35);
+    var DECAL_SCALE_END        = paramNumber('Scale End', 0.25);
+    var DECAL_OPACITY_START    = Math.max(0, Math.min(255, paramNumber('Opacity Start', 150)));
+    var DECAL_OPACITY_END      = Math.max(0, Math.min(255, paramNumber('Opacity End', 0)));
+    var DECAL_BLEND_MODE       = String(_params['Blend Mode'] || 'normal');
     var DECAL_SMOOTH_RENDERING = true;
+    var ENABLE_PLAYER          = paramBool('Enable Player', true);
+    var INCLUDE_EVENTS         = paramBool('Enable Events by Default', true);
+    // Ground Offset Y: registered -4 is the neutral point. Effective
+    // stamp offset = -10 + (param - (-4)), so the registered value
+    // stamps exactly 10px above the foot point (OP spec, single -10;
+    // the old code stacked foot-ref -10 and decal -10 for -20px)
+    // and editing the parameter still moves the stamp 1:1.
+    var GROUND_OFFSET_Y_PARAM  = paramNumber('Ground Offset Y', -4);
+    var DECAL_Y_OFFSET         = -10 + (GROUND_OFFSET_Y_PARAM - (-4));
 
-    // 64x64 frame reference: x = 31, y = 10 measured from bottom-left corner
+    // 64x64 frame reference: x = 31 measured from bottom-left corner
     var SPRITE_FRAME_WIDTH     = 64;
-    var SPRITE_FRAME_HEIGHT    = 64;
     var FOOT_REF_X_FROM_LEFT   = 31;
-    var FOOT_REF_Y_FROM_BOTTOM = 10;
     var FOOT_OFFSET_X          = FOOT_REF_X_FROM_LEFT - (SPRITE_FRAME_WIDTH * 0.5); // -1 px from center
-    var FOOT_OFFSET_Y          = -FOOT_REF_Y_FROM_BOTTOM;                            // -10 px from bottom
-    var DECAL_Y_OFFSET         = -10; // OP 2026-12-20: stamps sit 10px above the foot point
 
-    var INCLUDE_FOLLOWERS      = false; // Set true if party followers should also leave footprints
-    var INCLUDE_EVENTS         = false; // Set true if map events should also leave footprints
+    var INCLUDE_FOLLOWERS      = false; // Party followers leave no footprints (no param)
 
     // ================================================================
     // Internal State & Pool
     // ================================================================
     var _bitmapCache = Object.create(null);
     var _decalPool = [];
+    var _decalFree = [];
+    var _lastStamp = null;
     var _activeDecals = [];
     var _decalLayer = null;
     var _attachedMapId = null;
@@ -140,20 +203,20 @@
             worldY: 0,
             age: 0,
             maxLife: DECAL_DURATION,
-            baseOpacity: DECAL_OPACITY,
+            baseOpacity: DECAL_OPACITY_START,
+            endOpacity: DECAL_OPACITY_END,
+            scaleStart: DECAL_SCALE_START,
+            scaleEnd: DECAL_SCALE_END,
             active: false
         };
     }
 
     function acquireDecalEntry() {
-        for (var i = 0; i < _decalPool.length; i++) {
-            if (!_decalPool[i].active) {
-                return _decalPool[i];
-            }
-        }
+        if (_decalFree.length > 0) return _decalFree.pop();
         if (_activeDecals.length >= MAX_ACTIVE_DECALS && _activeDecals.length > 0) {
             var oldest = _activeDecals.shift();
             releaseDecalEntry(oldest, false);
+            _decalFree.pop(); // recycled immediately, not free
             return oldest;
         }
         var created = createDecalSpriteEntry();
@@ -163,6 +226,7 @@
 
     function releaseDecalEntry(entry, removeFromActive) {
         if (!entry) return;
+        if (entry.active) _decalFree.push(entry);
         entry.active = false;
         if (entry.sprite) {
             entry.sprite.visible = false;
@@ -301,8 +365,10 @@
         }
 
         var fx = baseX + FOOT_OFFSET_X + perpX;
-        // Region sampling follows the moved stamp point (visual position).
-        var fy = baseY + FOOT_OFFSET_Y + DECAL_Y_OFFSET + perpY;
+        // Single stamp offset: DECAL_Y_OFFSET (-10 at registered
+        // params) above the foot point. Region sampling follows the
+        // moved stamp point (visual position).
+        var fy = baseY + DECAL_Y_OFFSET + perpY;
 
         var tileX = Math.floor(fx / tw);
         var tileY = Math.floor(fy / th);
@@ -311,6 +377,8 @@
         return {
             x: fx,
             y: fy,
+            baseY: baseY,
+            offsetY: DECAL_Y_OFFSET + perpY,
             direction: dir,
             regionId: regionId
         };
@@ -354,10 +422,10 @@
         var spr = entry.sprite;
         spr.bitmap = bmp;
         spr.blendMode = resolveBlendMode(DECAL_BLEND_MODE);
-        spr.scale.x = DECAL_SCALE_X;
-        spr.scale.y = DECAL_SCALE_Y;
+        spr.scale.x = DECAL_SCALE_START;
+        spr.scale.y = DECAL_SCALE_START;
         spr.rotation = (directionToAngleDeg(foot.direction) * Math.PI) / 180;
-        spr.opacity = Math.max(0, Math.min(255, Math.round(DECAL_OPACITY)));
+        spr.opacity = Math.round(DECAL_OPACITY_START);
         spr.visible = true;
 
         entry.worldX = foot.x;
@@ -365,9 +433,14 @@
         entry.regionId = rid;
         entry.rotation = spr.rotation;
         entry.age = 0;
-        entry.maxLife = Math.max(0, Math.round(DECAL_DURATION));
-        entry.baseOpacity = DECAL_OPACITY;
+        entry.maxLife = DECAL_DURATION;
+        entry.baseOpacity = DECAL_OPACITY_START;
+        entry.endOpacity = DECAL_OPACITY_END;
+        entry.scaleStart = DECAL_SCALE_START;
+        entry.scaleEnd = DECAL_SCALE_END;
         entry.active = true;
+        _lastStamp = {worldX: foot.x, worldY: foot.y, baseY: foot.baseY,
+            offsetY: foot.offsetY, regionId: rid, image: imgName};
 
         var screenPt = worldToMapLayerCoords(entry.worldX, entry.worldY);
         spr.x = screenPt.x;
@@ -432,7 +505,7 @@
         if (!layer) return;
 
         // Track player movement evenly across speeds
-        if (hasRegions && typeof $gamePlayer !== 'undefined' && $gamePlayer) {
+        if (hasRegions && ENABLE_PLAYER && typeof $gamePlayer !== 'undefined' && $gamePlayer) {
             updateCharacterStepTracker($gamePlayer, 'player');
             if (INCLUDE_FOLLOWERS && $gamePlayer.followers && typeof $gamePlayer.followers().forEach === 'function') {
                 $gamePlayer.followers().forEach(function(fl, idx) {
@@ -472,12 +545,15 @@
             entry.sprite.x = pt.x;
             entry.sprite.y = pt.y;
 
-            if (entry.maxLife > 0 && DECAL_FADE_FRAMES > 0) {
-                var remaining = entry.maxLife - entry.age;
-                if (remaining < DECAL_FADE_FRAMES) {
-                    var fadeRatio = Math.max(0, remaining / DECAL_FADE_FRAMES);
-                    entry.sprite.opacity = Math.max(0, Math.min(255, Math.round(entry.baseOpacity * fadeRatio)));
-                }
+            if (entry.maxLife > 0) {
+                var lifeT = Math.max(0, Math.min(1, entry.age / entry.maxLife));
+                var scale = entry.scaleStart +
+                    (entry.scaleEnd - entry.scaleStart) * lifeT;
+                entry.sprite.scale.x = scale;
+                entry.sprite.scale.y = scale;
+                entry.sprite.opacity = Math.max(0, Math.min(255, Math.round(
+                    entry.baseOpacity +
+                    (entry.endOpacity - entry.baseOpacity) * lifeT)));
             }
         }
     }
@@ -493,6 +569,8 @@
             list.push({
                 worldX: e.worldX, worldY: e.worldY, age: e.age,
                 maxLife: e.maxLife, baseOpacity: e.baseOpacity,
+                endOpacity: e.endOpacity, scaleStart: e.scaleStart,
+                scaleEnd: e.scaleEnd,
                 regionId: e.regionId || REGION_FOOTPRINT_ID,
                 rotation: e.rotation || 0
             });
@@ -515,16 +593,20 @@
             var spr = entry.sprite;
             spr.bitmap = bmp;
             spr.blendMode = resolveBlendMode(DECAL_BLEND_MODE);
-            spr.scale.x = DECAL_SCALE_X;
-            spr.scale.y = DECAL_SCALE_Y;
+            spr.scale.x = d.scaleStart != null ? d.scaleStart : DECAL_SCALE_START;
+            spr.scale.y = spr.scale.x;
             spr.rotation = d.rotation || 0;
-            spr.opacity = Math.max(0, Math.min(255, Math.round(d.baseOpacity || DECAL_OPACITY)));
+            spr.opacity = Math.max(0, Math.min(255, Math.round(
+                d.baseOpacity != null ? d.baseOpacity : DECAL_OPACITY_START)));
             spr.visible = true;
             entry.worldX = d.worldX;
             entry.worldY = d.worldY;
             entry.age = d.age || 0;
             entry.maxLife = d.maxLife != null ? d.maxLife : DECAL_DURATION;
-            entry.baseOpacity = d.baseOpacity || DECAL_OPACITY;
+            entry.baseOpacity = d.baseOpacity != null ? d.baseOpacity : DECAL_OPACITY_START;
+            entry.endOpacity = d.endOpacity != null ? d.endOpacity : DECAL_OPACITY_END;
+            entry.scaleStart = d.scaleStart != null ? d.scaleStart : DECAL_SCALE_START;
+            entry.scaleEnd = d.scaleEnd != null ? d.scaleEnd : DECAL_SCALE_END;
             entry.regionId = d.regionId;
             entry.rotation = d.rotation || 0;
             entry.active = true;
@@ -612,6 +694,28 @@
     window.ParticleDecals = {
         clearDecals:    clearDecals,
         stampFootprint: stampFootprint,
-        getStepDistance: function() { return STEP_DISTANCE; }
+        getStepDistance: function() { return STEP_DISTANCE; },
+        getActiveCount: function() { return _activeDecals.length; },
+        getLastStamp: function() { return _lastStamp; },
+        getConfig: function() {
+            return {
+                image: DECAL_IMAGES[REGION_RING_ID],
+                stepSpacing: STEP_DISTANCE,
+                strideOffset: STRIDE_LATERAL_OFFSET,
+                groundOffsetYParam: GROUND_OFFSET_Y_PARAM,
+                stampOffsetY: DECAL_Y_OFFSET,
+                decalLife: DECAL_DURATION,
+                maxDecals: MAX_ACTIVE_DECALS,
+                scaleStart: DECAL_SCALE_START,
+                scaleEnd: DECAL_SCALE_END,
+                opacityStart: DECAL_OPACITY_START,
+                opacityEnd: DECAL_OPACITY_END,
+                blendMode: DECAL_BLEND_MODE,
+                enablePlayer: ENABLE_PLAYER,
+                enableEvents: INCLUDE_EVENTS,
+                regionImages: {253: DECAL_IMAGES[253],
+                    254: DECAL_IMAGES[254], 255: DECAL_IMAGES[255]}
+            };
+        }
     };
 })();

@@ -1,5 +1,5 @@
 /*:
- * @plugindesc Unified dynamic lighting, character shadows, and DDA/ramp region occlusion ($sun, $night, $dark, $light).
+ * @plugindesc [legacy] Unified dynamic lighting, character shadows, and DDA/ramp region occlusion ($sun, $night, $dark, $light). Disabled; params inert (PLUGIN_NAME mismatch, MAJOR-05).
  * @author AI Collaborator
  *
  * @param SunFlicker

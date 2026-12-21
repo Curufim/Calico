@@ -49,7 +49,7 @@ A from-scratch battle system, split across focused plugins:
 - **BattleTarget** — single/all scope resolution with a floating, pulsing target cursor.
 - **BattleEnemyHealth** — enemy HP displayed as hearts with a status icon strip.
 - **BattleStatus** — custom status effects: `$poison`, `$blind`, `$silence`, `$regen`, `$sleep`, `$fury`, `$immune`, `$haste`, `$slow`, `$counter`.
-- **BattleCamera** *(present, not currently enabled)* — CRT power-on/off battle transitions, zoom/pan tracking, and action-camera focus.
+- **[legacy]BattleCamera** *(archived, not enabled; MAJOR-16)* — CRT power-on/off battle transitions, zoom/pan tracking, and action-camera focus.
 
 ### Enemy AI
 
@@ -100,7 +100,7 @@ A pooled particle engine built in phases, designed for zero leaks across scene t
 - **DynamicLightning** *(present, not currently enabled)* — dynamic lighting, character shadows, and region-based occlusion (`$sun`, `$night`, `$dark`, `$light`).
 - **DevFastStart** — development helper: skip title, instant fades, auto-continue. For testing only.
 
-The repository also carries a few stock/third-party plugins (AltMenuScreen, AltSaveScreen, EnemyBook, ItemBook, TitleCommandPosition, WeaponSkill, SimpleMsgSideView, TDDP_PixelPerfect) that are not part of the active plugin list.
+The repository also carries a few stock/third-party plugins flagged with a `[legacy]` filename prefix ([legacy]AltMenuScreen, [legacy]AltSaveScreen, [legacy]EnemyBook, [legacy]ItemBook, [legacy]TitleCommandPosition, [legacy]WeaponSkill, [legacy]SimpleMsgSideView, [legacy]TDDP_PixelPerfect, [legacy]TallCharacters, [legacy]BattleCamera) that are not part of the active plugin list; CrispPixelArt and DynamicLightning are registered disabled and flagged [legacy] in their descriptions.
 
 ---
 

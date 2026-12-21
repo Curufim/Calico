@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.4 Phase 3 (Part 2) Party Menu Skills Sub-View: matches RelicGridSubView visual fidelity, full mouse/pointer + keyboard support, damped cell/card press vibration & invalid wiggle, delayed dynamic-width hover tooltip, quartic ease-out open transition, smooth dimming, and clean listener lifecycle.
+ * @plugindesc v1.5 DoctrineCore Phase 3 (Part 2) Party Menu Skills Sub-View: matches RelicGridSubView visual fidelity, full mouse/pointer + keyboard support, damped cell/card press vibration & invalid wiggle, delayed dynamic-width hover tooltip, quartic ease-out open transition, smooth dimming, and clean listener lifecycle.
  * @author
  *
  * @param Image Directory
@@ -8,7 +8,7 @@
  *
  * @param Dim Opacity
  * @desc Background dim overlay opacity (0-255) while submenu is open.
- * @default 135
+ * @default 180
  *
  * @param Left Arrow Key
  * @desc Keyboard key code for cycling to previous actor tab (default 81 = Q).
@@ -45,7 +45,7 @@
  * @help
  * PartyMenu_SkillsSubView.js (Phase 3 - Part 2, v1.4)
  * ====================================================
- * Load AFTER Scene_PartyMenu.js.
+ * Load AFTER DoctrineCore.js (hard requirement) and Scene_PartyMenu.js.
  *
  * SPRITES (in img/battle/ by default, with automatic fallbacks):
  *   window_main.png        - 96x96 px (32x32 corners)
@@ -70,6 +70,11 @@
 (function() {
     'use strict';
 
+    if (!window.DoctrineCore) {
+        throw new Error('PartyMenu_SkillsSubView requires DoctrineCore (load DoctrineCore.js first)');
+    }
+    var DC = window.DoctrineCore;
+
     var PLUGIN_NAME   = 'PartyMenu_SkillsSubView';
     var params        = PluginManager.parameters(PLUGIN_NAME);
     var IMG_DIR       = String(params['Image Directory'] || 'img/battle/');
@@ -89,7 +94,6 @@
     // ================================================================
     // Layout, Typography, Element Badge, Two-Snake & Target Popup
     // ================================================================
-    var SLICE_SHEET_SIZE      = 96;
     var CORNER_SIZE           = 32;
 
     var PANEL_WIDTH           = 560;
@@ -148,7 +152,7 @@
     var POPUP_PAD_Y           = 18;
 
     // Transitions, Dimming & Tactile Feedback
-    var PAGE_TRANS_SPEED      = 0.0833;
+    var PAGE_TRANS_SPEED      = 1 / DC.motion.STANDARD;
     var PAGE_SLIDE_X          = 28;
     var WINDOW_RESIZE_SPEED   = 0.35;
     var CURSOR_GLIDE_SPD      = 0.36;
@@ -157,15 +161,12 @@
     var POPUP_BACK_DIM_OPACITY = 140;
     var DISABLED_CELL_OPACITY  = 115;
 
-    var BTN_VIBRATE_FRAMES    = 6;
+    var BTN_VIBRATE_FRAMES    = DC.motion.FAST;
     var BTN_VIBRATE_AMP_X     = 2.2;
     var BTN_VIBRATE_AMP_Y     = 1.4;
-    var WIGGLE_DURATION       = 12;
+    var WIGGLE_DURATION       = DC.motion.STANDARD;
     var WIGGLE_AMPLITUDE_X    = 6;
     var WIGGLE_FREQ           = 1.25;
-
-    var TOOLTIP_HOVER_MS      = 1000;
-    var TOOLTIP_HOVER_FRAMES  = 60;
 
     var SELECTION_PAD         = 4;
     var POPUP_SELECTION_PAD   = 2;
@@ -174,8 +175,6 @@
     var SNAKE_SPEED           = 2.2;
     var SNAKE_TAIL_DESAT      = 0.55;
     var SNAKE_TAIL_DARKEN     = 0.78;
-    var SNAKE_MIN_ALPHA       = 0.14;
-    var SNAKE_MAX_ALPHA       = 1.00;
     var POPUP_SNAKE_RGB       = { r: 255, g: 216, b: 59 };
 
     var CATEGORY_STYLES = {
@@ -187,42 +186,11 @@
         physical: { border: '#555b64', icon: 'element_physical', costColor: '#b0b7c0' }
     };
 
-    var _bmpCache = {};
-    var _fallbackCache = {};
-
-    // Dogica is monospace: every glyph advances exactly 1em, so text
-    // width is deterministic and must not depend on canvas font metrics
-    // (font-load timing / fallback metrics mismatch variable containers).
-    function dogicaTextWidth(text, fontSize) {
-        var s = String(text == null ? '' : text);
-        var icons = s.match(/\\I\[[^\]]*\]/gi);
-        var iconCount = icons ? icons.length : 0;
-        s = s.replace(/\\[A-Za-z](\[[^\]]*\])?/g, '');
-        s = s.replace(/[\u0300-\u036f]/g, '');
-        var count = 0;
-        for (var i = 0; i < s.length; i++) {
-            var code = s.charCodeAt(i);
-            if (code >= 0xD800 && code <= 0xDBFF) i++;
-            count++;
-        }
-        return count * fontSize + iconCount * 32;
-    }
-
-    function nowMs() {
-        if (typeof performance !== 'undefined' && performance.now) {
-            return performance.now();
-        }
-        return Date.now();
-    }
-
     function loadSubmenuBitmap(name) {
         if (!name) return null;
         var clean = String(name).replace(/\.png$/i, '').trim();
         if (!clean) return null;
-        if (_bmpCache[clean]) return _bmpCache[clean];
-        var bmp = ImageManager.loadBitmap(IMG_DIR, clean, 0, true);
-        _bmpCache[clean] = bmp;
-        return bmp;
+        return DC.skin.load(IMG_DIR, clean);
     }
 
     function resolveActorPortraitName(actor) {
@@ -241,14 +209,8 @@
         var primary = resolveActorPortraitName(actor);
         var candidates = [primary];
         if (primary !== 'actor1') candidates.push('actor1');
-
         for (var i = 0; i < candidates.length; i++) {
-            var name = candidates[i];
-            var key = 'pt_' + name;
-            if (!_bmpCache[key]) {
-                _bmpCache[key] = ImageManager.loadBitmap(IMG_DIR, name, 0, true);
-            }
-            var bmp = _bmpCache[key];
+            var bmp = DC.skin.load(IMG_DIR, candidates[i]);
             if (!bmp.isReady()) return bmp;
             if (bmp.width > 0 && bmp.height > 0) return bmp;
         }
@@ -292,17 +254,6 @@
         };
     }
 
-    function desaturateRgb(rgb, amount, darkenFactor) {
-        var sat = Math.max(0, Math.min(1, amount || 0));
-        var shade = darkenFactor != null ? darkenFactor : 1;
-        var lum = 0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b;
-        return {
-            r: Math.max(0, Math.min(255, (rgb.r * (1 - sat) + lum * sat) * shade)),
-            g: Math.max(0, Math.min(255, (rgb.g * (1 - sat) + lum * sat) * shade)),
-            b: Math.max(0, Math.min(255, (rgb.b * (1 - sat) + lum * sat) * shade))
-        };
-    }
-
     function estimateSkillRecovery(user, skill, target) {
         var result = { hp: 0, mp: 0 };
         if (!skill || !target || (target.isDead && target.isDead())) return result;
@@ -341,165 +292,9 @@
         return result;
     }
 
-    function getFallbackSliceBitmap(isDesc) {
-        var key = isDesc ? 'desc' : 'main';
-        if (_fallbackCache[key]) return _fallbackCache[key];
-        var bmp = new Bitmap(SLICE_SHEET_SIZE, SLICE_SHEET_SIZE);
-        var ctx = bmp._context;
-        ctx.save();
-        ctx.fillStyle = isDesc ? 'rgba(16, 20, 30, 0.92)' : 'rgba(12, 16, 24, 0.94)';
-        ctx.strokeStyle = 'rgba(215, 225, 245, 0.65)';
-        ctx.lineWidth = 3;
-        ctx.strokeRect(2, 2, SLICE_SHEET_SIZE - 4, SLICE_SHEET_SIZE - 4);
-        ctx.restore();
-        bmp._setDirty();
-        _fallbackCache[key] = bmp;
-        return bmp;
-    }
-
     function getFallbackBadgeBitmap(w, h, color) {
-        var key = w + 'x' + h + '|' + color;
-        if (_fallbackCache[key]) return _fallbackCache[key];
-        var bmp = new Bitmap(w, h);
-        var ctx = bmp._context;
-        ctx.save();
-        ctx.fillStyle = 'rgba(16, 20, 30, 0.92)';
-        ctx.strokeStyle = color;
-        ctx.lineWidth = 2;
-        ctx.fillRect(1, 1, w - 2, h - 2);
-        ctx.strokeRect(1, 1, w - 2, h - 2);
-        ctx.restore();
-        bmp._setDirty();
-        _fallbackCache[key] = bmp;
-        return bmp;
+        return DC.skin.fallbackRect(w, h, 'rgba(16, 20, 30, 0.92)', color);
     }
-
-    function getFallbackIconFrame() {
-        if (_fallbackCache.iconFrame) return _fallbackCache.iconFrame;
-        var bmp = new Bitmap(POPUP_PORTRAIT_SIZE, POPUP_PORTRAIT_SIZE);
-        var ctx = bmp._context;
-        ctx.save();
-        ctx.fillStyle = 'rgba(20, 26, 38, 0.92)';
-        ctx.fillRect(0, 0, POPUP_PORTRAIT_SIZE, POPUP_PORTRAIT_SIZE);
-        ctx.strokeStyle = 'rgba(200, 214, 238, 0.55)';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(1, 1, POPUP_PORTRAIT_SIZE - 2, POPUP_PORTRAIT_SIZE - 2);
-        ctx.restore();
-        bmp._setDirty();
-        _fallbackCache.iconFrame = bmp;
-        return bmp;
-    }
-
-    function getFallbackGauge(isEmpty, isHp) {
-        var key = 'g_' + (isEmpty ? 'empty' : (isHp ? 'hp' : 'mp'));
-        if (_fallbackCache[key]) return _fallbackCache[key];
-        var bmp = new Bitmap(POPUP_GAUGE_W, POPUP_GAUGE_H);
-        var ctx = bmp._context;
-        ctx.save();
-        if (isEmpty) {
-            ctx.fillStyle = 'rgba(22, 26, 34, 0.95)';
-            ctx.fillRect(0, 0, POPUP_GAUGE_W, POPUP_GAUGE_H);
-        } else {
-            ctx.fillStyle = isHp ? '#52d669' : '#4aa3ff';
-            ctx.fillRect(0, 0, POPUP_GAUGE_W, POPUP_GAUGE_H);
-        }
-        ctx.restore();
-        bmp._setDirty();
-        _fallbackCache[key] = bmp;
-        return bmp;
-    }
-
-    // ================================================================
-    // Sprite_PartySkillNineSlice – 96x96 sheet with 32x32 corners
-    // ================================================================
-    function Sprite_PartySkillNineSlice() {
-        this.initialize.apply(this, arguments);
-    }
-    Sprite_PartySkillNineSlice.prototype = Object.create(Sprite.prototype);
-    Sprite_PartySkillNineSlice.prototype.constructor = Sprite_PartySkillNineSlice;
-
-    Sprite_PartySkillNineSlice.prototype.initialize = function(sheetName, isDescFallback) {
-        Sprite.prototype.initialize.call(this);
-        this._sheetName = sheetName;
-        this._isDescFallback = !!isDescFallback;
-        this._srcBmp = loadSubmenuBitmap(sheetName);
-        this._winW = 256;
-        this._winH = 96;
-        this._parts = [];
-        for (var i = 0; i < 9; i++) {
-            var sp = new Sprite();
-            this._parts.push(sp);
-            this.addChild(sp);
-        }
-        this._dirty = true;
-    };
-
-    Sprite_PartySkillNineSlice.prototype.setSize = function(w, h) {
-        var nw = Math.max(CORNER_SIZE * 2, Math.round(w));
-        var nh = Math.max(CORNER_SIZE * 2, Math.round(h));
-        if (nw !== this._winW || nh !== this._winH) {
-            this._winW = nw;
-            this._winH = nh;
-            this._dirty = true;
-        }
-    };
-
-    Sprite_PartySkillNineSlice.prototype._activeBitmap = function() {
-        if (this._srcBmp && this._srcBmp.isReady() &&
-            this._srcBmp.width >= SLICE_SHEET_SIZE && this._srcBmp.height >= SLICE_SHEET_SIZE) {
-            return this._srcBmp;
-        }
-        return getFallbackSliceBitmap(this._isDescFallback);
-    };
-
-    Sprite_PartySkillNineSlice.prototype._syncSlices = function() {
-        var bmp = this._activeBitmap();
-        if (!bmp || !bmp.isReady()) return;
-
-        var c = CORNER_SIZE;
-        var midSrc = SLICE_SHEET_SIZE - c * 2;
-        var innerW = Math.max(0, this._winW - c * 2);
-        var innerH = Math.max(0, this._winH - c * 2);
-        var sxScale = innerW / midSrc;
-        var syScale = innerH / midSrc;
-
-        var layout = [
-            { sx: 0,     sy: 0,     x: 0,          y: 0,          scX: 1,       scY: 1 },
-            { sx: c,     sy: 0,     x: c,          y: 0,          scX: sxScale, scY: 1 },
-            { sx: c * 2, sy: 0,     x: c + innerW, y: 0,          scX: 1,       scY: 1 },
-            { sx: 0,     sy: c,     x: 0,          y: c,          scX: 1,       scY: syScale },
-            { sx: c,     sy: c,     x: c,          y: c,          scX: sxScale, scY: syScale },
-            { sx: c * 2, sy: c,     x: c + innerW, y: c,          scX: 1,       scY: syScale },
-            { sx: 0,     sy: c * 2, x: 0,          y: c + innerH, scX: 1,       scY: 1 },
-            { sx: c,     sy: c * 2, x: c,          y: c + innerH, scX: sxScale, scY: 1 },
-            { sx: c * 2, sy: c * 2, x: c + innerW, y: c + innerH, scX: 1,       scY: 1 }
-        ];
-
-        for (var i = 0; i < 9; i++) {
-            var p = this._parts[i];
-            var cfg = layout[i];
-            p.bitmap = bmp;
-            p.setFrame(cfg.sx, cfg.sy, c, c);
-            p.x = cfg.x;
-            p.y = cfg.y;
-            p.scale.x = cfg.scX;
-            p.scale.y = cfg.scY;
-            p.visible = (cfg.scX > 0 && cfg.scY > 0);
-        }
-        this._dirty = false;
-    };
-
-    Sprite_PartySkillNineSlice.prototype.update = function() {
-        Sprite.prototype.update.call(this);
-        var bmp = this._activeBitmap();
-        if (bmp !== this._lastAppliedBmp) {
-            this._lastAppliedBmp = bmp;
-            this._dirty = true;
-        }
-        if (this._dirty) {
-            this._syncSlices();
-        }
-    };
 
     // ================================================================
     // Sprite_PartySkillCell – Skill entry with separate base coords,
@@ -547,7 +342,7 @@
         Sprite.prototype.update.call(this);
 
         if (this.opacity !== this._targetOpacity) {
-            this.opacity += Math.sign(this._targetOpacity - this.opacity) *
+            this.opacity += ((this._targetOpacity - this.opacity) > 0 ? 1 : ((this._targetOpacity - this.opacity) < 0 ? -1 : 0)) *
                             Math.min(Math.abs(this._targetOpacity - this.opacity), 24);
         }
 
@@ -684,7 +479,7 @@
 
         var frameBmp = (this._frameBmp && this._frameBmp.isReady() && this._frameBmp.width > 0)
             ? this._frameBmp
-            : getFallbackIconFrame();
+            : DC.skin.fallbackRect(POPUP_PORTRAIT_SIZE, POPUP_PORTRAIT_SIZE, 'rgba(20, 26, 38, 0.92)', 'rgba(200, 214, 238, 0.55)');
         this._frameSpr.bitmap = frameBmp;
         this._frameSpr.setFrame(0, 0, frameBmp.width, frameBmp.height);
         this._frameSpr.scale.x = POPUP_PORTRAIT_SIZE / frameBmp.width;
@@ -702,7 +497,7 @@
             this._portraitSpr.scale.y = fitScale;
             this._portraitSpr.x = Math.round((POPUP_PORTRAIT_SIZE - drawW) * 0.5);
             this._portraitSpr.y = Math.round((POPUP_PORTRAIT_SIZE - drawH) * 0.5);
-            this._portraitSpr.setColorTone(isDead ? [0, 0, 0, 255] : [0, 0, 0, 0]);
+            DC.state.setDesaturation(this._portraitSpr, isDead ? 1 : 0);
             this._portraitSpr.opacity = isDead ? 105 : 255;
             this._portraitSpr.visible = true;
         } else {
@@ -727,10 +522,10 @@
 
         var hpEmpty = (this._hpEmptyBmp && this._hpEmptyBmp.isReady() && this._hpEmptyBmp.width > 0)
             ? this._hpEmptyBmp
-            : getFallbackGauge(true, true);
+            : DC.gauge.plate('hp', POPUP_GAUGE_W, POPUP_GAUGE_H, false);
         var hpFull = (this._hpFullBmp && this._hpFullBmp.isReady() && this._hpFullBmp.width > 0)
             ? this._hpFullBmp
-            : getFallbackGauge(false, true);
+            : DC.gauge.plate('hp', POPUP_GAUGE_W, POPUP_GAUGE_H, true);
 
         this._hpBgSpr.bitmap = hpEmpty;
         this._hpBgSpr.setFrame(0, 0, hpEmpty.width, hpEmpty.height);
@@ -739,7 +534,7 @@
 
         var hpScaleX = POPUP_GAUGE_W / Math.max(1, hpFull.width);
         var hpScaleY = POPUP_GAUGE_H / Math.max(1, hpFull.height);
-        var hpRate = actor.mhp > 0 ? Math.max(0, Math.min(1, actor.hp / actor.mhp)) : 0;
+        var hpRate = actor.mhp > 0 ? DC.motion.clamp01(actor.hp / actor.mhp) : 0;
         var hpSrcW = Math.max(0, Math.floor(hpFull.width * hpRate));
 
         this._hpFillSpr.bitmap = hpFull;
@@ -749,7 +544,7 @@
         this._hpFillSpr.visible = hpSrcW > 0;
 
         var projHp = actor.mhp > 0 ? Math.min(actor.mhp, actor.hp + this._previewHpGain) : actor.hp;
-        var projHpRate = actor.mhp > 0 ? Math.max(0, Math.min(1, projHp / actor.mhp)) : 0;
+        var projHpRate = actor.mhp > 0 ? DC.motion.clamp01(projHp / actor.mhp) : 0;
         var projHpSrcW = Math.max(0, Math.floor(hpFull.width * projHpRate));
         if (this._previewHpGain > 0 && projHpSrcW > hpSrcW) {
             this._hpPreviewSpr.bitmap = hpFull;
@@ -765,10 +560,10 @@
 
         var mpEmpty = (this._mpEmptyBmp && this._mpEmptyBmp.isReady() && this._mpEmptyBmp.width > 0)
             ? this._mpEmptyBmp
-            : getFallbackGauge(true, false);
+            : DC.gauge.plate('mp', POPUP_GAUGE_W, POPUP_GAUGE_H, false);
         var mpFull = (this._mpFullBmp && this._mpFullBmp.isReady() && this._mpFullBmp.width > 0)
             ? this._mpFullBmp
-            : getFallbackGauge(false, false);
+            : DC.gauge.plate('mp', POPUP_GAUGE_W, POPUP_GAUGE_H, true);
 
         this._mpBgSpr.bitmap = mpEmpty;
         this._mpBgSpr.setFrame(0, 0, mpEmpty.width, mpEmpty.height);
@@ -777,7 +572,7 @@
 
         var mpScaleX = POPUP_GAUGE_W / Math.max(1, mpFull.width);
         var mpScaleY = POPUP_GAUGE_H / Math.max(1, mpFull.height);
-        var mpRate = actor.mmp > 0 ? Math.max(0, Math.min(1, actor.mp / actor.mmp)) : 0;
+        var mpRate = actor.mmp > 0 ? DC.motion.clamp01(actor.mp / actor.mmp) : 0;
         var mpSrcW = Math.max(0, Math.floor(mpFull.width * mpRate));
 
         this._mpFillSpr.bitmap = mpFull;
@@ -787,7 +582,7 @@
         this._mpFillSpr.visible = mpSrcW > 0;
 
         var projMp = actor.mmp > 0 ? Math.min(actor.mmp, actor.mp + this._previewMpGain) : actor.mp;
-        var projMpRate = actor.mmp > 0 ? Math.max(0, Math.min(1, projMp / actor.mmp)) : 0;
+        var projMpRate = actor.mmp > 0 ? DC.motion.clamp01(projMp / actor.mmp) : 0;
         var projMpSrcW = Math.max(0, Math.floor(mpFull.width * projMpRate));
         if (this._previewMpGain > 0 && projMpSrcW > mpSrcW) {
             this._mpPreviewSpr.bitmap = mpFull;
@@ -848,8 +643,6 @@
         this._index = -1;
         this._scrollRow = 0;
         this._pulseTick = 0;
-        this._snakeHeadDist = 0;
-        this._popupSnakeDist = 0;
         this._dropdownOpen = false;
         this._dropdownIndex = 0;
         this._lastActorId = null;
@@ -862,15 +655,8 @@
         this._panelBaseY = 0;
         this._panelOpacityEase = 255;
 
-        // Hover tooltip state
-        this._hoverX = null;
-        this._hoverY = null;
         this._hoverKey = '';
         this._hoverPayload = null;
-        this._hoverStartMs = 0;
-        this._hoverFrames = 0;
-        this._tooltipVisible = false;
-        this._tooltipText = '';
 
         this._descW = Math.round(PANEL_WIDTH * DESC_WIDTH_RATIO);
         this._descWTarget = this._descW;
@@ -888,15 +674,6 @@
         this._popupSelRect = { x: 0, y: 0, w: POPUP_CARD_W, h: POPUP_CARD_H, init: false };
         this._curRgb = hexToRgb(CATEGORY_STYLES.physical.border);
 
-        this._onHoverMove = function(event) {
-            if (!event || !window.Graphics) return;
-            this._hoverX = Graphics.pageToCanvasX(event.pageX);
-            this._hoverY = Graphics.pageToCanvasY(event.pageY);
-            this._resetHoverTooltip();
-        }.bind(this);
-        this._onMouseDown = function() {
-            this._resetHoverTooltip();
-        }.bind(this);
         this._onWheel = function(event) {
             if (!this._visible || !event) return;
             var deltaY = event.deltaY || 0;
@@ -910,8 +687,6 @@
         }.bind(this);
 
         if (typeof document !== 'undefined' && document.addEventListener) {
-            document.addEventListener('mousemove', this._onHoverMove);
-            document.addEventListener('mousedown', this._onMouseDown);
             document.addEventListener('wheel', this._onWheel, { passive: true });
         }
 
@@ -919,17 +694,12 @@
     }
 
     PartyMenu_SkillsSubViewController.prototype._resetHoverTooltip = function() {
-        this._hoverStartMs = nowMs();
-        this._hoverFrames = 0;
-        if (this._tooltipVisible) {
-            this._tooltipVisible = false;
-            if (this._tooltipSpr) this._tooltipSpr.visible = false;
-        }
+        if (this._tooltipSpr) this._tooltipSpr.hide();
     };
 
     PartyMenu_SkillsSubViewController.prototype._getCursorXY = function() {
-        if (this._hoverX != null && this._hoverY != null) {
-            return { x: this._hoverX, y: this._hoverY };
+        if (DC.pointer.inside()) {
+            return DC.pointer.pos();
         }
         if (typeof TouchInput !== 'undefined' && TouchInput) {
             return { x: TouchInput.x || 0, y: TouchInput.y || 0 };
@@ -939,8 +709,6 @@
 
     PartyMenu_SkillsSubViewController.prototype.detachListeners = function() {
         if (typeof document !== 'undefined' && document.removeEventListener) {
-            if (this._onHoverMove) document.removeEventListener('mousemove', this._onHoverMove);
-            if (this._onMouseDown) document.removeEventListener('mousedown', this._onMouseDown);
             if (this._onWheel) document.removeEventListener('wheel', this._onWheel);
         }
     };
@@ -950,16 +718,13 @@
         this._rootLayer.visible = false;
         this._scene.addChild(this._rootLayer);
 
-        var dimBmp = new Bitmap(Graphics.width, Graphics.height);
-        dimBmp.fillRect(0, 0, Graphics.width, Graphics.height, '#000000');
-        this._dimSprite = new Sprite(dimBmp);
-        this._dimSprite.opacity = 0;
+        this._dimSprite = DC.dim.create({ opacity: 0 });
         this._rootLayer.addChild(this._dimSprite);
 
         this._root = new Sprite();
         this._rootLayer.addChild(this._root);
 
-        this._descWindow = new Sprite_PartySkillNineSlice('window_description', true);
+        this._descWindow = DC.skin.createNineSlice(IMG_DIR, 'window_description', { fallbackKind: 'item', corner: CORNER_SIZE, width: this._descW, height: DESC_HEIGHT });
         this._descWindow.setSize(this._descW, DESC_HEIGHT);
         this._descWindow.visible = false;
         this._root.addChild(this._descWindow);
@@ -970,7 +735,7 @@
         this._descTextSprite.visible = false;
         this._root.addChild(this._descTextSprite);
 
-        this._mainWindow = new Sprite_PartySkillNineSlice('window_main', false);
+        this._mainWindow = DC.skin.createNineSlice(IMG_DIR, 'window_main', { fallbackKind: 'item', corner: CORNER_SIZE, width: PANEL_WIDTH, height: 140 });
         this._root.addChild(this._mainWindow);
 
         this._cellPool = [];
@@ -980,9 +745,11 @@
             this._root.addChild(cell);
         }
 
-        this._selectionBorder = new Sprite();
-        this._selectionBorder._bmp = new Bitmap(280, CELL_HEIGHT + SELECTION_PAD * 2);
-        this._selectionBorder.bitmap = this._selectionBorder._bmp;
+        this._selectionBorder = DC.snake.createRect({
+            thickness: SNAKE_THICKNESS, length: SNAKE_LENGTH,
+            speed: SNAKE_SPEED, pad: SELECTION_PAD,
+            glide: CURSOR_GLIDE_SPD, autoUpdate: false
+        });
         this._root.addChild(this._selectionBorder);
 
         this._scrollHintSprite = new Sprite(new Bitmap(120, 20));
@@ -1008,21 +775,24 @@
 
         this._dropdownContainer = new Sprite();
         this._dropdownContainer.visible = false;
-        this._dropdownBg = new Sprite_PartySkillNineSlice('status_window', false);
+        this._dropdownBg = DC.skin.createNineSlice(IMG_DIR, 'status_window', { fallbackKind: 'status', corner: CORNER_SIZE, width: 128, height: 96 });
         this._dropdownCardsContainer = new Sprite();
         this._dropdownCards = [];
-        this._popupSnakeBorder = new Sprite();
-        this._popupSnakeBorder._bmp = new Bitmap(POPUP_CARD_W + POPUP_SELECTION_PAD * 2, POPUP_CARD_H + POPUP_SELECTION_PAD * 2);
-        this._popupSnakeBorder.bitmap = this._popupSnakeBorder._bmp;
+        this._popupSnakeBorder = DC.snake.createRect({
+            thickness: SNAKE_THICKNESS, length: SNAKE_LENGTH,
+            speed: SNAKE_SPEED, pad: POPUP_SELECTION_PAD,
+            glide: CURSOR_GLIDE_SPD, autoUpdate: false
+        });
 
         this._dropdownContainer.addChild(this._dropdownBg);
         this._dropdownContainer.addChild(this._dropdownCardsContainer);
         this._dropdownContainer.addChild(this._popupSnakeBorder);
         this._rootLayer.addChild(this._dropdownContainer);
 
-        this._tooltipBmp = new Bitmap(220, 22);
-        this._tooltipSpr = new Sprite(this._tooltipBmp);
-        this._tooltipSpr.visible = false;
+        this._tooltipSpr = DC.tooltip.create({
+            fontSize: TOOLTIP_FONT_SIZE, border: '#ffd83b',
+            offsetX: 10, offsetY: -28
+        });
         this._rootLayer.addChild(this._tooltipSpr);
     };
 
@@ -1058,8 +828,6 @@
         this._wheelDeltaAccum = 0;
         this._selRect.init = false;
         this._popupSelRect.init = false;
-        this._snakeHeadDist = 0;
-        this._popupSnakeDist = 0;
         this._dropdownOpen = false;
         this._dropdownContainer.visible = false;
         this._panelOpacityEase = 255;
@@ -1300,13 +1068,13 @@
             var cur = '';
             for (var wi = 0; wi < words.length; wi++) {
                 var trial = cur ? cur + ' ' + words[wi] : words[wi];
-                if (cur && dogicaTextWidth(trial, FONT_SIZE_DESC) > maxTextW) { lines.push(cur); cur = words[wi]; }
+                if (cur && DC.text.width(trial, FONT_SIZE_DESC) > maxTextW) { lines.push(cur); cur = words[wi]; }
                 else cur = trial;
             }
             lines.push(cur);
         }
         var longest = 0;
-        for (var lj = 0; lj < lines.length; lj++) longest = Math.max(longest, dogicaTextWidth(lines[lj], FONT_SIZE_DESC));
+        for (var lj = 0; lj < lines.length; lj++) longest = Math.max(longest, DC.text.width(lines[lj], FONT_SIZE_DESC));
         this._descWTarget = Math.max(220, Math.min(Math.round(PANEL_WIDTH * DESC_WIDTH_RATIO),
             longest + this._descTextLeftInset + this._descTextRightInset + 4));
         this._descTextSprite.bitmap = new Bitmap(Math.max(48, longest + 6), Math.max(20, DESC_HEIGHT - DESC_TEXT_PAD_Y * 2));
@@ -1457,145 +1225,38 @@
         return geom;
     };
 
-    PartyMenu_SkillsSubViewController.prototype._snakePointAtDistance = function(dist, w, h, thick) {
-        var perim = Math.max(4, 2 * (w + h));
-        var d = ((dist % perim) + perim) % perim;
-        var spanX = Math.max(1, w - thick);
-        var spanY = Math.max(1, h - thick);
-
-        if (d < w) return { x: Math.min(spanX, Math.floor(d)), y: 0 };
-        d -= w;
-        if (d < h) return { x: spanX, y: Math.min(spanY, Math.floor(d)) };
-        d -= h;
-        if (d < w) return { x: Math.max(0, Math.min(spanX, w - 1 - Math.floor(d))), y: spanY };
-        d -= w;
-        return { x: 0, y: Math.max(0, Math.min(spanY, h - 1 - Math.floor(d))) };
-    };
-
-    PartyMenu_SkillsSubViewController.prototype._drawSingleSnake = function(ctx, startDist, w, h, thick, headRgb, tailRgb) {
-        var perim = Math.max(4, 2 * (w + h));
-        var len = Math.max(1, Math.min(SNAKE_LENGTH, Math.floor(perim * 0.45)));
-        for (var s = 0; s < len; s++) {
-            var frac = len > 1 ? (s / (len - 1)) : 0;
-            var alpha = SNAKE_MAX_ALPHA + (SNAKE_MIN_ALPHA - SNAKE_MAX_ALPHA) * frac;
-            var r = Math.round(headRgb.r + (tailRgb.r - headRgb.r) * frac);
-            var g = Math.round(headRgb.g + (tailRgb.g - headRgb.g) * frac);
-            var b = Math.round(headRgb.b + (tailRgb.b - headRgb.b) * frac);
-            var pt = this._snakePointAtDistance(startDist - s, w, h, thick);
-            ctx.fillStyle = 'rgba(' + r + ',' + g + ',' + b + ',' + alpha.toFixed(3) + ')';
-            ctx.fillRect(pt.x, pt.y, thick, thick);
-        }
-    };
-
-    PartyMenu_SkillsSubViewController.prototype._drawChasingSnakeBorder = function(w, h, headRgb) {
-        var pad = SELECTION_PAD;
-        var thick = Math.max(1, Math.round(SNAKE_THICKNESS));
-        var bw = Math.max(16, Math.round(w + pad * 2));
-        var bh = Math.max(16, Math.round(h + pad * 2));
-
-        if (!this._selectionBorder._bmp || this._selectionBorder._bmp.width !== bw || this._selectionBorder._bmp.height !== bh) {
-            this._selectionBorder._bmp = new Bitmap(bw, bh);
-            this._selectionBorder.bitmap = this._selectionBorder._bmp;
-        }
-
-        var bmp = this._selectionBorder._bmp;
-        var ctx = bmp._context;
-        bmp.clear();
-
-        var perim = Math.max(4, 2 * (bw + bh));
-        this._snakeHeadDist = (this._snakeHeadDist + SNAKE_SPEED) % perim;
-        var tailRgb = desaturateRgb(headRgb, SNAKE_TAIL_DESAT, SNAKE_TAIL_DARKEN);
-
-        ctx.save();
-        this._drawSingleSnake(ctx, this._snakeHeadDist, bw, bh, thick, headRgb, tailRgb);
-        this._drawSingleSnake(ctx, this._snakeHeadDist + perim * 0.5, bw, bh, thick, headRgb, tailRgb);
-        ctx.restore();
-        bmp._setDirty();
-    };
-
     PartyMenu_SkillsSubViewController.prototype._syncSelectionBorder = function(instant) {
         if (this._entries.length > 0 && this._index >= 0) {
-            this._selectionBorder.visible = true;
             var targetGeom = this._getFocusBounds();
-
-            if (instant || !this._selRect.init) {
-                this._selRect.x = targetGeom.x;
-                this._selRect.y = targetGeom.y;
-                this._selRect.w = targetGeom.w;
-                this._selRect.h = targetGeom.h;
-                this._selRect.init = true;
-            } else {
-                this._selRect.x += (targetGeom.x - this._selRect.x) * CURSOR_GLIDE_SPD;
-                this._selRect.y += (targetGeom.y - this._selRect.y) * CURSOR_GLIDE_SPD;
-                this._selRect.w += (targetGeom.w - this._selRect.w) * CURSOR_GLIDE_SPD;
-                this._selRect.h += (targetGeom.h - this._selRect.h) * CURSOR_GLIDE_SPD;
-            }
-
+            var snap = instant || !this._selRect.init;
+            this._selRect.init = true;
             var entry = this._getSelectedEntry();
             var st = entry ? CATEGORY_STYLES[entry.category] : CATEGORY_STYLES.physical;
             var targetRgb = hexToRgb(st.border);
             this._curRgb.r += (targetRgb.r - this._curRgb.r) * COLOR_LERP_SPD;
             this._curRgb.g += (targetRgb.g - this._curRgb.g) * COLOR_LERP_SPD;
             this._curRgb.b += (targetRgb.b - this._curRgb.b) * COLOR_LERP_SPD;
-
-            this._drawChasingSnakeBorder(this._selRect.w, this._selRect.h, this._curRgb);
-            this._selectionBorder.x = Math.round(this._selRect.x - SELECTION_PAD);
-            this._selectionBorder.y = Math.round(this._selRect.y - SELECTION_PAD);
+            this._selectionBorder.setColors(this._curRgb,
+                DC.state.desaturateRgb(this._curRgb, SNAKE_TAIL_DESAT, SNAKE_TAIL_DARKEN));
+            this._selectionBorder.showRect(targetGeom.x, targetGeom.y,
+                targetGeom.w, targetGeom.h, snap);
         } else {
-            this._selectionBorder.visible = false;
+            this._selectionBorder.hide();
         }
     };
 
     PartyMenu_SkillsSubViewController.prototype._syncPopupSnakeCursor = function(instant) {
         if (!this._dropdownOpen || !this._dropdownCards.length) {
-            this._popupSnakeBorder.visible = false;
+            this._popupSnakeBorder.hide();
             return;
         }
         var card = this._dropdownCards[this._dropdownIndex] || this._dropdownCards[0];
-        var tx = card.x;
-        var ty = card.y;
-        var tw = POPUP_CARD_W;
-        var th = POPUP_CARD_H;
-
-        if (instant || !this._popupSelRect.init) {
-            this._popupSelRect.x = tx;
-            this._popupSelRect.y = ty;
-            this._popupSelRect.w = tw;
-            this._popupSelRect.h = th;
-            this._popupSelRect.init = true;
-        } else {
-            this._popupSelRect.x += (tx - this._popupSelRect.x) * CURSOR_GLIDE_SPD;
-            this._popupSelRect.y += (ty - this._popupSelRect.y) * CURSOR_GLIDE_SPD;
-            this._popupSelRect.w += (tw - this._popupSelRect.w) * CURSOR_GLIDE_SPD;
-            this._popupSelRect.h += (th - this._popupSelRect.h) * CURSOR_GLIDE_SPD;
-        }
-
-        var thick = Math.max(1, Math.round(SNAKE_THICKNESS));
-        var bw = Math.max(16, Math.round(this._popupSelRect.w + POPUP_SELECTION_PAD * 2));
-        var bh = Math.max(16, Math.round(this._popupSelRect.h + POPUP_SELECTION_PAD * 2));
-
-        if (!this._popupSnakeBorder._bmp || this._popupSnakeBorder._bmp.width !== bw || this._popupSnakeBorder._bmp.height !== bh) {
-            this._popupSnakeBorder._bmp = new Bitmap(bw, bh);
-            this._popupSnakeBorder.bitmap = this._popupSnakeBorder._bmp;
-        }
-
-        var bmp = this._popupSnakeBorder._bmp;
-        var ctx = bmp._context;
-        bmp.clear();
-
-        var perim = Math.max(4, 2 * (bw + bh));
-        this._popupSnakeDist = (this._popupSnakeDist + SNAKE_SPEED) % perim;
-        var tailRgb = desaturateRgb(POPUP_SNAKE_RGB, SNAKE_TAIL_DESAT, SNAKE_TAIL_DARKEN);
-
-        ctx.save();
-        this._drawSingleSnake(ctx, this._popupSnakeDist, bw, bh, thick, POPUP_SNAKE_RGB, tailRgb);
-        this._drawSingleSnake(ctx, this._popupSnakeDist + perim * 0.5, bw, bh, thick, POPUP_SNAKE_RGB, tailRgb);
-        ctx.restore();
-        bmp._setDirty();
-
-        this._popupSnakeBorder.visible = true;
-        this._popupSnakeBorder.x = Math.round(this._popupSelRect.x - POPUP_SELECTION_PAD);
-        this._popupSnakeBorder.y = Math.round(this._popupSelRect.y - POPUP_SELECTION_PAD);
+        var snap = instant || !this._popupSelRect.init;
+        this._popupSelRect.init = true;
+        this._popupSnakeBorder.setColors(POPUP_SNAKE_RGB,
+            DC.state.desaturateRgb(POPUP_SNAKE_RGB, SNAKE_TAIL_DESAT, SNAKE_TAIL_DARKEN));
+        this._popupSnakeBorder.showRect(card.x, card.y,
+            POPUP_CARD_W, POPUP_CARD_H, snap);
     };
 
     // ================================================================
@@ -1660,42 +1321,6 @@
         return '';
     };
 
-    PartyMenu_SkillsSubViewController.prototype._renderTooltip = function(text, px, py) {
-        if (!text) {
-            this._tooltipSpr.visible = false;
-            return;
-        }
-        var bmp = this._tooltipBmp;
-        var textW = dogicaTextWidth(text, TOOLTIP_FONT_SIZE);
-        var boxW = Math.max(40, textW + 16);
-        var boxH = Math.max(22, TOOLTIP_FONT_SIZE + 8);
-
-        if (bmp.width !== boxW || bmp.height !== boxH) {
-            bmp = new Bitmap(boxW, boxH);
-            this._tooltipBmp = bmp;
-            this._tooltipSpr.bitmap = bmp;
-        }
-        bmp.clear();
-        bmp.fillRect(0, 0, boxW, boxH, 'rgba(10, 15, 24, 0.95)');
-        bmp.fillRect(0, 0, boxW, 1, '#ffd83b');
-        bmp.fillRect(0, boxH - 1, boxW, 1, '#ffd83b');
-        bmp.fillRect(0, 0, 1, boxH, '#ffd83b');
-        bmp.fillRect(boxW - 1, 0, 1, boxH, '#ffd83b');
-
-        bmp.fontSize = TOOLTIP_FONT_SIZE;
-        bmp.textColor = '#ffffff';
-        bmp.outlineColor = 'rgba(0, 0, 0, 0.9)';
-        bmp.outlineWidth = SMALL_OUTLINE_WIDTH;
-        bmp.drawText(text, 8, 2, boxW - 16, boxH - 4, 'center');
-        bmp._setDirty();
-
-        var tx = Math.max(8, Math.min(Graphics.width - boxW - 8, Math.round(px + 10)));
-        var ty = Math.max(8, Math.min(Graphics.height - boxH - 8, Math.round(py - boxH - 6)));
-        this._tooltipSpr.x = tx;
-        this._tooltipSpr.y = ty;
-        this._tooltipSpr.visible = true;
-    };
-
     PartyMenu_SkillsSubViewController.prototype._updateHoverTooltip = function() {
         var pos = this._getCursorXY();
         var hovered = this._getHoveredTargetAt(pos.x, pos.y);
@@ -1705,30 +1330,24 @@
             this._resetHoverTooltip();
             return;
         }
-        if (hovered.key !== this._hoverKey) {
+        if (DC.pointer.consumeMoved()) {
             this._hoverKey = hovered.key;
             this._hoverPayload = hovered;
             this._resetHoverTooltip();
             return;
         }
-
-        this._hoverFrames += 1;
-        var elapsedMs = nowMs() - this._hoverStartMs;
-        if (!this._tooltipVisible && (elapsedMs >= TOOLTIP_HOVER_MS || this._hoverFrames >= TOOLTIP_HOVER_FRAMES)) {
-            this._tooltipText = this._formatTooltipText(this._hoverPayload);
-            this._tooltipVisible = true;
-        }
-        if (this._tooltipVisible) {
-            this._renderTooltip(this._tooltipText, pos.x, pos.y);
-        }
+        this._hoverKey = hovered.key;
+        this._hoverPayload = hovered;
+        this._tooltipSpr.updateHover(hovered.key,
+            this._formatTooltipText(hovered), pos.x, pos.y);
     };
 
     // ================================================================
     // Layout & Transitions (Quartic Ease-Out Slide + Opacity Fade)
     // ================================================================
     PartyMenu_SkillsSubViewController.prototype._applyLayoutPositions = function(openProgress) {
-        var p = Math.max(0, Math.min(1, openProgress != null ? openProgress : 1));
-        var eased = 1 - Math.pow(1 - p, 3);
+        var p = DC.motion.clamp01(openProgress != null ? openProgress : 1);
+        var eased = DC.motion.easeOutCubic(p);
 
         var hasDesc = this._entries.length > 0 && this._index >= 0;
         var topStackH = hasDesc ? (DESC_HEIGHT + this._badgeZoneH) : 0;
@@ -1743,11 +1362,11 @@
 
         var targetPanelOp = this._dropdownOpen ? POPUP_BACK_DIM_OPACITY : 255;
         if (this._panelOpacityEase !== targetPanelOp) {
-            this._panelOpacityEase += Math.sign(targetPanelOp - this._panelOpacityEase) *
+            this._panelOpacityEase += ((targetPanelOp - this._panelOpacityEase) > 0 ? 1 : ((targetPanelOp - this._panelOpacityEase) < 0 ? -1 : 0)) *
                                       Math.min(Math.abs(targetPanelOp - this._panelOpacityEase), 18);
         }
         this._root.opacity = Math.round(this._panelOpacityEase * eased);
-        this._dimSprite.opacity = Math.round(DIM_OPACITY * eased);
+        this._dimSprite.setTarget(Math.round(DIM_OPACITY * eased), true);
 
         this._descWCur += (this._descWTarget - this._descWCur) * 0.25;
         if (Math.abs(this._descWTarget - this._descWCur) < 1) this._descWCur = this._descWTarget;
@@ -1795,7 +1414,7 @@
             var members = $gameParty ? $gameParty.battleMembers() : [];
             if (members.length > 1) {
                 this._dropdownIndex = (this._dropdownIndex + dir + members.length) % members.length;
-                SoundManager.playCursor();
+                DC.audio.hover();
                 this._syncPopupPreview();
             }
             return;
@@ -1805,7 +1424,7 @@
             var nextRow = Math.max(0, Math.min(maxScroll, this._scrollRow + dir));
             if (nextRow !== this._scrollRow) {
                 this._scrollRow = nextRow;
-                SoundManager.playCursor();
+                DC.audio.hover();
                 this._refreshCells();
             }
         } else if (this._entries.length > 1) {
@@ -1819,7 +1438,7 @@
         this._scene.cyclePartyTab(delta);
         var nextActor = this._currentSceneActor();
         if (!this.canOpenForActor(nextActor)) {
-            SoundManager.playBuzzer();
+            DC.audio.buzzer();
             return;
         }
         this._dropdownOpen = false;
@@ -1884,7 +1503,7 @@
             this._scrollRow = newRow - this._visibleRows + 1;
         }
 
-        SoundManager.playCursor();
+        DC.audio.hover();
         this._refreshCells();
         this._refreshDescription();
         this._refreshElementBadge(false);
@@ -1896,7 +1515,7 @@
         var card = (typeof cardIndex === 'number') ? this._dropdownCards[cardIndex] : null;
         if (!user || !skill || !entry.enabled || !this._canCastOutsideBattle(user, skill)) {
             if (card) card.triggerWiggle();
-            SoundManager.playBuzzer();
+            DC.audio.buzzer();
             return;
         }
 
@@ -1944,7 +1563,7 @@
             }
         } else {
             if (card) card.triggerWiggle();
-            SoundManager.playBuzzer();
+            DC.audio.buzzer();
         }
     };
 
@@ -1956,7 +1575,7 @@
 
         if (!entry || !entry.enabled) {
             if (activeCell) activeCell.triggerWiggle();
-            SoundManager.playBuzzer();
+            DC.audio.buzzer();
             return;
         }
 
@@ -1969,7 +1588,7 @@
         if (!isAllyScope) {
             // M11: enemy/random/none scopes are not caster-applied.
             if (activeCell) activeCell.triggerWiggle();
-            SoundManager.playBuzzer();
+            DC.audio.buzzer();
             return;
         }
         if (skill.scope === 11) {
@@ -1980,7 +1599,7 @@
         var members = $gameParty ? $gameParty.battleMembers() : [];
         if (members.length <= 0) {
             if (activeCell) activeCell.triggerWiggle();
-            SoundManager.playBuzzer();
+            DC.audio.buzzer();
             return;
         }
 
@@ -1994,7 +1613,7 @@
         this._dropdownIndex = idx;
         this._dropdownOpen = true;
         this._resetHoverTooltip();
-        SoundManager.playOk();
+        DC.audio.confirm();
         this._refreshDropdown();
     };
 
@@ -2034,9 +1653,8 @@
     PartyMenu_SkillsSubViewController.prototype._updateInput = function() {
         if (!this._visible) return;
 
-        if (typeof TouchInput !== 'undefined' && TouchInput && TouchInput.wheelY) {
-            this._scrollByWheel(TouchInput.wheelY > 0 ? 1 : -1);
-        }
+        // MAJOR-07: document wheel listener is the single wheel
+        // authority; TouchInput.wheelY polling removed (double step).
 
         if (Input.isTriggered('cancel') || TouchInput.isCancelled()) {
             if (TouchInput && TouchInput._cancelled !== undefined) TouchInput._cancelled = false;
@@ -2044,7 +1662,7 @@
                 this._dropdownOpen = false;
                 this._dropdownContainer.visible = false;
                 this._resetHoverTooltip();
-                SoundManager.playCancel();
+                DC.audio.cancel();
                 return;
             }
             this._scene._handleCancel();
@@ -2059,11 +1677,11 @@
             var members = $gameParty ? $gameParty.battleMembers() : [];
             if (Input.isRepeated('left') || Input.isRepeated('up')) {
                 this._dropdownIndex = (this._dropdownIndex - 1 + members.length) % members.length;
-                SoundManager.playCursor();
+                DC.audio.hover();
                 this._syncPopupPreview();
             } else if (Input.isRepeated('right') || Input.isRepeated('down')) {
                 this._dropdownIndex = (this._dropdownIndex + 1) % members.length;
-                SoundManager.playCursor();
+                DC.audio.hover();
                 this._syncPopupPreview();
             } else if (Input.isTriggered('ok')) {
                 this._applySkillToTarget(this._getSelectedEntry(), members[this._dropdownIndex], this._dropdownIndex);
@@ -2091,11 +1709,11 @@
             if (moved && hit) {
                 if (hit.target === 'popup_card' && this._dropdownIndex !== hit.index) {
                     this._dropdownIndex = hit.index;
-                    SoundManager.playCursor();
+                    DC.audio.hover();
                     this._syncPopupPreview();
                 } else if (hit.target === 'skill_cell' && this._index !== hit.index) {
                     this._index = hit.index;
-                    SoundManager.playCursor();
+                    DC.audio.hover();
                     this._refreshCells();
                     this._refreshDescription();
                     this._refreshElementBadge(false);
@@ -2114,7 +1732,7 @@
                     } else if (hit.target === 'popup_outside') {
                         this._dropdownOpen = false;
                         this._dropdownContainer.visible = false;
-                        SoundManager.playCancel();
+                        DC.audio.cancel();
                     } else if (hit.target === 'skill_cell') {
                         this._index = hit.index;
                         this._refreshCells();
@@ -2196,11 +1814,11 @@
         if (key === 'btn_skills') {
             var actor = (typeof this.currentActor === 'function') ? this.currentActor() : null;
             if (!this._skillsSubView || !this._skillsSubView.canOpenForActor(actor)) {
-                SoundManager.playBuzzer();
+                DC.audio.buzzer();
                 return;
             }
             this._setFocusKey('btn_skills', true);
-            SoundManager.playOk();
+            DC.audio.confirm();
             this._activeSubPanel = 'skills';
             if (this._subPanelBanner) this._subPanelBanner.visible = false;
             if (!this._skillsSubView.open()) {
@@ -2219,7 +1837,7 @@
             this._activeSubPanel = null;
             this._refreshSubPanelBanner();
             this._setFocusKey('btn_skills', true);
-            SoundManager.playCancel();
+            DC.audio.cancel();
             return;
         }
         _PMSS_Scene_PartyMenu_handleCancel.call(this);

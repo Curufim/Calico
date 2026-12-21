@@ -8,7 +8,7 @@
  *
  * @param Flip Party
  * @desc Party sprite X scale. -1 flips (default).
- * @default -1
+ * @default 1
  *
  * @param Flip Enemy
  * @desc Enemy sprite X scale. -1 flips (default).
@@ -16,27 +16,18 @@
  *
  * @param Charge Base
  * @desc Charge fill constant. Higher = slower turns. Frame count to fill = Charge Base / agi.
- * @default 3000
+ * @default 500
  *
- * @param Enemy Gauge Width
- * @desc Width of enemy charge gauge.
- * @default 66
- *
- * @param Gauge Height
- * @desc Height of the charge gauge in pixels.
- * @default 10
- *
- * @param Gauge Skew
- * @desc Horizontal skew of the gauge parallelogram in pixels.
- * @default 5
+ * Enemy action gauge geometry is fixed native 110x8 (eight-heart span);
+ * the former Enemy Gauge Width / Gauge Height / Gauge Skew parameters
+ * were inert and removed (MAJOR-05). Gauge Offset Y remains live.
  *
  * @param Gauge Offset Y
  * @desc Distance below the battler's feet to place the gauge.
  * @default 18
  *
- * @param Ally Ready SE
- * @desc SE filename played when an ally gauge fills. Leave empty to disable.
- * @default
+ * Ally Ready SE lives in BattleUI (party plates); the duplicate
+ * BattleEngine parameter was inert and removed (MAJOR-05).
  *
  * @param Enemy Ready SE
  * @desc SE filename played when an enemy gauge fills. Leave empty to disable.
@@ -86,11 +77,7 @@
     var FLIP_PARTY          = Number(params['Flip Party']          || -1);
     var FLIP_ENEMY          = Number(params['Flip Enemy']          || -1);
     var CTB_CHARGE_BASE     = Number(params['Charge Base']         || 16000);
-    var ENEMY_GAUGE_WIDTH   = Number(params['Enemy Gauge Width']   || 77);
-    var GAUGE_HEIGHT        = Number(params['Gauge Height']        || 8);
-    var GAUGE_SKEW          = Number(params['Gauge Skew']          || 5);
     var GAUGE_OFFSET_Y      = Number(params['Gauge Offset Y']      || 18);
-    var ALLY_READY_SE       = String(params['Ally Ready SE']       || '');
     var ENEMY_READY_SE      = String(params['Enemy Ready SE']      || '');
     var BASE_CRIT_RATE      = Math.max(0, Math.min(1, Number(params['Base Critical Rate'] || 10) / 100));
 
@@ -305,11 +292,17 @@
         return 1.0;
     }
 
+    // MAJOR-18 authoritative TP cost: $lb:N = N*333 group TP; otherwise
+    // the database tpCost field (the value BattleSubMenu displayed and
+    // checked; execution previously ignored it). No current skill sets
+    // tpCost without $lb, so current costs are unchanged.
     function getSkillTpCost(skill) {
-        if (!skill || !skill.note) return 0;
-        var m = normalizeNoteText(skill.note).match(/\$lb:([123])/i);
-        if (!m) return 0;
-        return Number(m[1]) * 333;
+        if (!skill) return 0;
+        if (skill.note) {
+            var m = normalizeNoteText(skill.note).match(/\$lb:([123])/i);
+            if (m) return Number(m[1]) * 333;
+        }
+        return Math.max(0, Math.floor(Number(skill.tpCost) || 0));
     }
 
     function normalizeElementName(raw) {
@@ -336,8 +329,60 @@
         return normalizeElementName(m ? m[1] : 'physical');
     }
 
+    // MAJOR-18 authoritative Special classification (BattleSubMenu menu
+    // grouping semantics): $special tag, $lb:N tag, or skill type 2.
     function isSpecialSkill(skill) {
-        return !!(skill && skill.note && /\$lb:[123]/i.test(normalizeNoteText(skill.note)));
+        if (!skill) return false;
+        if (skill.note && (/\$special\b/i.test(normalizeNoteText(skill.note)) ||
+                /\$lb:[123]/i.test(normalizeNoteText(skill.note)))) {
+            return true;
+        }
+        return skill.stypeId === 2;
+    }
+
+    // MAJOR-15 authoritative skill-enabled check for battle menus:
+    // scope target pool must be non-empty, MP and group TP both payable
+    // (both are deducted at target confirm), occasion/wtype/seal rules.
+    // Actor TP is not a second currency: group TP is the TP source.
+    function skillScopeHasTargets(actor, skill) {
+        if (!actor || !skill) return false;
+        var scope = skill.scope != null ? skill.scope : 1;
+        if (scope === 0 || scope === 11) return true;
+        var isActor = !!(actor.isActor && actor.isActor());
+        var allies = isActor
+            ? ($gameParty && $gameParty.battleMembers ? $gameParty.battleMembers() : [])
+            : ($gameTroop && $gameTroop.members ? $gameTroop.members() : []);
+        var foes = isActor
+            ? ($gameTroop && $gameTroop.members ? $gameTroop.members() : [])
+            : ($gameParty && $gameParty.battleMembers ? $gameParty.battleMembers() : []);
+        var i;
+        if (scope === 9 || scope === 10) {
+            for (i = 0; i < allies.length; i++) {
+                if (allies[i] && allies[i].isDead() &&
+                        (!allies[i].hasFled || !allies[i].hasFled())) return true;
+            }
+            return false;
+        }
+        var pool = (scope >= 7 && scope <= 8) ? allies : foes;
+        for (i = 0; i < pool.length; i++) {
+            if (pool[i] && pool[i].isAlive() &&
+                    (!pool[i].hasFled || !pool[i].hasFled())) return true;
+        }
+        return false;
+    }
+
+    function isSkillEnabledInBattle(actor, skill) {
+        if (!actor || !skill) return false;
+        if (!actor.isAlive || !actor.isAlive()) return false;
+        if (skill.occasion !== 0 && skill.occasion !== 1) return false;
+        if (actor.isSkillWtypeOk && !actor.isSkillWtypeOk(skill)) return false;
+        if (actor.isSkillSealed && actor.isSkillSealed(skill.id)) return false;
+        if (actor.isSkillTypeSealed && actor.isSkillTypeSealed(skill.stypeId)) return false;
+        if ((actor.mp || 0) < (skill.mpCost || 0)) return false;
+        var tpCost = getSkillTpCost(skill);
+        var groupTp = ($gameParty && $gameParty.groupTp) ? $gameParty.groupTp() : 0;
+        if (groupTp < tpCost) return false;
+        return skillScopeHasTargets(actor, skill);
     }
 
     function getActionDatabaseObject(action, attacker) {
@@ -2086,6 +2131,60 @@
             this._activeStep = null;
             return;
         }
+        // M3 confusion: restriction 1-3 from a state without an $sv tag
+        // (Confusion) forces a basic attack; tagged states carrying a
+        // restriction value (Fury=1, Regen=3 in the database) keep their
+        // tagged behavior and do not force actions.
+        var forcedRestriction = 0;
+        if (battler.states) {
+            var battlerStates = battler.states();
+            for (var fs = 0; fs < battlerStates.length; fs++) {
+                var fst = battlerStates[fs];
+                if (!fst || !(fst.restriction >= 1 && fst.restriction <= 3)) continue;
+                if (window.BattleStatus && BattleStatus.getTagForStateId &&
+                        BattleStatus.getTagForStateId(fst.id)) continue;
+                if (fst.restriction > forcedRestriction) forcedRestriction = fst.restriction;
+            }
+        }
+        if (forcedRestriction >= 1) {
+            if (step.thinkTimer == null) {
+                step.thinkTimer = (window.BattleEnemyAI &&
+                    typeof BattleEnemyAI.thinkDelayFrames === 'number')
+                    ? BattleEnemyAI.thinkDelayFrames : 30;
+            }
+            if (step.thinkTimer > 0) {
+                step.thinkTimer--;
+                return;
+            }
+            var isActorBattler = !!(battler.isActor && battler.isActor());
+            var allyPool = (isActorBattler ? $gameParty.battleMembers() : $gameTroop.members())
+                .filter(function(b) { return b && b.isAlive() && (!b.hasFled || !b.hasFled()); });
+            var foePool = (isActorBattler ? $gameTroop.members() : $gameParty.battleMembers())
+                .filter(function(b) { return b && b.isAlive() && (!b.hasFled || !b.hasFled()); });
+            var forcedPool = forcedRestriction === 1 ? foePool
+                : forcedRestriction === 3 ? allyPool
+                : allyPool.concat(foePool).filter(function(b) { return b !== battler; });
+            if (forcedPool.length === 0) forcedPool = foePool;
+            if (forcedPool.length === 0) {
+                this._turnQueue = [{ kind: 'turn_end_status', battler: battler }];
+                this._activeStep = null;
+                return;
+            }
+            var forcedTarget = forcedPool[Math.floor(Math.random() * forcedPool.length)];
+            BattleManager.announce(battler.name ? battler.name() : '', 'Confused');
+            this._activeStep = null;
+            this._insertNextStep({
+                kind: 'action_execute',
+                battler: battler,
+                action: {
+                    type: 'attack',
+                    source: 'action',
+                    attacker: battler,
+                    targets: [forcedTarget]
+                }
+            });
+            return;
+        }
         if (battler.isActor && battler.isActor()) {
             if (this._subMenuWindow && this._subMenuWindow.visible &&
                     this._subMenuWindow.isOpen && this._subMenuWindow.isOpen()) {
@@ -2105,7 +2204,13 @@
             return;
         }
 
-        if (step.thinkTimer == null) step.thinkTimer = 30;
+        // MAJOR-05: Think Delay Frames (BattleEnemyAI) drives the enemy
+        // decision delay; the former enemy_turn phase was unreachable.
+        if (step.thinkTimer == null) {
+            step.thinkTimer = (window.BattleEnemyAI &&
+                typeof BattleEnemyAI.thinkDelayFrames === 'number')
+                ? BattleEnemyAI.thinkDelayFrames : 30;
+        }
         if (step.thinkTimer > 0) {
             step.thinkTimer--;
             return;
@@ -2279,10 +2384,9 @@
             this._activeStep = null;
             return;
         }
-        if (!getCounterStanceForBattler(counterer)) {
-            this._activeStep = null;
-            return;
-        }
+        // MAJOR-03: stance snapshot taken at queue time is authoritative.
+        // Stance removal between queue and execution does not drop the
+        // counter; it executes from the snapshot.
         if (!originalAttacker || !originalAttacker.isActiveCombatant || !originalAttacker.isActiveCombatant()) {
             this._activeStep = null;
             return;
@@ -2295,17 +2399,21 @@
         var counterSkill = (stance && stance.skillId && typeof $dataSkills !== 'undefined')
             ? $dataSkills[stance.skillId] : null;
         var counterMpCost = counterSkill ? (counterSkill.mpCost || 0) : 0;
+        var useCounterSkill = !!(stance && stance.skillId && counterSkill);
         if (counterMpCost > 0) {
             if ((counterer.mp || 0) < counterMpCost) {
-                this._activeStep = null;
-                return;
+                // Clean fallback instead of silent drop: basic counter
+                // attack, no MP deducted.
+                useCounterSkill = false;
+                counterMpCost = 0;
+            } else if (counterer.gainMp) {
+                counterer.gainMp(-counterMpCost);
             }
-            if (counterer.gainMp) counterer.gainMp(-counterMpCost);
         }
 
         var counterAction = {
-            type: stance && stance.skillId ? 'skill' : 'attack',
-            skillId: stance && stance.skillId ? stance.skillId : undefined,
+            type: useCounterSkill ? 'skill' : 'attack',
+            skillId: useCounterSkill ? stance.skillId : undefined,
             mpCost: counterMpCost,
             source: 'counter',
             attacker: counterer,
@@ -2868,20 +2976,25 @@
         this.updateTurnQueuePhase();
     };
 
+    // MAJOR-18 authoritative casting duration: BattleSprite casting row
+    // (frames x per-frame duration, honoring $svframes overrides).
+    // The former computation read nonexistent speed/frameDuration fields
+    // and produced 24f against the actual 112f row; the sprite-done gate
+    // already waited the full row, so effective timing is unchanged.
     Scene_Battle.prototype._computeCastingRowDuration = function(attacker, attackerSpr) {
-        var frames = 8;
-        var frameSpeed = 3;
+        if (attackerSpr && typeof attackerSpr.castingDurationFrames === 'function') {
+            var fromSprite = attackerSpr.castingDurationFrames();
+            if (fromSprite > 0) return fromSprite;
+        }
+        if (window.BattleSprite && typeof BattleSprite.castingDurationFrames === 'function') {
+            var fromApi = BattleSprite.castingDurationFrames(attackerSpr);
+            if (fromApi > 0) return fromApi;
+        }
         if (window.BattleSprite && window.BattleSprite.STATES && window.BattleSprite.STATES.casting) {
             var st = window.BattleSprite.STATES.casting;
-            if (st.frames) frames = Math.max(1, Number(st.frames) || frames);
-            if (st.speed) frameSpeed = Math.max(1, Number(st.speed) || frameSpeed);
-            else if (st.frameDuration) frameSpeed = Math.max(1, Number(st.frameDuration) || frameSpeed);
+            return Math.max(1, (Number(st.frames) || 8) * (Number(st.duration) || 14));
         }
-        if (attackerSpr && typeof attackerSpr._stateFrameCount === 'function') {
-            var overrideFrames = attackerSpr._stateFrameCount('casting');
-            if (overrideFrames) frames = Math.max(1, overrideFrames);
-        }
-        return frames * frameSpeed;
+        return 112;
     };
 
     Scene_Battle.prototype._computeDbAnimDuration = function(animId) {
@@ -3127,9 +3240,11 @@
                         }
                     }
                 }
-                // Stock Sprite_Animation.remove dereferences this._target
-                // (setBlendColor/show); our target is a plain {x,y} point,
-                // so it throws. Parent removal below replaces it.
+                // N10: target is the battler sprite itself; clear the
+                // flash blend and restore visibility like stock remove,
+                // or residual tint persists after the animation ends.
+                if (sp.setBlendColor) sp.setBlendColor([0, 0, 0, 0]);
+                if (sp.show) sp.show();
                 if (this.parent) {
                     this.parent.removeChild(this);
                 }
@@ -3281,6 +3396,14 @@
         return 'Attack';
     };
 
+    // M2: heal/revive variance mirrors the damage-path variance rule.
+    function applyHealVariance(amount, dbObj) {
+        if (!dbObj || !dbObj.damage || !(dbObj.damage.variance > 0)) return amount;
+        var amp = Math.floor(Math.abs(amount) * dbObj.damage.variance / 100);
+        if (amp <= 0) return amount;
+        return Math.max(1, amount + Math.floor(Math.random() * (amp * 2 + 1)) - amp);
+    }
+
     Scene_Battle.prototype._resolveReviveTarget = function(attacker, action, target, animId) {
         var reviveAction = new Game_Action(attacker);
         if (action.type === 'item' && action.itemId) {
@@ -3295,8 +3418,10 @@
         } catch (e) {
             healAmount = 1;
         }
+        healAmount = applyHealVariance(healAmount, getActionDatabaseObject(action, attacker));
 
-        if (target.isDead()) {
+        if (target.isDead() || target._wasDeadBeforeEffects) {
+            target._wasDeadBeforeEffects = false;
             target.removeState(target.deathStateId());
             target.setHp(1);
             target.gainHp(healAmount);
@@ -3315,6 +3440,7 @@
                 BattleDamage.spawnStatusPopup(target, healAmount, true, 'revive');
             }
         } else {
+            target._wasDeadBeforeEffects = false;
             target.gainHp(healAmount);
             if (window.BattleDamage && BattleDamage.spawnStatusPopup) {
                 BattleDamage.spawnStatusPopup(target, healAmount, true, 'heal');
@@ -3338,6 +3464,7 @@
             amount = (dbObj && dbObj.damage && dbObj.damage.type === 4) ? 25 : 50;
         }
 
+        amount = applyHealVariance(amount, dbObj);
         var isMpHeal = !!(dbObj && dbObj.damage && dbObj.damage.type === 4);
         if (!isMpHeal && target.isUndead && target.isUndead()) {
             this._playBattlerAnimation(target, animId);
@@ -3563,6 +3690,10 @@
         for (var tIdx = 0; tIdx < targets.length; tIdx++) {
             var target = targets[tIdx];
             if (!target || (target.hasFled && target.hasFled())) continue;
+            // N11: database effects may remove the death state before
+            // revive resolution; remember pre-effect death so the
+            // sprite revive path still runs.
+            target._wasDeadBeforeEffects = target.isDead();
             this._applyDatabaseEffects(attacker, action, target, dbObj);
 
             if (window.BattleStatus && BattleStatus.applyActionStatuses && dbObj) {
@@ -3692,6 +3823,21 @@
     Scene_Battle.prototype.applyDamage = function(attacker, target, damage, style, hitIndex, totalHits, action) {
         var act = action || this._pendingAction;
         var dmgSource = (act && act.source) ? act.source : 'action';
+        var dmgTypeObj = act ? getActionDatabaseObject(act, attacker) : null;
+        var dmgType = (dmgTypeObj && dmgTypeObj.damage) ? dmgTypeObj.damage.type : 1;
+        if (dmgType === 2 || dmgType === 6) {
+            // M2: MP damage (type 2) / MP drain (type 6). Drains MP, not
+            // HP; type 6 transfers the drained amount to the attacker.
+            var mpBefore = target.mp || 0;
+            target.gainMp(-damage);
+            var drained = Math.max(0, mpBefore - (target.mp || 0));
+            if (dmgType === 6 && attacker && attacker.gainMp && drained > 0) {
+                attacker.gainMp(drained);
+            }
+            this._applyDamageVisuals(target, hitIndex);
+            this._applyHitStopForDamage(attacker, target, damage, style, hitIndex, totalHits);
+            return;
+        }
         target.gainHp(-damage);
         var drainObj = act ? getActionDatabaseObject(act, attacker) : null;
         if (drainObj && drainObj.damage && drainObj.damage.type === 5 && attacker && attacker.gainHp) {
@@ -3899,6 +4045,8 @@
         getActionAnimationId: getActionAnimationId,
         getAnimationFrameStep: getAnimationFrameStep,
         getSkillTpCost: getSkillTpCost,
+        isSkillEnabledInBattle: isSkillEnabledInBattle,
+        skillScopeHasTargets: skillScopeHasTargets,
         rollDamageStyle: rollDamageStyle,
         styleMultiplier: styleMultiplier,
         getCounterStanceForBattler: getCounterStanceForBattler,

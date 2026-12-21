@@ -860,7 +860,7 @@
     // ================================================================
     var _BEH_Scene_Battle_create = Scene_Battle.prototype.create;
     Scene_Battle.prototype.create = function() {
-        _BEH_Scene_Battle_create.call(this);
+        if (typeof _BEH_Scene_Battle_create === 'function') _BEH_Scene_Battle_create.call(this);
         this._enemyHeartsSprites = [];
         var self = this;
         if (!this._battleField) return;
@@ -884,7 +884,7 @@
             }
             this._enemyHeartsSprites = [];
         }
-        _BEH_Scene_Battle_terminate.call(this);
+        if (typeof _BEH_Scene_Battle_terminate === 'function') _BEH_Scene_Battle_terminate.call(this);
     };
 
     window.Sprite_EnemyHearts = Sprite_EnemyHearts;

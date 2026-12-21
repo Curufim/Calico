@@ -5,8 +5,11 @@
  * @help
  * BattleSprite.js v1.2.3
  * ======================
- * Load AFTER BattleEngine, BattleUI, BattleCamera, BattleStatus,
- * BattleDamage, BattleDeathAnim, BattleDashFX, BattleEnemyHealth, BattleTarget.
+ * Load order (registered): BattleEngine -> BattleUI -> BattleDeathAnim
+ * -> BattleDashFX -> BattleSprite (this file) -> BattleEnemyRule ->
+ * BattleEnemyAI -> BattleSubMenu -> BattleStatus -> BattleDamage ->
+ * BattleEnemyHealth -> BattleTarget. BattleCamera is unregistered and
+ * not required.
  *
  * SHEET FORMAT
  * ------------
@@ -111,7 +114,7 @@
     // ================================================================
     var _BS_initialize = BattlerSV.prototype.initialize;
     BattlerSV.prototype.initialize = function(battler, isEnemy) {
-        _BS_initialize.call(this, battler, isEnemy);
+        if (typeof _BS_initialize === 'function') _BS_initialize.call(this, battler, isEnemy);
         this._currentState = 'idle';
         this._persistentState = 'idle';
         this._spritePattern = 0;
@@ -137,7 +140,7 @@
     var _BS_computeFrameSize = BattlerSV.prototype._computeFrameSize;
     BattlerSV.prototype._computeFrameSize = function() {
         if (this._isLegacySheet()) {
-            return _BS_computeFrameSize.call(this);
+            return (typeof _BS_computeFrameSize === 'function') ? _BS_computeFrameSize.call(this) : null;
         }
         if (!this.bitmap || !this.bitmap.isReady()) return null;
         if (this._cachedFrameSize) return this._cachedFrameSize;
@@ -157,7 +160,7 @@
     var _BS_updateFrame = BattlerSV.prototype._updateFrame;
     BattlerSV.prototype._updateFrame = function() {
         if (this._isLegacySheet()) {
-            return _BS_updateFrame.call(this);
+            return (typeof _BS_updateFrame === 'function') ? _BS_updateFrame.call(this) : undefined;
         }
         if (!this.bitmap || !this.bitmap.isReady() || this._usePlaceholder) return;
         var fs = this._computeFrameSize();
@@ -209,6 +212,12 @@
             this._frozen = false;
         }
         return true;
+    };
+
+    // MAJOR-18 authoritative casting-row duration in frames.
+    BattlerSV.prototype.castingDurationFrames = function() {
+        return Math.max(1, this._stateFrameCount('casting') *
+            Math.max(1, this._stateDuration('casting') || 14));
     };
 
     BattlerSV.prototype._stateDuration = function(stateName) {
@@ -310,7 +319,7 @@
     // ================================================================
     var _BS_update = BattlerSV.prototype.update;
     BattlerSV.prototype.update = function() {
-        _BS_update.call(this);
+        if (typeof _BS_update === 'function') _BS_update.call(this);
 
         if (!this._isLegacySheet()) {
             if (this._deathStarted && this._deathEffect && !this._deathEffect._done) {
@@ -394,7 +403,9 @@
     // ================================================================
     var _BS_Scene_applyDamage = Scene_Battle.prototype.applyDamage;
     Scene_Battle.prototype.applyDamage = function(attacker, target, damage, style, hitIndex, totalHits, action) {
-        _BS_Scene_applyDamage.call(this, attacker, target, damage, style, hitIndex, totalHits, action);
+        if (typeof _BS_Scene_applyDamage === 'function') {
+            _BS_Scene_applyDamage.call(this, attacker, target, damage, style, hitIndex, totalHits, action);
+        }
 
         var sp = this._spriteFor ? this._spriteFor(target) : null;
         if (!sp || sp._isLegacySheet()) return;
@@ -442,7 +453,7 @@
 
     var _BS_Scene_beginAction = Scene_Battle.prototype._beginAction;
     Scene_Battle.prototype._beginAction = function(action) {
-        _BS_Scene_beginAction.call(this, action);
+        if (typeof _BS_Scene_beginAction === 'function') _BS_Scene_beginAction.call(this, action);
         if (!action) return;
 
         var attacker = _resolveActionAttacker(this, action);
@@ -487,7 +498,7 @@
                 }
             }
         }
-        _BS_Scene_endBattle.call(this, result);
+        if (typeof _BS_Scene_endBattle === 'function') _BS_Scene_endBattle.call(this, result);
     };
 
     // ================================================================
@@ -495,7 +506,9 @@
     // ================================================================
     var _BS_GameInterpreter_pluginCommand = Game_Interpreter.prototype.pluginCommand;
     Game_Interpreter.prototype.pluginCommand = function(command, args) {
-        _BS_GameInterpreter_pluginCommand.call(this, command, args);
+        if (typeof _BS_GameInterpreter_pluginCommand === 'function') {
+            _BS_GameInterpreter_pluginCommand.call(this, command, args);
+        }
         var cmd = String(command).toLowerCase();
         if (cmd !== 'spriteanim') return;
         var sub = String(args[0] || '').toLowerCase();
@@ -515,6 +528,13 @@
 
     window.BattleSprite = {
         STATES: STATES,
+        castingDurationFrames: function(sprite) {
+            if (sprite && typeof sprite.castingDurationFrames === 'function') {
+                return sprite.castingDurationFrames();
+            }
+            var st = STATES.casting;
+            return Math.max(1, (Number(st.frames) || 8) * (Number(st.duration) || 14));
+        },
         playState: function(stateName) {
             var scene = SceneManager._scene;
             if (!(scene instanceof Scene_Battle)) return;

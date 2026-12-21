@@ -9,7 +9,11 @@
  * @help
  * ParticlePreview.js v1.0.0
  * ===================================
- * Load AFTER ParticleCore.js and ParticlePresets.js. ES5 / RPG Maker MV.
+ * Load order: AFTER ParticleCore.js, ParticlePresets.js and
+ * BetterMovement.js (its moveByInput wrapper must wrap the movement
+ * authority; WASD/QE are reserved by BetterMovement in every scene,
+ * so preview keys avoid them and the core Tab/X/Z mappings).
+ * ES5 / RPG Maker MV.
  * Developer tool only. No automatic skill/status hooks.
  *
  * Open from a plugin command or script call:
@@ -22,11 +26,11 @@
  *   Left / Right   Previous / next preset
  *   R              Replay current preset with current params
  *   Space          Pause / resume preview particles
- *   Tab            Select next parameter
+ *   T              Select next parameter
  *   + / -          Adjust selected parameter
  *   B              Cycle background: dark / light / checker / none
- *   A              Cycle anchor: player / screen / dummy
- *   E              Export config
+ *   G              Cycle anchor: player / screen / dummy
+ *   P              Export config
  *   Esc            Close
  *
  * Anchor "dummy" follows the map event named exactly "Particle Dummy"
@@ -518,8 +522,8 @@
         line('Export: ' + _exportSummary, '#aef2c0');
         y += 4;
         line('<-> preset  R replay  Space pause', '#8a90a0');
-        line('Tab param  +/- adjust  B bg  A anchor', '#8a90a0');
-        line('E export  Esc close', '#8a90a0');
+        line('T param  +/- adjust  B bg  G anchor', '#8a90a0');
+        line('P export  Esc close', '#8a90a0');
         _dirty = false;
     }
 
@@ -661,18 +665,31 @@
     }
 
     // ---------------------------------------------------------------
-    // Keyboard (guarded Input; custom symbols registered once)
+    // Keyboard (guarded Input; custom symbols registered once).
+    // MAJOR-20: A/E are BetterMovement left/pagedown and Tab is the
+    // core 'tab' mapping, so the old A/E/Tab preview keys could never
+    // register. Remapped to unclaimed keys: T param, G anchor,
+    // P export. A key already claimed by another symbol is reported,
+    // never silently skipped or stolen.
     // ---------------------------------------------------------------
     if (typeof Input !== 'undefined' && Input && Input.keyMapper) {
         var KEYMAP = {
-            82: 'particlePreviewR', 9: 'particlePreviewTab',
+            82: 'particlePreviewR', 84: 'particlePreviewParam',
             187: 'particlePreviewPlus', 107: 'particlePreviewPlus',
             189: 'particlePreviewMinus', 109: 'particlePreviewMinus',
-            66: 'particlePreviewB', 65: 'particlePreviewA',
-            69: 'particlePreviewE'
+            66: 'particlePreviewB', 71: 'particlePreviewAnchor',
+            80: 'particlePreviewExport'
         };
         for (var code in KEYMAP) {
-            if (has(KEYMAP, code) && !Input.keyMapper[code]) Input.keyMapper[code] = KEYMAP[code];
+            if (!has(KEYMAP, code)) continue;
+            if (!Input.keyMapper[code]) {
+                Input.keyMapper[code] = KEYMAP[code];
+            } else if (Input.keyMapper[code] !== KEYMAP[code] &&
+                    window.console && console.warn) {
+                console.warn('[ParticlePreview] Key code ' + code +
+                    ' already mapped to "' + Input.keyMapper[code] +
+                    '"; preview key "' + KEYMAP[code] + '" unavailable.');
+            }
         }
     }
 
@@ -688,7 +705,7 @@
         if (triggered('right')) { next(); return; }
         if (triggered('particlePreviewR')) { playSe('Decision1'); replay(); return; }
         if (triggered('ok')) { playSe('Cursor1'); pauseToggle(); return; } // Space = ok in MV
-        if (triggered('particlePreviewTab')) {
+        if (triggered('particlePreviewParam')) {
             _selected = (_selected + 1) % PARAM_DEFS.length;
             playSe('Cursor1');
             _dirty = true;
@@ -708,13 +725,13 @@
             playSe('Cursor1');
             return;
         }
-        if (triggered('particlePreviewA')) {
+        if (triggered('particlePreviewAnchor')) {
             var ai = ANCHORS.indexOf(_anchor);
             setAnchor(ANCHORS[(ai + 1) % ANCHORS.length]);
             playSe('Cursor1');
             return;
         }
-        if (triggered('particlePreviewE')) { exportConfig(); return; }
+        if (triggered('particlePreviewExport')) { exportConfig(); return; }
     }
 
     function update() {
@@ -739,7 +756,7 @@
     if (typeof Scene_Base !== 'undefined' && Scene_Base.prototype) {
         var _PP_SceneBase_update = Scene_Base.prototype.update;
         Scene_Base.prototype.update = function() {
-            _PP_SceneBase_update.call(this);
+            if (_PP_SceneBase_update) _PP_SceneBase_update.call(this);
             if (sceneNow() === this) update();
         };
     }
@@ -748,7 +765,7 @@
         var _PP_moveByInput = Game_Player.prototype.moveByInput;
         Game_Player.prototype.moveByInput = function() {
             if (_open) return; // preview owns the keyboard
-            _PP_moveByInput.call(this);
+            if (_PP_moveByInput) _PP_moveByInput.call(this);
         };
     }
     if (typeof Game_Interpreter !== 'undefined' && Game_Interpreter.prototype &&
@@ -766,7 +783,7 @@
                 else if (sub === 'export') exportConfig();
                 return;
             }
-            _PP_pluginCommand.call(this, command, args);
+            if (_PP_pluginCommand) _PP_pluginCommand.call(this, command, args);
         };
     }
 

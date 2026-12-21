@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.2 Polished battler death animations, gauge fade on KO, and battle intro slide-in. Requires BattleEngine.
+ * @plugindesc v2.2 Polished battler death animations, gauge fade on KO, and battle intro slide-in. Requires DoctrineCore (load first) and BattleEngine.
  * @author
  *
  * @param Death Style
@@ -68,6 +68,10 @@
  */
 (function() {
     'use strict';
+    if (!window.DoctrineCore) {
+        throw new Error('BattleDeathAnim requires DoctrineCore loaded first');
+    }
+    var DC = window.DoctrineCore;
 
     var params = PluginManager.parameters('BattleDeathAnim');
     var DEFAULT_STYLE        = String(params['Death Style'] || 'shatter').toLowerCase().trim();
@@ -108,28 +112,19 @@
         vaporize: { name: 'Darkness2', volume: 48, pitch: 110 }
     };
 
-    // ================================================================
-    // Easing (shared family: ease-out entrances, ease-in exits)
-    // ================================================================
+    // Easing: core motion family (S1/S20). inOutQuad normalized to
+    // the core easeInOutCubic.
     var Ease = {
-        outQuad: function(t) { return 1 - (1 - t) * (1 - t); },
-        inQuad: function(t) { return t * t; },
-        inOutQuad: function(t) {
-            return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
-        },
-        outCubic: function(t) { return 1 - Math.pow(1 - t, 3); },
-        inCubic: function(t) { return t * t * t; },
-        inOutCubic: function(t) {
-            return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-        },
-        outBack: function(t) {
-            var c = 1.70158;
-            var u = t - 1;
-            return 1 + (c + 1) * u * u * u + c * u * u;
-        }
+        outQuad: DC.motion.easeOutQuad,
+        inQuad: DC.motion.easeInQuad,
+        inOutQuad: DC.motion.easeInOutCubic,
+        outCubic: DC.motion.easeOutCubic,
+        inCubic: DC.motion.easeInCubic,
+        inOutCubic: DC.motion.easeInOutCubic,
+        outBack: DC.motion.easeOutBack
     };
 
-    function clamp01(t) { return t < 0 ? 0 : t > 1 ? 1 : t; }
+    var clamp01 = DC.clamp01;
     function stageT(frame, start, len) { return clamp01((frame - start) / len); }
 
     // ================================================================
@@ -177,75 +172,50 @@
     // with colors sampled from the dying sprite. Cached by shape,
     // size and color so a death allocates no repeated bitmaps.
     // ================================================================
-    var _shardBmpCache = {};
     function getShardBitmap(shape, size, color) {
         var s = Math.max(2, Math.min(9, Math.round(size)));
-        var key = shape + '|' + s + '|' + color;
-        if (_shardBmpCache[key]) return _shardBmpCache[key];
-        var bmp = new Bitmap(s * 2, s * 2);
-        var ctx = bmp._context;
-        ctx.save();
-        ctx.beginPath();
         if (shape === 'diamond') {
-            ctx.moveTo(s, 0);
-            ctx.lineTo(s * 2, s);
-            ctx.lineTo(s, s * 2);
-            ctx.lineTo(0, s);
-        } else if (shape === 'triangle') {
-            ctx.moveTo(s, 0);
-            ctx.lineTo(s * 2, s * 2);
-            ctx.lineTo(0, s * 2);
-        } else {
-            ctx.rect(s * 0.5, s * 0.5, s, s);
+            return DC.diamond.bitmap(s * 2, color, true, 'rgba(0,0,0,0)');
         }
-        ctx.closePath();
-        ctx.fillStyle = color;
-        ctx.fill();
-        // Top facet highlight, echoing the banded gauge fill.
-        ctx.beginPath();
-        ctx.moveTo(s, 0);
-        ctx.lineTo(s * 2, s);
-        ctx.lineTo(0, s);
-        ctx.closePath();
-        ctx.fillStyle = 'rgba(255,255,255,0.35)';
-        ctx.fill();
-        ctx.restore();
-        bmp._setDirty();
-        _shardBmpCache[key] = bmp;
-        return bmp;
+        return DC.cache.bitmap(
+            'deathShard|' + shape + '|' + s + '|' + color, s * 2, s * 2,
+            function(bmp, ctx) {
+                ctx.save();
+                ctx.beginPath();
+                if (shape === 'triangle') {
+                    ctx.moveTo(s, 0);
+                    ctx.lineTo(s * 2, s * 2);
+                    ctx.lineTo(0, s * 2);
+                } else {
+                    ctx.rect(s * 0.5, s * 0.5, s, s);
+                }
+                ctx.closePath();
+                ctx.fillStyle = color;
+                ctx.fill();
+                // Top facet highlight, echoing the banded gauge fill.
+                ctx.beginPath();
+                ctx.moveTo(s, 0);
+                ctx.lineTo(s * 2, s);
+                ctx.lineTo(0, s);
+                ctx.closePath();
+                ctx.fillStyle = 'rgba(255,255,255,0.35)';
+                ctx.fill();
+                ctx.restore();
+            });
     }
 
     function getSoulDiamondBitmap(color, boss) {
-        var key = 'soul|' + color + '|' + (boss ? 'boss' : 'std');
-        if (_shardBmpCache[key]) return _shardBmpCache[key];
         var r = boss ? 11 : 8;
-        var bmp = new Bitmap(r * 2 + 4, r * 2 + 4);
-        var ctx = bmp._context;
         var c = r + 2;
-        ctx.save();
-        ctx.beginPath();
-        ctx.moveTo(c, c - r);
-        ctx.lineTo(c + r, c);
-        ctx.lineTo(c, c + r);
-        ctx.lineTo(c - r, c);
-        ctx.closePath();
-        ctx.fillStyle = 'rgba(16,14,14,0.85)';
-        ctx.fill();
-        ctx.strokeStyle = color;
-        ctx.lineWidth = 2;
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.moveTo(c, c - r * 0.45);
-        ctx.lineTo(c + r * 0.45, c);
-        ctx.lineTo(c, c + r * 0.45);
-        ctx.lineTo(c - r * 0.45, c);
-        ctx.closePath();
-        ctx.fillStyle = color;
-        ctx.fill();
-        ctx.restore();
-        bmp._setDirty();
-        _shardBmpCache[key] = bmp;
-        return bmp;
+        return DC.cache.bitmap(
+            'deathSoul|' + color + '|' + (boss ? 'boss' : 'std'),
+            r * 2 + 4, r * 2 + 4, function(bmp, ctx) {
+                ctx.save();
+                DC.diamond.draw(ctx, c, c, r, r,
+                    'rgba(16,14,14,0.85)', color, 2);
+                DC.diamond.draw(ctx, c, c, r * 0.45, r * 0.45, color, null);
+                ctx.restore();
+            });
     }
 
     // Sample opaque pixel colors AND their positions from the current
@@ -530,7 +500,7 @@
             sp.opacity = 0;
             sp.visible = false;
             if (sp.setBlendColor) sp.setBlendColor([0, 0, 0, 0]);
-            if (sp.setColorTone) sp.setColorTone([0, 0, 0, 0]);
+            DC.state.clearDesaturation(sp);
         }
         this.visible = false;
         if (this.parent) this.parent.removeChild(this);
@@ -558,10 +528,9 @@
                 var w = Math.round(200 * flash);
                 sp.setBlendColor([w, w, w, w]);
             }
-            if (sp.setColorTone) {
-                var gray = Math.round(160 * antT);
-                sp.setColorTone([0, 0, 0, gray]);
-            }
+            // Desaturates to the former gray=160 tone at antT=1 and
+            // stays through the style motion, as before.
+            DC.state.setDesaturation(sp, (160 / 255) * antT);
             return;
         }
         if (sp.setBlendColor && this._style !== 'flash' && this._style !== 'glitch') {
@@ -700,13 +669,8 @@
         ctx.fillStyle = this._sideColor;
         var ticks = [[80 - rx, 24], [80 + rx, 24], [80, 24 - ry], [80, 24 + ry]];
         for (var i = 0; i < ticks.length; i++) {
-            ctx.beginPath();
-            ctx.moveTo(ticks[i][0], ticks[i][1] - 3.5);
-            ctx.lineTo(ticks[i][0] + 3.5, ticks[i][1]);
-            ctx.lineTo(ticks[i][0], ticks[i][1] + 3.5);
-            ctx.lineTo(ticks[i][0] - 3.5, ticks[i][1]);
-            ctx.closePath();
-            ctx.fill();
+            DC.diamond.draw(ctx, ticks[i][0], ticks[i][1], 3.5, 3.5,
+                this._sideColor, null);
         }
         ctx.restore();
         bmp._setDirty();

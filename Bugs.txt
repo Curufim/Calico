@@ -58,7 +58,9 @@ KNOWN ISSUES (original notes, with audit verdicts)
                    duration is not consulted either.
 
 [K3] BattleEngine: flee action not defined = crash
-  STATUS: OPEN - design decision: flee execution exists, no UI node (BattleUI diamond has 4 nodes).
+  STATUS: FIXED-IN-CODE 2026-12-21 (battle core workstream A, unpushed): F key in diamond
+          command menu triggers escape handler; 'F - Escape' hint shown while canEscape.
+          Diamond remains 4 nodes. OP in-game verification pending.
   Verdict: Flee action not defined = crash — STALE, replaced by unreachable flee. Severity: Major.
   Confidence: confirmed by reading.
   Location: BattleEngine.js:2142-2151 onCommandEscape, :2554-2594 _executeFleeAction;
@@ -229,7 +231,8 @@ M1. Scope semantics incomplete (random/none/dead scopes)
   Confidence: confirmed by reading.
 
 M2. Database skill/item effects ignored
-  STATUS: RESOLVED (partial) in 09bbc6d, 2026-12-18. Remaining: MP drain and heal-formula variance remain uncovered. In-game verification pending.
+  STATUS: RESOLVED in code 2026-12-21 (workstream A, unpushed): MP damage type 2 / MP drain
+          type 6 transfer MP (not HP) with MP popup; heal/revive variance applied. OP test pending.
   Location: BattleEngine.js:2610-2768, :2842-2859. Confirmed in audited files.
   Mechanism: Only note-tag statuses/counter + formula applied. Effects (state add/remove, buffs,
              drain, TP gain, common event, grow/learn), variance, element rates, guard ignored.
@@ -240,7 +243,9 @@ M2. Database skill/item effects ignored
   Confidence: confirmed by reading.
 
 M3. 1-turn statuses expire before acting; silence guard dead; restrictions ignored
-  STATUS: RESOLVED (partial) in 09bbc6d, 2026-12-18. Remaining: Confusion restrictions 1-3 unchanged. In-game verification pending.
+  STATUS: RESOLVED in code 2026-12-21 (workstream A, unpushed): untagged restriction 1-3
+          states (Confusion) force basic attack per restriction pool; tagged Fury=1/Regen=3
+          keep tagged behavior. OP test pending.
   Location: BattleStatus.js:374-427, :307-327 (guards nonexistent
             Window_BattleSubMenu._buildMagicCommands; real class Sprite_BattleSubMenu._buildEntries
             BattleSubMenu.js:542-603); BattleEngine.js:1451-1512; BattleUI.js:1951-1959. Confirmed.
@@ -937,7 +942,9 @@ N9. Enemy action bar trailing highlight follows behind current fill
 
 
 N10. Enemy flash/tint from MV database animation does not clear
-  STATUS: OPEN 2026-12-19 - reported by OP. No fix attempted.
+  STATUS: FIXED-IN-CODE 2026-12-21 overnight audit (minor) - custom
+          anim remove clears blend + show(). Headless boot verified;
+          OP in-game test pending.
   Mechanism: When an enemy is flashed/tinted during an MV database
              animation, the tint does not go away after the animation.
   Repro: Play an MV database animation with flash/tint on an enemy.
@@ -945,7 +952,9 @@ N10. Enemy flash/tint from MV database animation does not clear
   Actual: Tint remains on the enemy.
 
 N11. Resurrected ally BattleSprite remains in 'dead'; dashing freezes
-  STATUS: OPEN 2026-12-19 - reported by OP. No fix attempted.
+  STATUS: FIXED-IN-CODE 2026-12-21 overnight audit (minor) - pre-effect
+          death captured before database effects, revive path runs.
+          Headless boot verified; OP in-game test pending.
   Mechanism: When an ally is resurrected, BattleSprite animation is not
              properly updated to 'idle' and remains 'dead'. This causes a
              freeze in sprite swapping. When the actor sprite is updated
@@ -960,7 +969,9 @@ N11. Resurrected ally BattleSprite remains in 'dead'; dashing freezes
           concludes.
 
 N12. Party sprites flicker after resolving battle end screen
-  STATUS: OPEN 2026-12-20 - reported by OP. No fix attempted.
+  STATUS: FIXED-IN-CODE 2026-12-21 overnight audit (minor) - battleField
+          hidden on exit frame after snapshot. Headless boot verified;
+          OP in-game test pending.
   Mechanism: After clicking to resolve the battle end screen, game
              party sprites flicker on screen before the game returns
              to the map scene.
@@ -970,6 +981,73 @@ N12. Party sprites flicker after resolving battle end screen
             party sprite flicker.
   Actual: Game party sprites flicker briefly before the map scene
           appears.
+
+N13. Fixed relic cells exempt from equip-mode grayscale
+  STATUS: FIXED-IN-CODE 2026-12-21 overnight audit (minor) - fixed_locked
+          term reachable in dimInEdit. Placed fixed piece tone still
+          separate (see audit report). OP in-game test pending.
+  Mechanism: Equip mode desaturates locked/possible cells to
+             grayscale, but fixed_locked cells and the placed fixed
+             piece stay saturated. Grayscale condition requires no
+             relic; fixed_locked always carries one, so that term
+             is unreachable.
+  Repro: Open RelicGrid in equip mode with a fixed relic present.
+  Expected: Locked/possible cells including fixed_locked render
+            grayscale; unlocked cells stay colored.
+  Actual: Fixed_locked cells (5 counted) and placed fixed piece
+          stay saturated purple; locked 383 + possible 8 gray,
+          unlocked 4 colored.
+
+N14. Stale hover flag carries into next target selection
+  STATUS: FIXED-IN-CODE 2026-12-21 overnight audit (minor) - hover flag
+          cleared in _beginTargetSelection. OP in-game test pending.
+  Mechanism: Mouse movement during command phase, submenu, cancel,
+             or all-target selection persists into the next target
+             phase. Selection opens on the resting-mouse enemy
+             instead of index 0 and cursor SE plays without
+             in-phase movement. With hover-click confirm, an
+             unintended target can confirm in one click.
+  Repro: Move mouse over an enemy during command phase, then enter
+         target selection without moving the mouse.
+  Expected: Selection opens at index 0; hover applies only from
+            movement during the target phase.
+  Actual: Selection opens on the enemy under the resting mouse.
+
+N15. Soul departure lag under simultaneous enemy death
+  STATUS: FIXED-IN-CODE 2026-12-21 (MAJOR-01 concurrent-death
+          budget scaling; triple-death peak 318 vs pool cap 480
+          headless) - pending OP in-game test.
+  Mechanism: Single soul burst peaks at 189 active sprites, boss
+             282. Triple simultaneous death peaks at 480, equal
+             to the particle pool cap (theoretical ~553),
+             exceeding the pre-fix single burst that lagged.
+             Saturation silently recycles oldest particles;
+             adaptive quality trail degradation is limited by a
+             180f cooldown on the first burst.
+  Repro: Kill three enemies simultaneously with an AoE skill.
+  Expected: Soul effects play without frame rate loss or particle
+            recycling.
+  Actual: Particle pool saturates; lag and silent recycling.
+
+AUDIT MAJOR FIXES 2026-12-21 (OP order: do all recommended fixes;
+disabled scripts ignored, flagged [legacy])
+  Source: calico-audit-2026-12-21/audit-report.txt. All 25 majors
+  FIXED-IN-CODE headless-verified, pending OP in-game test:
+  01 soul budget scaling (N15)  02 desat matrix  03 counter queue
+  04 status single-source       05 inert params wired/removed
+  06 registered=value truth, headers synced
+  07 wheel single-step          08 relic data loss closed
+  09 validate-per-read cached   10 particle hot path
+  11 swarm/ambient budgets      12 magical_cast layer stable
+  13 dialogue leakage/camera    14 fixed relic kinds
+  15 skills enabled logic       16 BattleCamera [legacy] archived
+  17 wrapper guards/load-order help
+  18 semantics single-sourced   19 DevFastStart DevMode gate
+  20 ParticlePreview keys T/G/P 21 BetterCamera legacy API
+  22 placement virtual occupancy 23 gray filters/snake bitmaps
+  24 save-state leakage         25 leftovers [legacy] flagged
+  Also K3 flee key F, M3 confusion forced action (untagged),
+  M2 MP drain + heal variance implemented in battle workstream.
 
 
 TEST CHECKLIST (check off during at-home testing)
@@ -1023,4 +1101,4 @@ TEST CHECKLIST (check off during at-home testing)
 [ ] 44. (M30) W/Q/E in actor menu -- pass: W moves Up; Q previous tab; E next tab
 [ ] 45. (m1) Idle battle/menu frame profile -- pass: No per-frame rebuilds
 
-End of file. 63 audit findings: K1-K4, C1-C11, M1-M30, m1-m18; plus N1-N9 reported by OP 2026-12-18, N10-N11 reported by OP 2026-12-19, and N12 reported by OP 2026-12-20.
+End of file. 63 audit findings: K1-K4, C1-C11, M1-M30, m1-m18; plus N1-N9 reported by OP 2026-12-18, N10-N11 reported by OP 2026-12-19, N12 reported by OP 2026-12-20, and N13-N15 audit-confirmed 2026-12-20 logged at OP order.

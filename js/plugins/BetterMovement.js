@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.2 BetterMovement: 8-direction movement, constant walk speed, shift dash with plume charges, red pathfinding line.
+ * @plugindesc v1.3 BetterMovement: 8-direction movement (arrows/WASD/numpad, Q/E page keys), constant walk speed, shift dash with plume charges, red pathfinding line.
  * @author Ozma
  *
  * @param EnableCardinalFallback
@@ -85,7 +85,18 @@
  * ============================================================================
  * BetterMovement (RPG Maker MV)
  * ============================================================================
- * Successor to EightDirectionMovment.js. All prior functions kept:
+ * Successor to EightDirectionMovment.js and AWSDMovement.js (folded in:
+ * W/A/S/D movement and Q/E PageUp/PageDown in every scene; arrow keys
+ * keep working). WASD/QE are therefore reserved in every scene; other
+ * plugins must not claim those keys. Load order: above
+ * EightDir17x8SpriteReader and ParticlePreview (both wrap movement /
+ * pattern methods defined or governed here). DoctrineCore is a hard
+ * requirement and must load first; this plugin throws at load when
+ * window.DoctrineCore is absent. Wrapper contract:
+ * captured previous methods are called through a typeof guard;
+ * updateDashing/isDashButtonPressed/getInputDirection/moveByInput/
+ * checkEventTriggerThere are deliberate single-authority replacements.
+ * All prior functions kept:
  * 8-direction movement (arrows/WASD/numpad), diagonal wall-slide fallback,
  * diagonal speed normalization, diagonal front-tile interaction, diagonal
  * sprite rows. Added: input buffering and corner-slide preference.
@@ -123,6 +134,24 @@
 (function() {
     'use strict';
 
+    if (typeof window === 'undefined' || !window.DoctrineCore) {
+        throw new Error('BetterMovement requires DoctrineCore: ' +
+            'load DoctrineCore.js before BetterMovement.js.');
+    }
+    var DC = window.DoctrineCore;
+    var easeOutCubic = DC.motion.easeOutCubic;
+
+    // AWSDMovement (folded in): W/A/S/D movement, Q/E page cycling.
+    // Deliberate authoritative remap (overwrites core Q/W page keys).
+    if (typeof Input !== 'undefined' && Input && Input.keyMapper) {
+    Input.keyMapper[87] = 'up';       // W
+    Input.keyMapper[65] = 'left';     // A
+    Input.keyMapper[83] = 'down';     // S
+    Input.keyMapper[68] = 'right';    // D
+    Input.keyMapper[81] = 'pageup';   // Q
+    Input.keyMapper[69] = 'pagedown'; // E
+    }
+
     var params = PluginManager.parameters('BetterMovement') || {};
     function paramBool(name, def) {
         var v = params[name];
@@ -144,7 +173,7 @@
     var DASH_DISTANCE = Math.max(1, Math.round(paramNum('Dash Distance', 2)));
     var DASH_DURATION = Math.max(1, Math.round(paramNum('Dash Duration', 24)));
     var DIP_FRAMES = Math.max(0, Math.round(paramNum('Dash Dip Frames', 10)));
-    var DIP_FACTOR = Math.min(1, Math.max(0, paramNum('Dash Dip Factor', 0.7)));
+    var DIP_FACTOR = DC.motion.clamp01(paramNum('Dash Dip Factor', 0.7));
     var DASH_COOLDOWN = Math.max(0, Math.round(paramNum('Dash Cooldown', 120)));
     var MAX_CHARGES = Math.max(1, Math.round(paramNum('Dash Charges', 3)));
     var REFILL_FRAMES = Math.max(1, Math.round(paramNum('Charge Refill Seconds', 15) * 60));
@@ -158,7 +187,9 @@
         6: [1, 0], 7: [-1, -1], 8: [0, -1], 9: [1, -1]
     };
     function isDiagonal(d) { return !!DIAGONAL_PARTS[d]; }
-    function easeOutCubic(t) { return 1 - Math.pow(1 - t, 3); }
+    // easeOutCubic is the DoctrineCore.motion alias (top of file).
+    // Named dash/charge SEs keep this helper: DoctrineCore.audio
+    // covers system cursor/ok/cancel/buzzer only.
     function playSe(name) {
         if (!name) return;
         try {
@@ -171,7 +202,7 @@
     //=========================================================================
     var _Game_Player_initMembers = Game_Player.prototype.initMembers;
     Game_Player.prototype.initMembers = function() {
-        _Game_Player_initMembers.call(this);
+        if (_Game_Player_initMembers) _Game_Player_initMembers.call(this);
         this._bmCharges = MAX_CHARGES;
         this._bmRefill = 0;       // frames until next charge; 0 = not refilling
         this._bmCooldown = 0;
@@ -193,12 +224,17 @@
             player._bmDashBuffer = 0;
         }
         if (player._bmDashBuffer === undefined) player._bmDashBuffer = 0;
+        // Partial-save migration: never let refill/cooldown become NaN.
+        if (!(player._bmRefill >= 0)) player._bmRefill = 0;
+        if (!(player._bmCooldown >= 0)) player._bmCooldown = 0;
+        if (!(player._bmCharges >= 0)) player._bmCharges = MAX_CHARGES;
+        if (player._bmDashArrived === undefined) player._bmDashArrived = false;
         if (player._bmCharges > MAX_CHARGES) player._bmCharges = MAX_CHARGES;
     }
     // Transient dash state never survives a load.
     var _DataManager_extractSaveContents = DataManager.extractSaveContents;
     DataManager.extractSaveContents = function(contents) {
-        _DataManager_extractSaveContents.call(this, contents);
+        if (_DataManager_extractSaveContents) _DataManager_extractSaveContents.call(this, contents);
         if ($gamePlayer) {
             ensureState($gamePlayer);
             $gamePlayer._bmDash = null;
@@ -232,7 +268,7 @@
         // Dip does not lock walking: steps may start during the dip and
         // distancePerFrame shapes their speed (70% recovering to 100%).
         // Only dashing is locked through the dip (see canDash).
-        return _Game_Player_canMove.call(this);
+        return _Game_Player_canMove ? _Game_Player_canMove.call(this) : true;
     };
 
     Game_Player.prototype.moveByInput = function() {
@@ -345,7 +381,7 @@
     // Diagonal normalization + dash/dip speed shaping.
     var _GCB_distancePerFrame = Game_CharacterBase.prototype.distancePerFrame;
     function normalizedDistancePerFrame() {
-        var base = _GCB_distancePerFrame.call(this);
+        var base = _GCB_distancePerFrame ? _GCB_distancePerFrame.call(this) : 0;
         if (this === $gamePlayer && this._bmDash && this._bmDash.active) {
             return 0; // dash interpolation drives _realX/_realY directly
         }
@@ -354,7 +390,7 @@
         }
         if (this === $gamePlayer && this._bmDip > 0 && DIP_FRAMES > 0) {
             var t = 1 - (this._bmDip / DIP_FRAMES);
-            base *= DIP_FACTOR + (1 - DIP_FACTOR) * easeOutCubic(t);
+            base *= DC.motion.lerp(DIP_FACTOR, 1, easeOutCubic(t));
         }
         return base;
     }
@@ -413,7 +449,7 @@
             if (facingMode === 'horizontal') return d === 7 ? 1 : 2;
             return 3;
         }
-        return _GCB_characterPatternY.call(this);
+        return _GCB_characterPatternY ? _GCB_characterPatternY.call(this) : 0;
     };
 
     //=========================================================================
@@ -477,7 +513,7 @@
         player.setDirection(direction);
         if (dest.steps === 0) {
             // Fully blocked: no charge, no cooldown, no dip. Denied cue only.
-            try { SoundManager.playBuzzer(); } catch (e) { /* silent */ }
+            try { DC.audio.buzzer(); } catch (e) { /* silent */ }
             return;
         }
         player._bmCharges--;
@@ -526,10 +562,10 @@
         var dash = player._bmDash;
         if (!dash || !dash.active) return;
         dash.frame++;
-        var t = Math.min(1, dash.frame / dash.duration);
+        var t = DC.motion.clamp01(dash.frame / dash.duration);
         var e = easeOutCubic(t);
-        player._realX = dash.fromX + (dash.toX - dash.fromX) * e;
-        player._realY = dash.fromY + (dash.toY - dash.fromY) * e;
+        player._realX = DC.motion.lerp(dash.fromX, dash.toX, e);
+        player._realY = DC.motion.lerp(dash.fromY, dash.toY, e);
         // Encounter/party steps count per tile crossed, as stock movement.
         var crossed = Math.floor(e * dash.steps);
         while (dash.stepsCounted < crossed) {
@@ -592,7 +628,7 @@
             }
             return;
         }
-        _Game_Player_updateNonmoving.call(this, wasMoving);
+        if (_Game_Player_updateNonmoving) _Game_Player_updateNonmoving.call(this, wasMoving);
     };
 
     // A random encounter whose count reaches zero mid-dash waits until
@@ -600,7 +636,7 @@
     var _Game_Player_executeEncounter = Game_Player.prototype.executeEncounter;
     Game_Player.prototype.executeEncounter = function() {
         if (this._bmDash && this._bmDash.active) return false;
-        return _Game_Player_executeEncounter.call(this);
+        return _Game_Player_executeEncounter ? _Game_Player_executeEncounter.call(this) : false;
     };
 
     var _Game_Player_update = Game_Player.prototype.update;
@@ -627,7 +663,7 @@
             startDash(this);
         }
         updateDash(this);
-        _Game_Player_update.call(this, sceneActive);
+        if (_Game_Player_update) _Game_Player_update.call(this, sceneActive);
     };
 
     // Public API for events/scripts and verification.
@@ -1005,7 +1041,7 @@
                     Math.pow($gameMap.deltaX(st.x, $gamePlayer._realX), 2) +
                     Math.pow($gameMap.deltaY(st.y, $gamePlayer._realY), 2));
                 if (dist < 1.0) continue; // vanished near the player
-                var fade = Math.min(1, (dist - 1.0) / 0.5);
+                var fade = DC.motion.clamp01((dist - 1.0) / 0.5);
                 ctx.save();
                 ctx.translate(px, py);
                 ctx.rotate(st.angle);
@@ -1020,8 +1056,8 @@
         // stroke brushes down-right, second brushes down-left, then the
         // completed X pulses gently. Unreachable gray uses the same
         // spawn, then flashes.
-        var spawn1 = Math.min(1, s.frame / 10);
-        var spawn2 = Math.max(0, Math.min(1, (s.frame - 9) / 10));
+        var spawn1 = DC.motion.clamp01(s.frame / 10);
+        var spawn2 = DC.motion.clamp01((s.frame - 9) / 10);
         var scale = 1;
         if (s.frame >= 20) {
             scale = 1 + Math.sin(s.frame * 0.18) * 0.08;
@@ -1135,7 +1171,7 @@
             slot.sprite.x = slot.baseX;
             slot.sprite.y = slot.baseY;
             slot.sprite.rotation = 0;
-            slot.sprite.setColorTone([0, 0, 0, 0]);
+            DC.state.clearDesaturation(slot.sprite);
         }
     };
     Sprite_DashPlumes.prototype.update = function() {
@@ -1171,13 +1207,13 @@
             spr.y = slot.baseY;
             spr.rotation = 0;
             spr.scale.x = spr.scale.y = 1;
-            spr.setColorTone([0, 0, 0, 0]);
+            DC.state.clearDesaturation(spr);
         } else if (slot.mode === 'empty') {
             spr.visible = false;
         } else if (slot.mode === 'consumed') {
-            var t = Math.min(1, slot.frame / 36);
+            var t = DC.motion.clamp01(slot.frame / 36);
             spr.visible = true;
-            spr.setColorTone([0, 0, 0, 255]);
+            DC.state.setDesaturation(spr, 1);
             spr.y = slot.baseY + easeOutCubic(t) * 26;
             spr.rotation = t * 0.6;
             spr.opacity = Math.round(255 * (1 - t));
@@ -1188,17 +1224,17 @@
                 spr.rotation = 0;
             }
         } else if (slot.mode === 'pop') {
-            var t2 = Math.min(1, slot.frame / 24);
+            var t2 = DC.motion.clamp01(slot.frame / 24);
             spr.visible = true;
-            spr.setColorTone([0, 0, 0, 0]);
-            spr.opacity = Math.round(255 * Math.min(1, t2 * 2));
+            DC.state.clearDesaturation(spr);
+            spr.opacity = Math.round(255 * DC.motion.clamp01(t2 * 2));
             // Pop in above the slot, fall gently, settle with small bounce.
             var fall = easeOutCubic(t2);
             var bounce = (t2 > 0.75)
                 ? Math.sin((t2 - 0.75) / 0.25 * Math.PI) * -2 : 0;
             spr.y = slot.baseY - 20 * (1 - fall) + bounce;
             spr.rotation = (1 - fall) * -0.25;
-            var sc = 0.7 + 0.3 * fall;
+            var sc = DC.motion.lerp(0.7, 1, fall);
             spr.scale.x = spr.scale.y = sc;
             if (t2 >= 1) slot.mode = 'full';
         }
@@ -1208,7 +1244,7 @@
     var _Spriteset_Map_createDestination =
         Spriteset_Map.prototype.createDestination;
     Spriteset_Map.prototype.createDestination = function() {
-        _Spriteset_Map_createDestination.call(this);
+        if (_Spriteset_Map_createDestination) _Spriteset_Map_createDestination.call(this);
         if (this._destinationSprite) {
             this._destinationSprite.visible = false;
             this._destinationSprite.update = function() {
@@ -1219,7 +1255,7 @@
 
     var _Scene_Map_createSpriteset = Scene_Map.prototype.createSpriteset;
     Scene_Map.prototype.createSpriteset = function() {
-        _Scene_Map_createSpriteset.call(this);
+        if (_Scene_Map_createSpriteset) _Scene_Map_createSpriteset.call(this);
         this._bmPathSprite = new Sprite_BetterMovementPath();
         this.addChild(this._bmPathSprite);
         this._bmPlumeSprite = new Sprite_DashPlumes();
@@ -1228,19 +1264,19 @@
     var _Scene_Map_terminate = Scene_Map.prototype.terminate;
     Scene_Map.prototype.terminate = function() {
         PathVisual.clear(true);
-        _Scene_Map_terminate.call(this);
+        if (_Scene_Map_terminate) _Scene_Map_terminate.call(this);
     };
 
     // Destination hooks drive the visual.
     var _Game_Temp_setDestination = Game_Temp.prototype.setDestination;
     Game_Temp.prototype.setDestination = function(x, y) {
-        _Game_Temp_setDestination.call(this, x, y);
+        if (_Game_Temp_setDestination) _Game_Temp_setDestination.call(this, x, y);
         if ($gamePlayer && $gameMap) PathVisual.setTarget(x, y);
     };
     var _Game_Temp_clearDestination = Game_Temp.prototype.clearDestination;
     Game_Temp.prototype.clearDestination = function() {
         var wasValid = this.isDestinationValid();
-        _Game_Temp_clearDestination.call(this);
+        if (_Game_Temp_clearDestination) _Game_Temp_clearDestination.call(this);
         if (wasValid) PathVisual.clear(false);
     };
 })();

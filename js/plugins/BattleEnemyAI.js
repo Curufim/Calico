@@ -26,48 +26,34 @@
     var params = PluginManager.parameters('BattleEnemyAI');
     var THINK_DELAY_FRAMES = Math.max(0, Number(params['Think Delay Frames'] != null ? params['Think Delay Frames'] : 30));
 
-    var _turnCounts = Object.create(null);
-
-    function battlerKey(battler) {
-        if (!battler) return '';
-        if (battler.isEnemy && battler.isEnemy()) {
-            return 'enemy_' + (battler.index ? battler.index() : 0) + '_' + (battler._enemyId || 0);
-        }
-        if (battler.isActor && battler.isActor()) {
-            return 'actor_' + (battler._actorId || 0);
-        }
-        return '';
-    }
-
+    // MAJOR-18 turn count single source: battler._battleTurnCount,
+    // incremented by BattleEngine CTB when the battler becomes ready.
+    // The former _turnCounts map + _aiTurnCount mirror diverged (AI
+    // wrapper incremented a second time per turn).
     function resetAllTurnCounts() {
-        _turnCounts = Object.create(null);
         var members = [];
         if ($gameTroop && $gameTroop.members) members = members.concat($gameTroop.members());
         if ($gameParty && $gameParty.battleMembers) members = members.concat($gameParty.battleMembers());
         for (var i = 0; i < members.length; i++) {
             var m = members[i];
             if (!m) continue;
-            m._aiTurnCount = 0;
             if (m.resetBattleTurnCount) m.resetBattleTurnCount();
+            else m._battleTurnCount = 0;
+            delete m._aiTurnCount;
         }
     }
 
     function incrementEnemyTurnCount(enemy) {
         if (!enemy) return 0;
-        var key = battlerKey(enemy);
-        var next = (_turnCounts[key] || 0) + 1;
-        _turnCounts[key] = next;
-        enemy._aiTurnCount = next;
-        return next;
+        if (enemy.incrementBattleTurnCount) return enemy.incrementBattleTurnCount();
+        enemy._battleTurnCount = (enemy._battleTurnCount || 0) + 1;
+        return enemy._battleTurnCount;
     }
 
     function getEnemyTurnCount(enemy) {
         if (!enemy) return 0;
-        var key = battlerKey(enemy);
-        if (typeof _turnCounts[key] === 'number') return _turnCounts[key];
-        if (typeof enemy._aiTurnCount === 'number') return enemy._aiTurnCount;
         if (enemy.battleTurnCount) return enemy.battleTurnCount();
-        return 0;
+        return enemy._battleTurnCount || 0;
     }
 
     function isActiveEnemy(enemy) {
@@ -252,53 +238,21 @@
     var _BM_startBattle = BattleManager.startBattle;
     BattleManager.startBattle = function() {
         resetAllTurnCounts();
-        _BM_startBattle.call(this);
+        if (typeof _BM_startBattle === 'function') _BM_startBattle.call(this);
     };
 
-    var _SB_updateChargePhase = Scene_Battle.prototype.updateChargePhase;
-    Scene_Battle.prototype.updateChargePhase = function() {
-        var prevActive = BattleManager.ctb ? BattleManager.ctb._active : null;
-        _SB_updateChargePhase.call(this);
-        var nowActive = BattleManager.ctb ? BattleManager.ctb._active : null;
-        if (nowActive && nowActive !== prevActive && nowActive.isEnemy && nowActive.isEnemy()) {
-            incrementEnemyTurnCount(nowActive);
-        }
-    };
+    // No updateChargePhase wrapper: CTB increments the authoritative
+    // turn count when a battler becomes ready (MAJOR-18).
 
-    var _SB_updateEnemyTurnPhase = Scene_Battle.prototype.updateEnemyTurnPhase;
+    // Enemy decisions run inside the turn queue (action_select_target,
+    // think delay from thinkDelayFrames). The legacy enemy_turn phase
+    // is never entered; if entered, delegate to the turn queue instead
+    // of the former parallel resolve path (MAJOR-05/17).
     Scene_Battle.prototype.updateEnemyTurnPhase = function() {
-        var enemy = this._currentBattler;
-        if (!enemy || !isActiveEnemy(enemy)) {
-            this._enemyThinkTimer = null;
-            this.finishTurn();
-            return;
+        this._phase = 'turn_queue';
+        if (typeof this.updateTurnQueuePhase === 'function') {
+            this.updateTurnQueuePhase();
         }
-
-        if (!getEnemyTurnCount(enemy)) {
-            incrementEnemyTurnCount(enemy);
-        }
-
-        if (this._enemyThinkTimer == null) {
-            this._enemyThinkTimer = THINK_DELAY_FRAMES;
-        }
-        if (this._enemyThinkTimer > 0) {
-            this._enemyThinkTimer--;
-            return;
-        }
-        this._enemyThinkTimer = null;
-
-        var chosen = selectTurnAction(enemy, this);
-        chosen = normalizeActionObject(chosen, enemy);
-        if (!chosen.targets || chosen.targets.length === 0) {
-            chosen.targets = this._normalizeActionTargets
-                ? this._normalizeActionTargets(enemy, chosen)
-                : [];
-        }
-
-        this._pendingAction = chosen;
-        this._actionStarted = false;
-        this._hitQueue = [];
-        this._phase = 'resolve';
     };
 
     var _SB_autoPickTarget = Scene_Battle.prototype._autoPickTarget;
@@ -312,7 +266,8 @@
         if (action && action.type === 'flee') {
             return attacker ? [attacker] : [];
         }
-        return _SB_autoPickTarget.call(this, attacker, action);
+        return (typeof _SB_autoPickTarget === 'function')
+            ? _SB_autoPickTarget.call(this, attacker, action) : [];
     };
 
     var _SB_finishTurn = Scene_Battle.prototype.finishTurn;
@@ -328,7 +283,7 @@
             if (gauge) gauge.visible = false;
         }
 
-        _SB_finishTurn.call(this);
+        if (typeof _SB_finishTurn === 'function') _SB_finishTurn.call(this);
 
         if (this._phase !== 'end' && this._hasActiveEnemies && !this._hasActiveEnemies()) {
             this.endBattle('victory');
@@ -336,6 +291,7 @@
     };
 
     window.BattleEnemyAI = {
+        thinkDelayFrames:       THINK_DELAY_FRAMES,
         selectTurnAction:        selectTurnAction,
         resolveTargetsForAction: resolveRuleTargets,
         getEnemyTurnCount:       getEnemyTurnCount,

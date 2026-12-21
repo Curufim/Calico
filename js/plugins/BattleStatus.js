@@ -5,8 +5,12 @@
  * @help
  * BattleStatus.js (v1.2)
  * ======================
- * Load Order:
- *   Place AFTER BattleEngine.js and BEFORE BattleUI.js / BattleDamage.js.
+ * Load Order (registered order):
+ *   BattleEngine -> BattleUI -> BattleDeathAnim -> BattleDashFX ->
+ *   BattleSprite -> BattleEnemyRule -> BattleEnemyAI -> BattleSubMenu ->
+ *   BattleStatus (this file) -> BattleDamage -> BattleEnemyHealth ->
+ *   BattleTarget. Runtime lookups only; no load-time dependency on
+ *   BattleDamage.
  *
  * Database State Notes (in Database -> States):
  *   Add the tag to the corresponding State's Note box:
@@ -64,9 +68,10 @@
 
     function ensureStateMap() {
         if (_tagToStateId && _stateIdToTag) return;
+        // Do not cache empty maps before database load (m8).
+        if (!Array.isArray($dataStates) || $dataStates.length < 2) return;
         _tagToStateId = {};
         _stateIdToTag = {};
-        if (!Array.isArray($dataStates)) return;
 
         for (var i = 1; i < $dataStates.length; i++) {
             var st = $dataStates[i];
@@ -90,6 +95,7 @@
 
     function getStateIdForTag(tag) {
         ensureStateMap();
+        if (!_tagToStateId) return 0;
         return _tagToStateId[String(tag || '').toLowerCase()] || 0;
     }
 
@@ -107,32 +113,26 @@
         return !!(state && state.note && /\$counter:(?:full|partial)(?:,\d+)?/i.test(state.note));
     }
 
+    // MAJOR-03: the authoritative counter queue is the scene turn queue
+    // (counter_attack steps inserted by BattleEngine). BattleManager has
+    // no counter fields; the former guards read nonexistent ones and
+    // never fired. Queued counters carry a stance snapshot and execute
+    // even if the stance state is removed before execution, so stance
+    // removal is never blocked here.
     function hasQueuedCounterForBattler(battler) {
-        if (!battler || !BattleManager) return false;
-        if (typeof BattleManager.hasPendingCounterFor === 'function') {
-            return !!BattleManager.hasPendingCounterFor(battler);
-        }
-        var queue = BattleManager._counterQueue;
-        if (Array.isArray(queue)) {
-            for (var i = 0; i < queue.length; i++) {
-                var entry = queue[i];
-                if (entry && (entry.target === battler || entry.defender === battler || entry.counterBattler === battler)) {
-                    return true;
-                }
+        if (!battler || typeof SceneManager === 'undefined') return false;
+        var scene = SceneManager._scene;
+        if (!scene) return false;
+        var steps = [];
+        if (scene._activeStep) steps.push(scene._activeStep);
+        if (Array.isArray(scene._turnQueue)) steps = steps.concat(scene._turnQueue);
+        for (var i = 0; i < steps.length; i++) {
+            var step = steps[i];
+            if (step && step.kind === 'counter_attack' && step.counterer === battler) {
+                return true;
             }
         }
-        var active = BattleManager._activeCounter || BattleManager._pendingCounter;
-        if (active && (active.target === battler || active.defender === battler || active.counterBattler === battler)) {
-            return true;
-        }
         return false;
-    }
-
-    function shouldProtectCounterState(battler, stateId) {
-        if (!battler || !stateId || !Array.isArray($dataStates)) return false;
-        var st = $dataStates[stateId];
-        if (!hasCounterNoteTag(st)) return false;
-        return hasQueuedCounterForBattler(battler);
     }
 
     Game_BattlerBase.prototype._ensureSvStatusData = function() {
@@ -141,10 +141,12 @@
         if (this._svStatusSeq == null) this._svStatusSeq = 0;
     };
 
+    // MAJOR-04 single source: _svStatusTurns is authoritative for tagged
+    // statuses. The database state list is a mirror (icons/traits) kept
+    // in sync by applySvStatus/removeSvStatus and the eraseState/
+    // clearStates hooks below; it is never read as a second source.
     Game_BattlerBase.prototype.hasSvStatus = function(tag) {
         var norm = String(tag || '').toLowerCase();
-        var stateId = getStateIdForTag(norm);
-        if (stateId > 0 && this.isStateAffected(stateId)) return true;
         this._ensureSvStatusData();
         return (this._svStatusTurns[norm] || 0) > 0;
     };
@@ -166,6 +168,18 @@
         for (var i = 0; i < ALL_STATUS_TAGS.length; i++) {
             this.removeSvStatus(ALL_STATUS_TAGS[i]);
         }
+        // Counter-stance mirror keys (counter_stance_<stateId>) and their
+        // database states clear with the tagged statuses.
+        var keys = Object.keys(this._svStatusTurns);
+        for (var k = 0; k < keys.length; k++) {
+            var m = keys[k].match(/^counter_stance_(\d+)$/);
+            if (m) {
+                var sid = Number(m[1]);
+                if (this.isStateAffected && this.isStateAffected(sid) && this.removeState) {
+                    this.removeState(sid);
+                }
+            }
+        }
         this._svStatusTurns = {};
         this._svStatusOrder = [];
     };
@@ -179,7 +193,6 @@
 
         var stateId = getStateIdForTag(norm);
         if (stateId > 0 && this.isStateAffected(stateId) && this.removeState) {
-            if (shouldProtectCounterState(this, stateId)) return;
             this.removeState(stateId);
         }
     };
@@ -214,37 +227,46 @@
         return true;
     };
 
-    var _BS_GBB_removeState = Game_BattlerBase.prototype.removeState;
-    Game_BattlerBase.prototype.removeState = function(stateId) {
-        if (shouldProtectCounterState(this, stateId)) {
-            return;
+    function forgetSvTag(battler, tag) {
+        if (!battler || !tag || !battler._svStatusTurns) return;
+        delete battler._svStatusTurns[tag];
+        if (battler._svStatusOrder) {
+            var idx = battler._svStatusOrder.indexOf(tag);
+            if (idx >= 0) battler._svStatusOrder.splice(idx, 1);
         }
-        _BS_GBB_removeState.call(this, stateId);
-    };
+    }
 
+    function rememberSvTag(battler, tag, turns) {
+        battler._ensureSvStatusData();
+        battler._svStatusTurns[tag] = turns;
+        var idx = battler._svStatusOrder.indexOf(tag);
+        if (idx >= 0) battler._svStatusOrder.splice(idx, 1);
+        battler._svStatusOrder.push(tag);
+    }
+
+    // Cure path: stock removeState (Game_Battler) funnels into eraseState.
+    // The former wrapper sat on Game_BattlerBase.prototype.removeState,
+    // which Game_Battler.prototype.removeState shadows, so it never ran
+    // and cured statuses stayed active in _svStatusTurns. Sync here, at
+    // the funnel every removal path shares (cure, auto-expire, damage
+    // removal, battle-end removal).
     var _BS_GBB_eraseState = Game_BattlerBase.prototype.eraseState;
     Game_BattlerBase.prototype.eraseState = function(stateId) {
-        if (shouldProtectCounterState(this, stateId)) {
-            return;
-        }
         _BS_GBB_eraseState.call(this, stateId);
         var tag = getTagForStateId(stateId);
-        if (tag && this._svStatusTurns) {
-            delete this._svStatusTurns[tag];
-            if (this._svStatusOrder) {
-                var idx = this._svStatusOrder.indexOf(tag);
-                if (idx >= 0) this._svStatusOrder.splice(idx, 1);
-            }
+        if (tag) forgetSvTag(this, tag);
+        if (this._svStatusTurns) {
+            delete this._svStatusTurns['counter_stance_' + stateId];
         }
     };
 
-    var _BS_GBB_die = Game_BattlerBase.prototype.die;
-    Game_BattlerBase.prototype.die = function() {
-        var wasActor = this.isActor && this.isActor();
-        _BS_GBB_die.call(this);
-        if (wasActor) {
-            this.clearAllSvStatuses();
-        }
+    // clearStates bypasses eraseState (direct list reset) and runs from
+    // die()/escape()/initMembers. Tagged statuses clear with it.
+    var _BS_GBB_clearStates = Game_BattlerBase.prototype.clearStates;
+    Game_BattlerBase.prototype.clearStates = function() {
+        _BS_GBB_clearStates.call(this);
+        this._svStatusTurns = {};
+        this._svStatusOrder = [];
     };
 
     var _BS_GB_addNewState = Game_Battler.prototype.addNewState;
@@ -257,11 +279,26 @@
         if (tag) {
             this._ensureSvStatusData();
             if (!this._svStatusTurns[tag]) {
-                this._svStatusTurns[tag] = 1;
+                // Database-applied status (Add State effect, event): use
+                // the state duration instead of the former fixed 1 turn,
+                // which expired DB statuses before they could act.
+                // autoRemovalTiming 0 = no auto removal: sentinel until
+                // cure/death/battle-end cleanup.
+                var st = (typeof $dataStates !== 'undefined') ? $dataStates[stateId] : null;
+                var turns;
+                if (st && st.autoRemovalTiming === 0) {
+                    turns = 9999;
+                } else if (st && st.maxTurns > 0) {
+                    turns = Math.max(1, Math.floor(st.maxTurns));
+                } else {
+                    turns = 1;
+                }
+                rememberSvTag(this, tag, turns);
+            } else {
+                // Note-applied duration already recorded by applySvStatus;
+                // refresh order only.
+                rememberSvTag(this, tag, this._svStatusTurns[tag]);
             }
-            var idx = this._svStatusOrder.indexOf(tag);
-            if (idx >= 0) this._svStatusOrder.splice(idx, 1);
-            this._svStatusOrder.push(tag);
             if (tag === 'immune') {
                 this.clearAllNegativeSvStatuses();
             }
@@ -304,38 +341,10 @@
         return !!(battler && battler.hasSvStatus && battler.hasSvStatus('silence'));
     }
 
-    var _silenceGuardInstalled = false;
-    function installSilenceGuard() {
-        if (_silenceGuardInstalled) return;
-        if (typeof Window_BattleSubMenu !== 'function') return;
-        if (!Window_BattleSubMenu.prototype._buildMagicCommands) return;
-        _silenceGuardInstalled = true;
-
-        var _BS_SubMenu_buildMagic = Window_BattleSubMenu.prototype._buildMagicCommands;
-        Window_BattleSubMenu.prototype._buildMagicCommands = function(actor) {
-            if (isMagicBlockedBySilence(actor)) {
-                this.addCommand('(silenced)', 'empty', false);
-                if (this._itemMeta) this._itemMeta.push({ kind: 'none' });
-                return;
-            }
-            if (_BS_SubMenu_buildMagic) {
-                _BS_SubMenu_buildMagic.call(this, actor);
-            }
-        };
-    }
-
-    installSilenceGuard();
-
-    // Counter retaliation waits for the triggering action to fully
-    // conclude (all hits, resolve timer, DB animation, dash return,
-    // attacker sprite state) before the counter_attack step runs.
-    // No resolve-timer shortcut is applied here.
-
-    var _BS_Scene_Battle_create = Scene_Battle.prototype.create;
-    Scene_Battle.prototype.create = function() {
-        installSilenceGuard();
-        _BS_Scene_Battle_create.call(this);
-    };
+    // Silence enforcement lives in BattleSubMenu._buildEntries (magic
+    // entries disabled while silenced; Special remains usable). The
+    // former guard targeted nonexistent Window_BattleSubMenu.
+    // _buildMagicCommands and never installed.
 
     function extractNoteStatusTags(dbObj) {
         var results = [];
@@ -468,6 +477,29 @@
             if (allBattlers[i] && allBattlers[i].clearAllSvStatuses) {
                 allBattlers[i].clearAllSvStatuses();
             }
+        }
+    };
+
+    // MAJOR-04 battle-end cleanup: tagged statuses (haste/slow/poison/
+    // immune/counter have removeAtBattleEnd=false in the database) must
+    // not persist on saved actor objects past the battle. Terminate runs
+    // on every battle exit path (victory/defeat/escape/game over).
+    var _BS_Scene_Battle_terminate = Scene_Battle.prototype.terminate;
+    Scene_Battle.prototype.terminate = function() {
+        var members = [];
+        if (typeof $gameParty !== 'undefined' && $gameParty && $gameParty.battleMembers) {
+            members = members.concat($gameParty.battleMembers());
+        }
+        if (typeof $gameTroop !== 'undefined' && $gameTroop && $gameTroop.members) {
+            members = members.concat($gameTroop.members());
+        }
+        for (var i = 0; i < members.length; i++) {
+            if (members[i] && members[i].clearAllSvStatuses) {
+                members[i].clearAllSvStatuses();
+            }
+        }
+        if (typeof _BS_Scene_Battle_terminate === 'function') {
+            _BS_Scene_Battle_terminate.call(this);
         }
     };
 

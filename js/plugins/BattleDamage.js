@@ -29,7 +29,7 @@
  *
  * @param Combo Reset Frames
  * @desc Frames of inactivity before combo damage resets.
- * @default 165
+ * @default 1000
  *
  * @help
  * BattleDamage.js (v1.2)
@@ -607,13 +607,13 @@
     // ================================================================
     var _BD_Scene_Battle_create = Scene_Battle.prototype.create;
     Scene_Battle.prototype.create = function() {
-        _BD_Scene_Battle_create.call(this);
+        if (typeof _BD_Scene_Battle_create === 'function') _BD_Scene_Battle_create.call(this);
         this._createDamagePopupPool();
     };
 
     var _BD_Scene_Battle_start = Scene_Battle.prototype.start;
     Scene_Battle.prototype.start = function() {
-        _BD_Scene_Battle_start.call(this);
+        if (typeof _BD_Scene_Battle_start === 'function') _BD_Scene_Battle_start.call(this);
         resetCombo();
         this._ensureDamagePopupPoolOnTop();
     };
@@ -737,9 +737,19 @@
         var resolvedStyle = style || (window.BattleEngine && BattleEngine.rollDamageStyle
             ? BattleEngine.rollDamageStyle(attacker, target)
             : 'hit');
-        _BD_Scene_Battle_applyDamage.call(this, attacker, target, damage, resolvedStyle, hitIndex, totalHits, action);
+        if (typeof _BD_Scene_Battle_applyDamage === 'function') {
+            _BD_Scene_Battle_applyDamage.call(this, attacker, target, damage, resolvedStyle, hitIndex, totalHits, action);
+        }
         if (target && damage != null) {
-            this.spawnDamagePopup(target, damage, resolvedStyle, false, 0, hitIndex, totalHits);
+            var popupStyle = resolvedStyle;
+            var actObj = null;
+            if (action && action.type === 'skill' && action.skillId) actObj = $dataSkills[action.skillId];
+            else if (action && action.type === 'item' && action.itemId) actObj = $dataItems[action.itemId];
+            if (actObj && actObj.damage &&
+                    (actObj.damage.type === 2 || actObj.damage.type === 6)) {
+                popupStyle = 'mp';
+            }
+            this.spawnDamagePopup(target, damage, popupStyle, false, 0, hitIndex, totalHits);
         }
     };
 
@@ -756,7 +766,7 @@
             var isHp = (code === Game_Action.EFFECT_RECOVER_HP);
             var isMp = (code === Game_Action.EFFECT_RECOVER_MP);
             var before = target ? (isHp ? target.hp : (isMp ? target.mp : 0)) : 0;
-            _BD_applyItemEffect.call(this, target, effect);
+            if (typeof _BD_applyItemEffect === 'function') _BD_applyItemEffect.call(this, target, effect);
             if ((isHp || isMp) && target &&
                 SceneManager._scene instanceof Scene_Battle &&
                 SceneManager._scene.spawnDamagePopup) {
@@ -774,7 +784,7 @@
 
     var _BD_Scene_Battle_update = Scene_Battle.prototype.update;
     Scene_Battle.prototype.update = function() {
-        _BD_Scene_Battle_update.call(this);
+        if (typeof _BD_Scene_Battle_update === 'function') _BD_Scene_Battle_update.call(this);
         updateComboTimer();
         this._recentPopupKeys = {};
 

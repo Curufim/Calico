@@ -1369,6 +1369,7 @@
             var emitter = pc.createEmitter('particlebattle_boss_ambience', {
                 x: pos.x, y: pos.y, layer: 'world', space: 'world',
                 tag: registerTag(scene, 'particlebattle:boss'),
+                priority: 'critical',
                 follow: anchor
             });
             if (emitter) {

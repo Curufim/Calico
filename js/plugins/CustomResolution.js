@@ -28,7 +28,7 @@
  * @type boolean
  * @text Show Resolution Box
  * @desc Show a small grey box in the top-right corner displaying only the current resolution.
- * @default true
+ * @default false
  *
  * @help
  * ============================================================================

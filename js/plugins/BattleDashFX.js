@@ -113,7 +113,7 @@
         }
         var dx = targetSpr.x - startX;
         var dy = targetSpr.y - startY;
-        var dist = Math.hypot(dx, dy);
+        var dist = Math.sqrt((dx)*(dx)+(dy)*(dy));
         var stopDist = Math.max(0, DASH_STOP_DISTANCE);
 
         if (dist <= stopDist || dist === 0) {
@@ -137,7 +137,9 @@
     if (BattlerSV && BattlerSV.prototype) {
         var _BDF_Sprite_BattlerSV_init = BattlerSV.prototype.initialize;
         BattlerSV.prototype.initialize = function(battler, isEnemy) {
-            _BDF_Sprite_BattlerSV_init.call(this, battler, isEnemy);
+            if (typeof _BDF_Sprite_BattlerSV_init === 'function') {
+                _BDF_Sprite_BattlerSV_init.call(this, battler, isEnemy);
+            }
             this._dashPhase = null;
             this._dashTimer = 0;
             this._dashDuration = 0;
@@ -246,7 +248,7 @@
             var dashDone = false;
             var goalOffX = this._dashGoalX - this._targetX;
             var goalOffY = this._dashGoalY - this._targetY;
-            var totalTravel = Math.hypot(goalOffX, goalOffY);
+            var totalTravel = Math.sqrt((goalOffX)*(goalOffX)+(goalOffY)*(goalOffY));
             var halfDist = totalTravel * 0.5;
 
             if (this._dashPhase === 'dash_out') {
@@ -257,7 +259,7 @@
                 this._dashOffsetX = goalOffX * easedOut;
                 this._dashOffsetY = goalOffY * easedOut;
 
-                var traveled = Math.hypot(this._dashOffsetX, this._dashOffsetY);
+                var traveled = Math.sqrt((this._dashOffsetX)*(this._dashOffsetX)+(this._dashOffsetY)*(this._dashOffsetY));
                 if (totalTravel <= 0.001) {
                     this._dashFadeAlpha = Math.round(255 * (1 - easedOut));
                 } else if (traveled <= halfDist) {
@@ -310,7 +312,7 @@
         BattlerSV.prototype._updateDashEchoes = function(curX, curY) {
             var isMovingDash = (this._dashPhase === 'dash_out' || this._dashPhase === 'dash_return');
             var actorOpacityFactor = (this.opacity != null) ? (this.opacity / 255) : 1;
-            var distFromOrigin = Math.hypot(curX - this._targetX, curY - this._targetY);
+            var distFromOrigin = Math.sqrt((curX - this._targetX)*(curX - this._targetX)+(curY - this._targetY)*(curY - this._targetY));
 
             if (!this._dashEchoSprites || this._dashEchoSprites.length === 0) {
                 if (isMovingDash && actorOpacityFactor > 0.03 && distFromOrigin > 8) {
@@ -403,7 +405,9 @@
     // ================================================================
     var _BDF_Scene_Battle_resetActionState = Scene_Battle.prototype._resetActionState;
     Scene_Battle.prototype._resetActionState = function() {
-        _BDF_Scene_Battle_resetActionState.call(this);
+        if (typeof _BDF_Scene_Battle_resetActionState === 'function') {
+            _BDF_Scene_Battle_resetActionState.call(this);
+        }
         this._basicDashState = null;
         if (this._battlerSprites) {
             for (var i = 0; i < this._battlerSprites.length; i++) {

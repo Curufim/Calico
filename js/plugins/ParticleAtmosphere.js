@@ -249,6 +249,7 @@
 
         var p = window.ParticleCore.spawn({
             tag: 'mist',
+            priority: 'ambient',
             image: pickCloudImage(spriteIndex),
             frames: 1,
             layer: cfg.layer || MIST_LAYER,
@@ -400,6 +401,7 @@
         var o = opts || {};
         window.ParticleCore.spawn({
             tag: 'ripple',
+            priority: 'ambient',
             image: o.image || RIPPLE_SPRITE,
             frames: 1,
             layer: o.layer || RIPPLE_LAYER,

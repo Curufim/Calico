@@ -53,10 +53,16 @@
  * active-ally edge-glow snake, and dim/desaturation on unselected allies.
  * The announcement banner shows "choose target" for the full duration of
  * party target selection. Pairs with BattleSubMenu.js and requires
- * BattleEngine.js.
+ * BattleEngine.js. Requires DoctrineCore.js loaded before it;
+ * load fails with a clear error when DoctrineCore is absent.
  */
 (function() {
     'use strict';
+
+    if (!window.DoctrineCore) {
+        throw new Error('BattleUI.js requires DoctrineCore.js loaded before it (window.DoctrineCore missing).');
+    }
+    var DoctrineCore = window.DoctrineCore;
 
     var params = PluginManager.parameters('BattleUI');
     var PARTY_BG      = String(params['Party Panel Background'] || '');
@@ -145,8 +151,6 @@
     var ACTION_NODE_FONT_SZ  = 15;
     var ACTION_TEXT_OFFSET_Y = 0;
     var FONT_SIZE_TOOLTIP    = 14;
-    var TEXT_OUTLINE_WIDTH   = 2;
-    var TOOLTIP_HOVER_MS     = 1000;
     var TOOLTIP_HOVER_FRAMES = 60;
 
     var COMPASS_FILE                 = 'compass';
@@ -251,23 +255,28 @@
     var HOVER_HIT_HALF_W    = 64;
     var HOVER_HIT_HALF_H    = 22;
 
+    // K3: flee key. F is unmapped in stock MV and unused by battle
+    // plugins; diamond shows an Escape hint while escape is allowed.
+    if (typeof Input !== 'undefined' && Input.keyMapper && !Input.keyMapper[70]) {
+        Input.keyMapper[70] = 'flee';
+    }
+
     var NODE_ACCENTS = {
         attack:  { rgb: [255, 118, 92],  hint: 'Standard strike' },
         magic:   { rgb: [96, 178, 255],  hint: 'Cast elemental magic' },
         special: { rgb: [255, 216, 59],  hint: 'Unleash Limit' },
-        items:   { rgb: [112, 224, 144], hint: 'Use an item from bag' }
+        items:   { rgb: [112, 224, 144], hint: 'Use an item from bag' },
+        escape:  { rgb: [200, 205, 220], hint: 'Escape battle (F)' }
     };
 
-    // Turn-owner edge-glow snake (two opposite snakes). Target snakes
-    // override these colors in BattleTarget: red enemies, green allies.
+    // Turn-owner edge-glow snake (DoctrineCore contour snake, two
+    // opposite snakes). Target snakes are created in BattleTarget:
+    // red enemies, green allies.
     var EDGE_SNAKE_LENGTH    = 24;
     var EDGE_SNAKE_SPEED     = 2.0;
     var EDGE_SNAKE_THICKNESS = 2;
-    var EDGE_SNAKE_PAD       = 3;
     var EDGE_SNAKE_HEAD_RGB  = [255, 242, 92]; // vivid yellow: taking turn
     var EDGE_SNAKE_TAIL_RGB  = [255, 190, 0];
-    var EDGE_SNAKE_MIN_ALPHA = 0.12;
-    var EDGE_SNAKE_MAX_ALPHA = 1.0;
 
     // Dimmed / desaturated state for unselected allies during an ally's turn
     var ALLY_DIM_FACTOR     = 0.9;
@@ -275,43 +284,6 @@
     var ALLY_DIM_DESAT      = 0.35;
     var ALLY_DIM_TINT       = 0xDCE2EC;
     var ALLY_DIM_LERP_SPEED = 0.25;
-
-    // Dogica is monospace: every glyph advances exactly 1em, so text
-    // width is deterministic and must not depend on canvas font metrics
-    // (font-load timing / fallback metrics mismatch variable containers).
-    function dogicaTextWidth(text, fontSize) {
-        var s = String(text == null ? '' : text);
-        var icons = s.match(/\\I\[[^\]]*\]/gi);
-        var iconCount = icons ? icons.length : 0;
-        s = s.replace(/\\[A-Za-z](\[[^\]]*\])?/g, '');
-        s = s.replace(/[\u0300-\u036f]/g, '');
-        var count = 0;
-        for (var i = 0; i < s.length; i++) {
-            var code = s.charCodeAt(i);
-            if (code >= 0xD800 && code <= 0xDBFF) i++;
-            count++;
-        }
-        return count * fontSize + iconCount * 32;
-    }
-
-    function nowMs() {
-        if (typeof performance !== 'undefined' && performance.now) {
-            return performance.now();
-        }
-        return Date.now();
-    }
-
-    function desaturateRgb(rgbArr, amount, darkenFactor) {
-        var sat = Math.max(0, Math.min(1, amount || 0));
-        var shade = darkenFactor != null ? darkenFactor : 1;
-        var r0 = rgbArr[0], g0 = rgbArr[1], b0 = rgbArr[2];
-        var lum = 0.299 * r0 + 0.587 * g0 + 0.114 * b0;
-        return [
-            Math.max(0, Math.min(255, Math.round((r0 * (1 - sat) + lum * sat) * shade))),
-            Math.max(0, Math.min(255, Math.round((g0 * (1 - sat) + lum * sat) * shade))),
-            Math.max(0, Math.min(255, Math.round((b0 * (1 - sat) + lum * sat) * shade)))
-        ];
-    }
 
     function rgbToHex(rgbArr) {
         var r = Math.max(0, Math.min(255, Math.round(rgbArr[0]))).toString(16);
@@ -373,82 +345,43 @@
         return m ? m[1] : '';
     }
 
-    var _battleSpriteCache = {};
-    var _fallbackCache = {};
-    function loadBattleSprite(filename) {
-        if (!filename) return null;
-        if (_battleSpriteCache[filename]) return _battleSpriteCache[filename];
-        var bmp = ImageManager.loadBitmap(BATTLE_SPRITE_DIR, filename, 0, true);
-        _battleSpriteCache[filename] = bmp;
-        return bmp;
-    }
-
-    function getFallbackRectBitmap(w, h, fillStyle, strokeStyle) {
-        var key = w + 'x' + h + '|' + fillStyle + '|' + (strokeStyle || '');
-        if (_fallbackCache[key]) return _fallbackCache[key];
-        var bmp = new Bitmap(Math.max(4, Math.round(w)), Math.max(4, Math.round(h)));
-        var ctx = bmp._context;
-        ctx.save();
-        ctx.fillStyle = fillStyle;
-        ctx.fillRect(0, 0, bmp.width, bmp.height);
-        if (strokeStyle) {
-            ctx.strokeStyle = strokeStyle;
-            ctx.lineWidth = 2;
-            ctx.strokeRect(1, 1, bmp.width - 2, bmp.height - 2);
-        }
-        ctx.restore();
-        bmp._setDirty();
-        _fallbackCache[key] = bmp;
-        return bmp;
-    }
-
-    function createDesaturateFilter(targetSprite) {
-        if (!targetSprite) return null;
-        if (window.PIXI && PIXI.filters && PIXI.filters.ColorMatrixFilter && Graphics.isWebGL && Graphics.isWebGL()) {
-            var filter = new PIXI.filters.ColorMatrixFilter();
-            var existing = Array.isArray(targetSprite.filters) ? targetSprite.filters.slice() : [];
-            existing.push(filter);
-            targetSprite.filters = existing;
-            return filter;
-        }
-        return null;
-    }
-
-    function applyFilterSaturation(filter, stateCache, satAmount) {
-        if (!filter || !stateCache) return;
-        var clamped = Math.max(0, Math.min(1, satAmount));
-        if (stateCache.lastSat === clamped) return;
-        stateCache.lastSat = clamped;
-filter.reset();
-        if (clamped > 0.001) {
-            filter.saturate(-clamped, false);
+    // Desaturation via DoctrineCore.state, applied only on amount
+    // change (discrete amounts; identity filter never attached).
+    // Canvas fallback tone is cleared explicitly on return to 0.
+    function applyDesaturation(sprite, cache, amount) {
+        if (!sprite || !cache || cache.lastSat === amount) return;
+        cache.lastSat = amount;
+        cache.filter = DoctrineCore.state.setDesaturation(
+            sprite, amount, cache.filter);
+        if (amount <= 0.001 && !cache.filter) {
+            DoctrineCore.state.clearDesaturation(sprite);
         }
     }
 
     var BAR_ASSETS = {
         hp: {
-            empty: loadBattleSprite('health_bar_empty'),
-            full:  loadBattleSprite('health_bar_full')
+            empty: DoctrineCore.skin.load(BATTLE_SPRITE_DIR, 'health_bar_empty'),
+            full:  DoctrineCore.skin.load(BATTLE_SPRITE_DIR, 'health_bar_full')
         },
         mp: {
-            empty: loadBattleSprite('mana_bar_empty'),
-            full:  loadBattleSprite('mana_bar_full')
+            empty: DoctrineCore.skin.load(BATTLE_SPRITE_DIR, 'mana_bar_empty'),
+            full:  DoctrineCore.skin.load(BATTLE_SPRITE_DIR, 'mana_bar_full')
         },
         action: {
-            empty: loadBattleSprite('action_bar_empty'),
-            full:  loadBattleSprite('action_bar_full')
+            empty: DoctrineCore.skin.load(BATTLE_SPRITE_DIR, 'action_bar_empty'),
+            full:  DoctrineCore.skin.load(BATTLE_SPRITE_DIR, 'action_bar_full')
         }
     };
 
-    var EMPTY_ICON_FRAME_BMP  = loadBattleSprite(EMPTY_FRAME_FILE);
-    var ACTION_MENU_SHEET_BMP = loadBattleSprite(ACTION_MENU_FILE);
-    var COMPASS_BMP           = loadBattleSprite(COMPASS_FILE);
-    var COMPASS_POINTER_BMP   = loadBattleSprite(COMPASS_POINTER_FILE);
+    var EMPTY_ICON_FRAME_BMP  = DoctrineCore.skin.load(BATTLE_SPRITE_DIR, EMPTY_FRAME_FILE);
+    var ACTION_MENU_SHEET_BMP = DoctrineCore.skin.load(BATTLE_SPRITE_DIR, ACTION_MENU_FILE);
+    var COMPASS_BMP           = DoctrineCore.skin.load(BATTLE_SPRITE_DIR, COMPASS_FILE);
+    var COMPASS_POINTER_BMP   = DoctrineCore.skin.load(BATTLE_SPRITE_DIR, COMPASS_POINTER_FILE);
     var ACTION_ICON_BMPS = {
-        1: loadBattleSprite('actionmenu_icon1'),
-        2: loadBattleSprite('actionmenu_icon2'),
-        3: loadBattleSprite('actionmenu_icon3'),
-        4: loadBattleSprite('actionmenu_icon4')
+        1: DoctrineCore.skin.load(BATTLE_SPRITE_DIR, 'actionmenu_icon1'),
+        2: DoctrineCore.skin.load(BATTLE_SPRITE_DIR, 'actionmenu_icon2'),
+        3: DoctrineCore.skin.load(BATTLE_SPRITE_DIR, 'actionmenu_icon3'),
+        4: DoctrineCore.skin.load(BATTLE_SPRITE_DIR, 'actionmenu_icon4')
     };
 
 
@@ -494,30 +427,10 @@ filter.reset();
     window.BattleHUDIsBoss = isBossEnemy;
     window.BattleHUDFindBoss = findBossEnemy;
 
-    function makeHudTextBitmap(w, h, text, fontSize, color, align) {
-        var bmp = new Bitmap(Math.max(1, w), Math.max(1, h));
-        bmp.fontSize = fontSize || 12;
-        bmp.textColor = color || '#ffffff';
-        bmp.outlineColor = 'rgba(0,0,0,0.92)';
-        bmp.outlineWidth = 3;
-        bmp.drawText(String(text || ''), 0, 0, w, h, align || 'left');
-        bmp._setDirty();
-        return bmp;
-    }
-
-    function drawHudPolygon(ctx, x, y, w, h, skew) {
-        ctx.beginPath();
-        ctx.moveTo(x + skew, y);
-        ctx.lineTo(x + w - 1, y);
-        ctx.lineTo(x + w - 1 - skew, y + h - 1);
-        ctx.lineTo(x, y + h - 1);
-        ctx.closePath();
-    }
-
     var ACTION_SPEED_PALETTES = {
-        normal: ['#fff3a1', '#eed84c', '#8a7414'],
-        haste: ['#ffd09a', '#ff8a2a', '#8a3d08'],
-        slow: ['#e2c6ff', '#a45cff', '#4b2382']
+        normal: DoctrineCore.gauge.palettes.action,
+        haste: DoctrineCore.gauge.palettes.haste,
+        slow: DoctrineCore.gauge.palettes.slow
     };
     function actionSpeedState(battler) {
         if (!battler || !battler.hasSvStatus) return 'normal';
@@ -528,432 +441,6 @@ filter.reset();
     }
     window.BattleHUDActionSpeedState = actionSpeedState;
     window.BattleHUDActionSpeedPalettes = ACTION_SPEED_PALETTES;
-
-    var _hudGaugeBitmapCache = {};
-    function hudGaugeBitmap(kind, filled, speedState) {
-        var size = getBarSize(kind);
-        var key = kind + '|' + size.w + 'x' + size.h + '|' + (filled ? 'full' : 'empty') + '|' + (speedState || 'normal');
-        if (_hudGaugeBitmapCache[key]) return _hudGaugeBitmapCache[key];
-        var bmp = new Bitmap(size.w, size.h);
-        var ctx = bmp._context;
-        var colors = {
-            hp: ['#ff6b72', '#f23a42', '#621618'],
-            mp: ['#8cecff', '#37cbe7', '#18515c'],
-            action: ACTION_SPEED_PALETTES[speedState] || ACTION_SPEED_PALETTES.normal
-        }[kind] || ['#ffffff', '#cccccc', '#555555'];
-        ctx.save();
-        drawHudPolygon(ctx, 0, 0, size.w, size.h, 4);
-        ctx.fillStyle = filled ? colors[1] : '#100e0e';
-        ctx.fill();
-        ctx.clip();
-        if (filled) {
-            ctx.fillStyle = colors[0];
-            ctx.fillRect(0, 0, size.w, Math.max(2, Math.floor(size.h * 0.34)));
-            ctx.fillStyle = colors[2];
-            ctx.fillRect(0, size.h - Math.max(2, Math.floor(size.h * 0.28)), size.w, size.h);
-        } else {
-            ctx.fillStyle = 'rgba(73,61,52,0.55)';
-            ctx.fillRect(0, size.h - 2, size.w, 2);
-        }
-        ctx.restore();
-        ctx.save();
-        drawHudPolygon(ctx, 0.5, 0.5, size.w - 1, size.h - 1, 4);
-        ctx.strokeStyle = '#493d34';
-        ctx.lineWidth = 2;
-        ctx.stroke();
-        drawHudPolygon(ctx, 1.5, 1.5, size.w - 3, size.h - 3, 3);
-        ctx.strokeStyle = 'rgba(0,0,0,0.9)';
-        ctx.lineWidth = 1;
-        ctx.stroke();
-        ctx.restore();
-        bmp._setDirty();
-        _hudGaugeBitmapCache[key] = bmp;
-        return bmp;
-    }
-
-    // Action fill + arrowhead drawn as ONE path in one bitmap pass:
-    // rectangle ending in a triangular point, banded fill clipped to
-    // the path, outline stroked around the whole silhouette. No
-    // separate tip sprite, so no junction seam can appear. At full
-    // charge the point is replaced by the slanted end edge.
-    // Returns the tip point x, or -1 when full/empty.
-    function drawHudActionFill(bmp, fillW, palette, isFull) {
-        var w = bmp.width;
-        var h = bmp.height;
-        var ctx = bmp._context;
-        bmp.clear();
-        if (fillW <= 0) {
-            bmp._setDirty();
-            return -1;
-        }
-        var tipX = -1;
-        ctx.save();
-        ctx.beginPath();
-        ctx.moveTo(4, 0.5);
-        if (isFull) {
-            ctx.lineTo(Math.min(w - 1.5, fillW + 3.5), 0.5);
-            ctx.lineTo(Math.max(0.5, fillW - 0.5), h - 0.5);
-        } else {
-            tipX = Math.min(w - 1.5, fillW + 6);
-            var baseX = tipX - 6;
-            ctx.lineTo(baseX, 0.5);
-            ctx.lineTo(tipX, h / 2);
-            ctx.lineTo(baseX, h - 0.5);
-        }
-        ctx.lineTo(0.5, h - 0.5);
-        ctx.closePath();
-        ctx.save();
-        ctx.clip();
-        ctx.fillStyle = palette[1];
-        ctx.fillRect(0, 0, w, h);
-        ctx.fillStyle = palette[0];
-        ctx.fillRect(0, 0, w, Math.max(2, Math.floor(h * 0.34)));
-        ctx.fillStyle = palette[2];
-        ctx.fillRect(0, h - Math.max(2, Math.floor(h * 0.28)), w, h);
-        ctx.restore();
-        ctx.strokeStyle = '#493d34';
-        ctx.lineWidth = 2;
-        ctx.stroke();
-        ctx.strokeStyle = 'rgba(0,0,0,0.9)';
-        ctx.lineWidth = 1;
-        ctx.stroke();
-        ctx.restore();
-        bmp._setDirty();
-        return tipX;
-    }
-
-    function hudGaugeCapBitmap(kind) {
-        var size = getBarSize(kind);
-        var key = 'cap|' + kind + '|' + size.h;
-        if (_hudGaugeBitmapCache[key]) return _hudGaugeBitmapCache[key];
-        var bmp = new Bitmap(9, size.h);
-        var ctx = bmp._context;
-        ctx.save();
-        ctx.beginPath();
-        ctx.moveTo(4, 0);
-        ctx.lineTo(8, 0);
-        ctx.lineTo(4, size.h - 1);
-        ctx.lineTo(0, size.h - 1);
-        ctx.closePath();
-        ctx.fillStyle = '#100e0e';
-        ctx.fill();
-        ctx.strokeStyle = '#6b5847';
-        ctx.lineWidth = 2;
-        ctx.stroke();
-        ctx.restore();
-        bmp._setDirty();
-        _hudGaugeBitmapCache[key] = bmp;
-        return bmp;
-    }
-
-    function hudTickBitmap(kind) {
-        var size = getBarSize(kind);
-        var key = 'ticks|' + kind + '|' + size.w + 'x' + size.h;
-        if (_hudGaugeBitmapCache[key]) return _hudGaugeBitmapCache[key];
-        var bmp = new Bitmap(size.w, size.h);
-        var ctx = bmp._context;
-        var ratios = kind === 'action' ? [0.5, 0.75, 0.9] : [];
-        ctx.save();
-        ctx.fillStyle = 'rgba(0,0,0,0.72)';
-        ratios.forEach(function(r) {
-            var x = Math.round(size.w * r);
-            ctx.fillRect(x, 1, 1, size.h - 2);
-            ctx.fillStyle = 'rgba(255,255,255,0.35)';
-            ctx.fillRect(x + 1, 1, 1, size.h - 2);
-            ctx.fillStyle = 'rgba(0,0,0,0.72)';
-        });
-        ctx.restore();
-        bmp._setDirty();
-        _hudGaugeBitmapCache[key] = bmp;
-        return bmp;
-    }
-
-    function hudSolidBitmap(color) {
-        var key = 'solid|' + color;
-        if (_hudGaugeBitmapCache[key]) return _hudGaugeBitmapCache[key];
-        var bmp = new Bitmap(1, 1);
-        bmp.fillRect(0, 0, 1, 1, color);
-        bmp._setDirty();
-        _hudGaugeBitmapCache[key] = bmp;
-        return bmp;
-    }
-
-    function hudDiamondBitmap(size, color, filled) {
-        var key = 'diamond|' + size + '|' + color + '|' + filled;
-        if (_hudGaugeBitmapCache[key]) return _hudGaugeBitmapCache[key];
-        var bmp = new Bitmap(size, size);
-        var ctx = bmp._context;
-        var c = size / 2;
-        ctx.save();
-        ctx.beginPath();
-        ctx.moveTo(c, 0.5);
-        ctx.lineTo(size - 0.5, c);
-        ctx.lineTo(c, size - 0.5);
-        ctx.lineTo(0.5, c);
-        ctx.closePath();
-        if (filled) {
-            ctx.fillStyle = color;
-            ctx.fill();
-        }
-        ctx.strokeStyle = '#100e0e';
-        ctx.lineWidth = 2;
-        ctx.stroke();
-        ctx.restore();
-        bmp._setDirty();
-        _hudGaugeBitmapCache[key] = bmp;
-        return bmp;
-    }
-
-    // ================================================================
-    // Sprite_BattlerEdgeSnake – two snakes chasing around the outer
-    // outline of the visible sprite area. Yellow marks the battler
-    // taking the turn; BattleTarget overrides target colors. Path =
-    // marching-squares contour of the current
-    // frame alpha, cached per bitmap+frame; band drawn outward from the
-    // boundary edge, flush against sprite pixels (no overlap, no gap).
-    // ================================================================
-    function Sprite_BattlerEdgeSnake() { this.initialize.apply(this, arguments); }
-    Sprite_BattlerEdgeSnake.prototype = Object.create(Sprite.prototype);
-    Sprite_BattlerEdgeSnake.prototype.constructor = Sprite_BattlerEdgeSnake;
-
-    Sprite_BattlerEdgeSnake.prototype.initialize = function() {
-        Sprite.prototype.initialize.call(this);
-        this._headFrac = 0;
-        this._boxW = 0;
-        this._boxH = 0;
-        this._contourCache = {};
-        this.visible = false;
-        this.opacity = 255;
-    };
-
-    Sprite_BattlerEdgeSnake.prototype.resetTrail = function() {
-        this._headFrac = 0;
-    };
-
-    Sprite_BattlerEdgeSnake.prototype.setSnakeColors = function(headRgb, tailRgb) {
-        this._headRgb = headRgb;
-        this._tailRgb = tailRgb;
-    };
-
-    Sprite_BattlerEdgeSnake.prototype.setSnakeSize = function(thickness, length) {
-        this._snakeThickness = thickness || EDGE_SNAKE_THICKNESS;
-        this._snakeLength = length || EDGE_SNAKE_LENGTH;
-    };
-
-    Sprite_BattlerEdgeSnake.prototype._isSubmenuOpen = function() {
-        var scene = SceneManager && SceneManager._scene;
-        var sub = scene && scene._subMenuWindow;
-        return !!(sub && sub.visible && (!sub.isOpen || sub.isOpen()));
-    };
-
-    Sprite_BattlerEdgeSnake.prototype._frameRect = function(battlerSprite) {
-        if (battlerSprite && battlerSprite._frame &&
-            battlerSprite._frame.width > 0 && battlerSprite._frame.height > 0) {
-            var f = battlerSprite._frame;
-            return { x: f.x, y: f.y, width: f.width, height: f.height };
-        }
-        if (battlerSprite && battlerSprite.bitmap && battlerSprite.bitmap.isReady() &&
-            battlerSprite.bitmap.width > 0 && battlerSprite.bitmap.height > 0) {
-            return { x: 0, y: 0, width: battlerSprite.bitmap.width, height: battlerSprite.bitmap.height };
-        }
-        return { x: 0, y: 0, width: 48, height: 48 };
-    };
-
-    Sprite_BattlerEdgeSnake.prototype._ensureBoxSize = function(frame) {
-        var thick = Math.max(1, Math.round(this._snakeThickness || EDGE_SNAKE_THICKNESS));
-        var pad = thick + 1;
-        var w = Math.ceil(frame.width) + pad * 2;
-        var h = Math.ceil(frame.height) + pad * 2;
-        this.x = -Math.ceil(frame.width * 0.5) - pad;
-        this.y = -Math.ceil(frame.height) - pad;
-        this._pad = pad;
-        if (!this.bitmap || this._boxW !== w || this._boxH !== h) {
-            this._boxW = w;
-            this._boxH = h;
-            this.bitmap = new Bitmap(w, h);
-        }
-    };
-
-    // Marching squares over frame alpha. Returns resampled 1px-spaced
-    // points {x, y, nx, ny} on the outer boundary, normal pointing
-    // outward, coordinates in frame space. Null on failure.
-    Sprite_BattlerEdgeSnake.prototype._traceContour = function(battlerSprite, frame) {
-        var bmp = battlerSprite && battlerSprite.bitmap;
-        if (!bmp || !bmp.isReady() || !bmp._context) return null;
-        var fw = Math.floor(frame.width), fh = Math.floor(frame.height);
-        if (fw < 2 || fh < 2) return null;
-        var data;
-        try {
-            data = bmp._context.getImageData(Math.floor(frame.x), Math.floor(frame.y), fw, fh).data;
-        } catch (e) { return null; }
-        var W = fw + 2, H = fh + 2; // transparent padding border
-        var mask = new Array(W * H);
-        var i, x, y;
-        for (i = 0; i < W * H; i++) mask[i] = 0;
-        for (y = 0; y < fh; y++) {
-            for (x = 0; x < fw; x++) {
-                if (data[(y * fw + x) * 4 + 3] > 16) mask[(y + 1) * W + (x + 1)] = 1;
-            }
-        }
-        // Segment table: cell corners TL=1 TR=2 BR=4 BL=8.
-        // Edges: 0 top, 1 right, 2 bottom, 3 left. Pairs per case.
-        var table = {
-            1: [[3,0]], 2: [[0,1]], 3: [[3,1]], 4: [[1,2]],
-            5: [[3,0],[1,2]], 6: [[0,2]], 7: [[3,2]], 8: [[2,3]],
-            9: [[0,2]], 10: [[0,1],[2,3]], 11: [[1,2]], 12: [[1,3]],
-            13: [[0,1]], 14: [[3,0]]
-        };
-        function edgePoint(cx, cy, edge) {
-            // Cell spans pixel centers (cx,cy)..(cx+1,cy+1) in padded
-            // coords; convert to frame coords (subtract padding 1,
-            // pixel center offset 0.5).
-            if (edge === 0) return [cx + 0.5 - 0.5, cy - 0.5];
-            if (edge === 1) return [cx + 1 - 0.5, cy + 0.5 - 0.5];
-            if (edge === 2) return [cx + 0.5 - 0.5, cy + 1 - 0.5];
-            return [cx - 0.5, cy + 0.5 - 0.5];
-        }
-        var segs = [];
-        for (y = 0; y < H - 1; y++) {
-            for (x = 0; x < W - 1; x++) {
-                var idx = mask[y * W + x] | (mask[y * W + x + 1] << 1) |
-                          (mask[(y + 1) * W + x + 1] << 2) | (mask[(y + 1) * W + x] << 3);
-                var pairs = table[idx];
-                if (!pairs) continue;
-                for (i = 0; i < pairs.length; i++) {
-                    segs.push([edgePoint(x, y, pairs[i][0]), edgePoint(x, y, pairs[i][1])]);
-                }
-            }
-        }
-        if (segs.length < 8) return null;
-        // Chain segments by shared endpoints; keep longest loop (outer).
-        function key(pt) { return Math.round(pt[0] * 2) + ',' + Math.round(pt[1] * 2); }
-        var byEnd = {};
-        for (i = 0; i < segs.length; i++) {
-            var k0 = key(segs[i][0]), k1 = key(segs[i][1]);
-            (byEnd[k0] = byEnd[k0] || []).push(i);
-            (byEnd[k1] = byEnd[k1] || []).push(i);
-        }
-        var used = new Array(segs.length);
-        var bestLoop = null;
-        for (i = 0; i < segs.length; i++) {
-            if (used[i]) continue;
-            var loop = [segs[i][0], segs[i][1]];
-            used[i] = 1;
-            var guard = segs.length + 2;
-            while (guard-- > 0) {
-                var tail = loop[loop.length - 1];
-                var cands = byEnd[key(tail)] || [];
-                var next = -1;
-                for (var c = 0; c < cands.length; c++) {
-                    if (!used[cands[c]]) { next = cands[c]; break; }
-                }
-                if (next < 0) break;
-                used[next] = 1;
-                var s = segs[next];
-                loop.push(key(s[0]) === key(tail) ? s[1] : s[0]);
-            }
-            if (!bestLoop || loop.length > bestLoop.length) bestLoop = loop;
-        }
-        if (!bestLoop || bestLoop.length < 8) return null;
-        // Signed area decides winding; want interior on right of travel
-        // (y-down), outward normal = left of direction... verified:
-        // clockwise in y-down has positive shoelace sum; outward is
-        // (dy, -dx) normalized for clockwise travel.
-        var area = 0;
-        for (i = 0; i < bestLoop.length - 1; i++) {
-            area += bestLoop[i][0] * bestLoop[i + 1][1] - bestLoop[i + 1][0] * bestLoop[i][1];
-        }
-        if (area < 0) bestLoop.reverse();
-        // Resample at 1px spacing with outward normals.
-        var pts = [];
-        var carry = 0;
-        for (i = 0; i < bestLoop.length - 1; i++) {
-            var ax = bestLoop[i][0], ay = bestLoop[i][1];
-            var bx = bestLoop[i + 1][0], by = bestLoop[i + 1][1];
-            var dx = bx - ax, dy = by - ay;
-            var segLen = Math.sqrt(dx * dx + dy * dy);
-            if (segLen < 0.001) continue;
-            var nx = dy / segLen, ny = -dx / segLen;
-            var d = carry;
-            while (d < segLen) {
-                var t = d / segLen;
-                pts.push({ x: ax + dx * t, y: ay + dy * t, nx: nx, ny: ny });
-                d += 1;
-            }
-            carry = d - segLen;
-        }
-        return pts.length >= 8 ? pts : null;
-    };
-
-    Sprite_BattlerEdgeSnake.prototype._getContour = function(battlerSprite, frame) {
-        var bmp = battlerSprite && battlerSprite.bitmap;
-        var url = bmp ? (bmp._url || bmp.url || '') : '';
-        var cacheKey = url + '|' + frame.x + ',' + frame.y + ',' + frame.width + ',' + frame.height;
-        if (this._contourCache.hasOwnProperty(cacheKey)) return this._contourCache[cacheKey];
-        var pts = this._traceContour(battlerSprite, frame);
-        if (!pts) {
-            // Fallback: rectangle path around frame.
-            pts = [];
-            var fw = frame.width, fh = frame.height, x, y;
-            for (x = 0; x < fw; x++) pts.push({ x: x, y: 0, nx: 0, ny: -1 });
-            for (y = 0; y < fh; y++) pts.push({ x: fw, y: y, nx: 1, ny: 0 });
-            for (x = fw; x > 0; x--) pts.push({ x: x, y: fh, nx: 0, ny: 1 });
-            for (y = fh; y > 0; y--) pts.push({ x: 0, y: y, nx: -1, ny: 0 });
-        }
-        this._contourCache[cacheKey] = pts;
-        return pts;
-    };
-
-    Sprite_BattlerEdgeSnake.prototype._drawSingleSnake = function(ctx, pts, headIndex, thick) {
-        var perim = pts.length;
-        var len = Math.max(1, Math.min(this._snakeLength || EDGE_SNAKE_LENGTH, Math.floor(perim * 0.45)));
-        var pad = this._pad || 0;
-        for (var s = 0; s < len; s++) {
-            var frac = len > 1 ? (s / (len - 1)) : 0;
-            var alpha = EDGE_SNAKE_MAX_ALPHA + (EDGE_SNAKE_MIN_ALPHA - EDGE_SNAKE_MAX_ALPHA) * frac;
-            var headRgb = this._headRgb || EDGE_SNAKE_HEAD_RGB;
-            var tailRgb = this._tailRgb || EDGE_SNAKE_TAIL_RGB;
-            var r = Math.round(headRgb[0] + (tailRgb[0] - headRgb[0]) * frac);
-            var g = Math.round(headRgb[1] + (tailRgb[1] - headRgb[1]) * frac);
-            var b = Math.round(headRgb[2] + (tailRgb[2] - headRgb[2]) * frac);
-            var idx = ((headIndex - s) % perim + perim) % perim;
-            var pt = pts[idx];
-            // Band flush outward from boundary: center offset by
-            // normal * thick/2, rect spans [0, thick] outward.
-            var cx = pt.x + pad + pt.nx * thick * 0.5;
-            var cy = pt.y + pad + pt.ny * thick * 0.5;
-            ctx.fillStyle = 'rgba(' + r + ',' + g + ',' + b + ',' + alpha.toFixed(3) + ')';
-            ctx.fillRect(Math.round(cx - thick * 0.5), Math.round(cy - thick * 0.5), thick, thick);
-        }
-    };
-
-    Sprite_BattlerEdgeSnake.prototype.updateSnake = function(battlerSprite, active, showDuringSubmenu) {
-        if ((!showDuringSubmenu && this._isSubmenuOpen()) || !active || !battlerSprite || !battlerSprite.visible || battlerSprite.opacity <= 0) {
-            this.visible = false;
-            return;
-        }
-        var frame = this._frameRect(battlerSprite);
-        this._ensureBoxSize(frame);
-        if (!this.bitmap) {
-            this.visible = false;
-            return;
-        }
-        var pts = this._getContour(battlerSprite, frame);
-        var perim = pts.length;
-        var thick = Math.max(1, Math.round(this._snakeThickness || EDGE_SNAKE_THICKNESS));
-        this._headFrac = (this._headFrac + EDGE_SNAKE_SPEED / perim) % 1;
-        var headIndex = Math.floor(this._headFrac * perim);
-        var bmp = this.bitmap;
-        var ctx = bmp._context;
-        bmp.clear();
-        ctx.save();
-        this._drawSingleSnake(ctx, pts, headIndex, thick);
-        this._drawSingleSnake(ctx, pts, headIndex + Math.floor(perim * 0.5), thick);
-        ctx.restore();
-        bmp._setDirty();
-        this.visible = true;
-        this.opacity = 255;
-    };
 
     // ================================================================
     // Window_TPGauge - fully rendered 880x11 gauge, wider than the
@@ -967,7 +454,7 @@ filter.reset();
     var TP_BAR_W = 880;
     var TP_BAR_H = 11;
     var TP_TOP_MARGIN = 4;
-    var TP_PALETTE = ['#fff6b8', '#f2b01e', '#7a4806'];
+    var TP_PALETTE = DoctrineCore.gauge.palettes.tp;
     var TP_SHIMMER_SPEED = 1.6;
 
     function Window_TPGauge() { this.initialize.apply(this, arguments); }
@@ -1131,7 +618,7 @@ filter.reset();
         ctx.save();
 
         // Track, identical treatment to hudGaugeBitmap empty state.
-        drawHudPolygon(ctx, 0, 0, TP_BAR_W, TP_BAR_H, 4);
+        DoctrineCore.gauge.polygon(ctx, 0, 0, TP_BAR_W, TP_BAR_H, 4);
         ctx.fillStyle = '#100e0e';
         ctx.fill();
         ctx.save();
@@ -1206,11 +693,11 @@ filter.reset();
 
         // Outline identical to the other gauges, plus a gold
         // pinstripe along the top edge for weight.
-        drawHudPolygon(ctx, 0.5, 0.5, TP_BAR_W - 1, TP_BAR_H - 1, 4);
+        DoctrineCore.gauge.polygon(ctx, 0.5, 0.5, TP_BAR_W - 1, TP_BAR_H - 1, 4);
         ctx.strokeStyle = '#493d34';
         ctx.lineWidth = 2;
         ctx.stroke();
-        drawHudPolygon(ctx, 1.5, 1.5, TP_BAR_W - 3, TP_BAR_H - 3, 3);
+        DoctrineCore.gauge.polygon(ctx, 1.5, 1.5, TP_BAR_W - 3, TP_BAR_H - 3, 3);
         ctx.strokeStyle = 'rgba(0,0,0,0.9)';
         ctx.lineWidth = 1;
         ctx.stroke();
@@ -1243,27 +730,12 @@ filter.reset();
 
     Window_TPGauge.prototype._drawSegmentDiamond = function(ctx, cx, filled) {
         var cy = TP_BAR_H / 2;
-        var r = 4;
-        ctx.beginPath();
-        ctx.moveTo(cx, cy - r);
-        ctx.lineTo(cx + r, cy);
-        ctx.lineTo(cx, cy + r);
-        ctx.lineTo(cx - r, cy);
-        ctx.closePath();
-        ctx.fillStyle = filled ? TP_PALETTE[0] : '#100e0e';
-        ctx.fill();
-        ctx.strokeStyle = filled ? '#100e0e' : TP_PALETTE[1];
-        ctx.lineWidth = filled ? 2 : 1;
-        ctx.stroke();
+        DoctrineCore.diamond.draw(ctx, cx, cy, 4, 4,
+            filled ? TP_PALETTE[0] : '#100e0e',
+            filled ? '#100e0e' : TP_PALETTE[1], filled ? 2 : 1);
         if (filled) {
-            ctx.beginPath();
-            ctx.moveTo(cx, cy - 1.8);
-            ctx.lineTo(cx + 1.8, cy);
-            ctx.lineTo(cx, cy + 1.8);
-            ctx.lineTo(cx - 1.8, cy);
-            ctx.closePath();
-            ctx.fillStyle = TP_PALETTE[1];
-            ctx.fill();
+            DoctrineCore.diamond.draw(ctx, cx, cy, 1.8, 1.8,
+                TP_PALETTE[1], null, 1);
         }
     };
 
@@ -1272,8 +744,8 @@ filter.reset();
     // Sprite_BossHpGauge — bosshp.png frame + bosshp_full.png fill,
     // top-center directly below the TP gauge
     // ================================================================
-    var BOSS_HP_EMPTY_BMP = loadBattleSprite('bosshp');
-    var BOSS_HP_FULL_BMP = loadBattleSprite('bosshp_full');
+    var BOSS_HP_EMPTY_BMP = DoctrineCore.skin.load(BATTLE_SPRITE_DIR, 'bosshp');
+    var BOSS_HP_FULL_BMP = DoctrineCore.skin.load(BATTLE_SPRITE_DIR, 'bosshp_full');
 
     function Sprite_BossHpGauge() { this.initialize.apply(this, arguments); }
     Sprite_BossHpGauge.prototype = Object.create(Sprite.prototype);
@@ -1415,10 +887,9 @@ filter.reset();
             var t = (ef - start) / len;
             return t < 0 ? 0 : t > 1 ? 1 : t;
         }
-        function easeOutCubic(t) { return 1 - Math.pow(1 - t, 3); }
-        var frameEase = easeOutCubic(stageT(6, 30));
-        var sweepEase = easeOutCubic(stageT(24, 24));
-        var nameEase = easeOutCubic(stageT(32, 20));
+        var frameEase = DoctrineCore.motion.easeOutCubic(stageT(6, 30));
+        var sweepEase = DoctrineCore.motion.easeOutCubic(stageT(24, 24));
+        var nameEase = DoctrineCore.motion.easeOutCubic(stageT(32, 20));
         var settleY = ef >= 44 && ef < ENTRANCE_FRAMES
             ? Math.sin((ef - 44) / 10 * Math.PI) * 1.5 : 0;
         this.visible = true;
@@ -1520,7 +991,7 @@ filter.reset();
         var cy = 7.5;
         // Hairline shoots out from center ahead of the frame.
         var lineT = Math.min(1, ef / 18);
-        var lineEase = 1 - Math.pow(1 - lineT, 3);
+        var lineEase = DoctrineCore.motion.easeOutCubic(lineT);
         var lineHalf = 408 * lineEase;
         var lineAlpha = ef < 30 ? 0.85 : Math.max(0, 0.85 * (1 - (ef - 30) / 14));
         if (lineAlpha > 0) {
@@ -1529,34 +1000,20 @@ filter.reset();
         }
         // Center diamond flash: grows and fades as the frame opens.
         var diaT = Math.min(1, ef / 22);
-        var diaR = 3 + 7 * (1 - Math.pow(1 - diaT, 3));
+        var diaR = 3 + 7 * DoctrineCore.motion.easeOutCubic(diaT);
         var diaAlpha = Math.max(0, 1 - diaT);
         if (diaAlpha > 0) {
-            ctx.beginPath();
-            ctx.moveTo(cx, cy - diaR);
-            ctx.lineTo(cx + diaR, cy);
-            ctx.lineTo(cx, cy + diaR);
-            ctx.lineTo(cx - diaR, cy);
-            ctx.closePath();
-            ctx.fillStyle = 'rgba(255,240,200,' + (0.9 * diaAlpha).toFixed(3) + ')';
-            ctx.fill();
-            ctx.strokeStyle = 'rgba(196,32,72,' + diaAlpha.toFixed(3) + ')';
-            ctx.lineWidth = 1;
-            ctx.stroke();
+            DoctrineCore.diamond.draw(ctx, cx, cy, diaR, diaR,
+                'rgba(255,240,200,' + (0.9 * diaAlpha).toFixed(3) + ')',
+                'rgba(196,32,72,' + diaAlpha.toFixed(3) + ')', 1);
         }
         // Edge diamonds ride the expanding frame ends.
         if (ef >= 6 && ef < 40 && clipRight > clipLeft) {
             var edgeAlpha = ef < 34 ? 0.9 : 0.9 * (1 - (ef - 34) / 6);
-            ctx.fillStyle = 'rgba(255,240,200,' + edgeAlpha.toFixed(3) + ')';
             var ends = [clipLeft + 2, clipRight - 2];
             for (var i = 0; i < ends.length; i++) {
-                ctx.beginPath();
-                ctx.moveTo(ends[i], cy - 4);
-                ctx.lineTo(ends[i] + 4, cy);
-                ctx.lineTo(ends[i], cy + 4);
-                ctx.lineTo(ends[i] - 4, cy);
-                ctx.closePath();
-                ctx.fill();
+                DoctrineCore.diamond.draw(ctx, ends[i], cy, 4, 4,
+                    'rgba(255,240,200,' + edgeAlpha.toFixed(3) + ')', null, 1);
             }
         }
         // Bright leading edge on the fill sweep.
@@ -1575,7 +1032,7 @@ filter.reset();
     // ================================================================
     // Sprite_AnnouncementBanner – 73x32 3-slice announce.png banner
     // ================================================================
-    var ANNOUNCE_BMP = loadBattleSprite('announce');
+    var ANNOUNCE_BMP = DoctrineCore.skin.load(BATTLE_SPRITE_DIR, 'announce');
 
     function Sprite_AnnouncementBanner() { this.initialize.apply(this, arguments); }
     Sprite_AnnouncementBanner.prototype = Object.create(Sprite.prototype);
@@ -1664,15 +1121,9 @@ filter.reset();
         }
 
         var maxTextW = ANN_MAX_W - (ANN_LEFT_W + ANN_RIGHT_W) - ANN_PAD_X * 2;
-        var displayText = actionText;
-        if (dogicaTextWidth(displayText, 14) > maxTextW) {
-            while (displayText.length > 3 && dogicaTextWidth(displayText + '…', 14) > maxTextW) {
-                displayText = displayText.slice(0, -1);
-            }
-            displayText = displayText + '…';
-        }
+        var displayText = DoctrineCore.text.truncate(actionText, 14, maxTextW);
 
-        var textW = dogicaTextWidth(displayText, 14);
+        var textW = DoctrineCore.text.width(displayText, 14);
         var desiredW = ANN_LEFT_W + Math.max(ANN_MIN_MID_W, textW + ANN_PAD_X * 2) + ANN_RIGHT_W;
         this._rebuildSlices(desiredW);
 
@@ -1740,7 +1191,7 @@ filter.reset();
     // ================================================================
     // Sprite_ComboFloating – floating digits from img/battle/numbers.png
     // ================================================================
-    var COMBO_NUMBERS_BMP = loadBattleSprite('numbers');
+    var COMBO_NUMBERS_BMP = DoctrineCore.skin.load(BATTLE_SPRITE_DIR, 'numbers');
 
     function Sprite_ComboFloating() { this.initialize.apply(this, arguments); }
     Sprite_ComboFloating.prototype = Object.create(Sprite.prototype);
@@ -1904,10 +1355,10 @@ filter.reset();
         this._speedTransition = 0;
         this._actionTipX = -1;
 
-        this._bgSprite = new Sprite(hudGaugeBitmap(kind, false));
+        this._bgSprite = new Sprite(DoctrineCore.gauge.plate(kind, this._barW, this._barH, false));
         this.addChild(this._bgSprite);
 
-        this._previewSprite = new Sprite(hudSolidBitmap('#9dffb0'));
+        this._previewSprite = new Sprite(DoctrineCore.gauge.solid('#9dffb0'));
         this._previewSprite.visible = false;
         this.addChild(this._previewSprite);
 
@@ -1915,32 +1366,35 @@ filter.reset();
         // are one drawn shape (drawHudActionFill), redrawn on change.
         this._trailSprite = new Sprite(kind === 'action'
             ? new Bitmap(this._barW, this._barH)
-            : hudGaugeBitmap(kind, true, this._speedState));
+            : DoctrineCore.gauge.plate(kind, this._barW, this._barH, true,
+                kind === 'action' ? ACTION_SPEED_PALETTES[this._speedState] : null));
         this._trailSprite.opacity = BAR_TRAIL_OPACITY;
         this._trailSprite.visible = false;
         this.addChild(this._trailSprite);
 
         this._fillSprite = new Sprite(kind === 'action'
             ? new Bitmap(this._barW, this._barH)
-            : hudGaugeBitmap(kind, true, this._speedState));
+            : DoctrineCore.gauge.plate(kind, this._barW, this._barH, true,
+                kind === 'action' ? ACTION_SPEED_PALETTES[this._speedState] : null));
         this.addChild(this._fillSprite);
 
-        this._impactSprite = new Sprite(hudSolidBitmap('#ffffff'));
+        this._impactSprite = new Sprite(DoctrineCore.gauge.solid('#ffffff'));
         this._impactSprite.visible = false;
         this.addChild(this._impactSprite);
 
-        this._gainSprite = new Sprite(hudSolidBitmap('#ffffff'));
+        this._gainSprite = new Sprite(DoctrineCore.gauge.solid('#ffffff'));
         this._gainSprite.visible = false;
         this.addChild(this._gainSprite);
 
-        this._ghostSprite = new Sprite(hudSolidBitmap('rgba(255,243,161,0.75)'));
+        this._ghostSprite = new Sprite(DoctrineCore.gauge.solid('rgba(255,243,161,0.75)'));
         this._ghostSprite.visible = false;
         this.addChild(this._ghostSprite);
 
-        this._tickSprite = new Sprite(hudTickBitmap(kind));
+        this._tickSprite = new Sprite(DoctrineCore.gauge.ticks(this._barW, this._barH,
+            kind === 'action' ? [0.5, 0.75, 0.9] : []));
         this.addChild(this._tickSprite);
 
-        this._capSprite = new Sprite(hudGaugeCapBitmap(kind));
+        this._capSprite = new Sprite(DoctrineCore.gauge.cap(this._barH));
         this._capSprite.x = this._barW - 9;
         this.addChild(this._capSprite);
 
@@ -1955,7 +1409,7 @@ filter.reset();
             this.addChild(this._fillSprite);
             this.addChild(this._ghostSprite);
             this.addChild(this._tickSprite);
-            this._readyDiamond = new Sprite(hudDiamondBitmap(12, ACTION_SPEED_PALETTES[this._speedState][1], true));
+            this._readyDiamond = new Sprite(DoctrineCore.diamond.bitmap(12, ACTION_SPEED_PALETTES[this._speedState][1], true));
             this._readyDiamond.anchor.x = 0.5;
             this._readyDiamond.anchor.y = 0.5;
             this._readyDiamond.x = this._barW - 2;
@@ -2068,7 +1522,7 @@ filter.reset();
         var ctx = bmp._context;
         bmp.clear();
         ctx.save();
-        drawHudPolygon(ctx, 1, 1, this._barW - 2, this._barH - 2, 4);
+        DoctrineCore.gauge.polygon(ctx, 1, 1, this._barW - 2, this._barH - 2, 4);
         ctx.strokeStyle = 'rgba(255,64,72,' + alpha + ')';
         ctx.lineWidth = 2;
         ctx.stroke();
@@ -2083,7 +1537,7 @@ filter.reset();
             if (nextSpeedState !== this._speedState) {
                 this._prevSpeedState = this._speedState;
                 this._speedState = nextSpeedState;
-                this._readyDiamond.bitmap = hudDiamondBitmap(12,
+                this._readyDiamond.bitmap = DoctrineCore.diamond.bitmap(12,
                     ACTION_SPEED_PALETTES[this._speedState][1], true);
                 this._particleBmp = null;
                 this._speedTransition = 12;
@@ -2134,7 +1588,7 @@ filter.reset();
             var fillKey = fillW + '|' + this._speedState + '|' + actionFull;
             if (this._fillDrawKey !== fillKey) {
                 this._fillDrawKey = fillKey;
-                this._actionTipX = drawHudActionFill(this._fillSprite.bitmap,
+                this._actionTipX = DoctrineCore.gauge.actionFill(this._fillSprite.bitmap,
                     fillW, ACTION_SPEED_PALETTES[this._speedState], actionFull);
             }
             this._fillSprite.visible = fillW > 0;
@@ -2152,7 +1606,7 @@ filter.reset();
             var trailKey = fillW + '|' + this._prevSpeedState + '|' + (targetRatio >= 1.0);
             if (this._trailDrawKey !== trailKey) {
                 this._trailDrawKey = trailKey;
-                drawHudActionFill(this._trailSprite.bitmap, fillW,
+                DoctrineCore.gauge.actionFill(this._trailSprite.bitmap, fillW,
                     ACTION_SPEED_PALETTES[this._prevSpeedState], targetRatio >= 1.0);
             }
             this._trailSprite.opacity = Math.round(255 * (1 - blend));
@@ -2172,7 +1626,7 @@ filter.reset();
         else this._previewDelta = 0;
         if (this._previewDelta !== 0) {
             var previewTo = Math.max(0, Math.min(1, targetRatio + this._previewDelta));
-            this._previewSprite.bitmap = hudSolidBitmap(
+            this._previewSprite.bitmap = DoctrineCore.gauge.solid(
                 this._previewDelta > 0 ? 'rgba(157,255,176,0.82)' :
                 (this._kind === 'mp' ? 'rgba(10,54,72,0.88)' : 'rgba(255,255,255,0.72)'));
             this._placeSegment(this._previewSprite, targetRatio, previewTo, 2);
@@ -2192,7 +1646,7 @@ filter.reset();
             this._gainTimer--;
             var gainEdge = Math.max(this._gainFrom, this._displayRatio);
             this._placeSegment(this._gainSprite, Math.max(0, gainEdge - 0.018), gainEdge, 1);
-            this._gainSprite.bitmap = hudSolidBitmap(
+            this._gainSprite.bitmap = DoctrineCore.gauge.solid(
                 this._kind === 'hp' ? '#c8ffd2' : '#c8f6ff');
             this._gainSprite.opacity = Math.round(255 * this._gainTimer / 12);
         } else this._gainSprite.visible = false;
@@ -2200,7 +1654,7 @@ filter.reset();
         if (this._ghostTimer > 0) {
             this._ghostTimer--;
             this._placeSegment(this._ghostSprite, this._ghostFrom, this._ghostTo, 1);
-            this._ghostSprite.bitmap = hudSolidBitmap(ACTION_SPEED_PALETTES[this._speedState][0]);
+            this._ghostSprite.bitmap = DoctrineCore.gauge.solid(ACTION_SPEED_PALETTES[this._speedState][0]);
             this._ghostSprite.opacity = Math.round(180 * this._ghostTimer / 12);
         } else this._ghostSprite.visible = false;
 
@@ -2253,7 +1707,7 @@ filter.reset();
         Sprite.prototype.initialize.call(this);
         this._actor = actor;
         this._portraitName = getActorPortraitName(actor);
-        this._portraitBmp = this._portraitName ? loadBattleSprite(this._portraitName) : null;
+        this._portraitBmp = this._portraitName ? DoctrineCore.skin.load(BATTLE_SPRITE_DIR, this._portraitName) : null;
         this._lastHp = actor ? actor.hp : 0;
         this._lastCharge = actor ? (actor._charge || 0) : 0;
         this._reactionTimer = 0;
@@ -2280,7 +1734,7 @@ filter.reset();
         this._drawGuardBadge();
         this.addChild(this._guardBadge);
 
-        this._readyDiamond = new Sprite(hudDiamondBitmap(12, '#eed84c', true));
+        this._readyDiamond = new Sprite(DoctrineCore.diamond.bitmap(12, '#eed84c', true));
         this._readyDiamond.anchor.x = 0.5;
         this._readyDiamond.anchor.y = 0.5;
         this._readyDiamond.x = 0;
@@ -2484,6 +1938,7 @@ filter.reset();
         this._manualPreviews = [];
         if (this._windowBackSprite) this._windowBackSprite.visible = false;
         if (this._windowFrameSprite) this._windowFrameSprite.visible = false;
+        this._initPartyBackground();
         this._initRowSprites();
         this.refresh();
     };
@@ -2498,6 +1953,22 @@ filter.reset();
             parts.push(a._actorId + ':' + a.hp + '/' + a.mhp + ':' + a.mp + '/' + a.mmp + ':' + st);
         }
         return parts.join('|');
+    };
+
+    Window_PartyStatus.prototype._initPartyBackground = function() {
+        if (this._partyBgSprite) {
+            if (this._partyBgSprite.parent) {
+                this._partyBgSprite.parent.removeChild(this._partyBgSprite);
+            }
+            this._partyBgSprite = null;
+        }
+        if (!PARTY_BG) return;
+        var bmp = ImageManager.loadPicture(PARTY_BG);
+        this._partyBgSprite = new Sprite(bmp);
+        this._partyBgSprite.x = 0;
+        this._partyBgSprite.y = 0;
+        this._partyBgSprite.z = 0;
+        this.addChild(this._partyBgSprite);
     };
 
     Window_PartyStatus.prototype._initRowSprites = function() {
@@ -2522,7 +1993,7 @@ filter.reset();
             portrait.y = 2;
             container.addChild(portrait);
 
-            var nameSprite = new Sprite(makeHudTextBitmap(
+            var nameSprite = new Sprite(DoctrineCore.text.bitmap(
                 152, 14, actor.name(), 12, '#ffffff', 'left'));
             nameSprite.x = 54;
             nameSprite.y = 0;
@@ -2655,37 +2126,13 @@ filter.reset();
     Window_PartyStatus.prototype._drawQueuePip = function(row, rank) {
         if (row.lastQueueRank === rank) return;
         row.lastQueueRank = rank;
-        var bmp = row.queueSprite.bitmap;
-        bmp.clear();
         if (rank > 0) {
-            var ctx = bmp._context;
-            ctx.save();
-            ctx.beginPath();
-            ctx.moveTo(11, 1);
-            ctx.lineTo(21, 11);
-            ctx.lineTo(11, 21);
-            ctx.lineTo(1, 11);
-            ctx.closePath();
-            ctx.fillStyle = '#eed84c';
-            ctx.fill();
-            ctx.strokeStyle = '#100e0e';
-            ctx.lineWidth = 2;
-            ctx.stroke();
-            ctx.restore();
-            bmp.fontSize = 9;
-            bmp.textColor = '#100e0e';
-            bmp.outlineWidth = 0;
-            // Tight numeral kerning: II/III strokes 4px apart
-            // instead of full monospace advance.
             var numeral = ['', 'I', 'II', 'III'][rank] || String(rank);
-            var advance = 4;
-            var startX = 11 - ((numeral.length - 1) * advance) / 2 - 4;
-            for (var ni = 0; ni < numeral.length; ni++) {
-                bmp.drawText(numeral.charAt(ni), startX + ni * advance,
-                    4, 9, 14, 'center');
-            }
+            row.queueSprite.bitmap =
+                DoctrineCore.diamond.queueBitmap(22, numeral);
+        } else {
+            row.queueSprite.bitmap = null;
         }
-        bmp._setDirty();
     };
 
     Window_PartyStatus.prototype._drawStatusIcons = function(row) {
@@ -2750,14 +2197,14 @@ filter.reset();
             self._drawQueuePip(row, hudQueueRank(row.actor));
             self._drawStatusIcons(row);
 
-            self._ensureRowFilter(row);
+            if (!row._satCache) row._satCache = { lastSat: null, filter: null };
             var dimmed = !!(activeActor && !active && row.actor.isAlive());
             var targetAlpha = dimmed ? ALLY_DIM_OPACITY : 255;
             row.container.opacity += (targetAlpha - row.container.opacity) * ALLY_DIM_LERP_SPEED;
             if (Math.abs(targetAlpha - row.container.opacity) < 0.5) {
                 row.container.opacity = targetAlpha;
             }
-            applyFilterSaturation(row._satFilter, row._satCache,
+            applyDesaturation(row.container, row._satCache,
                 dimmed ? ALLY_DIM_DESAT : 0);
         });
 
@@ -2789,14 +2236,6 @@ filter.reset();
 
     Window_PartyStatus.prototype.setHighlightedActor = function(actor) {
         this._highlightedActor = actor || null;
-    };
-
-    Window_PartyStatus.prototype._ensureRowFilter = function(rowInfo) {
-        if (!rowInfo || !rowInfo.container) return;
-        if (rowInfo._filterChecked) return;
-        rowInfo._filterChecked = true;
-        rowInfo._satCache = { lastSat: null };
-        rowInfo._satFilter = createDesaturateFilter(rowInfo.container);
     };
 
     // ================================================================
@@ -2834,15 +2273,11 @@ filter.reset();
         this._popScale = 1.0;
         this._lastFilterSat = null;
         this._colorMatrixFilter = null;
-        if (window.PIXI && PIXI.filters && PIXI.filters.ColorMatrixFilter && Graphics.isWebGL && Graphics.isWebGL()) {
-            this._colorMatrixFilter = new PIXI.filters.ColorMatrixFilter();
-            this.filters = [this._colorMatrixFilter];
-        }
 
         this._partsContainer = new Sprite();
         this.addChild(this._partsContainer);
 
-        this._iconSprite = new Sprite(ACTION_ICON_BMPS[this._iconId] || getFallbackRectBitmap(24, 24, 'rgba(255,255,255,0.2)', '#ffffff'));
+        this._iconSprite = new Sprite(ACTION_ICON_BMPS[this._iconId] || DoctrineCore.skin.fallbackRect(24, 24, 'rgba(255,255,255,0.2)', '#ffffff'));
         this._iconSprite.anchor.x = 0.5;
         this._iconSprite.anchor.y = 0.5;
         this._iconSprite.scale.x = this._flipSide ? -1 : 1;
@@ -2906,13 +2341,13 @@ filter.reset();
     };
 
     Sprite_DiamondActionNode.prototype._applySaturationFilter = function(satAmount) {
-        if (!this._colorMatrixFilter) return;
         var clamped = Math.max(0, Math.min(1, satAmount));
         if (this._lastFilterSat === clamped) return;
         this._lastFilterSat = clamped;
-this._colorMatrixFilter.reset();
-        if (clamped > 0.001) {
-            this._colorMatrixFilter.saturate(-clamped, false);
+        this._colorMatrixFilter = DoctrineCore.state.setDesaturation(
+            this, clamped, this._colorMatrixFilter);
+        if (clamped <= 0.001 && !this._colorMatrixFilter) {
+            DoctrineCore.state.clearDesaturation(this);
         }
     };
 
@@ -2965,7 +2400,7 @@ this._colorMatrixFilter.reset();
         // Body tiles are ACTION_BODY_W wide; repeats must cover text
         // plus one pad at each end. Dividing by a smaller usable
         // width inflated every label by ~2 tiles of empty gap.
-        var textW = dogicaTextWidth(this._label, ACTION_NODE_FONT_SZ);
+        var textW = DoctrineCore.text.width(this._label, ACTION_NODE_FONT_SZ);
         return Math.max(1, Math.ceil((textW + ACTION_TEXT_PAD_X * 2) / ACTION_BODY_W));
     };
 
@@ -2995,7 +2430,7 @@ this._colorMatrixFilter.reset();
         var halfIcon = ACTION_SPRITE_H * 0.5;
         var sheetBmp = (ACTION_MENU_SHEET_BMP && ACTION_MENU_SHEET_BMP.isReady())
             ? ACTION_MENU_SHEET_BMP
-            : getFallbackRectBitmap(ACTION_BODY_W + ACTION_BORDER_W, ACTION_SPRITE_H, 'rgba(22, 28, 42, 0.9)', '#b0c4de');
+            : DoctrineCore.skin.fallbackRect(ACTION_BODY_W + ACTION_BORDER_W, ACTION_SPRITE_H, 'rgba(22, 28, 42, 0.9)', '#b0c4de');
 
         if (this._flipSide) {
             var rightEdge = -halfIcon;
@@ -3197,14 +2632,6 @@ this._colorMatrixFilter.reset();
         this._pointerNudgeTimer = 0;
         this._pointerRecoilTimer = 0;
 
-        this._hoverX = null;
-        this._hoverY = null;
-        this._hoverKey = '';
-        this._hoverNode = null;
-        this._hoverStartMs = 0;
-        this._hoverFrames = 0;
-        this._tooltipVisible = false;
-        this._tooltipText = '';
         this._wheelDeltaAccum = 0;
         this._hiddenSceneSprites = [];
 
@@ -3262,10 +2689,20 @@ this._colorMatrixFilter.reset();
         this._pointerSprite.anchor.y = 1.0;
         this._nodesContainer.addChild(this._pointerSprite);
 
-        this._tooltipBmp = new Bitmap(200, 24);
-        this._tooltipSpr = new Sprite(this._tooltipBmp);
-        this._tooltipSpr.visible = false;
+        this._tooltipSpr = DoctrineCore.tooltip.create({
+            delay: TOOLTIP_HOVER_FRAMES,
+            fontSize: FONT_SIZE_TOOLTIP,
+            border: rgbToHex(this._currentModeTint)
+        });
         this.addChild(this._tooltipSpr);
+
+        this._escapeHintSpr = new Sprite(DoctrineCore.text.bitmap(
+            160, 16, 'F \u2014 Escape', 12, 'rgba(220,226,240,0.85)', 'center'));
+        this._escapeHintSpr.anchor.x = 0.5;
+        this._escapeHintSpr.x = cx;
+        this._escapeHintSpr.y = cy + ry + 30;
+        this._escapeHintSpr.visible = false;
+        this._nodesContainer.addChild(this._escapeHintSpr);
 
         this._syncEqualNodeLengths();
         this._bindDocumentListeners();
@@ -3275,12 +2712,6 @@ this._colorMatrixFilter.reset();
 
     Window_BattleCommand.prototype._bindDocumentListeners = function() {
         if (this._listenersBound) return;
-        this._onDocMouseMove = function(event) {
-            if (!event || !window.Graphics) return;
-            this._hoverX = Graphics.pageToCanvasX(event.pageX);
-            this._hoverY = Graphics.pageToCanvasY(event.pageY);
-            this._resetHoverTooltip();
-        }.bind(this);
         this._onDocMouseDown = function(event) {
             this._resetHoverTooltip();
             if (!this._nodesContainer.visible || !this._active || !event) return;
@@ -3301,7 +2732,6 @@ this._colorMatrixFilter.reset();
         }.bind(this);
 
         if (typeof document !== 'undefined' && document.addEventListener) {
-            document.addEventListener('mousemove', this._onDocMouseMove);
             document.addEventListener('mousedown', this._onDocMouseDown);
             document.addEventListener('wheel', this._onDocWheel, { passive: true });
             this._listenersBound = true;
@@ -3311,7 +2741,6 @@ this._colorMatrixFilter.reset();
     Window_BattleCommand.prototype.detachListeners = function() {
         if (!this._listenersBound) return;
         if (typeof document !== 'undefined' && document.removeEventListener) {
-            if (this._onDocMouseMove) document.removeEventListener('mousemove', this._onDocMouseMove);
             if (this._onDocMouseDown) document.removeEventListener('mousedown', this._onDocMouseDown);
             if (this._onDocWheel) document.removeEventListener('wheel', this._onDocWheel);
         }
@@ -3319,18 +2748,12 @@ this._colorMatrixFilter.reset();
     };
 
     Window_BattleCommand.prototype._resetHoverTooltip = function() {
-        this._hoverStartMs = nowMs();
-        this._hoverFrames = 0;
-        if (this._tooltipVisible) {
-            this._tooltipVisible = false;
-            if (this._tooltipSpr) this._tooltipSpr.visible = false;
-        }
+        if (this._tooltipSpr) this._tooltipSpr.hide();
     };
 
     Window_BattleCommand.prototype._getCursorXY = function() {
-        if (this._hoverX != null && this._hoverY != null) {
-            return { x: this._hoverX, y: this._hoverY };
-        }
+        var pos = DoctrineCore.pointer.pos();
+        if (pos.x > -9999 && pos.y > -9999) return pos;
         if (typeof TouchInput !== 'undefined' && TouchInput) {
             return { x: TouchInput.x || 0, y: TouchInput.y || 0 };
         }
@@ -3368,7 +2791,7 @@ this._colorMatrixFilter.reset();
         if (next !== this._selectedIndex) {
             this._selectedIndex = next;
             this._resetHoverTooltip();
-            SoundManager.playCursor();
+            DoctrineCore.audio.hover();
         }
     };
 
@@ -3406,7 +2829,7 @@ this._colorMatrixFilter.reset();
             this._openProgress = Math.min(1, this._openProgress + PAGE_TRANS_SPEED);
         }
         var p = this._openProgress;
-        var eased = 1 - Math.pow(1 - p, 3);
+        var eased = DoctrineCore.motion.easeOutCubic(p);
         this._nodesContainer.opacity = Math.round(255 * eased);
         this._nodesContainer.x = Math.round((1 - eased) * PAGE_SLIDE_X);
     };
@@ -3521,43 +2944,6 @@ this._colorMatrixFilter.reset();
         return parts.join(' — ');
     };
 
-    Window_BattleCommand.prototype._renderTooltip = function(text, px, py) {
-        if (!text || !this._tooltipSpr || !this._tooltipBmp) {
-            if (this._tooltipSpr) this._tooltipSpr.visible = false;
-            return;
-        }
-        var bmp = this._tooltipBmp;
-        var textW = dogicaTextWidth(text, FONT_SIZE_TOOLTIP);
-        var boxW = Math.max(40, textW + 16);
-        var boxH = Math.max(24, FONT_SIZE_TOOLTIP + 10);
-
-        if (bmp.width !== boxW || bmp.height !== boxH) {
-            bmp = new Bitmap(boxW, boxH);
-            this._tooltipBmp = bmp;
-            this._tooltipSpr.bitmap = bmp;
-        }
-        bmp.clear();
-        var borderHex = rgbToHex(this._currentModeTint);
-        bmp.fillRect(0, 0, boxW, boxH, 'rgba(10, 15, 24, 0.96)');
-        bmp.fillRect(0, 0, boxW, 1, borderHex);
-        bmp.fillRect(0, boxH - 1, boxW, 1, borderHex);
-        bmp.fillRect(0, 0, 1, boxH, borderHex);
-        bmp.fillRect(boxW - 1, 0, 1, boxH, borderHex);
-
-        bmp.fontSize = FONT_SIZE_TOOLTIP;
-        bmp.textColor = '#ffffff';
-        bmp.outlineColor = 'rgba(0, 0, 0, 0.92)';
-        bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
-        bmp.drawText(text, 8, 2, boxW - 16, boxH - 4, 'center');
-        bmp._setDirty();
-
-        var tx = Math.max(8, Math.min(SCREEN_W - boxW - 8, Math.round(px + 12)));
-        var ty = Math.max(8, Math.min(SCREEN_H - boxH - 8, Math.round(py - boxH - 8)));
-        this._tooltipSpr.x = tx;
-        this._tooltipSpr.y = ty;
-        this._tooltipSpr.visible = true;
-    };
-
     Window_BattleCommand.prototype._updateHoverTooltip = function() {
         if (!this._active || !this._nodesContainer.visible || this._confirming) {
             this._resetHoverTooltip();
@@ -3566,28 +2952,16 @@ this._colorMatrixFilter.reset();
         var pos = this._getCursorXY();
         var hit = this._hitTestAt(pos.x, pos.y);
         if (!hit || !hit.node) {
-            this._hoverKey = '';
-            this._hoverNode = null;
             this._resetHoverTooltip();
             return;
         }
-        var key = hit.node._symbol + '_' + hit.index;
-        if (key !== this._hoverKey) {
-            this._hoverKey = key;
-            this._hoverNode = hit.node;
-            this._resetHoverTooltip();
-            return;
-        }
-
-        this._hoverFrames += 1;
-        var elapsedMs = nowMs() - this._hoverStartMs;
-        if (!this._tooltipVisible && (elapsedMs >= TOOLTIP_HOVER_MS || this._hoverFrames >= TOOLTIP_HOVER_FRAMES)) {
-            this._tooltipText = this._formatTooltipText(this._hoverNode);
-            this._tooltipVisible = true;
-        }
-        if (this._tooltipVisible) {
-            this._renderTooltip(this._tooltipText, pos.x, pos.y);
-        }
+        // Position in the hover key preserves the prior semantics:
+        // any cursor movement restarts the dwell, so the tooltip
+        // appears only after the cursor rests on a node.
+        this._tooltipSpr._opts.border = rgbToHex(this._currentModeTint);
+        this._tooltipSpr.updateHover(
+            hit.node._symbol + '_' + hit.index + '|' + pos.x + ',' + pos.y,
+            this._formatTooltipText(hit.node), pos.x, pos.y);
     };
 
     Window_BattleCommand.prototype._updateHoverAndTouch = function() {
@@ -3603,7 +2977,7 @@ this._colorMatrixFilter.reset();
         if (moved && hit && hit.index !== this._selectedIndex) {
             this._selectedIndex = hit.index;
             this._resetHoverTooltip();
-            SoundManager.playCursor();
+            DoctrineCore.audio.hover();
         }
 
         if (TouchInput.isTriggered()) {
@@ -3648,6 +3022,10 @@ this._colorMatrixFilter.reset();
         if (this._nodes[1]) this._nodes[1].setEnabled(true);
         if (this._nodes[2]) this._nodes[2].setEnabled(true);
         if (this._nodes[3]) this._nodes[3].setEnabled(!itemLocked);
+        if (this._escapeHintSpr) {
+            this._escapeHintSpr.visible = !!(typeof BattleManager !== 'undefined' &&
+                BattleManager.canEscape && BattleManager.canEscape());
+        }
     };
 
     Window_BattleCommand.prototype.open = function() {
@@ -3760,11 +3138,24 @@ this._colorMatrixFilter.reset();
         this._syncEqualNodeLengths();
         this._pulseFrame += 0.14;
 
+        if (Input.isTriggered('flee')) {
+            this._resetHoverTooltip();
+            if (typeof BattleManager !== 'undefined' && BattleManager.canEscape &&
+                    !BattleManager.canEscape()) {
+                DoctrineCore.audio.buzzer();
+                return;
+            }
+            this.deactivate();
+            this.close();
+            this.callHandler('escape');
+            return;
+        }
+
         if (this._pendingRightClickCancel || (TouchInput && TouchInput.isCancelled()) || Input.isTriggered('cancel') || Input.isTriggered('escape') || isExtraKeyPressed(EXTRA_CANCEL_CODES)) {
             this._pendingRightClickCancel = false;
             this._consumeTouchInput();
             this._resetHoverTooltip();
-            SoundManager.playCancel();
+            DoctrineCore.audio.cancel();
             this.callHandler('cancel');
             return;
         }
@@ -3806,25 +3197,25 @@ this._colorMatrixFilter.reset();
             if (this._selectedIndex !== 0) {
                 this._selectedIndex = 0;
                 this._resetHoverTooltip();
-                SoundManager.playCursor();
+                DoctrineCore.audio.hover();
             }
         } else if (Input.isRepeated('left')) {
             if (this._selectedIndex !== 1) {
                 this._selectedIndex = 1;
                 this._resetHoverTooltip();
-                SoundManager.playCursor();
+                DoctrineCore.audio.hover();
             }
         } else if (Input.isRepeated('right')) {
             if (this._selectedIndex !== 2) {
                 this._selectedIndex = 2;
                 this._resetHoverTooltip();
-                SoundManager.playCursor();
+                DoctrineCore.audio.hover();
             }
         } else if (Input.isRepeated('down')) {
             if (this._selectedIndex !== 3) {
                 this._selectedIndex = 3;
                 this._resetHoverTooltip();
-                SoundManager.playCursor();
+                DoctrineCore.audio.hover();
             }
         }
 
@@ -3853,10 +3244,10 @@ this._colorMatrixFilter.reset();
             if (node && typeof node.triggerWiggle === 'function') {
                 node.triggerWiggle();
             }
-            SoundManager.playBuzzer();
+            DoctrineCore.audio.buzzer();
             return;
         }
-        SoundManager.playOk();
+        DoctrineCore.audio.confirm();
         this._confirming = true;
         this._confirmTimer = 0;
         this._confirmFromTouch = !!fromTouch;
@@ -3869,7 +3260,7 @@ this._colorMatrixFilter.reset();
     // ================================================================
     var _BUI_Scene_Battle_create = Scene_Battle.prototype.create;
     Scene_Battle.prototype.create = function() {
-        _BUI_Scene_Battle_create.call(this);
+        if (typeof _BUI_Scene_Battle_create === 'function') _BUI_Scene_Battle_create.call(this);
         this.addChild(this._tpGaugeWindow      = new Window_TPGauge());
         this.addChild(this._bossHpGauge        = new Sprite_BossHpGauge());
         this.addChild(this._announcementBanner = new Sprite_AnnouncementBanner());
@@ -3879,15 +3270,24 @@ this._colorMatrixFilter.reset();
 
     var _BUI_Scene_Battle_createBattlerSprites = Scene_Battle.prototype.createBattlerSprites;
     Scene_Battle.prototype.createBattlerSprites = function() {
-        _BUI_Scene_Battle_createBattlerSprites.call(this);
-        this._turnEdgeSnake = new Sprite_BattlerEdgeSnake();
+        if (typeof _BUI_Scene_Battle_createBattlerSprites === 'function') {
+            _BUI_Scene_Battle_createBattlerSprites.call(this);
+        }
+        this._turnEdgeSnake = DoctrineCore.snake.createContour({
+            color: 'yellow',
+            thickness: EDGE_SNAKE_THICKNESS,
+            length: EDGE_SNAKE_LENGTH,
+            speed: EDGE_SNAKE_SPEED
+        });
         this._turnEdgeSnake.setSnakeColors(EDGE_SNAKE_HEAD_RGB, EDGE_SNAKE_TAIL_RGB);
         this._turnEdgeSnakeAttachedTo = null;
     };
 
     var _BUI_Scene_Battle_createCommandWindow = Scene_Battle.prototype.createCommandWindow;
     Scene_Battle.prototype.createCommandWindow = function() {
-        _BUI_Scene_Battle_createCommandWindow.call(this);
+        if (typeof _BUI_Scene_Battle_createCommandWindow === 'function') {
+            _BUI_Scene_Battle_createCommandWindow.call(this);
+        }
         if (this._commandWindow) {
             this._commandWindow.setHandler('magic',   this.onCommandSubmenu.bind(this, 'magic'));
             this._commandWindow.setHandler('special', this.onCommandSubmenu.bind(this, 'special'));
@@ -3908,7 +3308,7 @@ this._colorMatrixFilter.reset();
     Scene_Battle.prototype.onCommandSubmenu = function(type) {
         var actor = this._currentBattler;
         if (type === 'items' && actor && actor.hasUsedItemThisTurn && actor.hasUsedItemThisTurn()) {
-            SoundManager.playBuzzer();
+            DoctrineCore.audio.buzzer();
             if (typeof this.openCommandMenu === 'function') {
                 this.openCommandMenu();
             } else if (this._commandWindow) {
@@ -3949,8 +3349,7 @@ this._colorMatrixFilter.reset();
         if (!sprite._allyDimState) {
             sprite._allyDimState = {
                 wasDimmed: false,
-                satCache: { lastSat: null },
-                satFilter: createDesaturateFilter(sprite)
+                satCache: { lastSat: null, filter: null }
             };
         }
         return sprite._allyDimState;
@@ -3986,7 +3385,7 @@ this._colorMatrixFilter.reset();
             var dimState = this._ensureBattlerDimState(sp);
             var shouldDim = !!(activeHighlightAlly && member !== activeHighlightAlly && member.isAlive());
 
-            applyFilterSaturation(dimState.satFilter, dimState.satCache, shouldDim ? ALLY_DIM_DESAT : 0);
+            applyDesaturation(sp, dimState.satCache, shouldDim ? ALLY_DIM_DESAT : 0);
 
             if (shouldDim) {
                 sp.tint = ALLY_DIM_TINT;
@@ -4014,8 +3413,7 @@ this._colorMatrixFilter.reset();
         if (!sprite._enemyTargetDimState) {
             sprite._enemyTargetDimState = {
                 wasDimmed: false,
-                satCache: { lastSat: null },
-                satFilter: createDesaturateFilter(sprite)
+                satCache: { lastSat: null, filter: null }
             };
         }
         return sprite._enemyTargetDimState;
@@ -4039,8 +3437,7 @@ this._colorMatrixFilter.reset();
             var state = this._ensureEnemyTargetDimState(sp);
             var shouldDim = !!(selectingEnemy && enemy.isAlive() &&
                 selected.indexOf(enemy) < 0);
-            applyFilterSaturation(state.satFilter, state.satCache,
-                shouldDim ? 0.72 : 0);
+            applyDesaturation(sp, state.satCache, shouldDim ? 0.72 : 0);
             if (shouldDim) {
                 sp.tint = 0x8a8a8a;
                 if (!state.wasDimmed && sp._scanlinePhase !== 'hidden' && sp.opacity > 0) {
@@ -4086,7 +3483,7 @@ this._colorMatrixFilter.reset();
 
     var _BUI_Scene_Battle_update = Scene_Battle.prototype.update;
     Scene_Battle.prototype.update = function() {
-        _BUI_Scene_Battle_update.call(this);
+        if (typeof _BUI_Scene_Battle_update === 'function') _BUI_Scene_Battle_update.call(this);
         this._updateAllyTurnHighlightAndDimming();
         this._updateEnemyTargetDimming();
     };
@@ -4106,5 +3503,6 @@ this._colorMatrixFilter.reset();
     window.Window_PartyStatus       = Window_PartyStatus;
     window.Sprite_DiamondActionNode = Sprite_DiamondActionNode;
     window.Window_BattleCommand     = Window_BattleCommand;
-    window.Sprite_BattlerEdgeSnake  = Sprite_BattlerEdgeSnake;
+    window.Sprite_BattlerEdgeSnake  = DoctrineCore.snake.ContourSnake;
+    window.BattleUIDesaturationMatrix = DoctrineCore.state.desaturationMatrix;
 })();

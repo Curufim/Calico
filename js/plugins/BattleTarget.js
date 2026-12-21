@@ -2,35 +2,27 @@
  * @plugindesc v1.2.1 Target selection, single/all scope resolution, and floating target cursor controller. Requires BattleEngine.
  * @author
  *
- * @param Cursor Offset Y
- * @desc Vertical offset (px) above target sprite top where the target cursor floats.
- * @default 18
- *
- * @param Cursor Pulse Speed
- * @desc Oscillation speed for the target cursor bobbing animation.
- * @default 0.12
- *
- * @param Cursor Pulse Amplitude
- * @desc Vertical bobbing amplitude (px) for the target cursor.
- * @default 4
+ * Target highlight is the edge snake (red enemy / green ally); the
+ * former floating-cursor parameters (Cursor Offset Y / Pulse Speed /
+ * Pulse Amplitude) were inert after the snake replaced the cursor and
+ * were removed (MAJOR-05).
  *
  * @help
  * BattleTarget.js (v1.1.1)
  * ========================
  * Owns target selection state, single/all target scoping (enemies & allies),
  * command/submenu target-selection entry points, and the floating target cursor.
- * Place AFTER BattleEngine.js (and BattleUI.js if used) in Plugin Manager.
+ * Place AFTER DoctrineCore.js (hard requirement, loaded first),
+ * BattleEngine.js, and BattleUI.js if used, in Plugin Manager.
  */
 (function() {
     'use strict';
 
-    var rawParams = PluginManager.parameters('BattleTarget_2');
-    var params = (rawParams && Object.keys(rawParams).length > 0)
-        ? rawParams
-        : PluginManager.parameters('BattleTarget');
-    var CURSOR_OFFSET_Y        = Number(params['Cursor Offset Y'] != null ? params['Cursor Offset Y'] : 18);
-    var CURSOR_PULSE_SPEED     = Number(params['Cursor Pulse Speed'] || 0.12);
-    var CURSOR_PULSE_AMPLITUDE = Number(params['Cursor Pulse Amplitude'] != null ? params['Cursor Pulse Amplitude'] : 4);
+    if (!window.DoctrineCore) {
+        throw new Error('BattleTarget.js requires DoctrineCore.js loaded before it (window.DoctrineCore missing).');
+    }
+    var DoctrineCore = window.DoctrineCore;
+
 
     function getActionDatabaseObject(action, attacker) {
         if (!action) return null;
@@ -78,15 +70,19 @@
         if (window.BattleEngine && BattleEngine.getSkillTpCost) {
             return BattleEngine.getSkillTpCost(skill);
         }
-        if (!skill || !skill.note) return 0;
-        var m = skill.note.match(/\$lb:([123])/i);
-        return m ? Number(m[1]) * 333 : 0;
+        if (!skill) return 0;
+        if (skill.note) {
+            var m = skill.note.match(/\$lb:([123])/i);
+            if (m) return Number(m[1]) * 333;
+        }
+        return Math.max(0, Math.floor(Number(skill.tpCost) || 0));
     }
 
-    // Target highlight: dynamic outline snake (Sprite_BattlerEdgeSnake
-    // from BattleUI) attached to each selected target sprite, replacing
-    // the former floating arrow. One snake instance per simultaneous
-    // target (all-scope selection highlights every target).
+    // Target highlight: DoctrineCore contour snake attached to each
+    // selected target sprite, replacing the former floating arrow.
+    // One pooled snake instance per simultaneous target (all-scope
+    // selection highlights every target), recreated only when the
+    // pooled slot switches between enemy (red) and ally (green).
     function Sprite_TargetCursor() {
         this.initialize.apply(this, arguments);
     }
@@ -96,18 +92,37 @@
     Sprite_TargetCursor.prototype.initialize = function() {
         Sprite.prototype.initialize.call(this);
         this.visible = false;
-        this._snakes = [];        // pooled Sprite_BattlerEdgeSnake
+        this._snakes = [];        // pooled DoctrineCore contour snakes
         this._snakeTargets = [];  // sprite each pooled snake is bound to
+        this._snakeKindCache = []; // per-slot {enemy, ally} snake cache
     };
 
     Sprite_TargetCursor.prototype._ensureSnakeCount = function(needed) {
         while (this._snakes.length < needed) {
-            var snake = (typeof Sprite_BattlerEdgeSnake === 'function')
-                ? new Sprite_BattlerEdgeSnake() : null;
-            if (!snake) break;
-            this._snakes.push(snake);
+            this._snakes.push(null);
             this._snakeTargets.push(null);
+            this._snakeKindCache.push({});
         }
+    };
+
+    Sprite_TargetCursor.prototype._snakeForKind = function(index, isEnemy) {
+        var kind = isEnemy ? 'enemy' : 'ally';
+        var snake = this._snakes[index];
+        if (snake && snake._targetKind === kind) return snake;
+        if (snake && snake.parent) snake.parent.removeChild(snake);
+        snake = this._snakeKindCache[index][kind];
+        if (!snake) {
+            snake = isEnemy
+                ? DoctrineCore.snake.createContour({
+                    color: 'red', thickness: 3, length: 34, speed: 2.0 })
+                : DoctrineCore.snake.createContour({
+                    color: 'green', thickness: 2, length: 24, speed: 2.0 });
+            snake._targetKind = kind;
+            this._snakeKindCache[index][kind] = snake;
+        }
+        this._snakes[index] = snake;
+        this._snakeTargets[index] = null;
+        return snake;
     };
 
     Sprite_TargetCursor.prototype._detachSnake = function(index) {
@@ -126,8 +141,7 @@
     };
 
     Sprite_TargetCursor.prototype.syncToTargets = function(targets, spriteLookupFn) {
-        if (!targets || targets.length === 0 || !spriteLookupFn ||
-            typeof Sprite_BattlerEdgeSnake !== 'function') {
+        if (!targets || targets.length === 0 || !spriteLookupFn) {
             this.hideAll();
             return;
         }
@@ -146,21 +160,15 @@
                 this._detachSnake(j);
                 continue;
             }
-            var snake = this._snakes[j];
             var targetSpr = sprites[j];
+            var tb = targetSpr._battler;
+            var isEnemy = !!(tb && typeof tb.isEnemy === 'function' && tb.isEnemy());
+            var snake = this._snakeForKind(j, isEnemy);
             if (this._snakeTargets[j] !== targetSpr || snake.parent !== targetSpr) {
                 if (snake.parent) snake.parent.removeChild(snake);
                 targetSpr.addChild(snake);
                 this._snakeTargets[j] = targetSpr;
                 snake.resetTrail();
-            }
-            var tb = targetSpr._battler;
-            if (tb && typeof tb.isEnemy === 'function' && tb.isEnemy()) {
-                snake.setSnakeColors([255, 96, 96], [232, 24, 24]); // vivid red enemy target
-                if (snake.setSnakeSize) snake.setSnakeSize(3, 34);
-            } else {
-                snake.setSnakeColors([96, 255, 128], [0, 204, 72]); // vivid green ally target
-                if (snake.setSnakeSize) snake.setSnakeSize(2, 24);
             }
             snake.updateSnake(targetSpr, true);
         }
@@ -169,41 +177,22 @@
 
     var _BT_Scene_Battle_init = Scene_Battle.prototype.initialize;
     Scene_Battle.prototype.initialize = function() {
-        _BT_Scene_Battle_init.call(this);
+        if (typeof _BT_Scene_Battle_init === 'function') _BT_Scene_Battle_init.call(this);
         this._targetPool = [];
         this._targetIndex = 0;
         this._targetEnemy = null;
         this._targetAllMode = false;
         this._pendingTargetAction = null;
         this._targetReturnSource = 'command';
-        this._targetHoverX = null;
-        this._targetHoverY = null;
-        this._targetHoverMoved = false;
     };
 
     var _BT_Scene_Battle_create = Scene_Battle.prototype.create;
     Scene_Battle.prototype.create = function() {
-        _BT_Scene_Battle_create.call(this);
+        if (typeof _BT_Scene_Battle_create === 'function') _BT_Scene_Battle_create.call(this);
         this._targetCursorSprite = new Sprite_TargetCursor();
         this.addChild(this._targetCursorSprite);
-        // Hover tracking: TouchInput only updates coordinates while
-        // pressed, so target hover needs its own mousemove listener.
-        var self = this;
-        this._onTargetMouseMove = function(event) {
-            self._targetHoverX = Graphics.pageToCanvasX(event.pageX);
-            self._targetHoverY = Graphics.pageToCanvasY(event.pageY);
-            self._targetHoverMoved = true;
-        };
-        document.addEventListener('mousemove', this._onTargetMouseMove);
-    };
-
-    var _BT_Scene_Battle_terminate = Scene_Battle.prototype.terminate;
-    Scene_Battle.prototype.terminate = function() {
-        if (this._onTargetMouseMove) {
-            document.removeEventListener('mousemove', this._onTargetMouseMove);
-            this._onTargetMouseMove = null;
-        }
-        if (_BT_Scene_Battle_terminate) _BT_Scene_Battle_terminate.call(this);
+        // Hover tracking via DoctrineCore.pointer (TouchInput only
+        // updates coordinates while pressed).
     };
 
     Scene_Battle.prototype._isInTargetSelectionPhase = function() {
@@ -223,7 +212,7 @@
 
     var _BT_Scene_Battle_update = Scene_Battle.prototype.update;
     Scene_Battle.prototype.update = function() {
-        _BT_Scene_Battle_update.call(this);
+        if (typeof _BT_Scene_Battle_update === 'function') _BT_Scene_Battle_update.call(this);
         if (this._isInTargetSelectionPhase()) {
             this.updateTargetSelectPhase();
         } else if (this._targetCursorSprite && this._targetCursorSprite.visible) {
@@ -287,7 +276,7 @@
         var scope = getActionScope(actionData, actor);
         var rawPool = (scope === 0) ? [actor] : this._buildTargetPoolForScope(scope, actor, actionData);
         if (rawPool.length === 0) {
-            SoundManager.playBuzzer();
+            DoctrineCore.audio.buzzer();
             if (this._phase === 'turn_queue') {
                 this.onTurnQueueTargetCancelled(returnSource || 'command');
             } else if (returnSource === 'submenu' && this._subMenuWindow) {
@@ -309,6 +298,8 @@
         this._targetAllMode = isAllTargetScope(scope);
         this._targetIndex = 0;
         this._targetEnemy = sortedPool[0];
+        // N14: hover movement before this phase must not move selection.
+        DoctrineCore.pointer.consumeMoved();
 
         if (this._commandWindow) {
             this._commandWindow.deactivate();
@@ -339,7 +330,7 @@
         var len = this._targetPool.length;
         this._targetIndex = (this._targetIndex + delta + len) % len;
         this._targetEnemy = this._targetPool[this._targetIndex];
-        SoundManager.playCursor();
+        DoctrineCore.audio.hover();
         this._updateTargetCursor();
     };
 
@@ -391,15 +382,13 @@
         }
 
         // Hover follows selection without click; click confirms.
-        if (this._targetHoverMoved && !this._targetAllMode &&
-                this._targetHoverX != null) {
-            this._targetHoverMoved = false;
-            var hoverIdx = this._targetIndexAtPoint(
-                this._targetHoverX, this._targetHoverY);
+        if (!this._targetAllMode && DoctrineCore.pointer.consumeMoved()) {
+            var hoverPos = DoctrineCore.pointer.pos();
+            var hoverIdx = this._targetIndexAtPoint(hoverPos.x, hoverPos.y);
             if (hoverIdx >= 0 && hoverIdx !== this._targetIndex) {
                 this._targetIndex = hoverIdx;
                 this._targetEnemy = this._targetPool[hoverIdx];
-                SoundManager.playCursor();
+                DoctrineCore.audio.hover();
                 this._updateTargetCursor();
             }
         }
@@ -412,7 +401,7 @@
                 } else {
                     this._targetIndex = clickIdx;
                     this._targetEnemy = this._targetPool[clickIdx];
-                    SoundManager.playCursor();
+                    DoctrineCore.audio.hover();
                     this._updateTargetCursor();
                 }
                 return;
@@ -475,7 +464,7 @@
         this._targetAutoTargets = null;
 
         if (chosenTargets.length === 0) {
-            SoundManager.playBuzzer();
+            DoctrineCore.audio.buzzer();
             return;
         }
 
@@ -483,11 +472,11 @@
             var skill = $dataSkills[action.skillId];
             if (!skill) return;
             if (action.tpCost > 0 && $gameParty.groupTp() < action.tpCost) {
-                SoundManager.playBuzzer();
+                DoctrineCore.audio.buzzer();
                 return;
             }
             if (action.mpCost > 0 && actor.mp < action.mpCost) {
-                SoundManager.playBuzzer();
+                DoctrineCore.audio.buzzer();
                 return;
             }
             if (action.tpCost > 0) $gameParty.gainGroupTp(-action.tpCost);
@@ -495,13 +484,13 @@
         } else if (action.type === 'item' && action.itemId) {
             var item = $dataItems[action.itemId];
             if (!item || !$gameParty.hasItem(item)) {
-                SoundManager.playBuzzer();
+                DoctrineCore.audio.buzzer();
                 return;
             }
             $gameParty.consumeItem(item);
         }
 
-        SoundManager.playOk();
+        DoctrineCore.audio.confirm();
         action.attacker = actor;
         action.source = action.source || 'action';
         action.targets = chosenTargets;
@@ -531,7 +520,7 @@
 
     Scene_Battle.prototype._cancelTargetSelection = function(fromTouch) {
         this._targetCancelFromTouch = !!fromTouch;
-        SoundManager.playCancel();
+        DoctrineCore.audio.cancel();
         if (this._targetCursorSprite) {
             this._targetCursorSprite.hideAll();
         }
@@ -579,7 +568,7 @@
         var mpCost = skill.mpCost || 0;
         var tpCost = getSkillTpCost(skill);
         if (actor.mp < mpCost || $gameParty.groupTp() < tpCost) {
-            SoundManager.playBuzzer();
+            DoctrineCore.audio.buzzer();
             return;
         }
         this._beginTargetSelection({
@@ -597,7 +586,7 @@
         var cost = getSkillTpCost(skill);
         var spMpCost = skill.mpCost || 0;
         if ($gameParty.groupTp() < cost || actor.mp < spMpCost) {
-            SoundManager.playBuzzer();
+            DoctrineCore.audio.buzzer();
             return;
         }
         this._beginTargetSelection({
@@ -611,7 +600,7 @@
     Scene_Battle.prototype.onItemSelected = function(itemId) {
         var item = $dataItems[itemId];
         if (!item || !$gameParty.hasItem(item)) {
-            SoundManager.playBuzzer();
+            DoctrineCore.audio.buzzer();
             return;
         }
         this._beginTargetSelection({

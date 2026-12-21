@@ -6,7 +6,7 @@
  *
  * @param Default Preset
  * @desc Preset used when no map/troop note tag selects one. Empty = stock battleback1/2.
- * @default
+ * @default cliffstream
  *
  * @param Focus Shift
  * @desc Max px parallax offset from acting/target battler focus (near layer; scaled by depth).
@@ -14,6 +14,12 @@
  *
  * @help
  * BattleBack.js
+ * Load order: below BattleEngine (Scene_Battle.createBattleField is
+ * defined there and wrapped here), above BattleEndScreen (registered
+ * last; its update/terminate wrap this plugin's). Wrapper contract:
+ * captured previous methods are called through a typeof guard, so a
+ * missing BattleEngine degrades to no layered background instead of
+ * a boot crash.
  * Select a preset with a map or troop note tag: <BattleBack: cliffstream>
  * Troop tag overrides map tag. No tag and no default preset keeps the
  * stock BattleEngine battleback1/battleback2 behavior.
@@ -174,7 +180,7 @@
         this._bbLayers = null;
         this._bbFogStarted = false;
         if (!preset) {
-            _BB_createBattleField.call(this);
+            if (_BB_createBattleField) _BB_createBattleField.call(this);
             startBattleFog(this);
             return;
         }
@@ -205,7 +211,7 @@
 
     var _BB_update = Scene_Battle.prototype.update;
     Scene_Battle.prototype.update = function() {
-        _BB_update.call(this);
+        if (_BB_update) _BB_update.call(this);
         if (!this._bbLayers) return;
         // Focus target: acting battler, else selected target, else center.
         var focusBattler = this._currentBattler || this._targetEnemy || null;
@@ -234,7 +240,7 @@
         }
         this._battleFog = null;
         this._bbLayers = null;
-        _BB_terminate.call(this);
+        if (_BB_terminate) _BB_terminate.call(this);
     };
 
     window.BattleBack = {

@@ -44,7 +44,9 @@
  * and fades out as the last motes leave. 240 frames total, no SE. BattleDeathAnim plays it automatically on enemy/boss death
  * and holds the battle end sequence until it completes. opts.count,
  * opts.scale, opts.duration (total frames), opts.tint (single-color
- * override), opts.seed and opts.tag are supported.
+ * override), opts.seed and opts.tag are supported. Simultaneous
+ * bursts share 72% of the particle pool (residue trails scale down
+ * first); a single normal/boss burst is unchanged.
  */
 (function() {
     'use strict';
@@ -304,40 +306,66 @@
         var swapped = false, stopCued = false;
         var total = MC_FLIP_FRAMES + MC_SPIN_FRAMES + MC_GROW_FRAMES;
 
-        function enforceBehind(p) {
-            if (!targetSprite || !targetSprite.parent || !p.sprite) return;
-            var spr = p.sprite;
+        // MAJOR-12: stable layer blocks. The 11 behind particles
+        // (rune, glow, tick ring, shockwave) form one ordered block
+        // immediately below the target sprite and the 20 motes one
+        // block immediately above it. Placement happens once after
+        // spawn; per-frame onUpdate only checks (O(1)) whether the
+        // target was reparented, and re-places the blocks only then.
+        // Previously every particle remove/addChild-ed every frame,
+        // each displacing the others from the single slot next to
+        // the target. On maps tilemap z-sort governs: behind holds
+        // z half a step below the character, motes half above.
+        var castLayer = {
+            behind: [], above: [], parent: null,
+            reparentCount: 0, placements: 0
+        };
+        function placeCastLayer() {
+            if (!targetSprite || !targetSprite.parent) return;
             var parent = targetSprite.parent;
-            var idx = parent.children.indexOf(targetSprite);
-            // BattleField renders in child order (no z sort, battler z
-            // undefined): hold the particle immediately below the target
-            // sprite every frame. On maps the tilemap z-sort governs.
-            var orderMatters = typeof targetSprite.z !== 'number';
-            if (spr.parent !== parent ||
-                (orderMatters && parent.children.indexOf(spr) !== idx - 1)) {
-                if (spr.parent) spr.parent.removeChild(spr);
-                idx = parent.children.indexOf(targetSprite);
-                parent.addChildAt(spr, Math.max(0, idx));
+            var baseZ = (typeof targetSprite.z === 'number' ? targetSprite.z : 3);
+            var i, spr;
+            for (i = 0; i < castLayer.behind.length; i++) {
+                spr = castLayer.behind[i].sprite;
+                if (spr && spr.parent) spr.parent.removeChild(spr);
             }
-            // Tilemap sorts by z: hold half a step below the character.
-            spr.z = (typeof targetSprite.z === 'number' ? targetSprite.z : 3) - 0.5;
+            for (i = 0; i < castLayer.above.length; i++) {
+                spr = castLayer.above[i].sprite;
+                if (spr && spr.parent) spr.parent.removeChild(spr);
+            }
+            var idx = parent.children.indexOf(targetSprite);
+            if (idx < 0) idx = parent.children.length;
+            for (i = 0; i < castLayer.behind.length; i++) {
+                spr = castLayer.behind[i].sprite;
+                if (!spr) continue;
+                spr.z = baseZ - 0.5;
+                parent.addChildAt(spr, idx);
+                idx++;
+                castLayer.reparentCount++;
+            }
+            idx = parent.children.indexOf(targetSprite) + 1;
+            for (i = 0; i < castLayer.above.length; i++) {
+                spr = castLayer.above[i].sprite;
+                if (!spr) continue;
+                spr.z = baseZ + 0.5;
+                parent.addChildAt(spr, Math.min(parent.children.length, idx));
+                idx++;
+                castLayer.reparentCount++;
+            }
+            castLayer.parent = parent;
+            castLayer.placements++;
         }
-        // Motes render ABOVE the character sprite (opposite of the rune):
-        // same parent, held immediately over the target child index in
-        // battle, z half a step above on maps.
+        function ensureCastLayer() {
+            if (!targetSprite || castLayer.placements === 0) return;
+            if (castLayer.parent !== targetSprite.parent) placeCastLayer();
+        }
+        function enforceBehind(p) {
+            if (castLayer.behind.indexOf(p) < 0) castLayer.behind.push(p);
+            ensureCastLayer();
+        }
         function enforceAbove(p) {
-            if (!targetSprite || !targetSprite.parent || !p.sprite) return;
-            var spr = p.sprite;
-            var parent = targetSprite.parent;
-            var idx = parent.children.indexOf(targetSprite);
-            var orderMatters = typeof targetSprite.z !== 'number';
-            if (spr.parent !== parent ||
-                (orderMatters && parent.children.indexOf(spr) !== idx + 1)) {
-                if (spr.parent) spr.parent.removeChild(spr);
-                idx = parent.children.indexOf(targetSprite);
-                parent.addChildAt(spr, Math.min(parent.children.length, idx + 1));
-            }
-            spr.z = (typeof targetSprite.z === 'number' ? targetSprite.z : 3) + 0.5;
+            if (castLayer.above.indexOf(p) < 0) castLayer.above.push(p);
+            ensureCastLayer();
         }
         // Tiny MP motes: staggered during flip+spin, born in the central
         // middle region and dispersing outward with a slight rise.
@@ -571,9 +599,10 @@
             colorStart: tint, colorEnd: tint,
             onUpdate: choreograph
         });
-        if (particle) enforceBehind(particle);
+        if (particle) castLayer.behind.push(particle);
         var support = spawnSupport();
         var motes = spawnMotes();
+        placeCastLayer();
         if (opts.audio !== false && pc.playAudioCue) {
             var audio = merge({spawn:'Magic1', volume:70, pitch:100, cooldown:0, maxConcurrent:2},
                 (opts.audio && typeof opts.audio === 'object') ? opts.audio : {});
@@ -581,7 +610,13 @@
         }
         // Pseudo-emitter so start()/stop() handles work via tag cleanup.
         return {name:'magical_cast', tag:tag, fields:[], particle:particle,
-            support:support, motes:motes, active:true};
+            support:support, motes:motes, active:true,
+            getLayerStats:function() {
+                return {reparentCount:castLayer.reparentCount,
+                    placements:castLayer.placements,
+                    behind:castLayer.behind.length,
+                    above:castLayer.above.length};
+            }};
     }
 
 
@@ -601,6 +636,75 @@
     //   (ease 0.7t+0.3t^2) until the alpha fade. Residue ghosts
     //   persist behind each mote at readable opacity. No SE.
     var SD_TOTAL_FRAMES = 240, SD_COUNT = 22;
+    // MAJOR-01/N15 concurrent-death budget. One burst peaks at
+    // ~188 pool particles (23 motes/core + 11 residue motes x ~15
+    // ghosts); triple death peaked ~564 against the 480 pool.
+    // All simultaneous soul bursts share 72% of the pool; trails
+    // degrade first (S15 order): residue ghost cap/interval scale
+    // down per burst, mote count only at 4+ concurrent. A single
+    // normal or boss (34-mote) burst fits the budget untouched, so
+    // the approved single/boss look is unchanged. Existing bursts
+    // are re-capped when a new death joins; ghosts already alive
+    // above the new cap simply stop being replaced.
+    var _soulBursts = [];
+    function soulPoolSize(pc) {
+        var stats = pc.getStats ? pc.getStats() : null;
+        return (stats && stats.poolSize) ? stats.poolSize : 480;
+    }
+    function pruneSoulBursts(pc) {
+        var frame = (typeof Graphics !== 'undefined' && Graphics.frameCount) || 0;
+        for (var i = _soulBursts.length - 1; i >= 0; i--) {
+            var b = _soulBursts[i];
+            var alive = pc.getTagCount ? pc.getTagCount(b.tag) : 1;
+            var anyActive = false;
+            for (var j = 0; j < b.particles.length; j++) {
+                if (b.particles[j] && b.particles[j].active) { anyActive = true; break; }
+            }
+            if ((alive === 0 && !anyActive && b.particles.length > 0) ||
+                (alive === 0 && frame - b.createdFrame > 10) ||
+                frame - b.createdFrame > b.duration + 60) {
+                _soulBursts.splice(i, 1);
+            }
+        }
+    }
+    function applySoulBudget(pc) {
+        var totalBudget = Math.floor(soulPoolSize(pc) * 0.72);
+        var concurrent = Math.max(1, _soulBursts.length);
+        var perBurst = Math.floor(totalBudget / concurrent);
+        for (var i = 0; i < _soulBursts.length; i++) {
+            var b = _soulBursts[i];
+            var residueMotes = Math.max(1, Math.ceil(b.count / 2));
+            var ghostRoom = perBurst - (b.count + 1);
+            var cap = Math.floor(ghostRoom / residueMotes);
+            b.trailCap = Math.max(2, Math.min(16, cap));
+            b.trailInterval = b.trailCap >= 15 ? 5
+                : Math.max(5, Math.ceil(75 / Math.max(1, b.trailCap)));
+            b.perBurstBudget = perBurst;
+            b.concurrent = concurrent;
+            // Re-cap residue already assigned on live motes.
+            for (var j = 0; j < b.particles.length; j++) {
+                var p = b.particles[j];
+                if (p && p.trail) {
+                    p.trail.maxCount = b.trailCap;
+                    p.trail.interval = b.trailInterval;
+                }
+            }
+        }
+        return {totalBudget:totalBudget, perBurstBudget:perBurst,
+            concurrent:concurrent};
+    }
+    function getSoulBudgetState() {
+        var pc = core();
+        if (pc) pruneSoulBursts(pc);
+        var out = [];
+        for (var i = 0; i < _soulBursts.length; i++) {
+            var b = _soulBursts[i];
+            out.push({tag:b.tag, count:b.count, trailCap:b.trailCap,
+                trailInterval:b.trailInterval,
+                perBurstBudget:b.perBurstBudget, concurrent:b.concurrent});
+        }
+        return {activeBursts:_soulBursts.length, bursts:out};
+    }
     function hslToHex(h, sat, light) {
         var c = (1 - Math.abs(2 * light - 1)) * sat;
         var x = c * (1 - Math.abs(((h / 60) % 2) - 1));
@@ -639,6 +743,28 @@
         }
         var images = ['mote', 'mote_a', 'mote_b'];
         var particles = [];
+        pruneSoulBursts(pc);
+        var burstState = {
+            tag: tag, count: count, duration: total,
+            createdFrame: (typeof Graphics !== 'undefined' &&
+                Graphics.frameCount) || 0,
+            particles: particles, trailCap: 16, trailInterval: 5,
+            perBurstBudget: 0, concurrent: 1
+        };
+        _soulBursts.push(burstState);
+        var budgetInfo = applySoulBudget(pc);
+        if (budgetInfo.concurrent >= 4) {
+            // Trails alone cannot fit 4+ bursts: trim mote count too
+            // (floor 10 keeps the release readable). Single, double
+            // and triple deaths keep full mote count.
+            var scaled = Math.max(10, Math.floor(count *
+                budgetInfo.perBurstBudget / 188));
+            if (scaled < count) {
+                count = scaled;
+                burstState.count = count;
+                budgetInfo = applySoulBudget(pc);
+            }
+        }
         var corePhase = rnd() * Math.PI * 2;
         // Bright middle spawn: one near-white core light at the exact
         // center. It anchors the burst while motes depart and fades
@@ -729,8 +855,9 @@
                             // median ghost opacity ~21), and the
                             // start opacity/scale are raised.
                             pp.trail = {
-                                interval: 5, life: Math.round(75 * timeScale),
-                                maxCount: 16,
+                                interval: burstState.trailInterval,
+                                life: Math.round(75 * timeScale),
+                                maxCount: burstState.trailCap,
                                 images: images.slice(),
                                 imageMode: 'random',
                                 blend: opts.blend || 'normal',
@@ -762,7 +889,12 @@
             })(i);
         }
         return {name:'soul_departure', tag:tag, fields:[],
-            particles:particles, duration:total, active:true};
+            particles:particles, duration:total, active:true,
+            budget:{concurrent:burstState.concurrent,
+                perBurstBudget:burstState.perBurstBudget,
+                trailCap:burstState.trailCap,
+                trailInterval:burstState.trailInterval,
+                count:count}};
     }
 
     function registerAll(force) {
@@ -843,6 +975,7 @@
     window.ParticlePresets = {
         _installed:true, registerAll:registerAll, list:list, spawn:spawn,
         start:start, stop:stop, textures:TEXTURES.slice(),
+        getSoulBudgetState:getSoulBudgetState,
         SOUL_DEPARTURE_FRAMES:SD_TOTAL_FRAMES
     };
 })();

@@ -81,7 +81,8 @@
         .replace(/^\/+/, '')
         .replace(/\/?$/, '/');
     var SHOW_ANCHOR_CROSSHAIRS = parseBool(params['Show Anchor Crosshairs'], false);
-    var DEFAULT_COUNT     = Math.max(2, Number(params['Default Count'] != null ? params['Default Count'] : 24));
+    var DEFAULT_COUNT     = Math.max(2, Math.min(120,
+        Math.round(Number(params['Default Count']) || 24)));
     var DEFAULT_LIFE      = Math.max(1, Number(params['Default Life'] != null ? params['Default Life'] : 22));
     var DEFAULT_WAVE_AMP  = Number(params['Default Wave Amp'] != null ? params['Default Wave Amp'] : 6);
     var DEFAULT_WAVE_FREQ = Number(params['Default Wave Freq'] != null ? params['Default Wave Freq'] : 0.3);
@@ -911,8 +912,12 @@
         var beamAngleRad = Math.atan2(dy, dx);
         var beamAngleDeg = (beamAngleRad * 180) / Math.PI;
 
-        var count = Math.max(2, Math.round(spec.count || DEFAULT_COUNT));
-        var life = Math.max(1, Math.round(spec.life || DEFAULT_LIFE));
+        // m12: clamp beam segment count/life at the spawn site too,
+        // not only in note parsing (direct API callers bypass parse).
+        var count = Math.max(2, Math.min(120,
+            Math.round(Number(spec.count) || DEFAULT_COUNT)));
+        var life = Math.max(1, Math.min(600,
+            Math.round(Number(spec.life) || DEFAULT_LIFE)));
         var waveAmp = spec.waveAmp != null ? Number(spec.waveAmp) : DEFAULT_WAVE_AMP;
         var waveFreq = spec.waveFreq != null ? Number(spec.waveFreq) : DEFAULT_WAVE_FREQ;
         var wavePhase = Number(spec.wavePhase || 0);

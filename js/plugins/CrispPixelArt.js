@@ -1,5 +1,5 @@
 /*:
- * @plugindesc Disables smoothing and keeps pixel art crisp, sharp, and aligned to the pixel grid (TDDP_PixelPerfect style).
+ * @plugindesc [legacy] Disables smoothing and keeps pixel art crisp, sharp, and aligned to the pixel grid (TDDP_PixelPerfect style).
  * @author AI Collaborator
  *
  * @param RoundSpritePositions

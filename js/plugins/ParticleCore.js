@@ -4,7 +4,7 @@
  *
  * @param Pool Size
  * @desc Maximum pooled particle instances across active scenes.
- * @default 300
+ * @default 480
  *
  * @param Image Folder
  * @desc Folder path relative to project root for particle textures.
@@ -207,6 +207,13 @@
  *     Auto degradation order: trails, sub-emitters, ambient, residue,
  *     shadows, nonessential spawns. priority:'critical'|'high'|'normal'|
  *     'low'|'ambient'|'residue' (boss/godrays inferred critical).
+ *     Global budgets (MAJOR-11): ambient capped at half the pool
+ *     (setAmbientBudget), residue 35%, low 75%, critical 90% plus tag
+ *     budgets; ambient/residue/low yield the last 96 pool slots and
+ *     normal the last 48 to high/critical. Generic continuous
+ *     ambient/low emitters persist in save data and across scene
+ *     push/pop with deterministic re-seed (MAJOR-24);
+ *     cfg.persistAmbient true/false overrides eligibility.
  *   audio:{spawn:'Wind1',travel:'Magic1',collision:'Splash',
  *     impact:'Explosion1',residue:'Fire1',expire:'Heal1',volume:70,
  *     pitch:100,pitchVar:8,cooldown:12,maxConcurrent:2,distance:700,
@@ -220,7 +227,7 @@
     'use strict';
 
     var params = PluginManager.parameters('ParticleCore');
-    var POOL_SIZE               = Math.max(16, Number(params['Pool Size'] != null ? params['Pool Size'] : 300));
+    var POOL_SIZE               = Math.max(16, Number(params['Pool Size']) || 300);
     var IMAGE_FOLDER            = String(params['Image Folder'] || 'img/particles/').replace(/^\/+/, '').replace(/\/?$/, '/');
     var SMOOTH_RENDERING        = String(params['Smooth Rendering'] || 'true').toLowerCase() !== 'false';
     var HITSTOP_PAUSE_PARTICLES = String(params['Pause During HitStop'] || 'true').toLowerCase() !== 'false';
@@ -228,11 +235,13 @@
     var _bitmapCache = Object.create(null);
     var _presets = Object.create(null);
     var _pool = [];
+    var _freeParticles = [];
     var _activeParticles = [];
     var _activeEmitters = [];
     var _layers = null;
     var _attachedScene = null;
     var _spawnQueue = [];
+    var _spawnQueueHead = 0;
     var _variantState = Object.create(null);
     var _variantStateCount = 0;
     var _statsSpawned = 0;
@@ -258,6 +267,20 @@
     var _tagCounts = Object.create(null);
     var _tagBudgets = Object.create(null);
     var _sceneBudget = 0;
+    // MAJOR-11: maintained per-priority counts + global ambient budget.
+    // Ambient/residue/low degrade first; high/critical keep pool reserve.
+    var _priorityCounts = {critical:0, high:0, normal:0, low:0, ambient:0, residue:0};
+    var _ambientBudget = 0; // 0 = default (half the pool)
+    var _regionFieldMerged = null;
+    var _timeScaleCache = Object.create(null);
+    var _rampCache = Object.create(null);
+    var _rampCacheCount = 0;
+    var _posScratch = {x:0, y:0};
+    var _shadowScratch = {x:0, y:0};
+    var _screenBounds = {x:0, y:0, width:960, height:540};
+    var _pendingAmbientEmitters = null;
+    var _ambientEmitterStack = [];
+    var _ambientEmitterInPush = false;
     var _statsTrails = 0;
     var _statsSubEmitters = 0;
     var _statsAudio = 0;
@@ -286,9 +309,14 @@
     // ================================================================
     // Math & Easing Helpers
     // ================================================================
+    function imul32(a, b) { // ES5 Math.imul equivalent
+        var ah = (a >>> 16) & 0xffff, al = a & 0xffff;
+        var bh = (b >>> 16) & 0xffff, bl = b & 0xffff;
+        return ((al * bl) + (((ah * bl + al * bh) << 16) >>> 0)) | 0;
+    }
     function hashSeed(seed) {
         var text = String(seed), h = 2166136261;
-        for (var i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 16777619); }
+        for (var i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = imul32(h, 16777619); }
         return h >>> 0;
     }
     function makeRng(seed) {
@@ -296,8 +324,8 @@
         var rng = function() {
             state = (state + 0x6D2B79F5) >>> 0;
             var t = state;
-            t = Math.imul(t ^ (t >>> 15), t | 1);
-            t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+            t = imul32(t ^ (t >>> 15), t | 1);
+            t ^= t + imul32(t ^ (t >>> 7), t | 61);
             return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
         };
         rng._variant = Object.create(null);
@@ -442,13 +470,14 @@
             end = start;
         }
         if (mid == null) mid = mixColor(start, end, 0.5);
-        return {
-            start: start,
-            mid: mid,
-            end: end,
-            midPoint: clampNumber(cfg.colorMidPoint, 0.01, 0.99, 0.5),
-            easing: cfg.colorEasing || 'linear'
-        };
+        var midPoint = clampNumber(cfg.colorMidPoint, 0.01, 0.99, 0.5);
+        var easing = cfg.colorEasing || 'linear';
+        var key = start + '|' + mid + '|' + end + '|' + midPoint + '|' + easing;
+        var cached = _rampCache[key];
+        if (cached) return cached;
+        var ramp = {start:start, mid:mid, end:end, midPoint:midPoint, easing:easing};
+        if (_rampCacheCount < 256) { _rampCache[key] = ramp; _rampCacheCount++; }
+        return ramp;
     }
 
     function colorAtRamp(ramp, rawT) {
@@ -762,23 +791,32 @@
             priority: 'normal',
             _rng: null,
             _lastTrailStep: 0,
-            _lastTravelStep: 0
+            _lastTravelStep: 0,
+            _activeIndex: -1,
+            _inFree: false,
+            _counted: false,
+            _trailToken: null,
+            _subEmitterConfig: null,
+            _soulCore: false
         };
     }
 
     function initPool() {
         if (_pool.length > 0) return;
         for (var i = 0; i < POOL_SIZE; i++) {
-            _pool.push(createPoolEntry());
+            var entry = createPoolEntry();
+            entry._inFree = true;
+            _pool.push(entry);
+            _freeParticles.push(entry);
         }
     }
 
     function acquireParticle(ownerEmitter, tag) {
         initPool();
-        for (var i = 0; i < _pool.length; i++) {
-            if (!_pool[i].active) {
-                return _pool[i];
-            }
+        if (_freeParticles.length > 0) {
+            var free = _freeParticles.pop();
+            free._inFree = false;
+            return free;
         }
         // M20: pool exhaustion recycles only the oldest particle of the
         // same owner/tag; unrelated systems are never stolen from.
@@ -790,9 +828,10 @@
             var sameOwner = ownerEmitter && cand.emitter === ownerEmitter;
             var sameTag = tag && cand.tag === tag;
             if (sameOwner || sameTag) {
-                _activeParticles.splice(a, 1);
-                releaseParticle(cand, false);
-                return cand;
+                releaseParticle(cand, true);
+                var recycled = _freeParticles.pop();
+                if (recycled) recycled._inFree = false;
+                return recycled || cand;
             }
         }
         return null;
@@ -819,6 +858,8 @@
         if (p._counted) {
             p._counted = false;
             if (p.tag && _tagCounts[p.tag]) _tagCounts[p.tag] = Math.max(0, _tagCounts[p.tag] - 1);
+            if (_priorityCounts[p.priority] > 0) _priorityCounts[p.priority]--;
+            if (p.emitter && p.emitter._particleCount > 0) p.emitter._particleCount--;
         }
         if (p._trailToken) {
             p._trailToken.alive = Math.max(0, p._trailToken.alive - 1);
@@ -861,19 +902,25 @@
         }
         resetParticleSprite(p);
         if (removeFromActiveList !== false) {
-            var idx = _activeParticles.indexOf(p);
-            if (idx >= 0) _activeParticles.splice(idx, 1);
+            // Swap-remove via maintained index: O(1), no splice shift.
+            var idx = p._activeIndex;
+            if (idx < 0 || _activeParticles[idx] !== p) idx = _activeParticles.indexOf(p);
+            if (idx >= 0) {
+                var last = _activeParticles[_activeParticles.length - 1];
+                _activeParticles[idx] = last;
+                last._activeIndex = idx;
+                _activeParticles.length--;
+            }
         }
+        p._activeIndex = -1;
+        if (!p._inFree) { p._inFree = true; _freeParticles.push(p); }
     }
 
     function countEmitterParticles(emitter) {
-        var count = 0;
-        for (var i = 0; i < _activeParticles.length; i++) {
-            if (_activeParticles[i].active && _activeParticles[i].emitter === emitter) {
-                count++;
-            }
-        }
-        return count;
+        return emitter ? Math.max(0, emitter._particleCount || 0) : 0;
+    }
+    function getTagCount(tag) {
+        return tag ? Math.max(0, _tagCounts[tag] || 0) : 0;
     }
 
     // ================================================================
@@ -940,21 +987,24 @@
         return true;
     }
 
-    function worldToLayerPixels(worldX, worldY, layerName) {
+    function worldToLayerPixels(worldX, worldY, layerName, out) {
+        out = out || {x:0, y:0};
         var scene = SceneManager._scene;
         var isBattleScene = !!(scene && (scene._battleField || (scene._spriteset && scene._spriteset._battleField) ||
             (typeof Scene_Battle === 'function' && scene instanceof Scene_Battle)));
         if (isBattleScene && (layerName === 'ground' || layerName === 'world')) {
-            return { x: worldX, y: worldY };
+            out.x = worldX; out.y = worldY;
+            return out;
         }
         if (typeof $gameMap !== 'undefined' && $gameMap && typeof $gameMap.adjustX === 'function') {
             var tw = $gameMap.tileWidth ? $gameMap.tileWidth() : 48;
             var th = $gameMap.tileHeight ? $gameMap.tileHeight() : 48;
-            var sx = $gameMap.adjustX(worldX / tw) * tw;
-            var sy = $gameMap.adjustY(worldY / th) * th;
-            return { x: sx, y: sy };
+            out.x = $gameMap.adjustX(worldX / tw) * tw;
+            out.y = $gameMap.adjustY(worldY / th) * th;
+            return out;
         }
-        return { x: worldX, y: worldY };
+        out.x = worldX; out.y = worldY;
+        return out;
     }
 
     function resolveFollowTarget(followSpec, layerName) {
@@ -1089,16 +1139,16 @@
     }
 
     function getStats() {
-        var active = 0;
-        for (var i = 0; i < _activeParticles.length; i++) {
-            if (_activeParticles[i] && _activeParticles[i].active) active++;
-        }
         initPool();
         return {
-            activeParticles: active,
+            activeParticles: _activeParticles.length,
+            priorityCounts: {critical:_priorityCounts.critical, high:_priorityCounts.high,
+                normal:_priorityCounts.normal, low:_priorityCounts.low,
+                ambient:_priorityCounts.ambient, residue:_priorityCounts.residue},
+            ambientBudget: ambientBudget(),
             activeEmitters: _activeEmitters.length,
             poolSize: _pool.length,
-            queuedSpawns: _spawnQueue.length,
+            queuedSpawns: _spawnQueue.length - _spawnQueueHead,
             spawned: _statsSpawned,
             dropped: _statsDropped,
             activeFields: _fields.length,
@@ -1129,17 +1179,37 @@
         if (tag.indexOf('particlepreset:') === 0) return 'low';
         return 'normal';
     }
+    var QUALITY_TABLE = {
+        trail:[1,0.5,0.25,0], subemitter:[1,0.7,0.4,0.2],
+        ambient:[1,0.7,0.4,0.2], residue:[1,0.8,0.5,0.25],
+        shadow:[1,1,0,0], low:[1,0.75,0.45,0.25],
+        normal:[1,0.9,0.8,0.55], high:[1,1,0.9,0.75]
+    };
+    var FRAME_CAPS = [240, 160, 96, 48];
     function qualityFactor(kind, priority) {
         var q = _qualityLevel;
         if (q <= 0 || priority === 'critical') return 1;
-        var table = {
-            trail:[1,0.5,0.25,0], subemitter:[1,0.7,0.4,0.2],
-            ambient:[1,0.7,0.4,0.2], residue:[1,0.8,0.5,0.25],
-            shadow:[1,1,0,0], low:[1,0.75,0.45,0.25],
-            normal:[1,0.9,0.8,0.55], high:[1,1,0.9,0.75]
-        };
-        var row = table[kind] || table[priority] || table.normal;
+        var row = QUALITY_TABLE[kind] || QUALITY_TABLE[priority] || QUALITY_TABLE.normal;
         return row[Math.min(3, q)];
+    }
+    // MAJOR-11 global budgets. Degradation order (S15): trails,
+    // sub-emitters, ambient, residue, shadows, low/normal spawns;
+    // high and critical are last and keep a pool reserve. Critical is
+    // budgeted too (tag budget, frame cap, priority cap) but with the
+    // largest allowance, so god rays / boss aura survive ambient load.
+    function ambientBudget() {
+        return _ambientBudget > 0 ? _ambientBudget : Math.floor(POOL_SIZE * 0.5);
+    }
+    function priorityCap(priority) {
+        if (priority === 'ambient') return ambientBudget();
+        if (priority === 'residue') return Math.floor(POOL_SIZE * 0.35);
+        if (priority === 'low') return Math.floor(POOL_SIZE * 0.75);
+        if (priority === 'critical') return Math.floor(POOL_SIZE * 0.9);
+        return POOL_SIZE;
+    }
+    function setAmbientBudget(max) {
+        _ambientBudget = max == null ? 0 : Math.max(0, Math.floor(Number(max) || 0));
+        return ambientBudget();
     }
     function deterministicAccept(factor) {
         if (factor >= 1) return true;
@@ -1167,7 +1237,11 @@
             fps:_frameMsEma > 0 ? 1000 / _frameMsEma : 60,
             activeParticles:_activeParticles.length, poolSize:_pool.length,
             spawnedThisFrame:_spawnedThisFrame, dropped:_statsDropped,
-            sceneBudget:_sceneBudget, tagBudgets:cloneNested(_tagBudgets)
+            sceneBudget:_sceneBudget, tagBudgets:cloneNested(_tagBudgets),
+            ambientBudget:ambientBudget(),
+            priorityCounts:{critical:_priorityCounts.critical, high:_priorityCounts.high,
+                normal:_priorityCounts.normal, low:_priorityCounts.low,
+                ambient:_priorityCounts.ambient, residue:_priorityCounts.residue}
         };
     }
     function setTagBudget(tag, max) {
@@ -1202,10 +1276,18 @@
         var value = clampNumber(scale, 0, 8, 1);
         if (tag) _tagTimeScales[String(tag)] = value;
         else _globalTimeScale = value;
+        _timeScaleCache = Object.create(null);
         return value;
     }
     function getTimeScale(tag) {
         if (!tag) return _globalTimeScale;
+        var cachedScale = _timeScaleCache[tag];
+        if (cachedScale != null) return cachedScale;
+        var result = computeTimeScale(tag);
+        _timeScaleCache[tag] = result;
+        return result;
+    }
+    function computeTimeScale(tag) {
         var text = String(tag), best = null, bestLen = -1;
         for (var key in _tagTimeScales) {
             if (!Object.prototype.hasOwnProperty.call(_tagTimeScales, key)) continue;
@@ -1413,25 +1495,35 @@
         }
     }
 
+    var MERGE_NESTED = {
+        palette: true, trail: true, subEmitters: true, data: true, fields: true,
+        collide: true, shadow: true, audio: true
+    };
+    var MERGE_SLICE = {images:true, imageWeights:true, depthScale:true, depthOpacity:true};
+    function mergeValue(key, value) {
+        if (value == null) return value;
+        if (MERGE_SLICE[key] && Object.prototype.toString.call(value) === '[object Array]') {
+            return value.slice();
+        }
+        return MERGE_NESTED[key] ? cloneNested(value) : value;
+    }
     function mergeConfig(presetOrConfig, opts) {
+        // Base preset is read directly; nested values are cloned into
+        // out below, so isolation matches the old getPreset() clone
+        // without paying for two extra full clones per spawn.
         var base = typeof presetOrConfig === 'string'
-            ? (getPreset(presetOrConfig) || {})
+            ? (_presets[String(presetOrConfig).trim()] || {})
             : (presetOrConfig || {});
         var out = {};
-        var nested = {
-            images: true, imageWeights: true, palette: true,
-            trail: true, subEmitters: true, data: true, fields: true,
-            collide: true, shadow: true, depthScale: true, depthOpacity: true, audio: true
-        };
         for (var k in base) {
             if (Object.prototype.hasOwnProperty.call(base, k)) {
-                out[k] = nested[k] ? cloneNested(base[k]) : base[k];
+                out[k] = mergeValue(k, base[k]);
             }
         }
         if (opts) {
             for (var o in opts) {
                 if (Object.prototype.hasOwnProperty.call(opts, o)) {
-                    out[o] = nested[o] ? cloneNested(opts[o]) : opts[o];
+                    out[o] = mergeValue(o, opts[o]);
                 }
             }
         }
@@ -1439,13 +1531,20 @@
     }
 
     function queueDescendant(config, opts, ownerEmitter, delay, depth, trailToken, rng) {
-        if (_spawnQueue.length >= SPAWN_QUEUE_CAP) {
+        if (_spawnQueue.length - _spawnQueueHead >= SPAWN_QUEUE_CAP) {
             _statsDropped++;
             return false;
         }
+        // Callers build a fresh config per descendant; spawn() clones
+        // nested values via mergeConfig, so cloning here again was a
+        // pure cascade. opts is shallow-copied (scalar overrides).
+        var optsCopy = {};
+        if (opts) for (var ok in opts) {
+            if (Object.prototype.hasOwnProperty.call(opts, ok)) optsCopy[ok] = opts[ok];
+        }
         _spawnQueue.push({
-            config: cloneNested(config || {}),
-            opts: cloneNested(opts || {}),
+            config: config || {},
+            opts: optsCopy,
             ownerEmitter: ownerEmitter || null,
             delay: Math.max(0, Math.floor(clampNumber(delay, 0, 36000, 0))),
             depth: depth,
@@ -1487,8 +1586,8 @@
         var velocityFactor = inheritanceFactor(trail.inheritVelocity, 0);
         var cfg = {
             image: trail.image || trail.texture || null,
-            images: trail.images ? cloneNested(trail.images) : null,
-            imageWeights: trail.imageWeights ? cloneNested(trail.imageWeights) : null,
+            images: trail.images ? trail.images.slice() : null,
+            imageWeights: trail.imageWeights ? trail.imageWeights.slice() : null,
             imageMode: trail.imageMode || 'random',
             x: state.x,
             y: state.y,
@@ -1520,8 +1619,8 @@
             depthSort: trail.depthSort != null ? trail.depthSort : p.depthSort,
             depthOffset: p.depthOffset, depthBase: p.depthBase,
             depthNearY: p.depthNearY, depthFarY: p.depthFarY,
-            depthScale: p.depthScale ? cloneNested(p.depthScale) : null,
-            depthOpacity: p.depthOpacity ? cloneNested(p.depthOpacity) : null,
+            depthScale: p.depthScale ? p.depthScale.slice() : null,
+            depthOpacity: p.depthOpacity ? p.depthOpacity.slice() : null,
             frames: trail.frames,
             frameCols: trail.frameCols,
             frameRows: trail.frameRows,
@@ -1586,20 +1685,20 @@
             cfg.colorMid != null || cfg.colorEnd != null || cfg.palette != null;
 
         for (var i = 0; i < count; i++) {
-            var child = cloneNested(cfg);
-            if (child.x == null) child.x = state.x;
-            if (child.y == null) child.y = state.y;
-            if (!child.layer) child.layer = state.layer;
-            if (!child.space) child.space = state.space;
-            if (!Object.prototype.hasOwnProperty.call(child, 'tag')) child.tag = state.tag;
+            var childOpts = {};
+            if (cfg.x == null) childOpts.x = state.x;
+            if (cfg.y == null) childOpts.y = state.y;
+            if (!cfg.layer) childOpts.layer = state.layer;
+            if (!cfg.space) childOpts.space = state.space;
+            if (!Object.prototype.hasOwnProperty.call(cfg, 'tag')) childOpts.tag = state.tag;
             if (entry.inheritVelocity != null && entry.inheritVelocity !== false) {
-                child.vx = state.vx * velocityFactor;
-                child.vy = state.vy * velocityFactor;
+                childOpts.vx = state.vx * velocityFactor;
+                childOpts.vy = state.vy * velocityFactor;
             }
-            if (entry.inheritColor && !hasExplicitColor) child.tint = state.tint;
-            if (!entry.allowProtected) child.protected = false;
-            if (child.fieldResponse == null) child.fieldResponse = p.fieldResponse;
-            queueDescendant(child, {}, null, entry.delay || 0, p.depth + 1, null, p._rng);
+            if (entry.inheritColor && !hasExplicitColor) childOpts.tint = state.tint;
+            if (!entry.allowProtected) childOpts.protected = false;
+            if (cfg.fieldResponse == null) childOpts.fieldResponse = p.fieldResponse;
+            queueDescendant(cfg, childOpts, null, entry.delay || 0, p.depth + 1, null, p._rng);
         }
     }
 
@@ -1628,11 +1727,13 @@
     }
 
     function processSpawnQueue() {
-        var available = _spawnQueue.length;
+        var available = _spawnQueue.length - _spawnQueueHead;
         var budget = DESCENDANT_FRAME_BUDGET;
         var processed = 0;
-        while (processed < available && _spawnQueue.length > 0 && budget > 0) {
-            var item = _spawnQueue.shift();
+        while (processed < available && _spawnQueueHead < _spawnQueue.length && budget > 0) {
+            var item = _spawnQueue[_spawnQueueHead];
+            _spawnQueue[_spawnQueueHead] = null;
+            _spawnQueueHead++;
             processed++;
             if (item.delay > 0) {
                 item.delay -= Math.max(0.05, _globalTimeScale);
@@ -1650,6 +1751,13 @@
             if (!spawned && item.trailToken) {
                 item.trailToken.alive = Math.max(0, item.trailToken.alive - 1);
             }
+        }
+        if (_spawnQueueHead >= _spawnQueue.length) {
+            _spawnQueue = [];
+            _spawnQueueHead = 0;
+        } else if (_spawnQueueHead > 64) {
+            _spawnQueue = _spawnQueue.slice(_spawnQueueHead);
+            _spawnQueueHead = 0;
         }
     }
 
@@ -1700,14 +1808,16 @@
     }
     function removeField(ref) {
         var f=findField(ref); if(!f)return false;
-        _fields.splice(_fields.indexOf(f),1); return true;
+        var idx=_fields.indexOf(f);
+        _fields[idx]=_fields[_fields.length-1];_fields.length--;
+        return true;
     }
     function setFieldPos(ref,x,y){var f=findField(ref);if(!f)return false;f.x=Number(x);f.y=Number(y);f.follow=null;return true;}
     function setFieldStrength(ref,strength){var f=findField(ref);if(!f)return false;f.strength=Number(strength);return true;}
     function clearFields(tag) {
         if(!tag){var n=_fields.length;_fields=[];return n;}
         var removed=0;
-        for(var i=_fields.length-1;i>=0;i--) if(_fields[i].tags && _fields[i].tags.indexOf(tag)>=0){_fields.splice(i,1);removed++;}
+        for(var i=_fields.length-1;i>=0;i--) if(_fields[i].tags && _fields[i].tags.indexOf(tag)>=0){_fields[i]=_fields[_fields.length-1];_fields.length--;removed++;}
         return removed;
     }
     function getFields(){return _fields.slice();}
@@ -1723,11 +1833,11 @@
     function updateFields() {
         for(var i=_fields.length-1;i>=0;i--){
             var f=_fields[i];
-            if((f.ownerEmitter&&!f.ownerEmitter.active)||(f.ownerParticle&&!f.ownerParticle.active)){_fields.splice(i,1);continue;}
+            if((f.ownerEmitter&&!f.ownerEmitter.active)||(f.ownerParticle&&!f.ownerParticle.active)){_fields[i]=_fields[_fields.length-1];_fields.length--;continue;}
             var pos=fieldFollowPos(f);
             if(pos){f.x=pos.x+f.followOffsetX;f.y=pos.y+f.followOffsetY;}
             f.age += getTimeScale(f.tags && f.tags[0]);
-            if(f.life>0&&f.age>=f.life)_fields.splice(i,1);
+            if(f.life>0&&f.age>=f.life){_fields[i]=_fields[_fields.length-1];_fields.length--;}
         }
     }
     function fieldWeight(f,p) {
@@ -1794,6 +1904,7 @@
     }
     function refreshRegionFields() {
         _regionCache=null;
+        _regionFieldMerged=null;
         if(typeof $gameMap==='undefined'||!$gameMap||typeof $gameMap.regionId!=='function')return null;
         var mapId=$gameMap.mapId?$gameMap.mapId():0;
         var w=$gameMap.width?$gameMap.width():0,h=$gameMap.height?$gameMap.height():0;
@@ -1821,18 +1932,29 @@
     }
     function setRegionField(id,config) {
         id=Number(id);
+        _regionFieldMerged=null;
         if(config==null){delete _regionFieldOverrides[id];return true;}
         _regionFieldOverrides[id]=cloneNested(config);return true;
     }
+    // Merged region-field config is cached; rebuilt only when the map
+    // note/centers or an override changes. Callers must not mutate it.
     function getRegionFields() {
-        var out={},cache=regionCache();
+        var cache=regionCache();
+        if(_regionFieldMerged&&_regionFieldMerged._cache===cache)return _regionFieldMerged;
+        var out={},cacheRef=cache;
         for(var id in REGION_FIELD_DEFAULTS){
             var cfg={};var src=REGION_FIELD_DEFAULTS[id],k;
             for(k in src)cfg[k]=src[k];
             if(cache&&cache.notes[id])for(k in cache.notes[id])cfg[k]=cache.notes[id][k];
             if(_regionFieldOverrides[id])for(k in _regionFieldOverrides[id])cfg[k]=_regionFieldOverrides[id][k];
-            cfg.regionId=Number(id);cfg.center=cache?cache.centers[id]||null:null;out[id]=cfg;
+            cfg.regionId=Number(id);cfg.center=cache?cache.centers[id]||null:null;
+            cfg._tags=normalizeTags(cfg.tags);
+            cfg._pseudo={age:0,scale:cfg.scale||0.012,speed:cfg.speed||0.025,path:cfg.path};
+            out[id]=cfg;
         }
+        if(Object.defineProperty)Object.defineProperty(out,'_cache',{value:cacheRef,enumerable:false});
+        else out._cache=cacheRef;
+        _regionFieldMerged=out;
         return out;
     }
     function isBattleSceneNow() {
@@ -1846,13 +1968,12 @@
         var tw=$gameMap.tileWidth?$gameMap.tileWidth():48,th=$gameMap.tileHeight?$gameMap.tileHeight():48;
         var id=$gameMap.regionId(Math.floor(p.x/tw),Math.floor(p.y/th));
         if(!REGION_FIELD_DEFAULTS[id])return;
-        var all=getRegionFields(),cfg=all[id];
+        var cfg=getRegionFields()[id];
         if(!cfg||cfg.enabled===false)return;
-        var tags=normalizeTags(cfg.tags);
-        if(tags&&tags.indexOf(p.tag)<0)return;
-        var center=cfg.center||{x:p.x,y:p.y};
-        var pseudo={age:Graphics.frameCount||0,scale:cfg.scale||0.012,speed:cfg.speed||0.025,path:cfg.path};
-        applyFieldForce(p,cfg.type,center.x,center.y,cfg.angle||0,cfg.strength * (dt == null ? 1 : dt),1,pseudo);
+        if(cfg._tags&&cfg._tags.indexOf(p.tag)<0)return;
+        var center=cfg.center||p;
+        cfg._pseudo.age=Graphics.frameCount||0;
+        applyFieldForce(p,cfg.type,center.x,center.y,cfg.angle||0,cfg.strength * (dt == null ? 1 : dt),1,cfg._pseudo);
     }
     function applyFields(p, dt) {
         if(!p.fieldResponse)return;
@@ -1910,7 +2031,8 @@
         var r=Math.max(0,Number(c.radius||0));
         var groundY=c.groundY!=null?Number(c.groundY):(c.floorY!=null?Number(c.floorY):null);
         if(groundY!=null&&p.y+r>=groundY&&p.vy>=0){p.y=groundY-r;return collisionHit(p,{surface:'ground',x:p.x,y:p.y,normalX:0,normalY:-1});}
-        var bounds=c.bounds||(c.screenBounds?{x:0,y:0,width:Graphics.width||960,height:Graphics.height||540}:null);
+        var bounds=c.bounds||null;
+        if(!bounds&&c.screenBounds){_screenBounds.width=Graphics.width||960;_screenBounds.height=Graphics.height||540;bounds=_screenBounds;}
         if(bounds){
             if(p.x-r<bounds.x){p.x=bounds.x+r;return collisionHit(p,{surface:'bounds-left',x:p.x,y:p.y,normalX:1,normalY:0});}
             if(p.x+r>bounds.x+bounds.width){p.x=bounds.x+bounds.width-r;return collisionHit(p,{surface:'bounds-right',x:p.x,y:p.y,normalX:-1,normalY:0});}
@@ -1947,7 +2069,8 @@
     }
 
     function spawnInternal(presetOrConfig, opts, ownerEmitter, internalContext) {
-        if (typeof presetOrConfig === 'string' && !getPreset(presetOrConfig)) {
+        if (typeof presetOrConfig === 'string' &&
+            !_presets[String(presetOrConfig).trim()]) {
             console.warn('[ParticleCore] Unknown preset "' + presetOrConfig + '"; spawn skipped.');
             _statsDropped++;
             return null;
@@ -1955,13 +2078,31 @@
         var cfg = mergeConfig(presetOrConfig, opts);
         var priority = priorityOf(cfg);
         var spawnTag = cfg.tag || cfg.owner || null;
+        // MAJOR-11: every priority is budgeted. Critical gets the
+        // largest frame/scene allowance and is exempt only from the
+        // quality accept roll (it degrades last, S15); explicit tag
+        // budgets and the critical priority cap still bind it.
+        var frameCap = priority === 'critical' ? POOL_SIZE : FRAME_CAPS[_qualityLevel];
+        if (_spawnedThisFrame >= frameCap) { _statsDropped++; return null; }
+        if (_sceneBudget > 0) {
+            var sceneCap = priority === 'critical'
+                ? Math.max(_sceneBudget, Math.floor(POOL_SIZE * 0.9)) : _sceneBudget;
+            if (_activeParticles.length >= sceneCap) { _statsDropped++; return null; }
+        }
+        if (spawnTag && _tagBudgets[spawnTag] && (_tagCounts[spawnTag] || 0) >= _tagBudgets[spawnTag]) {
+            _statsDropped++; return null;
+        }
+        if (_priorityCounts[priority] >= priorityCap(priority)) {
+            _statsDropped++; return null;
+        }
+        // Pool reserve: ambient/residue/low yield the last 96 slots,
+        // normal the last 48, to high/critical (soul, magical, boss).
+        if (priority === 'ambient' || priority === 'residue' || priority === 'low') {
+            if (_activeParticles.length >= POOL_SIZE - 96) { _statsDropped++; return null; }
+        } else if (priority === 'normal') {
+            if (_activeParticles.length >= POOL_SIZE - 48) { _statsDropped++; return null; }
+        }
         if (priority !== 'critical') {
-            var frameCap = [240,160,96,48][_qualityLevel];
-            if (_spawnedThisFrame >= frameCap) { _statsDropped++; return null; }
-            if (_sceneBudget > 0 && _activeParticles.length >= _sceneBudget) { _statsDropped++; return null; }
-            if (spawnTag && _tagBudgets[spawnTag] && (_tagCounts[spawnTag] || 0) >= _tagBudgets[spawnTag]) {
-                _statsDropped++; return null;
-            }
             var acceptKind = priority === 'ambient' ? 'ambient' : (priority === 'residue' ? 'residue' : priority);
             if (!deterministicAccept(qualityFactor(acceptKind, priority))) { _statsDropped++; return null; }
         }
@@ -1993,7 +2134,7 @@
         p.emitter = ownerEmitter || null;
         p.tag = spawnTag;
         p.priority = priority;
-        p.audio = cfg.audio && typeof cfg.audio === 'object' ? cloneNested(cfg.audio) : null;
+        p.audio = cfg.audio && typeof cfg.audio === 'object' ? cfg.audio : null;
         p._rng = _currentRng || (ownerEmitter && ownerEmitter._rng) || null;
         p._lastTrailStep = 0;
         p._lastTravelStep = 0;
@@ -2005,10 +2146,13 @@
         p.depth = internalContext && internalContext.descendant ?
             Math.max(0, Math.min(MAX_DESCENDANT_DEPTH, Math.floor(Number(internalContext.depth) || 0))) : 0;
         p._trailToken = internalContext && internalContext.trailToken ? internalContext.trailToken : null;
-        p.trail = cfg.trail && typeof cfg.trail === 'object' ? cloneNested(cfg.trail) : null;
+        p.trail = cfg.trail && typeof cfg.trail === 'object' ? cfg.trail : null;
         p.trailToken = p.trail ? { alive: 0 } : null;
-        p._subEmitterConfig = cfg.subEmitters ? cloneNested(cfg.subEmitters) : null;
         p.subEmitters = cfg.subEmitters && Object.prototype.toString.call(cfg.subEmitters) === '[object Array]' ?
+            cfg.subEmitters : null;
+        // Pristine copy only when recursive trails can re-read it;
+        // live entries accumulate _fired/_lastStep flags.
+        p._subEmitterConfig = (p.subEmitters && p.trail && p.trail.allowSubEmitters) ?
             cloneNested(cfg.subEmitters) : null;
         p.space = cfg.space || (layerName === 'overlay' ? 'screen' : 'world');
         p.layer = layerName;
@@ -2131,7 +2275,7 @@
         p.data = cfg.data ? shallowCopyObj(cfg.data) : {};
         p.fieldResponse = cfg.fieldResponse != null ? clampNumber(cfg.fieldResponse,-4,4,1) :
             ((p.protected || p.tag === 'godrays') ? 0 : 1);
-        p.collide = cfg.collide && typeof cfg.collide === 'object' ? cloneNested(cfg.collide) : null;
+        p.collide = cfg.collide && typeof cfg.collide === 'object' ? cfg.collide : null;
         if (p.collide && typeof cfg.collide.onCollide === 'function') p.collide.onCollide = cfg.collide.onCollide;
         p._collideCooldown = 0;
         p._collidedOnce = false;
@@ -2140,9 +2284,9 @@
         p.depthBase = Number(cfg.depthBase || 0);
         p.depthNearY = cfg.depthNearY != null ? Number(cfg.depthNearY) : (Graphics.height || 540);
         p.depthFarY = cfg.depthFarY != null ? Number(cfg.depthFarY) : 0;
-        p.depthScale = cfg.depthScale ? cloneNested(cfg.depthScale) : null;
-        p.depthOpacity = cfg.depthOpacity ? cloneNested(cfg.depthOpacity) : null;
-        p.shadow = cfg.shadow && typeof cfg.shadow === 'object' && qualityFactor('shadow', priority) > 0 ? cloneNested(cfg.shadow) : null;
+        p.depthScale = cfg.depthScale ? cfg.depthScale : null;
+        p.depthOpacity = cfg.depthOpacity ? cfg.depthOpacity : null;
+        p.shadow = cfg.shadow && typeof cfg.shadow === 'object' && qualityFactor('shadow', priority) > 0 ? cfg.shadow : null;
         p.baseZIndex = cfg.zIndex != null ? Number(cfg.zIndex) : 0;
 
         p.active = true;
@@ -2160,7 +2304,9 @@
             spr.zIndex = cfg.zIndex != null ? Number(cfg.zIndex) : 0;
         }
 
-        var pos = p.space === 'world' ? worldToLayerPixels(p.x, p.y, p.layer) : { x: p.x, y: p.y };
+        var pos = _posScratch;
+        if (p.space === 'world') worldToLayerPixels(p.x, p.y, p.layer, pos);
+        else { pos.x = p.x; pos.y = p.y; }
         spr.x = pos.x;
         spr.y = pos.y;
         spr.applyFrame(p);
@@ -2181,8 +2327,11 @@
                 shadowContainer.addChild(p.shadowSprite);
             }
         }
+        p._activeIndex = _activeParticles.length;
         _activeParticles.push(p);
         p._counted = true;
+        _priorityCounts[priority]++;
+        if (ownerEmitter) ownerEmitter._particleCount = (ownerEmitter._particleCount || 0) + 1;
         if (p.tag) _tagCounts[p.tag] = (_tagCounts[p.tag] || 0) + 1;
         _spawnedThisFrame++;
         if (!ownerEmitter) createEmbeddedFields(cfg, null, p);
@@ -2202,7 +2351,7 @@
         if (opts && opts.seed != null) cfgSeed = opts.seed;
         else if (presetOrConfig && typeof presetOrConfig === 'object' && presetOrConfig.seed != null) cfgSeed = presetOrConfig.seed;
         else if (typeof presetOrConfig === 'string') {
-            var preset = getPreset(presetOrConfig);
+            var preset = _presets[String(presetOrConfig).trim()];
             if (preset && preset.seed != null) cfgSeed = preset.seed;
         }
         var rng = (internalContext && internalContext.rng) ||
@@ -2213,7 +2362,8 @@
         });
     }
     function createEmitterInternal(presetOrConfig, opts) {
-        if (typeof presetOrConfig === 'string' && !getPreset(presetOrConfig)) {
+        if (typeof presetOrConfig === 'string' &&
+            !_presets[String(presetOrConfig).trim()]) {
             console.warn('[ParticleCore] Unknown preset "' + presetOrConfig + '"; emitter skipped.');
             return null;
         }
@@ -2255,6 +2405,8 @@
             age: 0,
             active: true,
             ephemeral: true,
+            _particleCount: 0,
+            _presetName: typeof presetOrConfig === 'string' ? presetOrConfig : null,
             priority: priorityOf(cfg),
             _rng: cfg.seed != null ? makeRng(cfg.seed) : _currentRng
         };
@@ -2290,7 +2442,7 @@
         if (opts && opts.seed != null) seed = opts.seed;
         else if (presetOrConfig && typeof presetOrConfig === 'object' && presetOrConfig.seed != null) seed = presetOrConfig.seed;
         else if (typeof presetOrConfig === 'string') {
-            var preset = getPreset(presetOrConfig);
+            var preset = _presets[String(presetOrConfig).trim()];
             if (preset && preset.seed != null) seed = preset.seed;
         }
         var rng = seed != null ? makeRng(seed) : _currentRng;
@@ -2343,8 +2495,9 @@
         if (emitter.priority && emitter.priority !== 'critical') {
             var kind = emitter.priority === 'ambient' ? 'ambient' :
                 (emitter.priority === 'residue' ? 'residue' : emitter.priority);
-            count = Math.floor(count * qualityFactor(kind, emitter.priority));
-            if (count <= 0 && qualityFactor(kind, emitter.priority) > 0) count = deterministicAccept(qualityFactor(kind, emitter.priority)) ? 1 : 0;
+            var factor = qualityFactor(kind, emitter.priority);
+            count = Math.floor(count * factor);
+            if (count <= 0 && factor > 0) count = deterministicAccept(factor) ? 1 : 0;
         }
         for (var i = 0; i < count; i++) {
             if (!emitter.active) break;
@@ -2391,10 +2544,16 @@
         if (!emitter) return;
         emitter.active = false;
         for (var fi = _fields.length - 1; fi >= 0; fi--) {
-            if (_fields[fi].ownerEmitter === emitter) _fields.splice(fi, 1);
+            if (_fields[fi].ownerEmitter === emitter) {
+                _fields[fi] = _fields[_fields.length - 1];
+                _fields.length--;
+            }
         }
         var idx = _activeEmitters.indexOf(emitter);
-        if (idx >= 0) _activeEmitters.splice(idx, 1);
+        if (idx >= 0) {
+            _activeEmitters[idx] = _activeEmitters[_activeEmitters.length - 1];
+            _activeEmitters.length--;
+        }
 
         if (killOwnedParticles) {
             for (var i = _activeParticles.length - 1; i >= 0; i--) {
@@ -2424,11 +2583,14 @@
         _activeParticles = [];
         _activeEmitters = [];
         _spawnQueue = [];
+        _spawnQueueHead = 0;
         _fields = [];
         _regionCache = null;
+        _regionFieldMerged = null;
         _variantState = Object.create(null);
         _variantStateCount = 0;
         _tagCounts = Object.create(null);
+        _priorityCounts = {critical:0, high:0, normal:0, low:0, ambient:0, residue:0};
         if (_debugSprite) _debugSprite.visible = false;
         _layers = null;
         _attachedScene = null;
@@ -2457,6 +2619,7 @@
         var scene = SceneManager._scene;
         if (!scene) return;
         ensureSceneLayers(scene);
+        restorePendingAmbientEmitters(scene);
         _frame++;
         _spawnedThisFrame = 0;
         if (_paused || isBattleHitStopBlocking(scene)) { updateDebugOverlay(); return; }
@@ -2465,7 +2628,8 @@
         for (var eIdx = _activeEmitters.length - 1; eIdx >= 0; eIdx--) {
             var em = _activeEmitters[eIdx];
             if (!em || !em.active) {
-                _activeEmitters.splice(eIdx, 1);
+                _activeEmitters[eIdx] = _activeEmitters[_activeEmitters.length - 1];
+                _activeEmitters.length--;
                 continue;
             }
             var emitterDt = getTimeScale(em.config && em.config.tag);
@@ -2488,14 +2652,18 @@
 
             if (em.duration >= 0 && em.age >= em.duration) {
                 em.active = false;
-                _activeEmitters.splice(eIdx, 1);
+                _activeEmitters[eIdx] = _activeEmitters[_activeEmitters.length - 1];
+                _activeEmitters.length--;
             }
         }
 
         for (var i = _activeParticles.length - 1; i >= 0; i--) {
             var p = _activeParticles[i];
             if (!p || !p.active) {
-                _activeParticles.splice(i, 1);
+                var lastP = _activeParticles[_activeParticles.length - 1];
+                _activeParticles[i] = lastP;
+                lastP._activeIndex = i;
+                _activeParticles.length--;
                 continue;
             }
 
@@ -2560,7 +2728,9 @@
             if (!p.active) continue;
 
             var spr = p.sprite;
-            var pos = p.space === 'world' ? worldToLayerPixels(drawX, drawY, p.layer) : { x: drawX, y: drawY };
+            var pos = _posScratch;
+            if (p.space === 'world') worldToLayerPixels(drawX, drawY, p.layer, pos);
+            else { pos.x = drawX; pos.y = drawY; }
 
             var sx = p.startScaleX + (p.endScaleX - p.startScaleX) * t;
             var sy = p.startScaleY + (p.endScaleY - p.startScaleY) * t;
@@ -2590,9 +2760,15 @@
             }
             if (p.shadow && p.shadowSprite) {
                 var sh = p.shadow;
-                var shadowPos = p.space === 'world' ?
-                    worldToLayerPixels(p.x + Number(sh.offsetX || 0), p.y + Number(sh.offsetY != null ? sh.offsetY : 18), sh.layer || 'ground') :
-                    {x:p.x + Number(sh.offsetX || 0), y:p.y + Number(sh.offsetY != null ? sh.offsetY : 18)};
+                var shadowPos = _shadowScratch;
+                if (p.space === 'world') {
+                    worldToLayerPixels(p.x + Number(sh.offsetX || 0),
+                        p.y + Number(sh.offsetY != null ? sh.offsetY : 18),
+                        sh.layer || 'ground', shadowPos);
+                } else {
+                    shadowPos.x = p.x + Number(sh.offsetX || 0);
+                    shadowPos.y = p.y + Number(sh.offsetY != null ? sh.offsetY : 18);
+                }
                 p.shadowSprite.x = shadowPos.x;
                 p.shadowSprite.y = shadowPos.y;
                 p.shadowSprite.scale.x = Math.abs(sx) * Number(sh.scaleX != null ? sh.scaleX : 1);
@@ -2620,9 +2796,10 @@
             }
             spr.applyFrame(p);
 
-            if (p.trail && qualityFactor('trail', p.priority) > 0) {
+            var trailFactor = p.trail ? qualityFactor('trail', p.priority) : 0;
+            if (p.trail && trailFactor > 0) {
                 var trailInterval = Math.max(1, Math.floor(clampNumber(p.trail.interval, 1, 36000, 2) /
-                    Math.max(0.05, qualityFactor('trail', p.priority))));
+                    Math.max(0.05, trailFactor)));
                 var trailStep = Math.floor(p.age / trailInterval);
                 if (trailStep > p._lastTrailStep) {
                     p._lastTrailStep = trailStep;
@@ -2646,18 +2823,167 @@
     }
 
     // ================================================================
+    // MAJOR-24: generic ambient emitter persistence.
+    // Continuous (duration<0) ambient/low emitters created directly
+    // through ParticleCore / ParticlePresets.start are captured into
+    // save data and across scene push/pop, then restored on return
+    // to the same map with a deterministic re-seed (stored seed, or
+    // hash of tag+map+index). Systems with their own snapshot
+    // (ParticleMap, ParticleEffects, ParticleAtmosphere, decals,
+    // battle, beams, god rays, swarm, mist) are excluded by tag to
+    // avoid double restore. cfg.persistAmbient:true forces capture
+    // of a finite emitter; false opts out. Transient single spawns
+    // are never persisted.
+    // ================================================================
+    function sanitizeForSave(value, depth) {
+        if (value == null || depth > 6) return null;
+        var t = typeof value;
+        if (t === 'number' || t === 'string' || t === 'boolean') return value;
+        if (t !== 'object') return null;
+        var proto = Object.getPrototypeOf ? Object.getPrototypeOf(value) : null;
+        var isArray = Object.prototype.toString.call(value) === '[object Array]';
+        if (!isArray && proto !== Object.prototype && proto !== null) return null;
+        var out = isArray ? [] : {};
+        if (isArray) {
+            for (var i = 0; i < value.length; i++) out.push(sanitizeForSave(value[i], depth + 1));
+        } else {
+            for (var k in value) {
+                if (!Object.prototype.hasOwnProperty.call(value, k)) continue;
+                if (k === 'onUpdate' || k === 'onSpawn' || k === 'onCollide' ||
+                    k === 'ownerEmitter' || k === 'ownerParticle') continue;
+                if (k === 'follow' && typeof value[k] !== 'string') continue;
+                var clean = sanitizeForSave(value[k], depth + 1);
+                if (clean != null) out[k] = clean;
+            }
+        }
+        return out;
+    }
+    function ambientEmitterOwnedElsewhere(tag) {
+        if (!tag) return false;
+        return tag.indexOf('particlemap:') === 0 ||
+            tag.indexOf('particlebattle:') === 0 ||
+            tag === 'godrays' || tag === 'swarm' || tag === 'mist' ||
+            tag === 'ripple' || tag === 'beam' || tag === 'spotlight' ||
+            tag === 'foliage' ||
+            tag.indexOf('particlepreset:magical_cast') === 0 ||
+            tag.indexOf('particlepreset:soul_departure') === 0 ||
+            tag.indexOf('soul_departure:') === 0;
+    }
+    function currentMapIdSafe() {
+        return (typeof $gameMap !== 'undefined' && $gameMap && $gameMap.mapId)
+            ? $gameMap.mapId() : null;
+    }
+    function captureAmbientEmitters() {
+        var list = [];
+        if (isBattleSceneNow()) return list;
+        var mapId = currentMapIdSafe();
+        for (var i = 0; i < _activeEmitters.length; i++) {
+            var em = _activeEmitters[i];
+            if (!em || !em.active || !em.config) continue;
+            var cfg = em.config;
+            if (cfg.persistAmbient === false) continue;
+            var tag = cfg.tag || cfg.owner || null;
+            if (ambientEmitterOwnedElsewhere(tag)) continue;
+            var continuous = em.duration < 0;
+            var eligible = cfg.persistAmbient === true ||
+                (continuous && em.priority !== 'critical' &&
+                    em.priority !== 'high');
+            if (!eligible) continue;
+            var clean = sanitizeForSave(cfg, 0) || {};
+            clean.x = em.x;
+            clean.y = em.y;
+            if (em.fields && em.fields.length > 0) {
+                var fields = [];
+                for (var f = 0; f < em.fields.length; f++) {
+                    var fc = sanitizeForSave(em.fields[f], 0);
+                    if (fc) { delete fc.follow; fields.push(fc); }
+                }
+                if (fields.length > 0) clean.fields = fields;
+            }
+            if (clean.seed == null) {
+                clean.seed = hashSeed(String(tag || em._presetName || 'ambient') +
+                    '|' + mapId + '|' + list.length);
+            }
+            list.push({config: clean, preset: em._presetName || null,
+                tag: tag, mapId: mapId});
+        }
+        return list;
+    }
+    function restorePendingAmbientEmitters(scene) {
+        if (!_pendingAmbientEmitters || _pendingAmbientEmitters.length === 0) {
+            _pendingAmbientEmitters = null;
+            return;
+        }
+        if (!scene || isBattleSceneNow()) return;
+        var isMap = (typeof Scene_Map === 'function' && scene instanceof Scene_Map) ||
+            !!(scene._spriteset && scene._spriteset._tilemap);
+        if (!isMap) return;
+        var pending = _pendingAmbientEmitters;
+        _pendingAmbientEmitters = null;
+        var mapId = currentMapIdSafe();
+        for (var i = 0; i < pending.length; i++) {
+            var entry = pending[i];
+            if (!entry || !entry.config) continue;
+            if (entry.mapId != null && mapId != null && entry.mapId !== mapId) continue;
+            var cfg = entry.config;
+            // Deterministic re-seed: same tag+map+index every load.
+            if (cfg.seed == null) {
+                cfg.seed = hashSeed(String(entry.tag || entry.preset || 'ambient') +
+                    '|' + mapId + '|' + i);
+            }
+            createEmitter(cfg, {x: cfg.x, y: cfg.y, tag: entry.tag || cfg.tag});
+        }
+    }
+    if (typeof DataManager !== 'undefined' && DataManager.makeSaveContents) {
+        var _PC_makeSaveContents = DataManager.makeSaveContents;
+        DataManager.makeSaveContents = function() {
+            var contents = _PC_makeSaveContents.call(this);
+            var list = captureAmbientEmitters();
+            if (list.length === 0 && _ambientEmitterStack.length > 0) {
+                list = _ambientEmitterStack[_ambientEmitterStack.length - 1].data;
+            }
+            contents.particleCoreAmbientEmitters = list;
+            return contents;
+        };
+        var _PC_extractSaveContents = DataManager.extractSaveContents;
+        DataManager.extractSaveContents = function(contents) {
+            _PC_extractSaveContents.call(this, contents);
+            _ambientEmitterStack = [];
+            _pendingAmbientEmitters = contents
+                ? contents.particleCoreAmbientEmitters : null;
+        };
+    }
+
+    // ================================================================
     // Scene Lifecycle Hooks (Ephemeral Cleanup on Scene / Map Change)
     // ================================================================
     var _SceneManager_goto = SceneManager.goto;
     SceneManager.goto = function(sceneClass) {
+        // SceneManager.push internally calls goto; that nested goto
+        // must not consume/clear the just-captured stack entry.
+        var top = _ambientEmitterInPush ? null
+            : _ambientEmitterStack[_ambientEmitterStack.length - 1];
+        if (top && top.sceneClass === sceneClass && top.mapId === currentMapIdSafe()) {
+            _pendingAmbientEmitters = top.data;
+            _ambientEmitterStack.pop();
+        } else if (top) {
+            _ambientEmitterStack = [];
+        }
         clearAllParticlesAndEmitters();
         _SceneManager_goto.call(this, sceneClass);
     };
 
     var _SceneManager_push = SceneManager.push;
     SceneManager.push = function(sceneClass) {
+        _ambientEmitterStack.push({
+            sceneClass: SceneManager._scene ? SceneManager._scene.constructor : null,
+            mapId: currentMapIdSafe(),
+            data: captureAmbientEmitters()
+        });
         clearAllParticlesAndEmitters();
+        _ambientEmitterInPush = true;
         _SceneManager_push.call(this, sceneClass);
+        _ambientEmitterInPush = false;
     };
 
     var _Scene_Base_update = Scene_Base.prototype.update;
@@ -2713,6 +3039,9 @@
         getPerformance:       getPerformance,
         setTagBudget:         setTagBudget,
         setSceneBudget:       setSceneBudget,
+        setAmbientBudget:     setAmbientBudget,
+        getTagCount:          getTagCount,
+        captureAmbientEmitters: captureAmbientEmitters,
         validateConfig:       validateConfig,
         validatePreset:       validatePreset,
         setDebugOverlay:      setDebugOverlay,

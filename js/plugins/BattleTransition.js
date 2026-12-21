@@ -1,6 +1,10 @@
 /*:
  * @plugindesc v3.1 Pixel Dither Dissolve between Scene_Map and Scene_Battle.
- * Requires BattleEngine. Place after BattleTarget.
+ * Requires BattleEngine. Load order: after BattleTarget and
+ * BattleBack, before TopMessageStrip and BattleEndScreen
+ * (BattleEndScreen registers last and wraps finishBattle/update/
+ * terminate outside this plugin). Wrapper contract: captured
+ * previous methods are called through a typeof guard.
  * @author
  *
  * @param Enabled
@@ -24,8 +28,8 @@
  *
  * @param Reveal Frames
  * @desc Bayer dither reveal and reverse pixel-size time.
- * 42 frames = 700ms at 60 FPS.
- * @default 42
+ * 120 frames = 2.0s at 60 FPS (registered value; MAJOR-06 sync).
+ * @default 120
  *
  * @param Dither Block
  * @desc Bayer dither block size in pixels. 4 gives fine detailed pattern.
@@ -725,7 +729,7 @@
     var _BT_Scene_Map_launchBattle = Scene_Map.prototype.launchBattle;
     Scene_Map.prototype.launchBattle = function() {
         if (styleForBattle() !== 'pixel-dither-dissolve') {
-            _BT_Scene_Map_launchBattle.call(this);
+            if (_BT_Scene_Map_launchBattle) _BT_Scene_Map_launchBattle.call(this);
             return;
         }
 
@@ -737,7 +741,7 @@
             snapshot.smooth = false;
         } catch (e) {
             pendingTransition = null;
-            _BT_Scene_Map_launchBattle.call(this);
+            if (_BT_Scene_Map_launchBattle) _BT_Scene_Map_launchBattle.call(this);
             return;
         }
 
@@ -824,12 +828,12 @@
             renderTransition(this._battleTransition);
             return;
         }
-        _BT_Scene_Map_updateEncounterEffect.call(this);
+        if (_BT_Scene_Map_updateEncounterEffect) _BT_Scene_Map_updateEncounterEffect.call(this);
     };
 
     var _BT_Scene_Map_create = Scene_Map.prototype.create;
     Scene_Map.prototype.create = function() {
-        _BT_Scene_Map_create.call(this);
+        if (_BT_Scene_Map_create) _BT_Scene_Map_create.call(this);
         if (pendingTransition &&
                 pendingTransition.direction === 'battle-to-map') {
             this._battleTransition = pendingTransition;
@@ -842,12 +846,12 @@
                 pendingTransition.direction === 'battle-to-map') {
             return false;
         }
-        return _BT_Scene_Map_needsFadeIn.call(this);
+        return _BT_Scene_Map_needsFadeIn ? _BT_Scene_Map_needsFadeIn.call(this) : false;
     };
 
     var _BT_Scene_Map_start = Scene_Map.prototype.start;
     Scene_Map.prototype.start = function() {
-        _BT_Scene_Map_start.call(this);
+        if (_BT_Scene_Map_start) _BT_Scene_Map_start.call(this);
         if (!pendingTransition ||
                 pendingTransition.direction !== 'battle-to-map') {
             return;
@@ -862,7 +866,7 @@
         if (!pendingTransition ||
                 pendingTransition.direction !== 'battle-to-map' ||
                 this._battleTransition !== pendingTransition) {
-            _BT_Scene_Map_update.call(this);
+            if (_BT_Scene_Map_update) _BT_Scene_Map_update.call(this);
             return;
         }
 
@@ -896,13 +900,13 @@
             return;
         }
 
-        _BT_Scene_Map_update.call(this);
+        if (_BT_Scene_Map_update) _BT_Scene_Map_update.call(this);
     };
 
     var _BT_Scene_Map_terminate = Scene_Map.prototype.terminate;
     Scene_Map.prototype.terminate = function() {
         var keepForBattle = SceneManager.isNextScene(Scene_Battle);
-        _BT_Scene_Map_terminate.call(this);
+        if (_BT_Scene_Map_terminate) _BT_Scene_Map_terminate.call(this);
         if (!keepForBattle) clearTransition(this);
         this._battleTransitionOverlay = null;
         this._battleTransition = null;
@@ -910,7 +914,7 @@
 
     var _BT_Scene_Battle_create = Scene_Battle.prototype.create;
     Scene_Battle.prototype.create = function() {
-        _BT_Scene_Battle_create.call(this);
+        if (_BT_Scene_Battle_create) _BT_Scene_Battle_create.call(this);
         if (!pendingTransition ||
                 pendingTransition.direction !== 'map-to-battle') return;
         pendingTransition.phase = 'battle-settle';
@@ -923,7 +927,7 @@
 
     var _BT_Scene_Battle_start = Scene_Battle.prototype.start;
     Scene_Battle.prototype.start = function() {
-        _BT_Scene_Battle_start.call(this);
+        if (_BT_Scene_Battle_start) _BT_Scene_Battle_start.call(this);
         if (!pendingTransition ||
                 pendingTransition.direction !== 'map-to-battle') return;
         pendingTransition.phase = 'battle-settle';
@@ -949,7 +953,7 @@
                 pendingTransition.phase === 'battle-settle') {
             this._startAnimFrame = (this._startAnimFrame || 0) + 1;
         }
-        _BT_Scene_Battle_updateStartPhase.call(this);
+        if (_BT_Scene_Battle_updateStartPhase) _BT_Scene_Battle_updateStartPhase.call(this);
     };
 
     var _BT_Scene_Battle_finishBattle = Scene_Battle.prototype.finishBattle;
@@ -958,13 +962,13 @@
         // return dither suppressed for this finish only.
         if (window.BattleEndScreenSuppressReturn) {
             window.BattleEndScreenSuppressReturn = false;
-            _BT_Scene_Battle_finishBattle.call(this);
+            if (_BT_Scene_Battle_finishBattle) _BT_Scene_Battle_finishBattle.call(this);
             return;
         }
         if (pendingTransition ||
                 styleForBattle() !== 'pixel-dither-dissolve' ||
                 typeof _BT_Scene_Battle_finishBattle !== 'function') {
-            _BT_Scene_Battle_finishBattle.call(this);
+            if (_BT_Scene_Battle_finishBattle) _BT_Scene_Battle_finishBattle.call(this);
             return;
         }
 
@@ -987,7 +991,7 @@
             (result === 'defeat' && BattleManager.canLose &&
             BattleManager.canLose());
         if (!returnsToMap) {
-            _BT_Scene_Battle_finishBattle.call(this);
+            if (_BT_Scene_Battle_finishBattle) _BT_Scene_Battle_finishBattle.call(this);
             return;
         }
 
@@ -996,7 +1000,7 @@
             snapshot = captureScene(this, false);
             snapshot.smooth = false;
         } catch (e) {
-            _BT_Scene_Battle_finishBattle.call(this);
+            if (_BT_Scene_Battle_finishBattle) _BT_Scene_Battle_finishBattle.call(this);
             return;
         }
 
@@ -1072,7 +1076,7 @@
     var _BT_Scene_Battle_update = Scene_Battle.prototype.update;
     Scene_Battle.prototype.update = function() {
         if (!pendingTransition || this._battleTransition !== pendingTransition) {
-            _BT_Scene_Battle_update.call(this);
+            if (_BT_Scene_Battle_update) _BT_Scene_Battle_update.call(this);
             return;
         }
 
@@ -1108,12 +1112,12 @@
             renderTransition(pendingTransition);
             if (pendingTransition.deferredFinishFrame > 10) {
                 clearTransition(this);
-                _BT_Scene_Battle_update.call(this);
+                if (_BT_Scene_Battle_update) _BT_Scene_Battle_update.call(this);
             }
             return;
         }
 
-        _BT_Scene_Battle_update.call(this);
+        if (_BT_Scene_Battle_update) _BT_Scene_Battle_update.call(this);
         pendingTransition.frame++;
         pendingTransition.battleSettleFrame++;
         pendingTransition.readiness = battleReadiness(this, pendingTransition);
@@ -1138,7 +1142,7 @@
             this._battleTransitionOverlay = null;
             this._battleTransition = null;
         }
-        _BT_Scene_Battle_terminate.call(this);
+        if (_BT_Scene_Battle_terminate) _BT_Scene_Battle_terminate.call(this);
     };
 
     window.BattleTransition = {
