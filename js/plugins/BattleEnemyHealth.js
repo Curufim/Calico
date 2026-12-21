@@ -284,9 +284,10 @@
         this.addChild(this._statusSprite);
         this._lastStatusKey = '';
 
-        this._layerSprite = new Sprite(new Bitmap(54, 14));
-        this._layerSprite.x = 0;
-        this._layerSprite.y = -14;
+        this._layerSprite = new Sprite(new Bitmap(96, 14));
+        this._layerSprite.anchor.x = 1;
+        this._layerSprite.x = -4;
+        this._layerSprite.y = -1;
         this.addChild(this._layerSprite);
 
         this._exactSprite = new Sprite(new Bitmap(64, 14));
@@ -501,21 +502,30 @@
         var layer = this._visibleLayer(roundedHP, layers);
         var totalLayers = layers.length;
         var current = layer ? layer.layerIndex + 1 : 0;
-        var key = current + '/' + totalLayers;
+        // Surplus order left-to-right: numerals - diamonds - hearts.
+        // Hearts span/gauge alignment unchanged; label extends left.
+        var layerSpan = layer ? layer.maxHearts * HEART_SIZE +
+            (layer.maxHearts - 1) * HEART_GAP : SLOT_SPAN;
+        var heartsStartX = Math.floor((SLOT_SPAN - layerSpan) / 2);
+        var key = current + '/' + totalLayers + '@' + heartsStartX;
         if (key === this._lastLayerKey) return;
         this._lastLayerKey = key;
+        this._layerSprite.x = heartsStartX - 4;
         var bmp = this._layerSprite.bitmap;
         var ctx = bmp._context;
         bmp.clear();
         if (totalLayers > 1 && current > 0) {
             var roman = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX'][current - 1] || String(current);
+            var romanW = roman.length * 10;
+            var contentW = romanW + 2 + totalLayers * 7;
+            var startX = bmp.width - contentW;
             bmp.fontSize = 10;
             bmp.textColor = '#ffffff';
             bmp.outlineColor = 'rgba(0,0,0,0.95)';
             bmp.outlineWidth = 3;
-            bmp.drawText(roman, 0, 0, 28, 14, 'left');
+            bmp.drawText(roman, startX, 0, romanW + 4, 14, 'left');
             for (var i = 0; i < totalLayers; i++) {
-                var x = 30 + i * 7;
+                var x = startX + romanW + 5 + i * 7;
                 var y = 7;
                 ctx.save();
                 ctx.beginPath();

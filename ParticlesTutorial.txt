@@ -136,8 +136,8 @@ variations spawn staggered inside a central 16x16px area in
 normal blend mode, each large mote keeping one faint pastel
 rainbow color for its whole life. Each drifts upward a short
 distance on its own widening x*sin(x)-like curve at varying
-speeds, slow at first then gently less slow until it fades, and
-leaves visible residue behind it. Enemy and boss deaths
+speeds, slow at first then gently less slow until it fades; half
+the motes leave visible residue behind them. Enemy and boss deaths
 play it automatically from BattleDeathAnim, and the battle end
 screen waits for it to finish; ally deaths do not release souls.
 opts.count, opts.scale, opts.duration (total frames), opts.tint

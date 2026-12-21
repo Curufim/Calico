@@ -588,7 +588,7 @@
     // soul_departure timeline (frames @60fps, total 240 = 4s):
     //   One bright core light spawns at the exact center and anchors
     //   the burst, fading out over the final ~78f as the last motes
-    //   leave. 28 large motes (all three mote variations, cycled so
+    //   leave. 22 large motes (all three mote variations, cycled so
     //   every variant is guaranteed present) spawn staggered over
     //   0-84f inside a central 16x16px area, normal blend, each
     //   holding one faint pastel rainbow color sampled across the
@@ -600,7 +600,7 @@
     //   side drift. Rise is slow at first, then gently less slow
     //   (ease 0.7t+0.3t^2) until the alpha fade. Residue ghosts
     //   persist behind each mote at readable opacity. No SE.
-    var SD_TOTAL_FRAMES = 240, SD_COUNT = 28;
+    var SD_TOTAL_FRAMES = 240, SD_COUNT = 22;
     function hslToHex(h, sat, light) {
         var c = (1 - Math.abs(2 * light - 1)) * sat;
         var x = c * (1 - Math.abs(((h / 60) % 2) - 1));
@@ -698,6 +698,9 @@
                 var hue = ((i / count) * 360 + rnd() * 28) % 360;
                 var tint = (tintOverride != null) ? tintOverride
                     : hslToHex(hue, 0.52, 0.76);
+                // Residue on half the motes only (even indices,
+                // spread across variants/colors) for frame budget.
+                var hasResidue = (i % 2 === 0);
                 var p = pc.spawn({
                     image: images[i % 3],
                     x: x + ox, y: y + oy, life: delay + life,
@@ -716,7 +719,7 @@
                             pp.tint = tint;
                             return;
                         }
-                        if (!pp.trail) {
+                        if (hasResidue && !pp.trail) {
                             // Long residue: lingering faint ghosts in the
                             // mote's own color and blend, same tag.
                             // Residue must read on bright ground:

@@ -1,8 +1,8 @@
-RelicGrid_SubView: swap colors for unlock equip. Instead of lowering opacity relic grid when equip mode is on desaturate locked/possible unlock cells to gray scale.
-BattleUI: upcoming turn diamonds make all diamonds yellow with the numareals inside black, reduce the gap between II and III numareals.
-Target selecting during battle: when hovering selection should follow to hovered target not just when clicking.
-increase the size of red snake highlight when targeting game troop.
-change the current turn chevron for yellow snake highlight, change the target ally chevron for green snake highlight
-BatteMenu_SubView: in the list of skills swap the yellow star for 4 pointed diamond.
-BattleEnemyHealth: move the roman numareals + tiny diamond for suplus health indicators to be left of the hearts(Numers - diamonds - hearts)
-BattleEndScreen: Write battle result text in white instead of black.
+[DONE] RelicGrid_SubView: swap colors for unlock equip. Instead of lowering opacity relic grid when equip mode is on desaturate locked/possible unlock cells to gray scale.
+[DONE] BattleUI: upcoming turn diamonds make all diamonds yellow with the numareals inside black, reduce the gap between II and III numareals.
+[DONE] Target selecting during battle: when hovering selection should follow to hovered target not just when clicking.
+[DONE] increase the size of red snake highlight when targeting game troop.
+[DONE] change the current turn chevron for yellow snake highlight, change the target ally chevron for green snake highlight
+[DONE] BatteMenu_SubView: in the list of skills swap the yellow star for 4 pointed diamond.
+[DONE] BattleEnemyHealth: move the roman numareals + tiny diamond for suplus health indicators to be left of the hearts(Numers - diamonds - hearts)
+[DONE] BattleEndScreen: Write battle result text in white instead of black.

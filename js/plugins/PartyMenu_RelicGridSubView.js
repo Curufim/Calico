@@ -41,8 +41,8 @@
     var UNLOCK_INV_DIM_OPACITY    = 180;
     var EDIT_DIM_CELL_OPACITY     = 180;
 
-    var MODE_EDIT_COLOR           = '#ffd83b';
-    var MODE_UNLOCK_COLOR         = '#9cf5b2';
+    var MODE_EDIT_COLOR           = '#9cf5b2';
+    var MODE_UNLOCK_COLOR         = '#ffd83b';
 
     var SCREEN_W           = Graphics.width || 960;
     var SCREEN_H           = Graphics.height || 540;
@@ -762,6 +762,7 @@
         this.scale.y = 1;
         this.opacity = 255;
         this.setBlendColor([0, 0, 0, 0]);
+        this.setColorTone([0, 0, 0, 0]);
     };
 
     Sprite_GridCellTile.prototype.update = function() {
@@ -819,9 +820,11 @@
         this.scale.x = scaleVal;
         this.scale.y = scaleVal;
 
-        var targetOp = this._dimmedInEdit ? EDIT_DIM_CELL_OPACITY : 255;
-        if (this.opacity !== targetOp) {
-            this.opacity += Math.sign(targetOp - this.opacity) * Math.min(Math.abs(targetOp - this.opacity), 24);
+        // Equip mode: locked/possible cells desaturate to grayscale
+        // at full opacity instead of dimming; unlocked stay colored.
+        this.opacity = 255;
+        if (this._flashFrames <= 0) {
+            this.setColorTone([0, 0, 0, this._dimmedInEdit ? 255 : 0]);
         }
     };
 

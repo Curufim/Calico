@@ -1005,9 +1005,9 @@
 
             var costLabel = '';
             if (tpCost > 0 && mpCost > 0) {
-                costLabel = Math.max(1, Math.round(tpCost / 333)) + '★ ' + mpCost + 'MP';
+                costLabel = Math.max(1, Math.round(tpCost / 333)) + '◆ ' + mpCost + 'MP';
             } else if (tpCost > 0) {
-                costLabel = Math.max(1, Math.round(tpCost / 333)) + '★';
+                costLabel = Math.max(1, Math.round(tpCost / 333)) + '◆';
             } else if (mpCost > 0) {
                 costLabel = mpCost + ' MP';
             }

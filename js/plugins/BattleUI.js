@@ -735,6 +735,11 @@ filter.reset();
         this._tailRgb = tailRgb;
     };
 
+    Sprite_BattlerEdgeSnake.prototype.setSnakeSize = function(thickness, length) {
+        this._snakeThickness = thickness || EDGE_SNAKE_THICKNESS;
+        this._snakeLength = length || EDGE_SNAKE_LENGTH;
+    };
+
     Sprite_BattlerEdgeSnake.prototype._isSubmenuOpen = function() {
         var scene = SceneManager && SceneManager._scene;
         var sub = scene && scene._subMenuWindow;
@@ -755,7 +760,7 @@ filter.reset();
     };
 
     Sprite_BattlerEdgeSnake.prototype._ensureBoxSize = function(frame) {
-        var thick = Math.max(1, Math.round(EDGE_SNAKE_THICKNESS));
+        var thick = Math.max(1, Math.round(this._snakeThickness || EDGE_SNAKE_THICKNESS));
         var pad = thick + 1;
         var w = Math.ceil(frame.width) + pad * 2;
         var h = Math.ceil(frame.height) + pad * 2;
@@ -901,7 +906,7 @@ filter.reset();
 
     Sprite_BattlerEdgeSnake.prototype._drawSingleSnake = function(ctx, pts, headIndex, thick) {
         var perim = pts.length;
-        var len = Math.max(1, Math.min(EDGE_SNAKE_LENGTH, Math.floor(perim * 0.45)));
+        var len = Math.max(1, Math.min(this._snakeLength || EDGE_SNAKE_LENGTH, Math.floor(perim * 0.45)));
         var pad = this._pad || 0;
         for (var s = 0; s < len; s++) {
             var frac = len > 1 ? (s / (len - 1)) : 0;
@@ -935,7 +940,7 @@ filter.reset();
         }
         var pts = this._getContour(battlerSprite, frame);
         var perim = pts.length;
-        var thick = Math.max(1, Math.round(EDGE_SNAKE_THICKNESS));
+        var thick = Math.max(1, Math.round(this._snakeThickness || EDGE_SNAKE_THICKNESS));
         this._headFrac = (this._headFrac + EDGE_SNAKE_SPEED / perim) % 1;
         var headIndex = Math.floor(this._headFrac * perim);
         var bmp = this.bitmap;
@@ -2661,16 +2666,24 @@ filter.reset();
             ctx.lineTo(11, 21);
             ctx.lineTo(1, 11);
             ctx.closePath();
-            ctx.fillStyle = rank === 1 ? '#eed84c' : '#100e0e';
+            ctx.fillStyle = '#eed84c';
             ctx.fill();
-            ctx.strokeStyle = '#eed84c';
+            ctx.strokeStyle = '#100e0e';
             ctx.lineWidth = 2;
             ctx.stroke();
             ctx.restore();
             bmp.fontSize = 9;
-            bmp.textColor = rank === 1 ? '#100e0e' : '#eed84c';
+            bmp.textColor = '#100e0e';
             bmp.outlineWidth = 0;
-            bmp.drawText(['', 'I', 'II', 'III'][rank] || String(rank), 0, 4, 22, 14, 'center');
+            // Tight numeral kerning: II/III strokes 4px apart
+            // instead of full monospace advance.
+            var numeral = ['', 'I', 'II', 'III'][rank] || String(rank);
+            var advance = 4;
+            var startX = 11 - ((numeral.length - 1) * advance) / 2 - 4;
+            for (var ni = 0; ni < numeral.length; ni++) {
+                bmp.drawText(numeral.charAt(ni), startX + ni * advance,
+                    4, 9, 14, 'center');
+            }
         }
         bmp._setDirty();
     };

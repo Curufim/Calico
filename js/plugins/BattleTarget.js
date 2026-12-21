@@ -157,8 +157,10 @@
             var tb = targetSpr._battler;
             if (tb && typeof tb.isEnemy === 'function' && tb.isEnemy()) {
                 snake.setSnakeColors([255, 96, 96], [232, 24, 24]); // vivid red enemy target
+                if (snake.setSnakeSize) snake.setSnakeSize(3, 34);
             } else {
                 snake.setSnakeColors([96, 255, 128], [0, 204, 72]); // vivid green ally target
+                if (snake.setSnakeSize) snake.setSnakeSize(2, 24);
             }
             snake.updateSnake(targetSpr, true);
         }
@@ -174,6 +176,9 @@
         this._targetAllMode = false;
         this._pendingTargetAction = null;
         this._targetReturnSource = 'command';
+        this._targetHoverX = null;
+        this._targetHoverY = null;
+        this._targetHoverMoved = false;
     };
 
     var _BT_Scene_Battle_create = Scene_Battle.prototype.create;
@@ -181,6 +186,24 @@
         _BT_Scene_Battle_create.call(this);
         this._targetCursorSprite = new Sprite_TargetCursor();
         this.addChild(this._targetCursorSprite);
+        // Hover tracking: TouchInput only updates coordinates while
+        // pressed, so target hover needs its own mousemove listener.
+        var self = this;
+        this._onTargetMouseMove = function(event) {
+            self._targetHoverX = Graphics.pageToCanvasX(event.pageX);
+            self._targetHoverY = Graphics.pageToCanvasY(event.pageY);
+            self._targetHoverMoved = true;
+        };
+        document.addEventListener('mousemove', this._onTargetMouseMove);
+    };
+
+    var _BT_Scene_Battle_terminate = Scene_Battle.prototype.terminate;
+    Scene_Battle.prototype.terminate = function() {
+        if (this._onTargetMouseMove) {
+            document.removeEventListener('mousemove', this._onTargetMouseMove);
+            this._onTargetMouseMove = null;
+        }
+        if (_BT_Scene_Battle_terminate) _BT_Scene_Battle_terminate.call(this);
     };
 
     Scene_Battle.prototype._isInTargetSelectionPhase = function() {
@@ -332,6 +355,21 @@
         this._targetCursorSprite.syncToTargets(activeTargets, this._spriteFor.bind(this));
     };
 
+    Scene_Battle.prototype._targetIndexAtPoint = function(tx, ty) {
+        if (!this._targetPool) return -1;
+        for (var i = 0; i < this._targetPool.length; i++) {
+            var sp = this._spriteFor(this._targetPool[i]);
+            if (!sp) continue;
+            var fw = (sp._frame && sp._frame.width) ? sp._frame.width * Math.abs(sp.scale.x || 1) : 64;
+            var fh = (sp._frame && sp._frame.height) ? sp._frame.height * Math.abs(sp.scale.y || 1) : 64;
+            if (tx >= sp.x - fw * 0.5 - 12 && tx <= sp.x + fw * 0.5 + 12 &&
+                    ty >= sp.y - fh - 16 && ty <= sp.y + 12) {
+                return i;
+            }
+        }
+        return -1;
+    };
+
     Scene_Battle.prototype.updateTargetSelectPhase = function() {
         this._updateTargetCursor();
         if (typeof Graphics !== 'undefined' && this._targetInputGuardFrame === Graphics.frameCount) {
@@ -352,29 +390,32 @@
             return;
         }
 
+        // Hover follows selection without click; click confirms.
+        if (this._targetHoverMoved && !this._targetAllMode &&
+                this._targetHoverX != null) {
+            this._targetHoverMoved = false;
+            var hoverIdx = this._targetIndexAtPoint(
+                this._targetHoverX, this._targetHoverY);
+            if (hoverIdx >= 0 && hoverIdx !== this._targetIndex) {
+                this._targetIndex = hoverIdx;
+                this._targetEnemy = this._targetPool[hoverIdx];
+                SoundManager.playCursor();
+                this._updateTargetCursor();
+            }
+        }
+
         if (TouchInput.isTriggered() && this._targetPool && this._targetPool.length > 0) {
-            var tx = TouchInput.x;
-            var ty = TouchInput.y;
-            for (var i = 0; i < this._targetPool.length; i++) {
-                var sp = this._spriteFor(this._targetPool[i]);
-                if (!sp) continue;
-                var fw = (sp._frame && sp._frame.width) ? sp._frame.width * Math.abs(sp.scale.x || 1) : 64;
-                var fh = (sp._frame && sp._frame.height) ? sp._frame.height * Math.abs(sp.scale.y || 1) : 64;
-                var left = sp.x - fw * 0.5 - 12;
-                var right = sp.x + fw * 0.5 + 12;
-                var top = sp.y - fh - 16;
-                var bottom = sp.y + 12;
-                if (tx >= left && tx <= right && ty >= top && ty <= bottom) {
-                    if (this._targetAllMode || this._targetIndex === i) {
-                        this._confirmTargetSelection();
-                    } else {
-                        this._targetIndex = i;
-                        this._targetEnemy = this._targetPool[i];
-                        SoundManager.playCursor();
-                        this._updateTargetCursor();
-                    }
-                    return;
+            var clickIdx = this._targetIndexAtPoint(TouchInput.x, TouchInput.y);
+            if (clickIdx >= 0) {
+                if (this._targetAllMode || this._targetIndex === clickIdx) {
+                    this._confirmTargetSelection();
+                } else {
+                    this._targetIndex = clickIdx;
+                    this._targetEnemy = this._targetPool[clickIdx];
+                    SoundManager.playCursor();
+                    this._updateTargetCursor();
                 }
+                return;
             }
         }
 

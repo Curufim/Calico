@@ -383,7 +383,7 @@
         this.header.addChild(this.frameLeft);
         this.header.addChild(this.frameMid);
         this.header.addChild(this.frameRight);
-        this.title = textSprite(textW + 8, 34, titleSize, '#100e0e', 0);
+        this.title = textSprite(textW + 8, 34, titleSize, '#ffffff', 3);
         this.title.anchor.x = 0.5; this.title.anchor.y = 0.5;
         setText(this.title, titleText, 'center');
         this.header.addChild(this.title);
