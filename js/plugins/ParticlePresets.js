@@ -50,6 +50,19 @@
  * vertically stretches that sprite (restored at the end).
  * See ParticlesTutorial.txt teleport section for options.
  *
+ * helix_rise is a manual sequenced preset (no skill hookup): two
+ * green lines (#38b764 / #a7f070) draw upward from opposite sides
+ * of a 128px-wide base as a narrowing double helix, touch at the
+ * top 168px above the spawn point after 90f, and burst into 24
+ * motes that fall slowly and fade over 60f (150f total). The
+ * bottom end of each line trails off snake-style, fading through
+ * white (#f4f4f4) to transparent as the lines lengthen; the
+ * touch explosion fades both lines out completely. Line
+ * thickness tapers 5px at the base to 2px at the touch point.
+ * x/y is the base center; the touch point is x, y-168. A soft
+ * Bell2 chime marks the touch; audio:false silences it.
+ * See ParticlesTutorial.txt helix_rise section for options.
+ *
  * Presets: rain, snow, waterfall_mist, torch, chimney_smoke, pollen,
  * fireflies, dust_shaft, magic_ambience, magical_cast, leaf_drift, ember_rise,
  * frost_mist, poison_bubbles, holy_motes, shadow_smoke, heal_sparkle,
@@ -276,6 +289,15 @@
                 scaleStart:1,scaleEnd:1,opacityStart:255,opacityEnd:255,
                 colorStart:0x73eff7,colorEnd:0x41a6f6,fieldResponse:0,
                 audio:{spawn:'Absorb1',volume:60,pitch:112,cooldown:0,maxConcurrent:2}},
+            // Sequenced in spawnHelixRise; registers name/list and
+            // base config for validation. 150f total (90f rise +
+            // 60f mote explosion), 168px tall, 128px base diameter.
+            helix_rise: {images:['beam_a','mote','mote_a','mote_b','glow'],
+                layer:'overlay',space:'world',blend:'add',interval:999,
+                burstCount:1,duration:150,maxParticles:180,life:150,
+                scaleStart:1,scaleEnd:1,opacityStart:235,opacityEnd:0,
+                colorStart:0x38b764,colorEnd:0xa7f070,fieldResponse:0,
+                audio:{spawn:'Bell2',volume:38,pitch:140,cooldown:0,maxConcurrent:2}},
             residue_fire: residue(['ember_a','ember_b','flame_a','smoke_b'],[0xf9c770,0xf65823,0x311309],{blend:'add'}),
             residue_water: residue(['droplet_a','bubble_a','splash_a','ring_a'],[0xe2f1fe,0x4fa8ee,0x104f81],{blend:'screen'}),
             residue_earth: residue(['dust_a','dust_b','shard_b','smoke_c'],[0xf2d196,0xbc5330,0x402117],{blend:'normal',gravityY:0.025}),
@@ -1501,7 +1523,7 @@
                 onUpdate:function(pp) {
                     var p = idx ? L.to : L.from;
                     pp.x = p.x; pp.y = p.y;
-                    pp.opacity = Math.round(235 * envelope(pp.age) *
+                    pp.opacity = Math.round(252 * envelope(pp.age) *
                         (0.9 + 0.1 * Math.sin(pp.age * 1.1 + idx * 2)));
                     pp.tint = idx ? 0xffffff : L.tint;
                 }});
@@ -1934,7 +1956,7 @@
                         p.startScaleX = p.endScaleX = s;
                         p.startScaleY = p.endScaleY = s;
                         p.tint = color;
-                        p.opacity = Math.round(235 * Math.pow(bell(t), 0.65));
+                        p.opacity = Math.round(252 * Math.pow(bell(t), 0.65));
                     }
                 });
             })(i);
@@ -2148,6 +2170,252 @@
         return handle;
     }
 
+    // helix_rise (manual preset, no skill hookup). Timeline at the
+    // default 150f: 0-90 two lines draw upward as a narrowing
+    // double helix (128px base diameter -> 0 at the top, 168px
+    // tall, 5px thick at the base tapering to 2px), the bottom
+    // end trailing off through white to transparent snake-style;
+    // at 90 the lines touch at (x, y-168), a soft chime sounds,
+    // 24 motes burst radially then fall slowly, and both lines
+    // fade out completely over the first 16f of the explosion;
+    // motes fade to zero by 150. opts.duration scales the whole
+    // timeline keeping the 60/40 rise/explosion split.
+    var _helixSeq = 0;
+    var _helixHandles = [];
+    function helixMixTint(a, b, t) {
+        t = Math.max(0, Math.min(1, t));
+        var r = Math.round(((a >> 16) & 255) + (((b >> 16) & 255) - ((a >> 16) & 255)) * t);
+        var g = Math.round(((a >> 8) & 255) + (((b >> 8) & 255) - ((a >> 8) & 255)) * t);
+        var bl = Math.round((a & 255) + ((b & 255) - (a & 255)) * t);
+        return (r << 16) | (g << 8) | bl;
+    }
+    function spawnHelixRise(x, y, opts) {
+        var pc = core(); if (!pc) return null;
+        opts = opts || {};
+        if (!laserFinite(x) || !laserFinite(y)) {
+            laserWarn('helix_rise spawn coordinates non-finite; spawn aborted.');
+            return null;
+        }
+        x = Number(x); y = Number(y);
+        var duration = Math.round(laserClamp(opts.duration, 30, 600, 150));
+        var rise = Math.max(10, Math.round(duration * 0.6));
+        var burst = Math.max(10, duration - rise);
+        var height = laserClamp(opts.height, 48, 480, 168);
+        var width = laserClamp(opts.width, 24, 384, 128);
+        var turns = laserClamp(opts.turns, 0.5, 6, 2);
+        var space = opts.space;
+        if (space != null && space !== 'world' && space !== 'screen') {
+            laserWarn('helix_rise invalid space "' + space + '"; using world.');
+            space = null;
+        }
+        space = space || 'world';
+        var primary = parseTint(opts.tint != null ? opts.tint : opts.colorStart,
+            0x38b764) & 0xffffff;
+        var secondary = (opts.tint == null && opts.colorStart == null)
+            ? 0xa7f070 : brightenTint(primary, 0.55);
+        var white = 0xf4f4f4;
+        var tag = opts.tag || ('particlepreset:helix_rise:' + (++_helixSeq));
+        var touchX = x, touchY = y - height;
+        var life = duration + 14;
+        var particles = [];
+        var seed = (opts.seed != null && isFinite(Number(opts.seed)))
+            ? (Number(opts.seed) >>> 0) || 1 : 0;
+        function rnd() {
+            if (!seed) return Math.random();
+            seed = (seed * 1664525 + 1013904223) >>> 0;
+            return seed / 4294967296;
+        }
+        function clamp01(v) { return Math.max(0, Math.min(1, v)); }
+        function add(cfg) {
+            var p = pc.spawn(merge({
+                x: x, y: y, life: life, layer: 'overlay', space: space,
+                blend: 'add', tag: tag, priority: opts.priority || 'high',
+                fieldResponse: 0, opacityStart: 0, opacityEnd: 0,
+                colorStart: primary, colorEnd: secondary
+            }, cfg));
+            if (p) particles.push(p);
+            return p;
+        }
+        // Helix point at height fraction s (0 base, 1 touch). The
+        // radius narrows linearly to zero so both lines meet
+        // exactly at (touchX, touchY); the sin term squashes the
+        // orbit vertically for a shallow 3D read. At s=0 the two
+        // phases sit at x-width/2 and x+width/2 (128px diameter).
+        function helixPoint(s, phase) {
+            var r = (width / 2) * (1 - s);
+            var ang = phase + turns * Math.PI * 2 * s;
+            return {
+                x: x + Math.cos(ang) * r,
+                y: y - height * s + Math.sin(ang) * r * 0.16
+            };
+        }
+        // Head height fraction over the rise: mild acceleration
+        // into the touch so the meeting reads as an impact.
+        function headAt(age) {
+            var t = clamp01(age / rise);
+            return t * (0.85 + 0.15 * t);
+        }
+        // Visible window trails the head snake-style: the bottom
+        // end is head-0.62 once the line is long enough, so the
+        // lower helix dissolves as the lines lengthen.
+        var TRAIL = 0.62;
+        var segCount = Math.max(36, Math.min(72, Math.round(height / 2.6)));
+        function line(phase, color) {
+            for (var i = 0; i < segCount; i++) {
+                (function(i) {
+                    var s = segCount === 1 ? 0 : i / (segCount - 1);
+                    var pt = helixPoint(s, phase);
+                    var pa = helixPoint(Math.max(0, s - 0.01), phase);
+                    var pb = helixPoint(Math.min(1, s + 0.01), phase);
+                    var rot = Math.atan2(pb.y - pa.y, pb.x - pa.x);
+                    var segLen = Math.sqrt(Math.pow(pb.x - pa.x, 2) +
+                        Math.pow(pb.y - pa.y, 2)) / 0.02 / segCount;
+                    var thick = 5 + (2 - 5) * s;
+                    add({
+                        image: 'beam_a', blend: 'normal',
+                        scaleStart: 1, scaleEnd: 1,
+                        onUpdate: function(p) {
+                            var head = headAt(p.age);
+                            var tail = Math.max(0, head - TRAIL);
+                            if (s > head || s < tail) { p.opacity = 0; return; }
+                            // Explosion fades both lines out
+                            // completely over its first 16f.
+                            var lineFade = 1;
+                            if (p.age > rise) {
+                                var ft = clamp01((p.age - rise) / 16);
+                                lineFade = Math.pow(1 - ft, 1.5);
+                            }
+                            if (lineFade <= 0) { p.opacity = 0; return; }
+                            var tailFade = clamp01((s - tail) / 0.16);
+                            var headFade = clamp01((head - s) / 0.025 + 0.2);
+                            p.x = pt.x; p.y = pt.y; p.rotation = rot;
+                            p.startScaleX = p.endScaleX =
+                                Math.max(0.05, segLen * 2.1 / 64);
+                            // Beam core is ~12px of the 64px sheet;
+                            // scale so the core reads thick px.
+                            p.startScaleY = p.endScaleY = thick / 6;
+                            // Bottom end fades through white
+                            // before fading out.
+                            var whiteMix = Math.pow(1 - tailFade, 2) * 0.92;
+                            p.tint = helixMixTint(color, white, whiteMix);
+                            p.opacity = Math.round(252 *
+                                Math.pow(tailFade, 0.8) * headFade * lineFade);
+                        }
+                    });
+                })(i);
+            }
+        }
+        line(0, primary);
+        line(Math.PI, secondary);
+        // Touch flash: brief white-green glow at the meeting point.
+        add({
+            image: 'glow', scaleStart: 1, scaleEnd: 1,
+            onUpdate: function(p) {
+                var ft = (p.age - rise) / 18;
+                if (ft < 0 || ft > 1) { p.opacity = 0; return; }
+                var s = 0.35 + 0.85 * (1 - Math.pow(1 - ft, 2));
+                p.x = touchX; p.y = touchY; p.rotation = 0;
+                p.startScaleX = p.endScaleX = s;
+                p.startScaleY = p.endScaleY = s;
+                p.tint = helixMixTint(secondary, white, 0.55);
+                p.opacity = Math.round(230 * Math.pow(1 - ft, 1.3) *
+                    Math.min(1, ft / 0.15 + 0.3));
+            }
+        });
+        // Explosion: 24 motes burst radially from the touch point,
+        // decelerate, then fall slowly and fade across the burst
+        // phase. Analytic damped-ballistic path from age, so the
+        // motion is frame-rate independent of update order.
+        var moteCount = Math.round(laserClamp(opts.motes, 4, 64, 24));
+        for (var m = 0; m < moteCount; m++) {
+            (function(m) {
+                var ang = (m / moteCount) * Math.PI * 2 + rnd() * 0.5;
+                var speed = 1.1 + rnd() * 1.7;
+                var vx = Math.cos(ang) * speed;
+                var vy = Math.sin(ang) * speed * 0.8 - 0.35;
+                var size = 0.42 + rnd() * 0.26;
+                var color = (m % 4 === 0) ? white :
+                    ((m % 2) ? primary : secondary);
+                var delay = Math.floor(rnd() * 4);
+                add({
+                    image: (m % 3 === 0) ? 'mote' :
+                        ((m % 3 === 1) ? 'mote_a' : 'mote_b'),
+                    blend: 'normal',
+                    scaleStart: size, scaleEnd: size,
+                    onUpdate: function(p) {
+                        var age = p.age - rise - delay;
+                        if (age < 0 || age > burst) { p.opacity = 0; return; }
+                        var t = Math.min(1, (age + delay) / burst);
+                        // Damped radial travel + slow gravity fall.
+                        var damp = (1 - Math.pow(0.94, age)) / 0.06;
+                        p.x = touchX + vx * damp;
+                        p.y = touchY + vy * damp + 0.011 * age * age;
+                        p.rotation = ang;
+                        var sc = size * (1.25 - 0.55 * t);
+                        p.startScaleX = p.endScaleX = sc;
+                        p.startScaleY = p.endScaleY = sc;
+                        p.tint = color;
+                        p.opacity = Math.round(240 *
+                            Math.min(1, age / 3 + 0.25) *
+                            Math.pow(1 - t, 0.8));
+                    }
+                });
+            })(m);
+        }
+        // Conductor: touch chime + completion callback.
+        var finished = false;
+        var cancelled = false;
+        var chimed = false;
+        var conductor = add({
+            image: 'mote', scaleStart: 0.01, scaleEnd: 0.01,
+            protected: true, priority: 'critical',
+            onUpdate: function(p) {
+                p.opacity = 0; p.x = touchX; p.y = touchY;
+                if (finished || cancelled) return;
+                if (!chimed && p.age >= rise) {
+                    chimed = true;
+                    if (opts.audio !== false && pc.playAudioCue) {
+                        var cue = merge({
+                            spawn: 'Bell2', volume: 38, pitch: 140,
+                            cooldown: 0, maxConcurrent: 2
+                        }, (opts.audio && typeof opts.audio === 'object')
+                            ? opts.audio : {});
+                        pc.playAudioCue(cue, {x: touchX, y: touchY,
+                            space: space}, 'spawn');
+                    }
+                }
+                if (p.age >= duration && !finished) {
+                    finished = true;
+                    var hi = _helixHandles.indexOf(handle);
+                    if (hi >= 0) _helixHandles.splice(hi, 1);
+                    if (typeof opts.onComplete === 'function') {
+                        try { opts.onComplete(); }
+                        catch (e) { laserWarn('helix_rise onComplete threw: ' + e); }
+                    }
+                }
+            }
+        });
+        var handle = {
+            name: 'helix_rise', tag: tag, particles: particles,
+            conductor: conductor, duration: duration, rise: rise,
+            burst: burst, height: height, width: width,
+            touch: {x: touchX, y: touchY},
+            getParticles: function() { return particles.slice(); },
+            stop: function() {
+                if (finished || cancelled) return false;
+                cancelled = true;
+                var hi = _helixHandles.indexOf(handle);
+                if (hi >= 0) _helixHandles.splice(hi, 1);
+                pc.killByTag(tag, true);
+                return true;
+            }
+        };
+        Object.defineProperty(handle, 'active', {enumerable: true,
+            get: function() { return !finished && !cancelled; }});
+        _helixHandles.push(handle);
+        return handle;
+    }
+
     function registerAll(force) {
         var pc = core();
         if (!pc || (_registered && !force)) return false;
@@ -2191,6 +2459,9 @@
         if (key === 'teleport') {
             return spawnTeleport(Number(x || 0), Number(y || 0), opts || {});
         }
+        if (key === 'helix_rise') {
+            return spawnHelixRise(x == null ? 0 : x, y == null ? 0 : y, opts || {});
+        }
         if (key === 'magical_cast') {
             return spawnMagicalCast(Number(x || 0), Number(y || 0),
                 merge({tag:'particlepreset:magical_cast'}, opts || {}));
@@ -2230,6 +2501,15 @@
             if (th === handleOrTag || th.tag === handleOrTag ||
                     th.name === handleOrTag) {
                 if (th.stop()) stopped = true;
+            }
+        }
+        if (stopped) return true;
+        // Helix instances: exact handle, unique tag, or preset name.
+        for (var hi = _helixHandles.length - 1; hi >= 0; hi--) {
+            var hh = _helixHandles[hi];
+            if (hh === handleOrTag || hh.tag === handleOrTag ||
+                    hh.name === handleOrTag) {
+                if (hh.stop()) stopped = true;
             }
         }
         if (stopped) return true;

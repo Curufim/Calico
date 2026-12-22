@@ -97,6 +97,7 @@
     var bitmap = ImageManager.loadSystem(FILE);
     var sprite = new Sprite(bitmap);
     sprite._noInterpolate = true;
+    sprite._mouseCursor = true;
     sprite.visible = false;
     sprite.z = 9999;
 
@@ -160,6 +161,9 @@
             touchMode = false;
             if (typeof e.buttons === 'number') {
                 rightHeld = (e.buttons & 2) !== 0;
+                // Resync pressed: release outside the window never
+                // delivers mouseup, pressed frame would stick.
+                pressed = (e.buttons & 1) !== 0;
             }
         });
         document.addEventListener('touchstart', function() {
@@ -229,8 +233,13 @@
         if (window.CameraControl && typeof CameraControl.zoom === 'function') {
             zoom = CameraControl.zoom() || 1;
         }
-        var tileX = Math.floor($gameMap.displayX() + pos.x / zoom / $gameMap.tileWidth());
-        var tileY = Math.floor($gameMap.displayY() + pos.y / zoom / $gameMap.tileHeight());
+        // BetterCamera zoom pivots at screen center, not origin:
+        // worldPx = center + (pos - center) / zoom.
+        var cx = Graphics.width / 2, cy = Graphics.height / 2;
+        var worldX = cx + (pos.x - cx) / zoom;
+        var worldY = cy + (pos.y - cy) / zoom;
+        var tileX = Math.floor($gameMap.displayX() + worldX / $gameMap.tileWidth());
+        var tileY = Math.floor($gameMap.displayY() + worldY / $gameMap.tileHeight());
         var events = $gameMap.eventsXy(tileX, tileY);
         for (var i = 0; i < events.length; i++) {
             var ev = events[i];
@@ -276,6 +285,11 @@
         var hot = HOTSPOT[currentState];
         sprite.x = Math.round(pos.x - hot.x);
         sprite.y = Math.round(pos.y - hot.y);
+        // BattleEndScreen.applyFade fades every scene child to
+        // opacity 0, cursor included, and never restores it:
+        // sprite stayed invisible through end screen and map.
+        // Render runs after scene update, so re-assert here wins.
+        sprite.opacity = 255;
         sprite.visible = true;
         if (sprite.parent !== stage) {
             if (sprite.parent) sprite.parent.removeChild(sprite);
