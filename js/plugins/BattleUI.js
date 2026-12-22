@@ -1822,9 +1822,10 @@
             star.anchor.x = 0.5; star.anchor.y = 0.5;
             this.addChild(star);
             this._stars.push({ glow: glow, star: star, state: -1,
+                index: i, baseState: -1, frameState: -1,
                 popTimer: 0, popKind: 0, pendingState: -1,
                 pendingTimer: 0, drainTimer: 0, drainFrom: 0,
-                drainBurst: 0 });
+                drainBurst: 0, drainGhost: false, glowOpacity: 0 });
         }
         this._lastUnits = this._units();
         this._layout();
@@ -1865,11 +1866,19 @@
     };
     Sprite_ManaStars.prototype._arrive = function(entry) {
         if (entry.pendingState < 0) return;
-        entry.state = entry.pendingState;
+        var pending = entry.pendingState;
         entry.pendingState = -1;
         entry.pendingTimer = 0;
-        entry.popTimer = entry.state === 2 ? 16 : 10;
-        entry.popKind = entry.state;
+        // Spent while motes were travelling: the charge is gone, so
+        // no pop or glow burst may land on the drained star.
+        if (this._stateFor(this._units(), entry.index) < pending) {
+            entry.baseState = this._stateFor(this._units(), entry.index);
+            return;
+        }
+        entry.state = pending;
+        entry.baseState = pending;
+        entry.popTimer = pending === 2 ? 16 : 10;
+        entry.popKind = pending;
     };
     Sprite_ManaStars.prototype._starScreenPos = function(entry) {
         var node = entry.star, x = 0, y = 0;
@@ -1896,6 +1905,10 @@
             for (var c = 0; c < this._slotCount; c++) {
                 var cs = this._stateFor(units, c);
                 if (cs > this._stateFor(prevUnits, c)) {
+                    if (this._stars[c].pendingState < 0) {
+                        this._stars[c].baseState =
+                            this._stateFor(prevUnits, c);
+                    }
                     this._stars[c].pendingState = cs;
                     this._stars[c].pendingTimer = 66 + charged.length * 10;
                     charged.push(this._stars[c]);
@@ -1930,31 +1943,73 @@
             var prevState = this._stateFor(prevUnits, i);
             // Drain: balloon pop. Star inflates holding its old frame,
             // then bursts down to the drained state with a glow flash.
-            if (units < prevUnits && state < prevState &&
-                    entry.pendingState < 0) {
+            // Spending a charge that is still pending (motes in
+            // flight) cancels the pending arrival for that star, so
+            // no phantom charge pop lands after the spend; the
+            // balloon plays from the pending (ghost) frame instead.
+            if (units < prevUnits && state < prevState) {
+                var drainFrom = prevState;
+                entry.drainGhost = false;
+                if (entry.pendingState >= 0 &&
+                        state < entry.pendingState) {
+                    drainFrom = Math.max(prevState, entry.pendingState);
+                    // Charge above the settled base state only ever
+                    // read as a translucent ghost; balloon inflates
+                    // at ghost opacity (below).
+                    entry.drainGhost = entry.pendingState >
+                        entry.baseState;
+                    entry.pendingState = -1;
+                    entry.pendingTimer = 0;
+                    entry.popTimer = 0;
+                }
                 entry.drainTimer = 14;
-                entry.drainFrom = prevState;
+                entry.drainFrom = drainFrom;
                 entry.drainBurst = 0;
+                entry.baseState = state;
             }
             if (entry.pendingTimer > 0) {
                 entry.pendingTimer--;
                 if (entry.pendingTimer <= 0) this._arrive(entry);
             }
-            var displayState = state;
-            if (entry.pendingState >= 0) {
-                displayState = Math.min(state, entry.pendingState - 1);
-                if (entry.state >= 0) displayState = entry.state;
-            } else if (entry.drainTimer > 6) {
-                displayState = entry.drainFrom;
-            }
+            // Pending charge ghost: MP is already granted and
+            // spendable while motes travel, so the star blinks
+            // between its settled frame and a translucent pending
+            // frame. Cost preview blinks against the pending frame,
+            // keeping the refilled portion of a cost visible.
+            var pending = entry.pendingState >= 0;
+            var settledState = pending ?
+                (entry.baseState >= 0 ? entry.baseState :
+                    Math.min(state, entry.pendingState - 1)) :
+                entry.drainTimer > 6 ? entry.drainFrom : state;
             var pState = this._stateFor(previewUnits, i);
-            var showState = (this._previewUnits !== 0 && pState !== state &&
-                blink) ? pState : displayState;
-            if (entry.state !== showState) {
+            var showState = settledState;
+            var starOpacity = 255;
+            // Single phase clock: ghost always occupies the blink
+            // phase, preview frame the opposite phase. Preview
+            // starting or ending never inverts ghost cadence.
+            if (pending && blink) {
+                showState = entry.pendingState;
+                starOpacity = 150;
+            } else if (!blink && this._previewUnits !== 0 &&
+                    pState !== state) {
+                showState = pState;
+            }
+            // Balloon from a ghost charge inflates translucent,
+            // solidifying through burst and settle.
+            if (entry.drainGhost && entry.drainTimer > 6) {
+                starOpacity = 150;
+            } else if (entry.drainGhost && entry.drainTimer > 0) {
+                starOpacity = Math.round(150 +
+                    105 * (1 - entry.drainTimer / 6));
+            }
+            entry.star.opacity = starOpacity;
+            if (entry.frameState !== showState) {
+                entry.frameState = showState;
                 entry.state = showState;
                 entry.star.setFrame(showState * MANA_STAR_SIZE, 0,
                     MANA_STAR_SIZE, MANA_STAR_SIZE);
             }
+            var displayState = showState;
             var wave = (Math.sin(Graphics.frameCount * 0.08 + i * 0.9) + 1) / 2;
             var popScale = 1;
             var burst = 0;
@@ -1989,24 +2044,37 @@
             }
             entry.star.scale.x = popScale;
             entry.star.scale.y = popScale;
+            // Glow target follows the displayed frame scaled by star
+            // opacity, so a translucent ghost carries a translucent
+            // glow; opacity then eases toward target (burst flash
+            // rises immediately) instead of strobing with the blink.
+            var glowTarget = 0;
+            var glowScale = 1;
             if (displayState === 2) {
-                entry.glow.visible = true;
-                entry.glow.opacity = Math.min(255,
-                    Math.round(90 + wave * 110 + burst));
-                var gs = 1 + wave * 0.25 + burst / 300;
-                entry.glow.scale.x = gs; entry.glow.scale.y = gs;
+                glowTarget = 90 + wave * 110 + burst;
+                glowScale = 1 + wave * 0.25 + burst / 300;
             } else if (displayState === 1) {
-                entry.glow.visible = true;
-                entry.glow.opacity = Math.min(255,
-                    Math.round(35 + wave * 45 + burst));
-                entry.glow.scale.x = 0.8 + burst / 400;
-                entry.glow.scale.y = 0.8 + burst / 400;
+                glowTarget = 35 + wave * 45 + burst;
+                glowScale = 0.8 + burst / 400;
             } else {
-                entry.glow.visible = burst > 0;
-                entry.glow.opacity = Math.round(Math.min(255, burst));
-                var es = 1 + burst / 220;
-                entry.glow.scale.x = es; entry.glow.scale.y = es;
+                glowTarget = burst;
+                glowScale = 1 + burst / 220;
             }
+            glowTarget = Math.min(255, glowTarget) *
+                (starOpacity / 255);
+            if (glowTarget > entry.glowOpacity && burst > 0) {
+                entry.glowOpacity = glowTarget;
+            } else if (glowTarget > entry.glowOpacity) {
+                entry.glowOpacity = Math.min(glowTarget,
+                    entry.glowOpacity + 18);
+            } else {
+                entry.glowOpacity = Math.max(glowTarget,
+                    entry.glowOpacity - 18);
+            }
+            entry.glow.visible = entry.glowOpacity > 1;
+            entry.glow.opacity = Math.round(entry.glowOpacity);
+            entry.glow.scale.x = glowScale;
+            entry.glow.scale.y = glowScale;
         }
     };
 

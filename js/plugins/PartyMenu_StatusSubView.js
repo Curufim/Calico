@@ -32,8 +32,8 @@
  *   empty_icon_frame.png - portrait frame
  *   health_bar_empty.png - HP gauge background (full width used)
  *   health_bar_full.png  - HP gauge fill (full width used)
- *   mana_bar_empty.png   - MP gauge background (full width used)
- *   mana_bar_full.png    - MP gauge fill (full width used)
+ *   MP gauge is procedural (DoctrineCore palette plate); no
+ *   MP gauge asset is loaded or required.
  *
  * NOTE TAGS:
  *   Actor note: $portrait:actor1  (loads img/battle/actor1.png)
@@ -184,8 +184,6 @@
         this._frameBmp = loadStatusBitmap('empty_icon_frame');
         this._hpEmptyBmp = loadStatusBitmap('health_bar_empty');
         this._hpFullBmp = loadStatusBitmap('health_bar_full');
-        this._mpEmptyBmp = loadStatusBitmap('mana_bar_empty');
-        this._mpFullBmp = loadStatusBitmap('mana_bar_full');
 
         this._headerBmp = new Bitmap(this._colW, 24);
         this._headerSpr = new Sprite(this._headerBmp);
@@ -284,7 +282,7 @@
     Sprite_ActorStatusColumn.prototype._applyFullWidthGauge = function(bgSpr, fillSpr, textSpr, textBmp, emptyBmp, fullBmp, curVal, maxVal, yPos, gaugeKind) {
         var eBmp = (emptyBmp && emptyBmp.isReady() && emptyBmp.width > 0 && emptyBmp.height > 0)
             ? emptyBmp
-            : DC.gauge.plate(gaugeKind, 112, 12, false);
+            : DC.gauge.plate(gaugeKind, 128, 12, false);
         var fBmp = (fullBmp && fullBmp.isReady() && fullBmp.width > 0 && fullBmp.height > 0)
             ? fullBmp
             : DC.gauge.plate(gaugeKind, eBmp.width, eBmp.height, true);
@@ -348,8 +346,7 @@
         if (ptBmp0 && ptBmp0.isReady() && ptBmp0.width > 0) ptReady = true;
         var frameReady = !!(this._frameBmp && this._frameBmp.isReady() &&
                             this._frameBmp.width > 0);
-        var gaugeReady = [this._hpEmptyBmp, this._hpFullBmp,
-                          this._mpEmptyBmp, this._mpFullBmp].map(function(b) {
+        var gaugeReady = [this._hpEmptyBmp, this._hpFullBmp].map(function(b) {
             return (b && b.isReady() && b.width > 0) ? '1' : '0';
         }).join('');
         var skillIds = '';
@@ -472,8 +469,8 @@
             this._mpFillSpr,
             this._mpTextSpr,
             this._mpTextBmp,
-            this._mpEmptyBmp,
-            this._mpFullBmp,
+            null,
+            null,
             actor.mp,
             actor.mmp,
             mpY,
@@ -705,11 +702,7 @@
 
         var gaugeX = PORTRAIT_SIZE - GAUGE_OVERLAP_X;
         var hpBmp = loadStatusBitmap('health_bar_empty');
-        var mpBmp = loadStatusBitmap('mana_bar_empty');
-        var barW = Math.max(
-            (hpBmp && hpBmp.width > 0) ? hpBmp.width : 112,
-            (mpBmp && mpBmp.width > 0) ? mpBmp.width : 112
-        );
+        var barW = (hpBmp && hpBmp.width > 0) ? hpBmp.width : 128;
         var minNeededColW = gaugeX + barW;
 
         var maxAvailColsW = Graphics.width - CORNER_SIZE * 2 - PANEL_PAD_X * 2;

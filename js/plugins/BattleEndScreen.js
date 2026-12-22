@@ -85,6 +85,19 @@
     var EXP_GAUGE_H = 12;
     var HP_GAUGE_H = 11;
     var MP_GAUGE_H = 10;
+    // coin.png sheet: seven 32x32 frames (224x32). Ping-pong
+    // 0..6..1 at 8f/frame, matching Scene_PartyMenu gold HUD.
+    var COIN_FRAME_W = 32;
+    var COIN_FRAME_H = 32;
+    var COIN_FRAME_COUNT = 7;
+    var COIN_FRAME_DUR = 8;
+    var COIN_DISPLAY_SIZE = 30;
+    function coinFrameAt(frameCount) {
+        var step = Math.floor((frameCount || 0) / COIN_FRAME_DUR) %
+            ((COIN_FRAME_COUNT - 1) * 2);
+        return step < COIN_FRAME_COUNT ? step :
+            (COIN_FRAME_COUNT - 1) * 2 - step;
+    }
 
     // Retained only for the direct result_frame Bitmap.load below
     // (ImageManager cache would stall on a missing asset).
@@ -463,11 +476,19 @@
             cell.addChild(iconCell);
             cell._iconCell = iconCell;
             if (entry.gold) {
-                iconCell.setIcon(loadBmp('coin'));
+                iconCell.setIcon(loadBmp('coin'), {
+                    x: 0, y: 0,
+                    width: COIN_FRAME_W, height: COIN_FRAME_H
+                });
                 var coinIcon = iconCell._icon;
                 var syncCoin = function(spr) {
-                    if (spr.bitmap && spr.bitmap.isReady() && spr.bitmap.width > 0) {
-                        var sc = 30 / spr.bitmap.width;
+                    if (spr.bitmap && spr.bitmap.isReady() &&
+                            spr.bitmap.width > 0) {
+                        spr.setFrame(
+                            coinFrameAt(Graphics.frameCount) *
+                                COIN_FRAME_W,
+                            0, COIN_FRAME_W, COIN_FRAME_H);
+                        var sc = COIN_DISPLAY_SIZE / COIN_FRAME_W;
                         spr.scale.x = sc; spr.scale.y = sc;
                     }
                 };

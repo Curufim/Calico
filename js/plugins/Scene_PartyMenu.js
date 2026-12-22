@@ -25,7 +25,8 @@
  *   item_window.png   - 96x96 px (32x32 corners)
  *   button.png        - 42x22 px (12px left, 17px repeated middle, 12px right)
  *   arrow.png         - 22x16 px (left-pointing; mirrored for right arrow)
- *   coin.png          - gold currency icon shown at top-right beside gold amount
+ *   coin.png          - 224x32 animated gold coin sheet, seven 32x32
+ *                       frames, shown top-right beside gold amount
  *   party_menu_paper_bg.png - 960x540 light beige pixel-art paper texture
  *                             with gold border details; gradient fallback
  *                             remains if the image is absent
@@ -96,6 +97,12 @@
     var GOLD_HUD_RIGHT_MARGIN = 22;
     var GOLD_HUD_TOP_MARGIN   = 12;
     var GOLD_HUD_COIN_GAP     = 6;
+    // coin.png sheet: seven 32x32 frames (224x32). Ping-pong
+    // 0..6..1 at 8f/frame; layout uses one frame, never sheet width.
+    var COIN_FRAME_W     = 32;
+    var COIN_FRAME_H     = 32;
+    var COIN_FRAME_COUNT = 7;
+    var COIN_FRAME_DUR   = 8;
 
     // Panel sizing & tighter spacing (slightly taller/wider panels, compact gaps)
     var PANEL_GAP_X     = 10;
@@ -592,6 +599,9 @@
         this._goldTextBmp = new Bitmap(200, 28);
         this._goldTextSpr = new Sprite(this._goldTextBmp);
         this._goldCoinSpr = new Sprite();
+        this._coinFrame = 0;
+        this._coinFrameDir = 1;
+        this._coinTick = 0;
 
         this._goldHudContainer.addChild(this._goldTextSpr);
         this._goldHudContainer.addChild(this._goldCoinSpr);
@@ -606,8 +616,10 @@
         var useCustomCoin = this._coinBmp && this._coinBmp.isReady() &&
                             this._coinBmp.width > 0 && this._coinBmp.height > 0;
         var coinBmp = useCustomCoin ? this._coinBmp : getFallbackCoinBitmap();
-        var coinW = coinBmp ? coinBmp.width : 18;
-        var coinH = coinBmp ? coinBmp.height : 18;
+        var coinW = useCustomCoin ? COIN_FRAME_W :
+            (coinBmp ? coinBmp.width : 18);
+        var coinH = useCustomCoin ? COIN_FRAME_H :
+            (coinBmp ? coinBmp.height : 18);
 
         var label = String(gold);
         var textW = Math.max(12, DC.text.width(label, 18));
@@ -616,7 +628,11 @@
         this._goldTextSpr.bitmap = bmp;
 
         this._goldCoinSpr.bitmap = coinBmp;
-        if (coinBmp) {
+        if (useCustomCoin) {
+            this._goldCoinSpr.setFrame(
+                (this._coinFrame || 0) * COIN_FRAME_W, 0,
+                COIN_FRAME_W, COIN_FRAME_H);
+        } else if (coinBmp) {
             this._goldCoinSpr.setFrame(0, 0, coinBmp.width, coinBmp.height);
         }
 
@@ -2300,6 +2316,24 @@
         var coinReady = !!(this._coinBmp && this._coinBmp.isReady() && this._coinBmp.width > 0);
         if (curGold !== this._lastGold || coinReady !== this._lastCoinReady) {
             this._refreshGoldHud();
+        }
+        if (coinReady && this._goldCoinSpr) {
+            this._coinTick = (this._coinTick || 0) + 1;
+            if (this._coinTick >= COIN_FRAME_DUR) {
+                this._coinTick = 0;
+                this._coinFrame = (this._coinFrame || 0) +
+                    (this._coinFrameDir || 1);
+                if (this._coinFrame >= COIN_FRAME_COUNT - 1) {
+                    this._coinFrame = COIN_FRAME_COUNT - 1;
+                    this._coinFrameDir = -1;
+                } else if (this._coinFrame <= 0) {
+                    this._coinFrame = 0;
+                    this._coinFrameDir = 1;
+                }
+                this._goldCoinSpr.setFrame(
+                    this._coinFrame * COIN_FRAME_W, 0,
+                    COIN_FRAME_W, COIN_FRAME_H);
+            }
         }
 
         if (this._openProgress < 1) {

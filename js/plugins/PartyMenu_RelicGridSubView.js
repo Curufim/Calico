@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.11 DoctrineCore Phase 4 Party Menu Relic Grid Sub-View: fixed relic states, icon-or-color mode, locked fixed relics, equip-mode cell dimming, smooth open transitions, wheel scroll, live snake cursor, and compact tooltip.
+ * @plugindesc v1.11 DoctrineCore Phase 4 Party Menu Relic Grid Sub-View: fixed relic states, icon-or-color mode, locked fixed relics, equip-mode cell dimming/desaturation, smooth open transitions, wheel scroll, live snake cursor, and compact tooltip.
  * @author
  *
  * @param Image Directory
@@ -39,15 +39,19 @@
     var KEY_ROTATE     = Number(params['Rotate Key'] != null ? params['Rotate Key'] : 82);         // R
 
     var UNLOCK_INV_DIM_OPACITY    = 180;
-    // Unlock mode: window skin desaturates fully and takes a green
-    // blend (P5 light green #a7f070 at 25%); equip mode normal.
+    // Unlock mode: window skin desaturates fully with a green cast
+    // composed into the desaturation matrix (P5 light green
+    // #a7f070). A setBlendColor green is erased under WebGL: the
+    // sprite shader applies blend first, the grayscale filter then
+    // removes its hue. Equip mode normal.
     // Equip mode: locked/possible cells (and fixed_locked cell +
-    // piece) drop to this opacity.
+    // piece) drop to this opacity plus partial desaturation.
     var UNLOCK_GRAYSCALE_INTENSITY  = 1.00;
-    var UNLOCK_GREEN_TINT_INTENSITY = 0.25;
+    var UNLOCK_GREEN_TINT_INTENSITY = 0.85;
     var UNLOCK_GREEN_TINT_RGB       = { r: 167, g: 240, b: 112 };
     var UNLOCK_TINT_EASE_SPEED      = 0.10;
     var EDIT_DIM_CELL_OPACITY     = 180;
+    var EDIT_DIM_CELL_DESATURATION = 0.60;
     var EDIT_DIM_FADE_STEP        = 13; // ~6 frames = S19 fast 100ms
 
     var MODE_EDIT_COLOR           = '#a3eebd';
@@ -245,9 +249,13 @@
             });
     }
 
-    // Unlock-mode window tint: DoctrineCore desaturation
-    // (grayscale) plus green blend on the window skin parts only;
-    // grid cells, pieces and text keep their own colors.
+    // Unlock-mode window tint: desaturation with green cast on the
+    // window skin parts only; grid cells, pieces and text keep
+    // their own colors. WebGL: green is composed into the
+    // ColorMatrixFilter matrix (luminance scaled per channel
+    // toward #a7f070), because blend color renders before the
+    // filter and grayscale erases it. Canvas fallback: blend
+    // color applies after saturation there, so it stays visible.
     function applyProgressiveUnlockTintToSprite(sprite, amt) {
         if (!sprite) return;
         var clamped = DC.motion.clamp01(amt || 0);
@@ -257,14 +265,29 @@
             return;
         }
         var grayAmt = DC.motion.clamp01(UNLOCK_GRAYSCALE_INTENSITY) * clamped;
-        DC.state.setDesaturation(sprite, grayAmt);
-        var tintAmt = DC.motion.clamp01(UNLOCK_GREEN_TINT_INTENSITY) * clamped;
-        sprite.setBlendColor([
-            Math.round(UNLOCK_GREEN_TINT_RGB.r),
-            Math.round(UNLOCK_GREEN_TINT_RGB.g),
-            Math.round(UNLOCK_GREEN_TINT_RGB.b),
-            Math.round(255 * tintAmt)
-        ]);
+        var filter = DC.state.setDesaturation(sprite, grayAmt);
+        if (filter) {
+            sprite.setBlendColor([0, 0, 0, 0]);
+            var t = DC.motion.clamp01(UNLOCK_GREEN_TINT_INTENSITY);
+            var vr = 1 + (UNLOCK_GREEN_TINT_RGB.r / 255 * 1.25 - 1) * t;
+            var vg = 1 + (UNLOCK_GREEN_TINT_RGB.g / 255 * 1.25 - 1) * t;
+            var vb = 1 + (UNLOCK_GREEN_TINT_RGB.b / 255 * 1.25 - 1) * t;
+            var keep = 1 - clamped;
+            var wr = 0.299 * clamped, wg = 0.587 * clamped, wb = 0.114 * clamped;
+            filter.matrix = [
+                keep + vr * wr, vr * wg, vr * wb, 0,
+                vg * wr, keep + vg * wg, vg * wb, 0,
+                vb * wr, vb * wg, keep + vb * wb, 0,
+                0, 0, 0, 1
+            ];
+        } else {
+            sprite.setBlendColor([
+                Math.round(UNLOCK_GREEN_TINT_RGB.r),
+                Math.round(UNLOCK_GREEN_TINT_RGB.g),
+                Math.round(UNLOCK_GREEN_TINT_RGB.b),
+                Math.round(255 * 0.40 * clamped)
+            ]);
+        }
     }
 
     // Core mode-button width: preserve legacy repeated-middle layout.
@@ -544,6 +567,7 @@
         this._stateKind = 'locked';
         this._selectedForUnlock = false;
         this._dimmedInEdit = false;
+        this._desatAmt = 0;
 
         this._liftAmt = 0;
         this._flashFrames = 0;
@@ -588,8 +612,8 @@
             }
             this._lastAppliedBmp = bmp;
         }
-        // Opacity eases toward the dim target in update() (P1/S1);
-        // no grayscale/color-tone is applied to cells in equip mode.
+        // Opacity and partial desaturation ease toward the dim
+        // targets in update() (P1/S1).
     };
 
     Sprite_GridCellTile.prototype.triggerUnlockConfirmEffect = function() {
@@ -613,6 +637,8 @@
         this.scale.x = 1;
         this.scale.y = 1;
         this.opacity = 255;
+        this._desatAmt = 0;
+        this.setColorTone([0, 0, 0, 0]);
         this.setBlendColor([0, 0, 0, 0]);
     };
 
@@ -623,9 +649,11 @@
         // skip transform writes entirely.
         if (!this._gridViewActive) return;
         var targetOpacity = this._dimmedInEdit ? EDIT_DIM_CELL_OPACITY : 255;
+        var targetDesat = this._dimmedInEdit ? EDIT_DIM_CELL_DESATURATION : 0;
         var animating = this._flashFrames > 0 || this._pendingDrop ||
             Math.abs(this._dropOffsetY) > 0.01 || Math.abs(this._dropVelY) > 0.01 ||
             this.opacity !== targetOpacity ||
+            Math.abs(this._desatAmt - targetDesat) > 0.001 ||
             this._liftAmt !== ((this._stateKind === 'possible' && this._selectedForUnlock) ? 1 : 0);
         var bmpPending = !!this._bmpPending;
         if (!animating && !bmpPending) return;
@@ -682,12 +710,22 @@
         this.scale.y = scaleVal;
 
         // Equip mode: locked/possible cells ease to lower opacity
-        // (no grayscale); unlocked/occupied cells stay at 255.
+        // plus partial desaturation (color-tone gray, no per-cell
+        // filter pass over 400 tiles); unlocked cells stay normal.
+        // Unlock mode target is 0: cells full saturation.
         if (this.opacity !== targetOpacity) {
             var diff = targetOpacity - this.opacity;
             var step = diff > 0 ? Math.min(diff, EDIT_DIM_FADE_STEP)
                                 : Math.max(diff, -EDIT_DIM_FADE_STEP);
             this.opacity += step;
+        }
+        if (Math.abs(this._desatAmt - targetDesat) > 0.001) {
+            var dDiff = targetDesat - this._desatAmt;
+            var dStep = EDIT_DIM_CELL_DESATURATION *
+                EDIT_DIM_FADE_STEP / (255 - EDIT_DIM_CELL_OPACITY);
+            this._desatAmt += dDiff > 0 ? Math.min(dDiff, dStep)
+                                        : Math.max(dDiff, -dStep);
+            this.setColorTone([0, 0, 0, Math.round(255 * this._desatAmt)]);
         }
     };
 
