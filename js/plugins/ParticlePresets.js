@@ -226,6 +226,13 @@
                 life:14,scaleStart:1,scaleEnd:1,opacityStart:255,opacityEnd:255,
                 colorStart:0x9fd8ff,colorEnd:0x9fd8ff,fieldResponse:0,
                 audio:{spawn:'Flash1',volume:55,pitch:125,cooldown:0,maxConcurrent:3}},
+            // Sequenced in spawnManaRefill; registers name/list.
+            mana_refill: {images:['mote','mote_a','mote_b'],imageMode:'cycle',
+                layer:'overlay',space:'screen',blend:'add',interval:999,
+                burstCount:5,duration:48,maxParticles:5,life:48,
+                scaleStart:0.30,scaleEnd:0.14,opacityStart:0,opacityEnd:0,
+                colorStart:0x9fdcff,colorEnd:0x3a8fe8,fieldResponse:0,
+                audio:{spawn:'Heal2',volume:26,pitch:118,cooldown:60,maxConcurrent:2}},
             continuous_laser: {images:['laser_segment','laser_cap','spark_a'],layer:'overlay',space:'world',
                 blend:'add',interval:999,burstCount:1,duration:160,maxParticles:220,
                 life:120,scaleStart:1,scaleEnd:1,opacityStart:255,opacityEnd:255,
@@ -1482,6 +1489,117 @@
         return laserHandle(L, duration + 40);
     }
 
+    // mana_refill: 3-5 motes fade in above the star gauge and fall in
+    // a gentle arc into the charged star(s). One spawn call serves
+    // every charged star: motes distribute round-robin across
+    // opts.targets [{x,y},...] (screen space), arrivals staggered by
+    // travel time; opts.onArrive(targetIndex) fires as the first mote
+    // bound for that star lands, so the star pops on arrival.
+    // opts: targets, count (3-5 total), travel (frames, default 24),
+    // stagger (frames per target, default 4), tint, audio:false.
+    function spawnManaRefill(x, y, opts) {
+        var pc = core(); if (!pc) return null;
+        opts = opts || {};
+        var targets = (opts.targets && opts.targets.length) ? opts.targets
+            : [{ x: Number(x || 0), y: Number(y || 0) }];
+        var tag = opts.tag || 'particlepreset:mana_refill';
+        var tint = parseTint(opts.tint, 0x6fc4ff);
+        var travel = Math.max(12, Math.min(48,
+            Math.round(Number(opts.travel) || 24)));
+        var stagger = Math.max(0, Math.min(12,
+            Math.round(opts.stagger != null ? Number(opts.stagger) : 4)));
+        var count = Math.round(Number(opts.count) || 0);
+        if (!count) count = targets.length <= 1 ? 3 :
+            targets.length === 2 ? 4 : 5;
+        count = Math.max(3, Math.min(5, count));
+        var total = travel + stagger * (targets.length - 1) + 6;
+        var arrived = {};
+        var motes = [];
+        for (var i = 0; i < count; i++) {
+            (function(i) {
+                var ti = i % targets.length;
+                var tgt = targets[ti];
+                var delay = ti * stagger + (i >= targets.length ? 3 : 0);
+                // Spawn above the gauge, spread around the target.
+                var sx = tgt.x + (i - (count - 1) / 2) * 13 +
+                    (ti - (targets.length - 1) / 2) * 6;
+                var sy = tgt.y - 36 - (i % 3) * 7;
+                // Arc control point: bowed sideways, gentle fall.
+                var cx = (sx + tgt.x) / 2 + ((i % 2) ? 12 : -12);
+                var cy = Math.min(sy, tgt.y) - 10;
+                var size = 0.26 + (i % 3) * 0.05;
+                var mote = pc.spawn({
+                    image: (i % 3 === 0) ? 'mote' :
+                        (i % 3 === 1) ? 'mote_a' : 'mote_b',
+                    x: sx, y: sy, life: total,
+                    layer: 'overlay', space: opts.space || 'screen',
+                    blend: 'add', tag: tag, priority: 'high',
+                    fieldResponse: 0,
+                    scaleStart: size, scaleEnd: size * 0.45,
+                    opacityStart: 0, opacityEnd: 0,
+                    colorStart: tint, colorEnd: tint,
+                    onUpdate: function(p) {
+                        var age = p.age - delay;
+                        if (age < 0) { p.opacity = 0; p.x = sx; p.y = sy; return; }
+                        if (age >= travel) {
+                            p.opacity = 0; p.x = tgt.x; p.y = tgt.y;
+                            if (!arrived[ti]) {
+                                arrived[ti] = true;
+                                if (typeof opts.onArrive === 'function') {
+                                    opts.onArrive(ti);
+                                }
+                            }
+                            return;
+                        }
+                        var t = age / travel;
+                        // Ease-in fall: slow drift, gathering speed.
+                        var e = t * t * (3 - 2 * t) * 0.35 + t * t * 0.65;
+                        var u = 1 - e;
+                        p.x = u * u * sx + 2 * u * e * cx + e * e * tgt.x;
+                        p.y = u * u * sy + 2 * u * e * cy + e * e * tgt.y;
+                        p.tint = tint;
+                        // Fade in above the gauge, hold, soften on entry.
+                        var fade = Math.min(1, age / 7) *
+                            (t > 0.85 ? 1 - (t - 0.85) / 0.15 * 0.55 : 1);
+                        p.opacity = Math.round(225 * fade);
+                    }
+                });
+                if (mote) motes.push(mote);
+            })(i);
+        }
+        // Targets beyond the mote count still arrive on schedule.
+        if (targets.length > count && typeof opts.onArrive === 'function') {
+            for (var j = count; j < targets.length; j++) {
+                (function(j) {
+                    var wait = travel + j * stagger;
+                    var timer = pc.spawn({
+                        image: 'mote', x: targets[j].x, y: targets[j].y,
+                        life: wait + 2, layer: 'overlay',
+                        space: opts.space || 'screen', blend: 'add',
+                        tag: tag, fieldResponse: 0,
+                        scaleStart: 0.01, scaleEnd: 0.01,
+                        opacityStart: 0, opacityEnd: 0,
+                        onUpdate: function(p) {
+                            p.opacity = 0;
+                            if (p.age >= wait && !arrived[j]) {
+                                arrived[j] = true;
+                                opts.onArrive(j);
+                            }
+                        }
+                    });
+                    if (timer) motes.push(timer);
+                })(j);
+            }
+        }
+        if (opts.audio !== false && pc.playAudioCue) {
+            pc.playAudioCue({ spawn: 'Heal2', volume: 26, pitch: 118,
+                cooldown: 60, maxConcurrent: 2 },
+                { x: targets[0].x, y: targets[0].y,
+                  space: opts.space || 'screen' }, 'spawn');
+        }
+        return motes;
+    }
+
     function registerAll(force) {
         var pc = core();
         if (!pc || (_registered && !force)) return false;
@@ -1514,6 +1632,9 @@
         }
         if (key === 'continuous_laser') {
             return spawnContinuousLaser(x == null ? 0 : x, y == null ? 0 : y, opts || {});
+        }
+        if (key === 'mana_refill') {
+            return spawnManaRefill(Number(x || 0), Number(y || 0), opts || {});
         }
         if (key === 'magical_cast') {
             return spawnMagicalCast(Number(x || 0), Number(y || 0),

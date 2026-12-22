@@ -784,7 +784,7 @@
                 var delta = (isHp ? target.hp : target.mp) - before;
                 if (delta > 0) {
                     if (isMp) {
-                        SceneManager._scene.spawnDamagePopup(target, delta, 'mp', false, 0, 0, 1);
+                        // Mana gain numbers hidden (OP order 2026-12-22).
                     } else {
                         SceneManager._scene.spawnDamagePopup(target, delta, 'hit', true, 0, 0, 1);
                     }
@@ -832,6 +832,9 @@
         },
         spawnMpPopup: function(target, amount, extraDelay) {
             if (!target || amount == null) return;
+            // Mana gain numbers hidden (OP order 2026-12-22): only MP
+            // loss (negative amount) still shows a numeric popup.
+            if (Number(amount) > 0) return;
             var absVal = Math.abs(Number(amount) || 0);
             if (absVal <= 0) return;
             if (SceneManager._scene instanceof Scene_Battle && SceneManager._scene.spawnDamagePopup) {

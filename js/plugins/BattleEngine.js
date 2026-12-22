@@ -106,7 +106,7 @@
     var MAGICAL_CAST_SAFETY_MAX_FRAMES   = 240;
     var ANNOUNCEMENT_FRAMES              = 180;
 
-    var PARTY_TURN_END_MP_RATIO          = 0.10;
+    var PARTY_TURN_START_MP_RATIO          = 0.10;
 
     var ENABLE_ANIM_PARTICLES            = true;
     var ANIM_PARTICLE_DEBUG              = false;
@@ -1924,6 +1924,19 @@
 
     Scene_Battle.prototype._runTurnStartNegativeStatus = function(step) {
         var battler = step.battler || this._currentBattler;
+
+        // Party MP refill lands at the actor's turn start (moved from
+        // turn end, OP order 2026-12-22), before status processing so
+        // a skipped turn still refills. No numeric popup: mana gain
+        // numbers are hidden; the star refill animation carries it.
+        if (battler && battler.isActor && battler.isActor() &&
+                battler.isActiveCombatant && battler.isActiveCombatant()) {
+            var maxMp = battler.mmp || 0;
+            if (maxMp > 0 && battler.gainMp) {
+                battler.gainMp(Math.max(1,
+                    Math.floor(maxMp * PARTY_TURN_START_MP_RATIO)));
+            }
+        }
         if (window.BattleStatus && typeof BattleStatus.processTurnStartNegative === 'function') {
             var res = BattleStatus.processTurnStartNegative(battler, this);
             if (res && res.died) {
@@ -2279,17 +2292,6 @@
 
         if (window.BattleStatus && typeof BattleStatus.processBattlerTurnEnd === 'function') {
             BattleStatus.processBattlerTurnEnd(battler, this);
-        }
-
-        if (battler && battler.isActor && battler.isActor() && battler.isActiveCombatant && battler.isActiveCombatant()) {
-            var maxMp = battler.mmp || 0;
-            if (maxMp > 0) {
-                var mpGain = Math.max(1, Math.floor(maxMp * PARTY_TURN_END_MP_RATIO));
-                battler.gainMp(mpGain);
-                if (window.BattleDamage && typeof BattleDamage.spawnMpPopup === 'function') {
-                    BattleDamage.spawnMpPopup(battler, mpGain);
-                }
-            }
         }
 
         this._activeStep = null;

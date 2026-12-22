@@ -171,14 +171,9 @@
     var PORTRAIT_OFFSET_Y = 0;
     var GAUGE_OVERLAP_PX  = 1;
 
-    // Gauge sizes: HP and MP side by side, identical 152x14, sharing
-    // one slanted seam. The gauge polygon skews 4px, so the MP
-    // bitmap overlaps the HP bitmap by skew+1 = 5px and the two
-    // polygon edges coincide exactly: touching, no gap, no overlap
-    // of the drawn shapes. Combined drawn span is therefore
-    // 152 + 152 - 5 = 299px, and the action gauge below is exactly
-    // that length (299x8), its left/right slanted edges aligned
-    // with the HP left edge and the MP right edge.
+    // Gauge sizes (sprite HUD): HP 128x12 sprite gauge, action
+    // 128x9 sprite gauge directly below, edges aligned. Mana is
+    // stars above HP, not a bar.
     var BAR_HP_W        = 128;
     var BAR_HP_H        = 12;
     var BAR_ACT_W       = 128;
@@ -215,13 +210,14 @@
     var RATIO_EPSILON         = 0.001;
 
     // Status icons below action gauge at 24x24 (OP order; 32 was
-    // too large, 16 too small). Cap 6: span 6*24 + 5*2 = 154px,
-    // inside the 299px gauge span.
+    // too large, 16 too small). Cap 5: span 5*24 + 4*2 = 128px,
+    // exactly the gauge width, x54..182 in the 196px window. A
+    // sixth icon would span x184..208, past gauge and window edge.
     var STATUS_ICON_SIZE = 24;
     var STATUS_ICON_GAP  = 2;
     var STATUS_OFFSET_X  = 0;
     var STATUS_OFFSET_Y  = 2;
-    var STATUS_MAX_ICONS = 6;
+    var STATUS_MAX_ICONS = 5;
 
     // Party row geometry (container-relative): mana stars 0..12,
     // HP 14..26, action 27..36, status row 38..62. Row pitch
@@ -448,10 +444,16 @@
             collectLeafBounds(this, acc);
             var rect;
             if (acc.maxX > acc.minX && acc.maxY > acc.minY) {
-                // 2px pad: filter viewport truncates float size.
-                rect = { x: acc.minX - 2, y: acc.minY - 2,
-                         width: acc.maxX - acc.minX + 4,
-                         height: acc.maxY - acc.minY + 4 };
+                // Integer-snap (N60): fractional bounds oscillate
+                // with animated leaf scale (mana-star glow), and
+                // PIXI resamples the whole filtered row at that
+                // sub-pixel offset each frame: gauge flicker on
+                // dimmed rows. Floor min / ceil max, 2px pad.
+                var snapMinX = Math.floor(acc.minX);
+                var snapMinY = Math.floor(acc.minY);
+                rect = { x: snapMinX - 2, y: snapMinY - 2,
+                         width: Math.ceil(acc.maxX) - snapMinX + 4,
+                         height: Math.ceil(acc.maxY) - snapMinY + 4 };
             } else {
                 rect = { x: 0, y: 0, width: 0, height: 0 };
             }
@@ -1457,10 +1459,9 @@
     };
 
     // ================================================================
-    // Sprite_AllyBar — borderless HP/MP gauges (152x14 each, side by
-    // side on a shared slanted seam) over a 299x8 action gauge, with
-    // numeric readouts, ticks, previews, impact and ghost FX.
-    // Fill + back (track) only: no outline, no end cap.
+    // Sprite_AllyBar — sprite HP gauge (128x12) over a sprite
+    // action gauge (128x9), fill revealed by horizontal clipping,
+    // with previews, impact and ghost FX.
     // ================================================================
     function Sprite_AllyBar() { this.initialize.apply(this, arguments); }
     Sprite_AllyBar.prototype = Object.create(Sprite.prototype);
@@ -1821,7 +1822,9 @@
             star.anchor.x = 0.5; star.anchor.y = 0.5;
             this.addChild(star);
             this._stars.push({ glow: glow, star: star, state: -1,
-                popTimer: 0, popKind: 0 });
+                popTimer: 0, popKind: 0, pendingState: -1,
+                pendingTimer: 0, drainTimer: 0, drainFrom: 0,
+                drainBurst: 0 });
         }
         this._lastUnits = this._units();
         this._layout();
@@ -1857,30 +1860,96 @@
         this._previewUnits = Math.round((Number(deltaRatio) || 0) * mmp);
         this._previewTimer = Math.max(this._previewTimer, frames || 8);
     };
+    Sprite_ManaStars.prototype._stateFor = function(units, i) {
+        return units >= (i + 1) * 2 ? 2 : units >= i * 2 + 1 ? 1 : 0;
+    };
+    Sprite_ManaStars.prototype._arrive = function(entry) {
+        if (entry.pendingState < 0) return;
+        entry.state = entry.pendingState;
+        entry.pendingState = -1;
+        entry.pendingTimer = 0;
+        entry.popTimer = entry.state === 2 ? 16 : 10;
+        entry.popKind = entry.state;
+    };
+    Sprite_ManaStars.prototype._starScreenPos = function(entry) {
+        var node = entry.star, x = 0, y = 0;
+        while (node) { x += node.x || 0; y += node.y || 0; node = node.parent; }
+        return { x: x, y: y };
+    };
     Sprite_ManaStars.prototype.update = function() {
         Sprite.prototype.update.call(this);
         if (this._slots() !== this._slotCount) this._layout();
         var units = this._units();
-        var gained = units > this._lastUnits;
+        var prevUnits = this._lastUnits;
         this._lastUnits = units;
         if (this._previewTimer > 0) this._previewTimer--;
         else this._previewUnits = 0;
         var previewUnits = Math.max(0, Math.min(MANA_STAR_MAX * 2,
             units + this._previewUnits));
         var blink = (Graphics.frameCount % 12) < 6;
+
+        // Refill: one mana_refill particle call for every star that
+        // charged this frame; motes arc in from above the gauge and
+        // each star pops (and changes frame) on mote arrival.
+        if (units > prevUnits) {
+            var charged = [];
+            for (var c = 0; c < this._slotCount; c++) {
+                var cs = this._stateFor(units, c);
+                if (cs > this._stateFor(prevUnits, c)) {
+                    this._stars[c].pendingState = cs;
+                    this._stars[c].pendingTimer = 26 + charged.length * 4;
+                    charged.push(this._stars[c]);
+                }
+            }
+            if (charged.length) {
+                var self = this;
+                var targets = charged.map(function(e) {
+                    return self._starScreenPos(e);
+                });
+                var spawned = (window.ParticlePresets &&
+                    window.ParticlePresets.spawn) ?
+                    window.ParticlePresets.spawn('mana_refill',
+                        targets[0].x, targets[0].y, {
+                            targets: targets, space: 'screen',
+                            onArrive: function(ti) {
+                                if (charged[ti]) self._arrive(charged[ti]);
+                            }
+                        }) : null;
+                if (!spawned) {
+                    for (var k = 0; k < charged.length; k++) {
+                        this._arrive(charged[k]);
+                    }
+                }
+            }
+        }
+
         for (var i = 0; i < MANA_STAR_MAX; i++) {
             var entry = this._stars[i];
             if (i >= this._slotCount) continue;
-            var state = units >= (i + 1) * 2 ? 2 :
-                units >= i * 2 + 1 ? 1 : 0;
-            var pState = previewUnits >= (i + 1) * 2 ? 2 :
-                previewUnits >= i * 2 + 1 ? 1 : 0;
-            var showState = (this._previewUnits !== 0 && pState !== state &&
-                blink) ? pState : state;
-            if (gained && state > entry.state && entry.state >= 0) {
-                entry.popTimer = state === 2 ? 16 : 10;
-                entry.popKind = state;
+            var state = this._stateFor(units, i);
+            var prevState = this._stateFor(prevUnits, i);
+            // Drain: balloon pop. Star inflates holding its old frame,
+            // then bursts down to the drained state with a glow flash.
+            if (units < prevUnits && state < prevState &&
+                    entry.pendingState < 0) {
+                entry.drainTimer = 14;
+                entry.drainFrom = prevState;
+                entry.drainBurst = 0;
             }
+            if (entry.pendingTimer > 0) {
+                entry.pendingTimer--;
+                if (entry.pendingTimer <= 0) this._arrive(entry);
+            }
+            var displayState = state;
+            if (entry.pendingState >= 0) {
+                displayState = Math.min(state, entry.pendingState - 1);
+                if (entry.state >= 0) displayState = entry.state;
+            } else if (entry.drainTimer > 6) {
+                displayState = entry.drainFrom;
+            }
+            var pState = this._stateFor(previewUnits, i);
+            var showState = (this._previewUnits !== 0 && pState !== state &&
+                blink) ? pState : displayState;
             if (entry.state !== showState) {
                 entry.state = showState;
                 entry.star.setFrame(showState * MANA_STAR_SIZE, 0,
@@ -1897,22 +1966,46 @@
                 burst = (1 - t) * (entry.popKind === 2 ? 160 : 80);
                 entry.popTimer--;
             }
+            if (entry.drainTimer > 0) {
+                var dt = entry.drainTimer;
+                var inflate = entry.drainFrom === 2 && state === 0 ? 0.7 :
+                    entry.drainFrom === 2 ? 0.45 : 0.6;
+                if (dt > 6) {
+                    // Inflate ease-out holding the old frame.
+                    var it = 1 - (dt - 6) / 8;
+                    popScale = 1 + (1 - Math.pow(1 - it, 3)) * inflate;
+                } else if (dt > 3) {
+                    // Burst: collapse past rest size, glow flash.
+                    var bt = 1 - (dt - 3) / 3;
+                    popScale = (1 + inflate) + (0.68 - (1 + inflate)) * bt;
+                    burst = Math.max(burst, 190 * (1 - bt));
+                } else {
+                    // Settle back to rest.
+                    var st = 1 - dt / 3;
+                    popScale = 0.68 + 0.32 * (1 - Math.pow(1 - st, 2));
+                    burst = Math.max(burst, 90 * (1 - st));
+                }
+                entry.drainTimer--;
+            }
             entry.star.scale.x = popScale;
             entry.star.scale.y = popScale;
-            if (state === 2) {
+            if (displayState === 2) {
                 entry.glow.visible = true;
                 entry.glow.opacity = Math.min(255,
                     Math.round(90 + wave * 110 + burst));
                 var gs = 1 + wave * 0.25 + burst / 300;
                 entry.glow.scale.x = gs; entry.glow.scale.y = gs;
-            } else if (state === 1) {
+            } else if (displayState === 1) {
                 entry.glow.visible = true;
                 entry.glow.opacity = Math.min(255,
                     Math.round(35 + wave * 45 + burst));
-                entry.glow.scale.x = 0.8; entry.glow.scale.y = 0.8;
+                entry.glow.scale.x = 0.8 + burst / 400;
+                entry.glow.scale.y = 0.8 + burst / 400;
             } else {
                 entry.glow.visible = burst > 0;
-                entry.glow.opacity = Math.round(burst);
+                entry.glow.opacity = Math.round(Math.min(255, burst));
+                var es = 1 + burst / 220;
+                entry.glow.scale.x = es; entry.glow.scale.y = es;
             }
         }
     };
