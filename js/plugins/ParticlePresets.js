@@ -299,7 +299,7 @@
                 burstCount:1,duration:216,maxParticles:180,life:216,
                 scaleStart:1,scaleEnd:1,opacityStart:235,opacityEnd:0,
                 colorStart:0x38b764,colorEnd:0xa7f070,fieldResponse:0,
-                audio:{spawn:'Bell2',volume:38,pitch:140,cooldown:0,maxConcurrent:2}},
+                audio:{spawn:'Ice5',volume:50,pitch:100,cooldown:0,maxConcurrent:2}},
             residue_fire: residue(['ember_a','ember_b','flame_a','smoke_b'],[0xf9c770,0xf65823,0x311309],{blend:'add'}),
             residue_water: residue(['droplet_a','bubble_a','splash_a','ring_a'],[0xe2f1fe,0x4fa8ee,0x104f81],{blend:'screen'}),
             residue_earth: residue(['dust_a','dust_b','shard_b','smoke_c'],[0xf2d196,0xbc5330,0x402117],{blend:'normal',gravityY:0.025}),
@@ -2400,7 +2400,7 @@
                     chimed = true;
                     if (opts.audio !== false && pc.playAudioCue) {
                         var cue = merge({
-                            spawn: 'Bell2', volume: 38, pitch: 140,
+                            spawn: 'Ice5', volume: 40, pitch: 100,
                             cooldown: 0, maxConcurrent: 2
                         }, (opts.audio && typeof opts.audio === 'object')
                             ? opts.audio : {});
