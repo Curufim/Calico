@@ -58,7 +58,9 @@
  *   $helix_rise              - Skill tag: spawns the helix_rise preset at each
  *                              target's feet (screen space) when the action
  *                              begins executing; all-target skills spawn one
- *                              per target, ally and enemy alike.
+ *                              per target, ally and enemy alike. Damage timing
+ *                              shares the preset clock: add $multihit:[30:1]
+ *                              to land the hit at 30*4=120f, the helix touch.
  *   $counter:full,<skillId>  - State tag: counters direct damage (single & AoE); skillId optional.
  *   $counter:partial,<skillId>- State tag: counters single-target direct damage only; skillId optional.
  *   $fx:preset_name          - Skill/item tag: spawns ParticleCore preset during DB animation.
@@ -236,6 +238,12 @@
     // _beginAction once targets are normalized, so all-target
     // skills spawn one helix per target and a $magical+$helix_rise
     // skill fires the helix after the cast resolves, at execution.
+    // Shared clock (Model 1): _beginAction resets
+    // _multiHitElapsedFrames to 0 in the same call that spawns the
+    // helix, so preset age and multihit elapsed share frame zero.
+    // $multihit frames scale x4 (kept per OP order), so
+    // $helix_rise + $multihit:[30:1] lands damage/healing at
+    // 30*4=120f, the helix touch frame.
     function spawnHelixRiseFx(scene, action, targets) {
         if (!scene || !targets || !targets.length) return;
         if (!window.ParticlePresets || !window.ParticlePresets.spawn) return;
@@ -3616,6 +3624,18 @@
             } else {
                 this._resolveDamageTarget(attacker, action, target, animId, multiHitEntries, frameStep, maxTriggerRef);
             }
+        }
+
+        // Shared-clock preset timing (Model 1): the multihit queue
+        // cap must never clear a queued hit before its trigger
+        // frame. A $helix_rise skill with $multihit:[30:1] queues
+        // damage at 30*4=120f (helix touch); with a short database
+        // animation the cap floor (90f) would clear it first.
+        // Extend the cap past the latest queued trigger; the 4x
+        // frame scaling itself is unchanged (OP order).
+        if (maxTriggerRef.value > 0) {
+            this._multiHitMaxFrames = Math.max(
+                this._multiHitMaxFrames, maxTriggerRef.value + 16);
         }
 
         if (this._hitQueue.length > 1) {

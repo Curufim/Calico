@@ -60,7 +60,7 @@
  * bottom end of each line trails off snake-style, fading through
  * white (#f4f4f4) to transparent as the lines lengthen; the
  * touch explosion fades both lines out completely. Line
- * thickness tapers 5px at the base to 2px at the touch point.
+ * thickness tapers 9px at the base to 3px at the touch point.
  * x/y is the base center; the touch point is x, y-168. A soft
  * Bell2 chime marks the touch; audio:false silences it.
  * See ParticlesTutorial.txt helix_rise section for options.
@@ -2176,7 +2176,7 @@
     // each target of a $helix_rise-tagged skill). Timeline at the
     // default 216f: 0-120 two lines draw upward as a narrowing
     // double helix (128px base diameter -> 0 at the top, 168px
-    // tall, 5px thick at the base tapering to 2px), the bottom
+    // tall, 9px thick at the base tapering to 3px), the bottom
     // end trailing off through white to transparent snake-style;
     // at 120 the lines touch at (x, y-168), a soft chime sounds,
     // 24 motes burst radially, and both lines fade out completely
@@ -2280,7 +2280,7 @@
                     var rot = Math.atan2(pb.y - pa.y, pb.x - pa.x);
                     var segLen = Math.sqrt(Math.pow(pb.x - pa.x, 2) +
                         Math.pow(pb.y - pa.y, 2)) / 0.02 / segCount;
-                    var thick = 5 + (2 - 5) * s;
+                    var thick = 9 + (3 - 9) * s;
                     add({
                         image: 'beam_a', blend: 'normal',
                         scaleStart: 1, scaleEnd: 1,
@@ -2333,13 +2333,14 @@
             }
         });
         // Explosion: 24 motes burst radially from the touch point,
-        // fall 84px over the fall phase at full opacity, then fade
+        // fall ~84px over the fall phase at full opacity, then fade
         // out over the fade phase while still sinking slowly.
         // Analytic path from age, frame-rate independent. The
-        // radial y-offset decays to zero as the fall completes, so
-        // every mote is exactly 84px below the touch point when
-        // its fade starts.
+        // radial y-offset decays to zero as the fall completes.
+        // Per-mote fall distance jitters +-14px around 84px, so
+        // motes start fading at varied heights, not one line.
         var moteCount = Math.round(laserClamp(opts.motes, 4, 64, 24));
+        var moteFallDistances = [];
         for (var m = 0; m < moteCount; m++) {
             (function(m) {
                 var ang = (m / moteCount) * Math.PI * 2 + rnd() * 0.5;
@@ -2350,6 +2351,8 @@
                 var color = (m % 4 === 0) ? white :
                     ((m % 2) ? primary : secondary);
                 var delay = Math.floor(rnd() * 4);
+                var fallDist = 84 + (rnd() * 28 - 14);
+                moteFallDistances.push(fallDist);
                 add({
                     image: (m % 3 === 0) ? 'mote' :
                         ((m % 3 === 1) ? 'mote_a' : 'mote_b'),
@@ -2361,11 +2364,12 @@
                         var fallT = clamp01(age / moteFall);
                         var fadeT = clamp01((age - moteFall) / moteFade);
                         // Damped radial travel; radial y decays out
-                        // as the 84px fall (gravity-eased) completes.
+                        // as the jittered ~84px fall (gravity-eased)
+                        // completes.
                         var damp = (1 - Math.pow(0.94, age)) / 0.06;
                         p.x = touchX + vx * damp;
                         p.y = touchY + vy * damp * (1 - fallT) +
-                            84 * Math.pow(fallT, 1.35) +
+                            fallDist * Math.pow(fallT, 1.35) +
                             14 * fadeT * fadeT;
                         p.rotation = ang;
                         var t = Math.min(1, (age + delay) / burst);
@@ -2373,7 +2377,7 @@
                         p.startScaleX = p.endScaleX = sc;
                         p.startScaleY = p.endScaleY = sc;
                         p.tint = color;
-                        // Full opacity through the 84px fall; fade
+                        // Full opacity through the fall; fade
                         // only after it completes.
                         p.opacity = Math.round(240 *
                             Math.min(1, age / 3 + 0.25) *
@@ -2419,6 +2423,7 @@
             name: 'helix_rise', tag: tag, particles: particles,
             conductor: conductor, duration: duration, rise: rise,
             burst: burst, moteFall: moteFall, moteFade: moteFade,
+            moteFallDistances: moteFallDistances,
             height: height, width: width,
             touch: {x: touchX, y: touchY},
             getParticles: function() { return particles.slice(); },
