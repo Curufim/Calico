@@ -97,7 +97,8 @@ General presets:
   debuff_sink, ground_splash, impact_sparks,
   residue_fire, residue_water, residue_earth, residue_air,
   residue_holy, residue_shadow, residue_poison, residue_heal,
-  residue_physical, soul_departure, beam_sequence, continuous_laser.
+  residue_physical, soul_departure, beam_sequence, continuous_laser, teleport_out, teleport_in,
+  teleport.
 
 Rain and snow are screen weather. They always spawn from the top edge,
 regardless of the x/y supplied to start/spawn. Pass
@@ -265,6 +266,53 @@ endpoints tracked through dashes and knockback):
       battler: $gameParty.members()[0],
       targetBattler: $gameTroop.members()[0],
       count: 5, tint: 0xffcc44 });
+
+teleport_out / teleport_in / teleport are manual sequenced presets
+(no skill hookup), 48 frames per phase by default. x/y is the
+figure center; the foot ring sits at y + height/2. Departure
+(teleport_out): the foot ring contracts, a cyan light column
+(#73eff7 core sheath, #41a6f6 secondary, #f4f4f4 white core)
+rises around the figure, motes spiral inward and upward, vertical
+streaks race up the column, and a flash implosion with shockwave
+ring closes the phase. Arrival (teleport_in) mirrors it: ignition
+flash, descending column, motes spiral outward and downward, ring
+expands, settle. Combined teleport runs out, fires
+opts.onMidpoint exactly at the phase boundary (move the character
+there), then runs in at opts.to {x,y} or opts.toX + opts.toY
+(default destination x+192, y). Teleport SE plays per phase
+(pitch 112 out, 88 in) with a Bell2 chime on the flash beat;
+audio:false silences both.
+
+Options: duration 12..240f per phase (default 48), tint hex
+(default 0x73eff7), height 48..240px (default 96), radius
+16..96px (default 36), motes 8..80 (default 36), space ('world'
+map / 'screen' battle), tag, seed, priority, onComplete.
+Passing opts.character (map), opts.battler (battle) or
+opts.sprite also fades and vertically stretches that sprite
+across the phase and restores it at the end; combined teleport
+keeps it hidden through the midpoint so onMidpoint can relocate
+it invisibly, then the arrival phase restores it.
+
+Map event Script test (combined, player position, arrival four
+tiles right; onMidpoint moves the player):
+
+  var px = $gamePlayer._realX * 48 + 24;
+  var py = $gamePlayer._realY * 48 + 12;
+  ParticlePresets.spawn('teleport', px, py, {
+      toX: px + 192, toY: py, character: $gamePlayer,
+      onMidpoint: function() {
+          $gamePlayer.locate($gamePlayer.x + 4, $gamePlayer.y);
+      }});
+
+Separate phases at the player position (out, then in):
+
+  var px = $gamePlayer._realX * 48 + 24;
+  var py = $gamePlayer._realY * 48 + 12;
+  ParticlePresets.spawn('teleport_out', px, py,
+      { character: $gamePlayer });
+  // 48f later, e.g. after a Wait 48 event command:
+  ParticlePresets.spawn('teleport_in', px, py,
+      { character: $gamePlayer });
 
 Useful preset options:
 

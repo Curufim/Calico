@@ -97,8 +97,8 @@
     var GOLD_HUD_RIGHT_MARGIN = 22;
     var GOLD_HUD_TOP_MARGIN   = 12;
     var GOLD_HUD_COIN_GAP     = 6;
-    // coin.png sheet: seven 32x32 frames (224x32). Ping-pong
-    // 0..6..1 at 8f/frame; layout uses one frame, never sheet width.
+    // coin.png sheet: seven 32x32 frames (224x32). Normal loop
+    // 0..6 repeat at 8f/frame; layout uses one frame, never sheet width.
     var COIN_FRAME_W     = 32;
     var COIN_FRAME_H     = 32;
     var COIN_FRAME_COUNT = 7;
@@ -600,7 +600,6 @@
         this._goldTextSpr = new Sprite(this._goldTextBmp);
         this._goldCoinSpr = new Sprite();
         this._coinFrame = 0;
-        this._coinFrameDir = 1;
         this._coinTick = 0;
 
         this._goldHudContainer.addChild(this._goldTextSpr);
@@ -2321,15 +2320,8 @@
             this._coinTick = (this._coinTick || 0) + 1;
             if (this._coinTick >= COIN_FRAME_DUR) {
                 this._coinTick = 0;
-                this._coinFrame = (this._coinFrame || 0) +
-                    (this._coinFrameDir || 1);
-                if (this._coinFrame >= COIN_FRAME_COUNT - 1) {
-                    this._coinFrame = COIN_FRAME_COUNT - 1;
-                    this._coinFrameDir = -1;
-                } else if (this._coinFrame <= 0) {
-                    this._coinFrame = 0;
-                    this._coinFrameDir = 1;
-                }
+                this._coinFrame = ((this._coinFrame || 0) + 1) %
+                    COIN_FRAME_COUNT;
                 this._goldCoinSpr.setFrame(
                     this._coinFrame * COIN_FRAME_W, 0,
                     COIN_FRAME_W, COIN_FRAME_H);

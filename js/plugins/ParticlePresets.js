@@ -34,6 +34,17 @@
  * instance, handle {active,stop(),getSplashCount(),getParticles()}.
  * See ParticlesTutorial.txt laser section for options and clamps.
  *
+ * teleport_out / teleport_in / teleport are manual sequenced
+ * presets (no skill hookup): 48f per phase by default. Departure
+ * contracts a foot ring, raises a cyan light column, spirals motes
+ * inward and upward and ends in a flash implosion; arrival mirrors
+ * it (expanding ring, descending column, outward spiral, settle).
+ * Combined teleport runs out, fires opts.onMidpoint at the phase
+ * boundary, then runs in at opts.to / opts.toX+opts.toY. Passing
+ * opts.character / opts.battler / opts.sprite also fades and
+ * vertically stretches that sprite (restored at the end).
+ * See ParticlesTutorial.txt teleport section for options.
+ *
  * Presets: rain, snow, waterfall_mist, torch, chimney_smoke, pollen,
  * fireflies, dust_shaft, magic_ambience, magical_cast, leaf_drift, ember_rise,
  * frost_mist, poison_bubbles, holy_motes, shadow_smoke, heal_sparkle,
@@ -238,6 +249,26 @@
                 life:120,scaleStart:1,scaleEnd:1,opacityStart:255,opacityEnd:255,
                 colorStart:0xa3d4fb,colorEnd:0xa3d4fb,fieldResponse:0,
                 audio:{spawn:'Flash1',volume:55,pitch:105,cooldown:0,maxConcurrent:3}},
+            // Sequenced in spawnTeleportPhase/spawnTeleport; registers
+            // name/list and base config for validation. 48f per phase.
+            teleport_out: {images:['beam','ring_a','mote','mote_a','glow','laser_cap'],
+                layer:'overlay',space:'world',blend:'add',interval:999,
+                burstCount:1,duration:48,maxParticles:90,life:48,
+                scaleStart:1,scaleEnd:1,opacityStart:255,opacityEnd:0,
+                colorStart:0x73eff7,colorEnd:0x41a6f6,fieldResponse:0,
+                audio:{spawn:'Teleport',volume:60,pitch:112,cooldown:0,maxConcurrent:2}},
+            teleport_in: {images:['beam','ring_a','mote','mote_a','glow','laser_cap'],
+                layer:'overlay',space:'world',blend:'add',interval:999,
+                burstCount:1,duration:48,maxParticles:90,life:48,
+                scaleStart:1,scaleEnd:1,opacityStart:0,opacityEnd:255,
+                colorStart:0x73eff7,colorEnd:0x41a6f6,fieldResponse:0,
+                audio:{spawn:'Teleport',volume:60,pitch:88,cooldown:0,maxConcurrent:2}},
+            teleport: {images:['beam','ring_a','mote','mote_a','glow','laser_cap'],
+                layer:'overlay',space:'world',blend:'add',interval:999,
+                burstCount:1,duration:96,maxParticles:180,life:96,
+                scaleStart:1,scaleEnd:1,opacityStart:255,opacityEnd:255,
+                colorStart:0x73eff7,colorEnd:0x41a6f6,fieldResponse:0,
+                audio:{spawn:'Teleport',volume:60,pitch:112,cooldown:0,maxConcurrent:2}},
             residue_fire: residue(['ember_a','ember_b','flame_a','smoke_b'],[0xf9c770,0xf65823,0x311309],{blend:'add'}),
             residue_water: residue(['droplet_a','bubble_a','splash_a','ring_a'],[0xe2f1fe,0x4fa8ee,0x104f81],{blend:'screen'}),
             residue_earth: residue(['dust_a','dust_b','shard_b','smoke_c'],[0xf2d196,0xbc5330,0x402117],{blend:'normal',gravityY:0.025}),
@@ -1592,6 +1623,369 @@
         return motes;
     }
 
+    // teleport_out / teleport_in / teleport (manual presets).
+    // x,y is the figure center; the foot ring sits at y + height/2.
+    // Each phase runs opts.duration frames (default 48):
+    //   out: foot ring contracts, light column rises, motes spiral
+    //        inward and upward, flash implosion at the end.
+    //   in:  flash at the start, column descends, motes spiral
+    //        outward and downward, ring expands, settle dust.
+    // Combined teleport runs out, fires opts.onMidpoint exactly at
+    // the phase boundary (move the character there), then runs in
+    // at opts.to {x,y} or opts.toX/opts.toY (default x+192, y).
+    // opts: duration (12..240, default 48/phase), tint (default
+    // palette cyan #73eff7; sky #41a6f6 secondary, white #f4f4f4
+    // core), height (48..240, default 96), radius (16..96, default
+    // 36), motes (8..80, default 36), space, tag, seed, priority,
+    // audio:false, onComplete. Passing character/battler/sprite
+    // fades + vertically stretches that sprite across the phase(s)
+    // and restores it at the end; combined keeps it hidden through
+    // the midpoint so onMidpoint can relocate it invisibly.
+    function teleportClamp(v, lo, hi, fallback) {
+        var n = Number(v);
+        if (!isFinite(n)) return fallback;
+        return Math.max(lo, Math.min(hi, n));
+    }
+    function teleportSpriteState(opts) {
+        if (opts._tpState) return opts._tpState;
+        if (!opts.sprite && !opts.character && !opts.battler) return null;
+        var spr = resolveBehindSprite(opts);
+        if (!spr) return null;
+        var state = {
+            sprite: spr,
+            opacity: (typeof spr.opacity === 'number') ? spr.opacity : 255,
+            scaleX: (spr.scale && typeof spr.scale.x === 'number') ? spr.scale.x : 1,
+            scaleY: (spr.scale && typeof spr.scale.y === 'number') ? spr.scale.y : 1
+        };
+        opts._tpState = state;
+        return state;
+    }
+    function teleportApplySprite(state, dir, t) {
+        if (!state || !state.sprite) return;
+        var spr = state.sprite;
+        var e, fade, stretch, squeeze;
+        if (dir === 'out') {
+            e = t * t * (3 - 2 * t);
+            fade = t < 0.35 ? 1 : 1 - Math.pow((t - 0.35) / 0.65, 1.6);
+            stretch = 1 + 0.28 * e;
+            squeeze = 1 - 0.20 * e;
+        } else {
+            e = 1 - Math.pow(1 - t, 3);
+            fade = Math.min(1, Math.pow(t / 0.65, 1.4));
+            // Settle overshoot: stretch decays with the ease, dips
+            // slightly past 1 mid-settle, then rests exactly at 1.
+            stretch = 1 + 0.28 * (1 - e) -
+                0.04 * Math.sin(t * Math.PI) * t;
+            squeeze = 1 - 0.20 * (1 - e) +
+                0.02 * Math.sin(t * Math.PI) * t;
+            if (t >= 1) { stretch = 1; squeeze = 1; fade = 1; }
+        }
+        spr.opacity = Math.round(state.opacity * Math.max(0, Math.min(1, fade)));
+        if (spr.scale) {
+            spr.scale.x = state.scaleX * squeeze;
+            spr.scale.y = state.scaleY * stretch;
+        }
+    }
+    function teleportRestoreSprite(state) {
+        if (!state || !state.sprite) return;
+        state.sprite.opacity = state.opacity;
+        if (state.sprite.scale) {
+            state.sprite.scale.x = state.scaleX;
+            state.sprite.scale.y = state.scaleY;
+        }
+    }
+    function spawnTeleportPhase(x, y, opts, dir) {
+        var pc = core(); if (!pc) return null;
+        opts = opts || {};
+        var duration = Math.round(teleportClamp(opts.duration, 12, 240, 48));
+        var height = teleportClamp(opts.height, 48, 240, 96);
+        var radius = teleportClamp(opts.radius, 16, 96, 36);
+        var moteCount = Math.round(teleportClamp(opts.motes, 8, 80, 36));
+        var tint = parseTint(opts.tint, 0x73eff7);
+        var secondary = (opts.tint == null) ? 0x41a6f6 : brightenTint(tint, 0.25);
+        var white = 0xf4f4f4;
+        var space = opts.space || 'world';
+        var tag = opts.tag || ('particlepreset:teleport_' + dir);
+        var feetY = y + height / 2;
+        var topY = y - height / 2;
+        var tail = 14;
+        var life = duration + tail;
+        var particles = [];
+        var state = teleportSpriteState(opts);
+        var seed = (opts.seed != null && isFinite(Number(opts.seed)))
+            ? (Number(opts.seed) >>> 0) || 1 : 0;
+        function rnd() {
+            if (!seed) return Math.random();
+            seed = (seed * 1664525 + 1013904223) >>> 0;
+            return seed / 4294967296;
+        }
+        function easeInOut(t) { return t * t * (3 - 2 * t); }
+        function bell(t) { return Math.sin(Math.max(0, Math.min(1, t)) * Math.PI); }
+        function add(cfg) {
+            var p = pc.spawn(merge({
+                x: x, y: y, life: life, layer: 'overlay', space: space,
+                blend: 'add', tag: tag, priority: opts.priority || 'high',
+                fieldResponse: 0, opacityStart: 0, opacityEnd: 0,
+                colorStart: tint, colorEnd: secondary
+            }, cfg));
+            if (p) particles.push(p);
+            return p;
+        }
+        // Light column: beam capsule rotated vertical. Outer tinted
+        // sheath plus a narrower white core; width breathes, ends
+        // taper through the capsule texture itself.
+        function column(widthScale, color, peak, delay) {
+            add({
+                image: 'beam', scaleStart: 1, scaleEnd: 1,
+                onUpdate: function(p) {
+                    var t = Math.max(0, Math.min(1, (p.age - delay) / duration));
+                    var grow = dir === 'out'
+                        ? easeInOut(Math.min(1, t / 0.45))
+                        : easeInOut(Math.min(1, (1 - t) / 0.45 + 0.25));
+                    var w = widthScale * (0.35 + 0.65 * grow) *
+                        (1 + 0.07 * Math.sin(p.age * 0.55));
+                    p.x = x; p.y = y;
+                    p.rotation = Math.PI / 2;
+                    p.startScaleX = p.endScaleX = (height * 1.18) / 64;
+                    p.startScaleY = p.endScaleY = w;
+                    p.tint = color;
+                    p.opacity = Math.round(peak * Math.pow(bell(t), 0.7));
+                }
+            });
+        }
+        column(radius * 1.55 / 64, tint, 150, 0);
+        column(radius * 0.95 / 64, secondary, 165, 2);
+        column(radius * 0.45 / 64, white, 190, 4);
+        // Central glow anchoring the figure.
+        add({
+            image: 'glow', scaleStart: 1, scaleEnd: 1,
+            onUpdate: function(p) {
+                var t = Math.min(1, p.age / duration);
+                var s = (radius * 2.6 / 64) * (0.8 + 0.45 * bell(t));
+                p.x = x; p.y = y; p.rotation = 0;
+                p.startScaleX = p.endScaleX = s;
+                p.startScaleY = p.endScaleY = s * (height / (radius * 2.2));
+                p.tint = tint;
+                p.opacity = Math.round(120 * Math.pow(bell(t), 0.8));
+            }
+        });
+        // Foot rings: contract on departure, expand on arrival.
+        // Normal blend so the ring reads as a drawn circle, not glare.
+        function footRing(delay, peak, color) {
+            add({
+                image: 'ring_a', blend: 'normal',
+                scaleStart: 1, scaleEnd: 1,
+                onUpdate: function(p) {
+                    var t = Math.max(0, Math.min(1, (p.age - delay) / (duration - delay)));
+                    var e = dir === 'out' ? t * t : 1 - Math.pow(1 - t, 3);
+                    var r = dir === 'out'
+                        ? radius * (1.35 - 1.05 * e)
+                        : radius * (0.30 + 1.15 * e);
+                    p.x = x; p.y = feetY - 3; p.rotation = 0;
+                    p.startScaleX = p.endScaleX = (r * 2) / 64;
+                    p.startScaleY = p.endScaleY = (r * 2) / 64 * 0.34;
+                    p.tint = color;
+                    p.opacity = Math.round(peak * bell(Math.min(1, t * 1.15)));
+                }
+            });
+        }
+        footRing(0, 235, tint);
+        footRing(Math.round(duration * 0.22), 170, white);
+        // Spiral motes: inward/up on departure, outward/down on
+        // arrival, staggered so the column fills progressively.
+        for (var i = 0; i < moteCount; i++) {
+            (function(i) {
+                var baseAngle = rnd() * Math.PI * 2;
+                var turns = 1.4 + rnd() * 1.1;
+                var delay = Math.floor(rnd() * duration * 0.38);
+                var span = Math.max(8, duration - delay);
+                var size = 0.16 + rnd() * 0.22;
+                var lane = 0.45 + rnd() * 0.65;
+                var color = (i % 5 === 0) ? white :
+                    ((i % 2) ? tint : secondary);
+                add({
+                    image: (i % 3 === 0) ? 'mote' :
+                        ((i % 3 === 1) ? 'mote_a' : 'star_a'),
+                    scaleStart: size, scaleEnd: size,
+                    onUpdate: function(p) {
+                        var age = p.age - delay;
+                        if (age < 0 || age > span + 6) { p.opacity = 0; return; }
+                        var t = Math.max(0, Math.min(1, age / span));
+                        var e = easeInOut(t);
+                        var r, yy;
+                        if (dir === 'out') {
+                            r = radius * lane * (1 - 0.82 * e);
+                            yy = feetY - height * Math.pow(e, 1.15);
+                        } else {
+                            r = radius * lane * (0.18 + 0.95 * e);
+                            yy = topY + height * (1 - Math.pow(1 - e, 1.15));
+                        }
+                        var ang = baseAngle + (dir === 'out' ? 1 : -1) *
+                            turns * Math.PI * 2 * e;
+                        p.x = x + Math.cos(ang) * r;
+                        p.y = yy + Math.sin(ang) * r * 0.16;
+                        p.rotation = ang;
+                        var s = size * (0.75 + 0.55 * bell(t));
+                        p.startScaleX = p.endScaleX = s;
+                        p.startScaleY = p.endScaleY = s;
+                        p.tint = color;
+                        p.opacity = Math.round(235 * Math.pow(bell(t), 0.65));
+                    }
+                });
+            })(i);
+        }
+        // Vertical streak sparks racing along the column.
+        for (var j = 0; j < 12; j++) {
+            (function(j) {
+                var laneX = (rnd() * 2 - 1) * radius * 0.55;
+                var delay = Math.floor(rnd() * duration * 0.55);
+                var span = Math.max(8, duration * 0.5);
+                add({
+                    image: 'spark_a', scaleStart: 1, scaleEnd: 1,
+                    onUpdate: function(p) {
+                        var age = p.age - delay;
+                        if (age < 0 || age > span) { p.opacity = 0; return; }
+                        var t = age / span;
+                        var e = dir === 'out' ? t * t : 1 - (1 - t) * (1 - t);
+                        p.x = x + laneX * (1 - 0.5 * e);
+                        p.y = dir === 'out'
+                            ? feetY - height * e
+                            : topY + height * e;
+                        p.rotation = Math.PI / 2;
+                        p.startScaleX = p.endScaleX = 0.55 + 0.5 * bell(t);
+                        p.startScaleY = p.endScaleY = 0.10;
+                        p.tint = (j % 3 === 0) ? white : tint;
+                        p.opacity = Math.round(220 * bell(t));
+                    }
+                });
+            })(j);
+        }
+        // Flash: implosion at departure end, ignition at arrival
+        // start, plus a thin shockwave ring in the same beat.
+        add({
+            image: 'laser_cap', scaleStart: 1, scaleEnd: 1,
+            onUpdate: function(p) {
+                var ft = dir === 'out'
+                    ? (p.age - (duration - 9)) / 16
+                    : p.age / 16;
+                if (ft < 0 || ft > 1) { p.opacity = 0; return; }
+                var s = (radius * 2.4 / 64) * (0.45 + 1.15 * easeInOut(ft));
+                p.x = x; p.y = y; p.rotation = p.age * 0.06;
+                p.startScaleX = p.endScaleX = s;
+                p.startScaleY = p.endScaleY = s * 1.25;
+                p.tint = white;
+                p.opacity = Math.round(255 * Math.pow(1 - ft, 1.4) *
+                    Math.min(1, ft / 0.18 + 0.25));
+            }
+        });
+        add({
+            image: 'ring_a', blend: 'normal', scaleStart: 1, scaleEnd: 1,
+            onUpdate: function(p) {
+                var ft = dir === 'out'
+                    ? (p.age - (duration - 9)) / 18
+                    : p.age / 18;
+                if (ft < 0 || ft > 1) { p.opacity = 0; return; }
+                var r = radius * (0.35 + 1.9 * easeInOut(ft));
+                p.x = x; p.y = y; p.rotation = 0;
+                p.startScaleX = p.endScaleX = (r * 2) / 64;
+                p.startScaleY = p.endScaleY = (r * 2) / 64 * 0.82;
+                p.tint = tint;
+                p.opacity = Math.round(210 * (1 - ft));
+            }
+        });
+        // Conductor: sprite fade/stretch, completion restore/callback.
+        var finished = false;
+        var conductor = add({
+            image: 'mote', scaleStart: 0.01, scaleEnd: 0.01,
+            onUpdate: function(p) {
+                p.opacity = 0; p.x = x; p.y = y;
+                var t = Math.min(1, p.age / duration);
+                teleportApplySprite(state, dir, t);
+                if (p.age >= duration && !finished) {
+                    finished = true;
+                    if (dir === 'in' || !opts._tpCombined) {
+                        teleportRestoreSprite(state);
+                    }
+                    if (typeof opts.onComplete === 'function') opts.onComplete();
+                }
+            }
+        });
+        if (opts.audio !== false && pc.playAudioCue) {
+            var cue = merge({
+                spawn: 'Teleport', volume: 60,
+                pitch: dir === 'out' ? 112 : 88,
+                cooldown: 0, maxConcurrent: 2
+            }, (opts.audio && typeof opts.audio === 'object') ? opts.audio : {});
+            pc.playAudioCue(cue, {x: x, y: y, space: space}, 'spawn');
+            // Chime lands with the flash beat.
+            var chimeDelay = dir === 'out' ? Math.max(0, duration - 9) : 0;
+            var chimed = false;
+            add({
+                image: 'mote', scaleStart: 0.01, scaleEnd: 0.01,
+                onUpdate: function(p) {
+                    p.opacity = 0;
+                    if (!chimed && p.age >= chimeDelay) {
+                        chimed = true;
+                        pc.playAudioCue({spawn: 'Bell2', volume: 34,
+                            pitch: dir === 'out' ? 124 : 104,
+                            cooldown: 0, maxConcurrent: 2},
+                            {x: x, y: y, space: space}, 'spawn');
+                    }
+                }
+            });
+        }
+        return {
+            name: 'teleport_' + dir, tag: tag, particles: particles,
+            conductor: conductor, duration: duration,
+            getParticles: function() { return particles.slice(); }
+        };
+    }
+    function spawnTeleport(x, y, opts) {
+        var pc = core(); if (!pc) return null;
+        opts = opts || {};
+        var duration = Math.round(teleportClamp(opts.duration, 12, 240, 48));
+        var dest = (opts.to && isFinite(Number(opts.to.x)) && isFinite(Number(opts.to.y)))
+            ? {x: Number(opts.to.x), y: Number(opts.to.y)}
+            : (isFinite(Number(opts.toX)) && isFinite(Number(opts.toY)))
+                ? {x: Number(opts.toX), y: Number(opts.toY)}
+                : {x: Number(x || 0) + 192, y: Number(y || 0)};
+        var tag = opts.tag || 'particlepreset:teleport';
+        var outOpts = merge(opts, {tag: tag, duration: duration,
+            _tpCombined: true, onComplete: null});
+        var out = spawnTeleportPhase(Number(x || 0), Number(y || 0), outOpts, 'out');
+        if (!out) return null;
+        var handle = {
+            name: 'teleport', tag: tag, duration: duration * 2,
+            out: out, into: null, midpointFired: false,
+            particles: out.particles.slice(),
+            getParticles: function() {
+                var all = out.particles.slice();
+                if (handle.into) all = all.concat(handle.into.particles);
+                return all;
+            }
+        };
+        var conductor = pc.spawn({
+            image: 'mote', x: dest.x, y: dest.y, life: duration * 2 + 16,
+            layer: 'overlay', space: opts.space || 'world', blend: 'add',
+            tag: tag, priority: opts.priority || 'high', fieldResponse: 0,
+            scaleStart: 0.01, scaleEnd: 0.01,
+            opacityStart: 0, opacityEnd: 0,
+            onUpdate: function(p) {
+                p.opacity = 0;
+                if (!handle.midpointFired && p.age >= duration) {
+                    handle.midpointFired = true;
+                    if (typeof opts.onMidpoint === 'function') opts.onMidpoint();
+                    var inOpts = merge(opts, {tag: tag, duration: duration,
+                        _tpCombined: true, _tpState: outOpts._tpState || null});
+                    handle.into = spawnTeleportPhase(dest.x, dest.y, inOpts, 'in');
+                }
+            }
+        });
+        if (conductor) handle.particles.push(conductor);
+        handle.conductor = conductor;
+        return handle;
+    }
+
     function registerAll(force) {
         var pc = core();
         if (!pc || (_registered && !force)) return false;
@@ -1627,6 +2021,13 @@
         }
         if (key === 'mana_refill') {
             return spawnManaRefill(Number(x || 0), Number(y || 0), opts || {});
+        }
+        if (key === 'teleport_out' || key === 'teleport_in') {
+            return spawnTeleportPhase(Number(x || 0), Number(y || 0),
+                opts || {}, key === 'teleport_out' ? 'out' : 'in');
+        }
+        if (key === 'teleport') {
+            return spawnTeleport(Number(x || 0), Number(y || 0), opts || {});
         }
         if (key === 'magical_cast') {
             return spawnMagicalCast(Number(x || 0), Number(y || 0),
