@@ -61,6 +61,12 @@
  *                              per target, ally and enemy alike. Damage timing
  *                              shares the preset clock: add $multihit:[30:1]
  *                              to land the hit at 30*4=120f, the helix touch.
+ *   $beam_sequence           - Skill tag: spawns the beam_sequence preset from
+ *                              caster to each target (screen space, live-tracked
+ *                              battler endpoints) when the action begins
+ *                              executing; all-target skills spawn one sequence
+ *                              per target. Default hits land at frames
+ *                              10/24/38/52/66 from spawn.
  *   $counter:full,<skillId>  - State tag: counters direct damage (single & AoE); skillId optional.
  *   $counter:partial,<skillId>- State tag: counters single-target direct damage only; skillId optional.
  *   $fx:preset_name          - Skill/item tag: spawns ParticleCore preset during DB animation.
@@ -195,7 +201,7 @@
 
     // magical_cast alongside the 'casting' row: hexagram behind the
     // caster sprite, MP motes above it, element on the shard ring. This
-    // and $helix_rise below are the only automatic skill particle
+    // and $helix_rise/$beam_sequence below are the only automatic skill particle
     // hookups (OP order); the general skill/status detachment
     // otherwise stands.
     function spawnMagicalCastFx(scene, attacker, attackerSpr, action) {
@@ -256,6 +262,39 @@
             var spr = scene._spriteFor ? scene._spriteFor(target) : null;
             if (!spr) continue;
             window.ParticlePresets.spawn('helix_rise', spr.x, spr.y, {
+                space: 'screen'
+            });
+        }
+    }
+
+    function isBeamSequenceSkillAction(action) {
+        if (!action || action.type !== 'skill' || !action.skillId) return false;
+        if (typeof $dataSkills === 'undefined' || !$dataSkills[action.skillId]) return false;
+        var note = normalizeNoteText($dataSkills[action.skillId].note);
+        return /\$beam_sequence\b/i.test(note);
+    }
+
+    // beam_sequence from caster to each target of a $beam_sequence
+    // skill: battler endpoints are live-tracked by the preset and
+    // height-aware (42% down from sprite top, near frame center),
+    // screen space. Called from _beginAction once targets are
+    // normalized, so all-target skills spawn one sequence per
+    // target and a $magical+$beam_sequence skill fires the beams
+    // after the cast resolves, at execution. Shared clock with
+    // $multihit (Model 1): default beams hit at frames
+    // 10/24/38/52/66 from spawn.
+    function spawnBeamSequenceFx(scene, attacker, action, targets) {
+        if (!scene || !attacker || !targets || !targets.length) return;
+        if (!window.ParticlePresets || !window.ParticlePresets.spawn) return;
+        var seen = [];
+        for (var i = 0; i < targets.length; i++) {
+            var target = targets[i];
+            if (!target || seen.indexOf(target) >= 0) continue;
+            seen.push(target);
+            if (target.hasFled && target.hasFled()) continue;
+            window.ParticlePresets.spawn('beam_sequence', 0, 0, {
+                battler: attacker,
+                targetBattler: target,
                 space: 'screen'
             });
         }
@@ -3573,6 +3612,9 @@
 
         if (isHelixRiseSkillAction(action)) {
             spawnHelixRiseFx(this, action, targets);
+        }
+        if (isBeamSequenceSkillAction(action)) {
+            spawnBeamSequenceFx(this, attacker, action, targets);
         }
 
         var dbObj = getActionDatabaseObject(action, attacker);

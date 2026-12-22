@@ -1574,6 +1574,57 @@ N70. stop('teleport_in') during departure false success [Minor, audit m6]
   Mechanism: stops nothing, returns true via generic fallthrough
              (:2209-2213).
 
+HELIX_RISE + MULTIHIT AUDIT 2026-12-22 (head 240f5ce; source
+workspace/proactivity/2026-12-22-helix-multihit-audit/helix-multihit-audit.txt;
+logged at OP order, no fixes applied; no skill carries $helix_rise yet,
+all findings latent until authoring)
+----------------------------------------------------------------------------------------------------
+
+N71. All-target helix truncation by frame spawn cap [Major, audit MAJOR-01]
+  STATUS: OPEN.
+  Mechanism: one helix 156 particles/call (65 segments x2 + 24 motes +
+             flash + conductor); ParticleCore frame cap 240 quality 0.
+             2 targets: second helix line 2 truncated 19/65, flash/motes
+             dropped, chime over partial helix. 3 targets: third helix
+             zero non-critical spawns, chime/damage over nothing. Pool 480:
+             3 helixes 468 slots. Quality 2 cap 96 truncates single target.
+
+N72. Action wait double-counts trigger, ~39f dead tail [Major, audit MAJOR-02]
+  STATUS: OPEN.
+  Mechanism: _resolveTimer=maxTrigger+16 decrements only after hit queue
+             drains; [30:1] action ~255f vs preset 216f. Counter/victory/
+             next action delayed. Pre-existing $multihit pacing, magnified
+             by 120f rise; fix scope OP decision.
+
+N73. Frame-zero side effects precede touch by 120f [Minor, audit MINOR-01]
+  STATUS: OPEN.
+  Mechanism: database effects/statuses and database animation apply frame 0;
+             damage/healing 120f. Animation cannot be authored away
+             (animationId<=0 defaults attack animation).
+
+N74. Desync paths, $helix_rise without queued hit [Minor, audit MINOR-02]
+  STATUS: OPEN.
+  Mechanism: no $multihit / invalid token / revive / buff / self /
+             heal-on-undead resolve frame 0, touch/chime 120f later.
+             Buff/self action ends ~24f, helix overlaps next actions.
+             $helix_rise on item inert, undocumented.
+
+N75. Handle leak on scene exit mid-preset [Minor, audit MINOR-03]
+  STATUS: OPEN.
+  Mechanism: ParticleCore scene clear kills conductor; _helixHandles not
+             cleared, handle.active true indefinitely, onComplete never
+             fires. Same on conductor spawn failure.
+
+N76. Pool occupancy and completion overshoot [Minor, audit MINOR-04]
+  STATUS: OPEN.
+  Mechanism: particle life duration+14=230f at opacity 0 past visual end;
+             mote delay 0-3f, last motes vanish 216-219f, onComplete 216f.
+
+N77. Documentation gaps tutorial/help vs code [Minor, audit MINOR-05]
+  STATUS: OPEN.
+  Mechanism: stop('helix_rise') stops every instance; chime maxConcurrent 2
+             undocumented; authoring constraints N71-N74 undocumented.
+
 TEST CHECKLIST (check off during at-home testing)
 ----------------------------------------------------------------------------------------------------
 
@@ -1625,7 +1676,7 @@ TEST CHECKLIST (check off during at-home testing)
 [ ] 44. (M30) W/Q/E in actor menu -- pass: W moves Up; Q previous tab; E next tab
 [ ] 45. (m1) Idle battle/menu frame profile -- pass: No per-frame rebuilds
 
-End of file. 63 audit findings: K1-K4, C1-C11, M1-M30, m1-m18; plus N1-N9 reported by OP 2026-12-18, N10-N11 reported by OP 2026-12-19, N12 reported by OP 2026-12-20, N13-N15 audit-confirmed 2026-12-20 logged at OP order, N16-N35 laser preset audit 2026-12-21 logged at OP order (4 live, 9 minor, 7 conditional; no fixes applied), N36-N41 FramePacing audit 2026-12-21 logged at OP order (1 major, 3 minor, 2 conditional; no fixes applied), and N42-N58 BattleUI audit 2026-12-21 logged at OP order (5 major, 8 minor, 4 conditional; no fixes applied), plus N59 diamond cap clipping reported by OP 2026-12-21, FIXED-IN-CODE locally unpushed pending OP native test, plus N60 HP/action gauge flicker during another party member's turn reported by OP 2026-12-21, FIXED-IN-CODE locally unpushed pending OP native test, plus N61-N70 teleport fix audit 2026-12-22 logged at OP order (4 major, 6 minor; no fixes applied).
+End of file. 63 audit findings: K1-K4, C1-C11, M1-M30, m1-m18; plus N1-N9 reported by OP 2026-12-18, N10-N11 reported by OP 2026-12-19, N12 reported by OP 2026-12-20, N13-N15 audit-confirmed 2026-12-20 logged at OP order, N16-N35 laser preset audit 2026-12-21 logged at OP order (4 live, 9 minor, 7 conditional; no fixes applied), N36-N41 FramePacing audit 2026-12-21 logged at OP order (1 major, 3 minor, 2 conditional; no fixes applied), and N42-N58 BattleUI audit 2026-12-21 logged at OP order (5 major, 8 minor, 4 conditional; no fixes applied), plus N59 diamond cap clipping reported by OP 2026-12-21, FIXED-IN-CODE locally unpushed pending OP native test, plus N60 HP/action gauge flicker during another party member's turn reported by OP 2026-12-21, FIXED-IN-CODE locally unpushed pending OP native test, plus N61-N70 teleport fix audit 2026-12-22 logged at OP order (4 major, 6 minor; no fixes applied), plus N71-N77 helix/multihit audit 2026-12-22 logged at OP order (2 major, 5 minor; no fixes applied).
 
 ----------------------------------------------------------------------------------------------------
 CORRECTION SUMMARY 2026-12-21 (BattleUI rearrangement batch)

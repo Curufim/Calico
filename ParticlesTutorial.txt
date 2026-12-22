@@ -17,6 +17,7 @@ Automatic battle behavior currently retained:
 - $boss enemies receive boss ambience/aura.
 - $magical skills play magical_cast on the caster.
 - $helix_rise skills spawn helix_rise at each target's feet.
+- $beam_sequence skills spawn beam_sequence from caster to each target.
 - Manual ParticleBattle effects are cleaned up at battle end.
 
 Everything else is started explicitly by:
@@ -167,7 +168,13 @@ layers with a brightness/width wave flowing along the beam (the
 segment texture is uniform along its length, so the flow is the
 wave, not texture scroll), origin and impact laser_cap glows,
 fade in/out, and splash sparks at the hit point every 6f while
-firing. Both are manual presets only; no skill hookup.
+firing. continuous_laser is a manual preset only. Skill hookup:
+put $beam_sequence in a skill's note; BattleEngine spawns
+beam_sequence from the caster to each target (screen space,
+live-tracked battler endpoints, height-aware near frame center)
+when the action begins executing, one sequence per target on
+all-target skills. Default beams hit at frames 10/24/38/52/66
+from spawn, sharing the $multihit clock.
 
 TEXTURE INSTALL: laser_segment.png and laser_cap.png (and every
 other preset texture) live in img/particles/, which is git-ignored
@@ -1383,6 +1390,7 @@ Automatic:
 - $boss ambience/aura.
 - $magical skills: magical_cast on the caster.
 - $helix_rise skills: helix_rise at each target's feet.
+- $beam_sequence skills: beam_sequence caster to each target.
 
 Detached:
 - Other skill/item $tags do not spawn cast/projectile/impact/residue.
@@ -1576,7 +1584,7 @@ Audio repeats too much:
 
 Skill/status effect does not appear:
 - Expected under the current detached model.
-- Skill $tags other than $magical/$helix_rise and status effects
+- Skill $tags other than $magical/$helix_rise/$beam_sequence and status effects
   are not automatic particle triggers.
 - Use presets/manual APIs only when authoring that system later.
 - Boss aura remains automatic for $boss.
