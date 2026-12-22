@@ -1390,7 +1390,22 @@
         }
     };
 
-    // ---- button (S6/S7/S9) ----
+    // ---- button (S6/S7/S9/S22 canonical) ----
+    var BTN_SHEET = 'button', BTN_DIR = 'img/battle/';
+    var BTN_LEFT_W = 12, BTN_MID_W = 17, BTN_RIGHT_W = 12;
+    var BTN_SRC_H = 22, BTN_RENDER_H = 36, BTN_FONT_SIZE = 15;
+    var BTN_MIN_INNER = 24, BTN_PAD_X = 2;
+    // S22 canonical width: repeated-middle three-slice at uniform
+    // scaleY. Single source; consumers must not copy this formula.
+    function buttonWidth(label, fontSize) {
+        var textW = dogicaTextWidth(label || '', fontSize || BTN_FONT_SIZE);
+        var scaleY = BTN_RENDER_H / BTN_SRC_H;
+        var inner = Math.max(BTN_MIN_INNER, textW + BTN_PAD_X * 2);
+        var repeats = Math.max(1, Math.ceil(inner / (BTN_MID_W * scaleY)));
+        return Math.round(BTN_LEFT_W * scaleY) +
+            repeats * Math.round(BTN_MID_W * scaleY) +
+            Math.round(BTN_RIGHT_W * scaleY);
+    }
     function Sprite_DoctrineButton() { this.initialize.apply(this, arguments); }
     Sprite_DoctrineButton.prototype = Object.create(Sprite.prototype);
     Sprite_DoctrineButton.prototype.constructor = Sprite_DoctrineButton;
@@ -1402,7 +1417,13 @@
         this._baseX = 0; this._baseY = 0;
         this._hovered = false; this._pressed = false; this._enabled = true;
         this._pressFrames = 0;
-        this._sheet = opts.sheet ? loadSkin(opts.dir || 'img/battle/', opts.sheet) : null;
+        // S22: canonical sheet by default; opts.sheet === null opts out.
+        this._sheet = opts.sheet === null ? null :
+            loadSkin(opts.dir || BTN_DIR, opts.sheet || BTN_SHEET);
+        if (this._sheet && this._sheet.addLoadListener) {
+            var self = this;
+            this._sheet.addLoadListener(function() { self._redraw(); });
+        }
         this._redraw();
     };
     Sprite_DoctrineButton.prototype.setBasePos = function(x, y) {
@@ -1418,9 +1439,9 @@
     };
     Sprite_DoctrineButton.prototype._redraw = function() {
         var o = this._opts;
-        var fontSize = o.fontSize || 15;
-        var w = o.width || Math.max(64, dogicaTextWidth(this._label, fontSize) + 36);
-        var h = o.height || 36; // S22 canonical
+        var fontSize = o.fontSize || BTN_FONT_SIZE;
+        var w = o.width || buttonWidth(this._label, fontSize);
+        var h = o.height || BTN_RENDER_H; // S22 canonical
         this._btnW = w; this._btnH = h;
         if (!this.bitmap || this.bitmap.width !== w || this.bitmap.height !== h) {
             this.bitmap = new Bitmap(w, h);
@@ -1430,7 +1451,8 @@
         if (this._sheet && this._sheet.isReady && this._sheet.isReady() &&
                 this._sheet.width > 0) {
             drawThreeSlice(bmp, this._sheet, 0, 0, w, h,
-                o.leftW || 12, o.midW || 17, o.rightW || 12, o.srcH);
+                o.leftW || BTN_LEFT_W, o.midW || BTN_MID_W,
+                o.rightW || BTN_RIGHT_W, o.srcH || BTN_SRC_H);
         } else {
             var ctx = bmp._context;
             ctx.save();
@@ -1484,6 +1506,8 @@
     };
     var button = {
         create: function(opts) { return new Sprite_DoctrineButton(opts); },
+        width: buttonWidth,
+        widthForLabel: buttonWidth,
         Button: Sprite_DoctrineButton
     };
 

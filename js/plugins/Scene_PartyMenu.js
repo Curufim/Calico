@@ -232,17 +232,7 @@
             });
     }
 
-    // Core button width: preserve the legacy repeated-middle layout
-    // width (uniform scaleY slices) as the fixed DoctrineCore width.
-    function buttonWidthForLabel(label) {
-        var textW = DC.text.width(label, BTN_FONT_SIZE);
-        var scaleY = BTN_RENDER_H / BTN_SRC_H;
-        var neededInnerW = Math.max(BTN_MIN_INNER, textW + BTN_PAD_X * 2);
-        var repeats = Math.max(1, Math.ceil(neededInnerW / (BTN_MID_W * scaleY)));
-        return Math.round(BTN_LEFT_W * scaleY) +
-            repeats * Math.round(BTN_MID_W * scaleY) +
-            Math.round(BTN_RIGHT_W * scaleY);
-    }
+    // S22 width single-sourced in DoctrineCore.button.width.
 
     function createPartyButton(label, keyName, width) {
         var btn = DC.button.create({
@@ -577,7 +567,7 @@
         this._buttons = [];
         var equalW = 1;
         for (var i = 0; i < defs.length; i++) {
-            equalW = Math.max(equalW, buttonWidthForLabel(defs[i].label));
+            equalW = Math.max(equalW, DC.button.width(defs[i].label));
         }
         var rowW = equalW * defs.length + BTN_GAP_X * (defs.length - 1);
         var startX = Math.floor((SCREEN_W - rowW) * 0.5);

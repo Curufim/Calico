@@ -290,20 +290,10 @@
         }
     }
 
-    // Core mode-button width: preserve legacy repeated-middle layout.
-    function modeButtonWidth(label) {
-        var textW = DC.text.width(label, BTN_FONT_SIZE);
-        var scaleY = BTN_RENDER_H / BTN_SRC_H;
-        var neededInnerW = Math.max(BTN_MIN_INNER,
-            textW + Math.max(BTN_PAD_X, TEXT_OUTLINE_WIDTH) * 2);
-        var repeats = Math.max(1, Math.ceil(neededInnerW / (BTN_MID_W * scaleY)));
-        return Math.round(BTN_LEFT_W * scaleY) +
-            repeats * Math.round(BTN_MID_W * scaleY) +
-            Math.round(BTN_RIGHT_W * scaleY);
-    }
+    // S22 width single-sourced in DoctrineCore.button.width.
 
     function createModeButton(label, keyName) {
-        var width = modeButtonWidth(label);
+        var width = DC.button.width(label);
         var btn = DC.button.create({
             label: label, sheet: 'button', dir: IMG_DIR,
             width: width, height: BTN_RENDER_H, fontSize: BTN_FONT_SIZE,
