@@ -145,10 +145,12 @@
             for (var i = 0; i < data.length; i += 4) {
                 if (data[i + 3] === 0) continue;
                 var lum = data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114;
-                var v = lum > 100 ? 255 : 0;
-                data[i]     = v;
-                data[i + 1] = v;
-                data[i + 2] = v;
+                // Doctrine S14 palette: dark pixels become #262b44, never black.
+                if (lum > 100) {
+                    data[i] = 255; data[i + 1] = 255; data[i + 2] = 255;
+                } else {
+                    data[i] = 38; data[i + 1] = 43; data[i + 2] = 68;
+                }
             }
             ctx.putImageData(imageData, 0, 0);
         } catch (e) {
@@ -495,7 +497,7 @@
                 if (silhouette) {
                     ctx.save();
                     ctx.globalCompositeOperation = 'source-in';
-                    ctx.fillStyle = '#000000';
+                    ctx.fillStyle = '#262b44';
                     ctx.fillRect(hx, 0, HEART_SIZE, HEART_SIZE);
                     ctx.restore();
                 }
@@ -565,7 +567,7 @@
             var startX = bmp.width - contentW;
             bmp.fontSize = 10;
             bmp.textColor = '#ffffff';
-            bmp.outlineColor = 'rgba(0,0,0,0.95)';
+            bmp.outlineColor = 'rgba(38,43,68,0.95)';
             bmp.outlineWidth = 3;
             bmp.drawText(roman, startX, 0, romanW + 4, 14, 'left');
             for (var pi = 0; pi < pipCount; pi++) {
@@ -583,7 +585,7 @@
                     ctx.fillStyle = LAYER_COLORS[i % LAYER_COLORS.length];
                     ctx.fill();
                 }
-                ctx.strokeStyle = '#100e0e';
+                ctx.strokeStyle = '#262b44';
                 ctx.lineWidth = 1;
                 ctx.stroke();
                 ctx.restore();
@@ -620,7 +622,7 @@
         if (show) {
             bmp.fontSize = 10;
             bmp.textColor = '#ffffff';
-            bmp.outlineColor = 'rgba(0,0,0,0.95)';
+            bmp.outlineColor = 'rgba(38,43,68,0.95)';
             bmp.outlineWidth = 3;
             bmp.drawText(key, 0, 0, 64, 14, 'right');
         }
@@ -660,7 +662,7 @@
                     ctx.lineTo(8, 7);
                     ctx.lineTo(6, 11);
                     ctx.stroke();
-                    ctx.strokeStyle = '#100e0e';
+                    ctx.strokeStyle = '#262b44';
                     ctx.lineWidth = 1;
                     ctx.beginPath();
                     ctx.moveTo(7, 1);

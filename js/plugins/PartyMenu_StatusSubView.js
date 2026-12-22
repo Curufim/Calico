@@ -324,7 +324,7 @@
         }
         textBmp.fontSize = gaugeFontSize;
         textBmp.textColor = '#ffffff';
-        textBmp.outlineColor = 'rgba(0, 0, 0, 0.92)';
+        textBmp.outlineColor = 'rgba(38,43,68, 0.92)';
         textBmp.outlineWidth = GAUGE_OUTLINE_WIDTH;
         textBmp.drawText(label, gTextX, gTextY,
             Math.max(12, barW - gTextX - 2, DC.text.width(label, gaugeFontSize)), barH, 'left');
@@ -372,7 +372,7 @@
         hBmp.outlineWidth = TEXT_OUTLINE_WIDTH;
         var lvW = DC.text.width(lvText, FONT_SIZE_LEVEL) + 6;
         hBmp.textColor = '#ffd83b';
-        hBmp.outlineColor = 'rgba(0, 0, 0, 0.85)';
+        hBmp.outlineColor = 'rgba(38,43,68, 0.85)';
         var lvX = Math.round(ACTOR_NAME_OFFSET_X + DC.text.width(actor.name() || '', FONT_SIZE_ACTOR_NAME) + 8 + LEVEL_TEXT_OFFSET_X);
         var lvY = Math.round(LEVEL_TEXT_OFFSET_Y);
         hBmp.drawText(lvText, lvX, lvY, lvW, 20, 'left');
@@ -399,7 +399,7 @@
         for (var i = 0; i < stats.length; i++) {
             var y = Math.round(i * STAT_LINE_H);
             sBmp.fontSize = FONT_SIZE_STAT_LABEL;
-            sBmp.outlineColor = 'rgba(0, 0, 0, 0.78)';
+            sBmp.outlineColor = 'rgba(38,43,68, 0.78)';
             sBmp.outlineWidth = TEXT_OUTLINE_WIDTH;
             sBmp.textColor = stats[i].tint;
             sBmp.drawText(
@@ -496,7 +496,7 @@
             this._skillsSig = sig;
             var kBmp = this._skillsBmp;
             kBmp.clear();
-            kBmp.outlineColor = 'rgba(0, 0, 0, 0.85)';
+            kBmp.outlineColor = 'rgba(38,43,68, 0.85)';
             kBmp.outlineWidth = TEXT_OUTLINE_WIDTH;
             kBmp.fontSize = 13;
             kBmp.textColor = '#ffd83b';

@@ -269,7 +269,7 @@
             var cy = GLYPH_H * 0.5 + 1;
 
             ctx.lineWidth = 4;
-            ctx.strokeStyle = 'rgba(0, 0, 0, 0.9)';
+            ctx.strokeStyle = 'rgba(38,43,68, 0.9)';
             ctx.strokeText(ch, cx, cy);
 
             ctx.fillStyle = '#ffffff';

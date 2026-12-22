@@ -130,7 +130,7 @@
  *                            system, or action.
  *   \Kind[dialogue]          dialogue (blocking) or action (shout/action).
  *   \Mode[floating]          floating or docked.
- *   \Accent[#000000]         Nameplate/prompt accent color.
+ *   \Accent[#262b44]         Nameplate/prompt accent color.
  *   \Nameplate[on]           Show known speaker nameplate.
  *   \Nameplate[Custom Name]  Show custom nameplate.
  *   \Nameplate[off]          Hide nameplate.
@@ -256,9 +256,9 @@
         wheelDelta: 0,
         warnings: [],
         speakers: {
-            haroldo: { speaker: 'actor:1', name: 'Haroldo', style: 'normal', kind: 'dialogue', mode: 'floating', accent: '#000000', voice: 'Cursor2', pitch: 92, volume: 32 },
-            teresa: { speaker: 'actor:2', name: 'Teresa', style: 'normal', kind: 'dialogue', mode: 'floating', accent: '#000000', voice: 'Cursor2', pitch: 112, volume: 30 },
-            max: { speaker: 'actor:3', name: 'Max', style: 'normal', kind: 'dialogue', mode: 'floating', accent: '#000000', voice: 'Cursor2', pitch: 82, volume: 34 }
+            haroldo: { speaker: 'actor:1', name: 'Haroldo', style: 'normal', kind: 'dialogue', mode: 'floating', accent: '#262b44', voice: 'Cursor2', pitch: 92, volume: 32 },
+            teresa: { speaker: 'actor:2', name: 'Teresa', style: 'normal', kind: 'dialogue', mode: 'floating', accent: '#262b44', voice: 'Cursor2', pitch: 112, volume: 30 },
+            max: { speaker: 'actor:3', name: 'Max', style: 'normal', kind: 'dialogue', mode: 'floating', accent: '#262b44', voice: 'Cursor2', pitch: 82, volume: 34 }
         }
     };
 
@@ -272,12 +272,12 @@
     };
 
     var TEXT_COLORS = [
-        '#000000', '#2456c8', '#c82424', '#16803c', '#0088aa', '#a028a8',
+        '#262b44', '#2456c8', '#c82424', '#16803c', '#0088aa', '#a028a8',
         '#9a6a00', '#555555', '#888888', '#4d7dff', '#ff5555', '#35b85f',
-        '#35b8d8', '#d85fd8', '#d8a820', '#222222', '#000000', '#c82424',
+        '#35b8d8', '#d85fd8', '#d8a820', '#222222', '#262b44', '#c82424',
         '#7a1020', '#333333', '#16803c', '#2456c8', '#2456c8', '#2456c8',
         '#16803c', '#c82424', '#555555', '#555555', '#2456c8', '#c82424',
-        '#000000', '#000000'
+        '#262b44', '#262b44'
     ];
 
     function normalizeSettings(source) {
@@ -379,6 +379,12 @@
             named.indexOf(String(value || '').toLowerCase()) >= 0;
     }
 
+    // Doctrine S14 palette: never black; authored black maps to #262b44.
+    function normalizeColor(value) {
+        var v = String(value || '').toLowerCase();
+        return (v === 'black' || v === '#000' || v === '#000000') ? '#262b44' : value;
+    }
+
     function normalizeSpeakerId(id) {
         return String(id || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
     }
@@ -401,9 +407,10 @@
             else if (['false', 'off', 'no', 'hide', ''].indexOf(plate) >= 0) entry.nameplate = false;
         }
         if (entry.accent && !isValidColor(entry.accent)) {
-            warnDialogue('Speaker "' + key + '" has invalid accent "' + entry.accent + '"; black fallback used.');
-            entry.accent = '#000000';
+            warnDialogue('Speaker "' + key + '" has invalid accent "' + entry.accent + '"; #262b44 fallback used.');
+            entry.accent = '#262b44';
         }
+        if (entry.accent) entry.accent = normalizeColor(entry.accent);
         if (entry.voice && !/^[A-Za-z0-9_ -]+$/.test(String(entry.voice))) {
             warnDialogue('Speaker "' + key + '" has invalid voice SE "' + entry.voice + '"; voice disabled.');
             entry.voice = '';
@@ -571,7 +578,7 @@
     function tokenizeRichText(text, baseFontSize) {
         var units = [];
         var state = {
-            color: '#000000',
+            color: '#262b44',
             fontSize: baseFontSize,
             speed: 1,
             instant: false,
@@ -647,7 +654,7 @@
                     var colorIndex = clamp(Math.floor(parseNumber(value, 0)), 0, TEXT_COLORS.length - 1);
                     state.color = TEXT_COLORS[colorIndex];
                 } else if (code === 'color') {
-                    if (isValidColor(value)) state.color = value;
+                    if (isValidColor(value)) state.color = normalizeColor(value);
                     else warnDialogue('Invalid rich-text color "' + value + '"; previous color retained.');
                 } else if (code === 'i') {
                     units.push({
@@ -805,7 +812,7 @@
                 if (currentWidth > 0 && currentWidth + fontSize + wordWidth > maxTextW) flushLine();
                 if (currentWidth > 0) {
                     addItem({
-                        type: 'char', text: ' ', color: '#000000', fontSize: fontSize,
+                        type: 'char', text: ' ', color: '#262b44', fontSize: fontSize,
                         speed: 1, instant: false, bold: false, italic: false,
                         emphasis: false, shake: false, wave: false, width: fontSize
                     });
@@ -1255,7 +1262,7 @@
             speaker: String(source.speaker || 'player'),
             style: normalizeStyle(source.style || 'normal', source.kind || 'dialogue'),
             kind: source.kind || 'dialogue',
-            accent: isValidColor(source.accent) ? source.accent : '#000000',
+            accent: isValidColor(source.accent) ? normalizeColor(source.accent) : '#262b44',
             nameplate: source.nameplate == null ? null : source.nameplate,
             nameplateText: source.nameplateText || '',
             priority: Number(source.priority || 0),
@@ -1358,9 +1365,9 @@
         this._skipBitmap = loadDialogueBitmap('dialogue_icon_skip');
 
         this._letterboxTop = new Sprite(new Bitmap(SCREEN_W, 54));
-        this._letterboxTop.bitmap.fillRect(0, 0, SCREEN_W, 54, '#050505');
+        this._letterboxTop.bitmap.fillRect(0, 0, SCREEN_W, 54, '#262b44');
         this._letterboxBottom = new Sprite(new Bitmap(SCREEN_W, 54));
-        this._letterboxBottom.bitmap.fillRect(0, 0, SCREEN_W, 54, '#050505');
+        this._letterboxBottom.bitmap.fillRect(0, 0, SCREEN_W, 54, '#262b44');
         this.addChild(this._letterboxTop);
         this.addChild(this._letterboxBottom);
 
@@ -1503,10 +1510,10 @@
         this._style = style;
         this._mode = mode;
         this._speaker = speaker;
-        this._accent = parsed.accent || FD.next.accent || '#000000';
+        this._accent = normalizeColor(parsed.accent || FD.next.accent || '#262b44');
         if (!isValidColor(this._accent)) {
-            warnDialogue('Invalid dialogue accent "' + this._accent + '"; black fallback used.');
-            this._accent = '#000000';
+            warnDialogue('Invalid dialogue accent "' + this._accent + '"; #262b44 fallback used.');
+            this._accent = '#262b44';
         }
         this._pages = layout.pages;
         this._fontSize = layout.fontSize;
@@ -1950,7 +1957,7 @@
         ctx.closePath();
         ctx.fillStyle = '#ffffff';
         ctx.fill();
-        ctx.strokeStyle = this._accent || '#000000';
+        ctx.strokeStyle = this._accent || '#262b44';
         ctx.lineWidth = border;
         ctx.lineJoin = 'round';
         ctx.lineCap = 'round';
@@ -1965,13 +1972,13 @@
         var dark = this._style === 'narration';
         ctx.save();
         ctx.translate(40, 40);
-        ctx.shadowColor = 'rgba(0,0,0,0.18)';
+        ctx.shadowColor = 'rgba(0,0,0,0.18)'; /* doctrine exception: pure shadow */
         ctx.shadowBlur = 0;
         ctx.shadowOffsetX = 3;
         ctx.shadowOffsetY = 4;
         this._drawPaper(ctx, 0, 0, w, h, dark);
         ctx.shadowColor = 'transparent';
-        ctx.strokeStyle = this._accent || '#000000';
+        ctx.strokeStyle = this._accent || '#262b44';
         ctx.lineWidth = this._style === 'shout' || this._style === 'action' ? 4 : 2;
         if (this._style === 'thought') {
             ctx.setLineDash([2, 6]);
@@ -2057,7 +2064,7 @@
             var edgeScale = placement.side === 'above' || placement.side === 'below' ?
                 h / 160 : w / 440;
             ctx.fillStyle = '#ffffff';
-            ctx.strokeStyle = this._accent || '#000000';
+            ctx.strokeStyle = this._accent || '#262b44';
             ctx.lineWidth = clamp(6 * edgeScale, 3, 6) + (setting('strongOutline') ? 2 : 0);
             ctx.lineJoin = 'round';
             ctx.lineCap = 'round';
@@ -2143,10 +2150,10 @@
             ctx.closePath();
             ctx.fillStyle = '#ffffff';
             ctx.fill();
-            ctx.strokeStyle = this._accent || '#000000';
+            ctx.strokeStyle = this._accent || '#262b44';
             ctx.lineWidth = setting('strongOutline') ? 3 : 2;
             ctx.stroke();
-            ctx.fillStyle = this._accent || '#000000';
+            ctx.fillStyle = this._accent || '#262b44';
             ctx.beginPath();
             ctx.moveTo(plateX + 10, plateY + NAMEPLATE_H / 2 - 4);
             ctx.lineTo(plateX + 14, plateY + NAMEPLATE_H / 2);
@@ -2155,7 +2162,7 @@
             ctx.closePath();
             ctx.fill();
             ctx.font = '15px GameFont, sans-serif';
-            ctx.fillStyle = '#000000';
+            ctx.fillStyle = '#262b44';
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
             ctx.fillText(name, plateX + 10 + (nameW - 10) / 2, plateY + NAMEPLATE_H / 2);
@@ -2197,12 +2204,12 @@
                     } else {
                         ctx.font = (item.italic ? 'italic ' : '') + (item.bold ? 'bold ' : '') +
                             item.fontSize + 'px GameFont, sans-serif';
-                        ctx.fillStyle = item.color || '#000000';
+                        ctx.fillStyle = item.color || '#262b44';
                         ctx.textAlign = 'left';
                         ctx.textBaseline = 'top';
                         ctx.fillText(item.text, x + offsetX, y + offsetY);
                         if (item.emphasis) {
-                            ctx.strokeStyle = item.color || '#000000';
+                            ctx.strokeStyle = item.color || '#262b44';
                             ctx.lineWidth = 2;
                             ctx.beginPath();
                             ctx.moveTo(x + offsetX, y + offsetY + item.fontSize + 2);
@@ -2288,7 +2295,7 @@
         var ctx = bmp._context;
         ctx.save();
         this._drawPaper(ctx, 0, 0, width, height, false);
-        ctx.strokeStyle = this._accent || '#000000';
+        ctx.strokeStyle = this._accent || '#262b44';
         ctx.lineWidth = 2;
         ctx.strokeRect(1, 1, width - 2, height - 2);
         ctx.font = '17px GameFont, sans-serif';
@@ -2302,13 +2309,13 @@
             var pressed = j === this._choicePressedIndex;
             var drawY = rowY + (pressed ? 2 : (hover && !choices[j].disabled ? -1 : 0));
             if (selected || hover) {
-                ctx.fillStyle = selected ? 'rgba(0,0,0,0.10)' : 'rgba(0,0,0,0.05)';
+                ctx.fillStyle = selected ? 'rgba(38,43,68,0.10)' : 'rgba(38,43,68,0.05)';
                 ctx.fillRect(6, drawY, width - 12, rowH - 4);
-                ctx.strokeStyle = this._accent || '#000000';
+                ctx.strokeStyle = this._accent || '#262b44';
                 ctx.lineWidth = selected ? 2 : 1;
                 ctx.strokeRect(6, drawY, width - 12, rowH - 4);
                 if (selected) {
-                    ctx.fillStyle = this._accent || '#000000';
+                    ctx.fillStyle = this._accent || '#262b44';
                     ctx.beginPath();
                     ctx.moveTo(16, drawY + rowH / 2 - 7);
                     ctx.lineTo(23, drawY + rowH / 2);
@@ -2323,7 +2330,7 @@
                 var sy = Math.floor(choices[j].iconIndex / 16) * 32;
                 bmp.blt(iconSet, sx, sy, 32, 32, 28, drawY + 1, 28, 28);
             }
-            ctx.fillStyle = choices[j].disabled ? 'rgba(0,0,0,0.45)' : '#000000';
+            ctx.fillStyle = choices[j].disabled ? 'rgba(38,43,68,0.45)' : '#262b44';
             ctx.fillText(choices[j].text, choices[j].iconIndex > 0 ? 62 : 32, drawY + rowH / 2 - 2);
             this._choiceRects.push({ x: x, y: y + rowY, w: width, h: rowH, index: j });
         }
@@ -2346,7 +2353,7 @@
         ctx.save();
         ctx.translate(0, pressed ? 3 : (hover ? -2 : 0));
         this._drawPaper(ctx, 0, 0, 76, 34, false);
-        ctx.strokeStyle = '#000000';
+        ctx.strokeStyle = '#262b44';
         ctx.lineWidth = (FD.autoMode !== 'off' ? 3 : 2) + (setting('strongOutline') ? 1 : 0);
         ctx.strokeRect(1, 1, 74, 32);
         var icon = FD.autoMode === 'off' ? this._autoBitmap : this._skipBitmap;
@@ -2354,7 +2361,7 @@
             bmp.blt(icon, 0, 0, icon.width, icon.height, 3, 8, 18, 18);
         }
         ctx.font = '12px GameFont, sans-serif';
-        ctx.fillStyle = '#000000';
+        ctx.fillStyle = '#262b44';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(FD.autoMode === 'auto' ? 'SKIP' : (FD.autoMode === 'skip-read' ? 'READ' : 'AUTO'), 50, 17);
@@ -2385,11 +2392,11 @@
         bmp.clear();
         ctx.save();
         this._drawPaper(ctx, 0, 0, bmp.width, bmp.height, false);
-        ctx.strokeStyle = '#000000';
+        ctx.strokeStyle = '#262b44';
         ctx.lineWidth = setting('strongOutline') ? 5 : 3;
         ctx.strokeRect(2, 2, bmp.width - 4, bmp.height - 4);
         ctx.font = '20px GameFont, sans-serif';
-        ctx.fillStyle = '#000000';
+        ctx.fillStyle = '#262b44';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'top';
         ctx.fillText('Backlog', bmp.width / 2, 16);
@@ -2404,7 +2411,7 @@
         var start = Math.max(0, lines.length - visibleCount - this._backlogScroll);
         var y = 70;
         for (var i = start; i < Math.min(lines.length, start + visibleCount); i++) {
-            ctx.fillStyle = lines[i].choice ? '#000000' : 'rgba(0,0,0,0.88)';
+            ctx.fillStyle = lines[i].choice ? '#262b44' : 'rgba(38,43,68,0.88)';
             ctx.fillText(lines[i].text, 28, y);
             y += 22;
         }
@@ -2415,10 +2422,10 @@
             var thumbH = Math.max(28, Math.round(trackH * visibleCount / lines.length));
             var thumbY = trackY + Math.round((trackH - thumbH) *
                 (1 - this._backlogScroll / maxScroll));
-            ctx.strokeStyle = '#000000';
+            ctx.strokeStyle = '#262b44';
             ctx.lineWidth = 2;
             ctx.strokeRect(trackX, trackY, 8, trackH);
-            ctx.fillStyle = '#000000';
+            ctx.fillStyle = '#262b44';
             ctx.fillRect(trackX + 2, thumbY, 4, thumbH);
         }
         ctx.restore();
@@ -2433,11 +2440,11 @@
         ctx.save();
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, bmp.width, bmp.height);
-        ctx.strokeStyle = '#000000';
+        ctx.strokeStyle = '#262b44';
         ctx.lineWidth = 2;
         ctx.strokeRect(1, 1, bmp.width - 2, bmp.height - 2);
         ctx.font = '17px GameFont, sans-serif';
-        ctx.fillStyle = '#000000';
+        ctx.fillStyle = '#262b44';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(String(text || ''), bmp.width / 2, bmp.height / 2);
@@ -2545,11 +2552,11 @@
             var lift = Math.round(Math.sin(DC.motion.clamp01(this._inputAnimFrame / DC.motion.STANDARD) * Math.PI / 2) * 2);
             ctx.translate(0, -lift);
             this._drawPaper(ctx, 0, 0, width, height, false);
-            ctx.strokeStyle = '#000000';
+            ctx.strokeStyle = '#262b44';
             ctx.lineWidth = 2;
             ctx.strokeRect(1, 1, width - 2, height - 2);
             ctx.font = '15px GameFont, sans-serif';
-            ctx.fillStyle = '#000000';
+            ctx.fillStyle = '#262b44';
             ctx.textAlign = 'left';
             ctx.textBaseline = 'middle';
             ctx.fillText('Number', 14, 18);
@@ -2561,13 +2568,13 @@
                 var hover = this._inputHoverIndex === i;
                 var pressed = this._inputPressedIndex === i;
                 var dy = 34 + (pressed ? 2 : (hover ? -1 : 0));
-                ctx.fillStyle = selected ? 'rgba(0,0,0,0.10)' : '#ffffff';
+                ctx.fillStyle = selected ? 'rgba(38,43,68,0.10)' : '#ffffff';
                 ctx.fillRect(dx, dy, 38, 42);
-                ctx.strokeStyle = '#000000';
+                ctx.strokeStyle = '#262b44';
                 ctx.lineWidth = selected ? 3 : 2;
                 ctx.strokeRect(dx, dy, 38, 42);
                 ctx.font = '24px GameFont, sans-serif';
-                ctx.fillStyle = '#000000';
+                ctx.fillStyle = '#262b44';
                 ctx.textAlign = 'center';
                 ctx.fillText(value.charAt(i), dx + 19, dy + 22);
                 if (selected) {
@@ -2603,13 +2610,13 @@
                 var bHover = this._inputHoverIndex === bIndex;
                 var bPressed = this._inputPressedIndex === bIndex;
                 by += bPressed ? 2 : (bHover ? -1 : 0);
-                ctx.fillStyle = bHover ? 'rgba(0,0,0,0.08)' : '#ffffff';
+                ctx.fillStyle = bHover ? 'rgba(38,43,68,0.08)' : '#ffffff';
                 ctx.fillRect(bx, by, bw, bh);
-                ctx.strokeStyle = '#000000';
+                ctx.strokeStyle = '#262b44';
                 ctx.lineWidth = 2;
                 ctx.strokeRect(bx, by, bw, bh);
                 ctx.font = b === 2 ? '16px GameFont, sans-serif' : '20px GameFont, sans-serif';
-                ctx.fillStyle = '#000000';
+                ctx.fillStyle = '#262b44';
                 ctx.textAlign = 'center';
                 ctx.fillText(buttons[b].label, bx + bw / 2, by + bh / 2);
                 this._inputRects.push({
@@ -2628,11 +2635,11 @@
             ctx = bmp._context;
             ctx.save();
             this._drawPaper(ctx, 0, 0, width, height, false);
-            ctx.strokeStyle = '#000000';
+            ctx.strokeStyle = '#262b44';
             ctx.lineWidth = 2;
             ctx.strokeRect(1, 1, width - 2, height - 2);
             ctx.font = '15px GameFont, sans-serif';
-            ctx.fillStyle = '#000000';
+            ctx.fillStyle = '#262b44';
             ctx.textAlign = 'left';
             ctx.textBaseline = 'middle';
             ctx.fillText('Select item', 14, 18);
@@ -2649,9 +2656,9 @@
                 var isPressed = this._inputPressedIndex === dataIndex;
                 var drawY = rowY + (isPressed ? 2 : (isHover ? -1 : 0));
                 if (isSelected || isHover) {
-                    ctx.fillStyle = isSelected ? 'rgba(0,0,0,0.10)' : 'rgba(0,0,0,0.05)';
+                    ctx.fillStyle = isSelected ? 'rgba(38,43,68,0.10)' : 'rgba(38,43,68,0.05)';
                     ctx.fillRect(8, drawY, width - 16, 34);
-                    ctx.strokeStyle = '#000000';
+                    ctx.strokeStyle = '#262b44';
                     ctx.lineWidth = isSelected ? 2 : 1;
                     ctx.strokeRect(8, drawY, width - 16, 34);
                 }
@@ -2662,7 +2669,7 @@
                         bmp.blt(iconSet, sx, sy, 32, 32, 16, drawY + 3, 28, 28);
                     }
                     ctx.font = '17px GameFont, sans-serif';
-                    ctx.fillStyle = '#000000';
+                    ctx.fillStyle = '#262b44';
                     ctx.textAlign = 'left';
                     var itemName = DC.text.truncate(item.name || '', 17, width - 110);
                     ctx.fillText(itemName, 54, drawY + 18);
@@ -2671,7 +2678,7 @@
                     ctx.fillText(String(count), width - 18, drawY + 18);
                 } else if (r === 0) {
                     ctx.font = '17px GameFont, sans-serif';
-                    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+                    ctx.fillStyle = 'rgba(38,43,68,0.45)';
                     ctx.textAlign = 'left';
                     ctx.fillText('No items', 16, drawY + 18);
                 }
@@ -3140,21 +3147,21 @@
         ctx.closePath();
         ctx.fillStyle = '#ffffff';
         ctx.fill();
-        ctx.strokeStyle = item.accent || '#000000';
+        ctx.strokeStyle = item.accent || '#262b44';
         ctx.lineWidth = border;
         ctx.lineJoin = 'round';
         ctx.stroke();
         var textY = 8;
         if (item.showNameplate && item.nameplateText) {
             ctx.font = '13px GameFont, sans-serif';
-            ctx.fillStyle = '#000000';
+            ctx.fillStyle = '#262b44';
             ctx.textAlign = 'left';
             ctx.textBaseline = 'top';
             ctx.fillText(item.nameplateText, 12, textY);
             textY += 18;
         }
         ctx.font = '15px GameFont, sans-serif';
-        ctx.fillStyle = '#000000';
+        ctx.fillStyle = '#262b44';
         ctx.textAlign = 'left';
         ctx.textBaseline = 'top';
         lines.forEach(function(line, index) {
@@ -3323,23 +3330,23 @@
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, 96, 192);
         // Frame region.
-        ctx.strokeStyle = '#000000';
+        ctx.strokeStyle = '#262b44';
         ctx.lineWidth = 3;
         ctx.strokeRect(97.5, 1.5, 93, 93);
         // Cursor region.
-        ctx.fillStyle = 'rgba(0,0,0,0.10)';
+        ctx.fillStyle = 'rgba(38,43,68,0.10)';
         ctx.fillRect(96, 96, 48, 48);
-        ctx.strokeStyle = '#000000';
+        ctx.strokeStyle = '#262b44';
         ctx.lineWidth = 2;
         ctx.strokeRect(97, 97, 46, 46);
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(99, 3, 90, 90);
-        ctx.strokeStyle = '#000000';
+        ctx.strokeStyle = '#262b44';
         ctx.lineWidth = 3;
         ctx.strokeRect(97.5, 1.5, 93, 93);
         // Text palette: normal/system colors black, semantic colors retained.
         for (var i = 0; i < 32; i++) {
-            ctx.fillStyle = TEXT_COLORS[i] || '#000000';
+            ctx.fillStyle = TEXT_COLORS[i] || '#262b44';
             ctx.fillRect(96 + (i % 8) * 12, 144 + Math.floor(i / 8) * 12, 12, 12);
         }
         bmp._setDirty();

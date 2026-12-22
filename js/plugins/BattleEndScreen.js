@@ -218,10 +218,10 @@
         var bmp = new Bitmap(77, 48), ctx = bmp._context;
         ctx.save();
         ctx.fillStyle = '#faf8f2';
-        ctx.strokeStyle = '#100e0e'; ctx.lineWidth = 3;
+        ctx.strokeStyle = '#262b44'; ctx.lineWidth = 3;
         ctx.fillRect(2, 2, 73, 44); ctx.strokeRect(2, 2, 73, 44);
-        DC.diamond.draw(ctx, 10, 24, 7, 9, '#f2b01e', '#100e0e', 3);
-        DC.diamond.draw(ctx, 67, 24, 7, 9, '#f2b01e', '#100e0e', 3);
+        DC.diamond.draw(ctx, 10, 24, 7, 9, '#f2b01e', '#262b44', 3);
+        DC.diamond.draw(ctx, 67, 24, 7, 9, '#f2b01e', '#262b44', 3);
         ctx.restore();
         bmp._setDirty();
         return bmp;

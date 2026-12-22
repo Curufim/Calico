@@ -81,6 +81,7 @@ VERIFIED: <syntax / runtime / visual check performed, or UNVERIFIED + cause>
 - **S12. Text at final resolution.** Scaled bitmap text prohibited.
 - **S13. Sub-pixel discipline.** Moving elements MUST snap or interpolate consistently. Shimmering edges during camera movement prohibited.
 - **S14. Color discipline.** Limited palette per scene. Accent color reserved for interactive and important elements. New colors require stated justification in the report.
+  - **Color palette rule (amendment, OP order 2026-12-21):** Never use black. Where black would be used — fills, outlines, text, tracks, accents, authored color names/codes — use `#262b44` instead, preserving alpha. Pure shadow/overlay darkness is the only permitted exception and must be reported with rationale.
 
 ## Fluidity
 
@@ -100,3 +101,4 @@ VERIFIED: <syntax / runtime / visual check performed, or UNVERIFIED + cause>
 - Directive IDs are stable. Renumbering prohibited; new directives append.
 - Parameter changes require OP approval and a dated amendment note.
 - This hybrid revision replaced the prior doctrine text on OP approval, 2026-12-18. Repository copy `VISUAL-POLISH.md` updates only on explicit OP push order.
+- Amendment 2026-12-21 (OP order): S14 color palette rule added — never black, use `#262b44`. UI plugins swept same day; pure shadow/overlay exceptions reported per change.

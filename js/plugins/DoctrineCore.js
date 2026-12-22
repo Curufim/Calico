@@ -302,7 +302,7 @@
             var bmp = new Bitmap(Math.max(1, Math.round(w)), Math.max(1, Math.round(h)));
             bmp.fontSize = fontSize || 14;
             bmp.textColor = color || '#ffffff';
-            bmp.outlineColor = 'rgba(0,0,0,0.92)';
+            bmp.outlineColor = 'rgba(38,43,68,0.92)';
             bmp.outlineWidth = outlineWidth != null ? outlineWidth : 3;
             bmp.drawText(String(str || ''), 0, 0, bmp.width, bmp.height, align || 'left');
             bmp._setDirty();
@@ -311,7 +311,7 @@
         draw: function(bmp, str, x, y, w, h, fontSize, color, align) {
             bmp.fontSize = fontSize || 14;
             bmp.textColor = color || '#ffffff';
-            bmp.outlineColor = 'rgba(0,0,0,0.92)';
+            bmp.outlineColor = 'rgba(38,43,68,0.92)';
             bmp.outlineWidth = 3;
             bmp.drawText(String(str || ''), x, y, w, h, align || 'left');
         }
@@ -544,7 +544,7 @@
                 filled + '|' + (stroke || ''), size, size, function(bmp, ctx) {
                 diamondPath(ctx, size / 2, size / 2, size / 2 - 0.5, size / 2 - 0.5);
                 if (filled !== false) { ctx.fillStyle = color; ctx.fill(); }
-                ctx.strokeStyle = stroke || '#100e0e';
+                ctx.strokeStyle = stroke || '#262b44';
                 ctx.lineWidth = 2;
                 ctx.stroke();
             });
@@ -556,12 +556,12 @@
                     diamondPath(ctx, size / 2, size / 2, size / 2 - 0.5, size / 2 - 0.5);
                     ctx.fillStyle = '#eed84c';
                     ctx.fill();
-                    ctx.strokeStyle = '#100e0e';
+                    ctx.strokeStyle = '#262b44';
                     ctx.lineWidth = 2;
                     ctx.stroke();
                     if (numeral) {
                         bmp.fontSize = 9;
-                        bmp.textColor = '#100e0e';
+                        bmp.textColor = '#262b44';
                         bmp.outlineWidth = 0;
                         var w = numeral.length <= 1 ? 9 : numeral.length * 4 + 5;
                         bmp.drawText(numeral, (size - w) / 2, size / 2 - 6, w, 12, 'center');
@@ -599,7 +599,7 @@
         bmp.clear();
         ctx.save();
         gaugePolygon(ctx, 0, 0, w, h, skew);
-        ctx.fillStyle = opts.track || '#100e0e';
+        ctx.fillStyle = opts.track || '#262b44';
         ctx.fill();
         ctx.clip();
         var fillW = Math.round(w * ratio);
@@ -623,7 +623,7 @@
             }
         }
         if (opts.ticks) {
-            ctx.fillStyle = 'rgba(0,0,0,0.72)';
+            ctx.fillStyle = 'rgba(38,43,68,0.72)';
             opts.ticks.forEach(function(r) {
                 ctx.fillRect(Math.round(w * r), 1, 1, h - 2);
             });
@@ -638,7 +638,7 @@
             ctx.lineWidth = 2;
             ctx.stroke();
             gaugePolygon(ctx, 1.5, 1.5, w - 3, h - 3, Math.max(0, skew - 1));
-            ctx.strokeStyle = 'rgba(0,0,0,0.9)';
+            ctx.strokeStyle = 'rgba(38,43,68,0.9)';
             ctx.lineWidth = 1;
             ctx.stroke();
             ctx.restore();
@@ -670,7 +670,7 @@
                 ctx.moveTo(4, 0); ctx.lineTo(8, 0);
                 ctx.lineTo(4, h - 1); ctx.lineTo(0, h - 1);
                 ctx.closePath();
-                ctx.fillStyle = '#100e0e'; ctx.fill();
+                ctx.fillStyle = '#262b44'; ctx.fill();
                 ctx.strokeStyle = '#6b5847'; ctx.lineWidth = 2; ctx.stroke();
             });
         },
@@ -679,7 +679,7 @@
                 (ratios || []).join(','), w, h, function(bmp, ctx) {
                     (ratios || []).forEach(function(r) {
                         var x = Math.round(w * r);
-                        ctx.fillStyle = 'rgba(0,0,0,0.72)';
+                        ctx.fillStyle = 'rgba(38,43,68,0.72)';
                         ctx.fillRect(x, 1, 1, h - 2);
                         ctx.fillStyle = 'rgba(255,255,255,0.35)';
                         ctx.fillRect(x + 1, 1, 1, h - 2);
@@ -723,7 +723,7 @@
             ctx.restore();
             if (!borderless) {
                 ctx.strokeStyle = '#493d34'; ctx.lineWidth = 2; ctx.stroke();
-                ctx.strokeStyle = 'rgba(0,0,0,0.9)'; ctx.lineWidth = 1; ctx.stroke();
+                ctx.strokeStyle = 'rgba(38,43,68,0.9)'; ctx.lineWidth = 1; ctx.stroke();
             }
             ctx.restore();
             bmp._setDirty();
@@ -1302,7 +1302,7 @@
         ctx.restore();
         bmp.fontSize = fontSize;
         bmp.textColor = this._opts.color || '#ffffff';
-        bmp.outlineColor = 'rgba(0,0,0,0.92)';
+        bmp.outlineColor = 'rgba(38,43,68,0.92)';
         bmp.outlineWidth = 2;
         bmp.drawText(String(str), padX, 2, textW + 2, boxH, 'left');
         bmp._setDirty();
@@ -1324,7 +1324,7 @@
     Sprite_DoctrineDim.prototype.initialize = function(opts) {
         Sprite.prototype.initialize.call(this);
         opts = opts || {};
-        this.bitmap = gauge.solid(opts.color || '#000000');
+        this.bitmap = gauge.solid(opts.color || '#262b44');
         this.scale.x = Graphics.width;
         this.scale.y = Graphics.height;
         this.opacity = opts.opacity != null ? opts.opacity : 0;
@@ -1352,7 +1352,7 @@
     // ---- sparkle factory ----
     var sparkle = {
         bitmap: function(size, color) {
-            return diamond.bitmap(size || 12, color || '#fff3a1', true, 'rgba(0,0,0,0)');
+            return diamond.bitmap(size || 12, color || '#fff3a1', true, 'rgba(38,43,68,0)');
         },
         create: function(opts) {
             opts = opts || {};
@@ -1424,7 +1424,7 @@
         }
         bmp.fontSize = fontSize;
         bmp.textColor = o.color || '#ffffff';
-        bmp.outlineColor = 'rgba(0,0,0,0.92)';
+        bmp.outlineColor = 'rgba(38,43,68,0.92)';
         bmp.outlineWidth = 3;
         // MV drawText centers glyphs inside the lineHeight box
         // (baseline = y + lineHeight - (lineHeight - fontSize*0.7)/2),
@@ -1511,7 +1511,7 @@
         if (qty != null && qty !== '') {
             bmp.fontSize = 11;
             bmp.textColor = '#ffd83b';
-            bmp.outlineColor = 'rgba(0,0,0,0.92)';
+            bmp.outlineColor = 'rgba(38,43,68,0.92)';
             bmp.outlineWidth = 3;
             bmp.drawText(String(qty), 2, 0, this._size - 4, 13, 'left');
         }

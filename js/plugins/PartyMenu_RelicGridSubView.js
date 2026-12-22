@@ -797,7 +797,7 @@
             ctx.fillStyle = '#ffffff';
             ctx.fill();
             ctx.lineWidth = 1;
-            ctx.strokeStyle = 'rgba(0, 0, 0, 0.85)';
+            ctx.strokeStyle = 'rgba(38,43,68, 0.85)';
             ctx.stroke();
             ctx.restore();
         }
@@ -1714,7 +1714,7 @@
         pBmp.clear();
         pBmp.fontSize = POINTS_FONT_SIZE;
         pBmp.textColor = modeColor;
-        pBmp.outlineColor = 'rgba(0, 0, 0, 0.88)';
+        pBmp.outlineColor = 'rgba(38,43,68, 0.88)';
         pBmp.outlineWidth = TEXT_OUTLINE_WIDTH;
         pBmp.drawText((actor ? actor.name() : '') + ' Points: ' + pts, 0, 0, pBmp.width, pBmp.height, 'left');
         pBmp._setDirty();
@@ -1723,7 +1723,7 @@
         mBmp.clear();
         mBmp.fontSize = MODE_BADGE_FONT_SIZE;
         mBmp.textColor = modeColor;
-        mBmp.outlineColor = 'rgba(0, 0, 0, 0.88)';
+        mBmp.outlineColor = 'rgba(38,43,68, 0.88)';
         mBmp.outlineWidth = TEXT_OUTLINE_WIDTH;
         mBmp.drawText(this._mode === 'unlock' ? 'UNLOCK MODE' : 'EQUIP MODE', 0, 0, mBmp.width, mBmp.height, 'right');
         mBmp._setDirty();
@@ -2115,7 +2115,7 @@
 
         bmp.fontSize = INV_HEADER_FONT_SIZE;
         bmp.textColor = modeColor;
-        bmp.outlineColor = 'rgba(0, 0, 0, 0.85)';
+        bmp.outlineColor = 'rgba(38,43,68, 0.85)';
         bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
         bmp.drawText(
             'Relics Inventory (' + unequipped.length + ')',

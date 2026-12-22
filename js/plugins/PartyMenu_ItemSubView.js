@@ -282,7 +282,7 @@
         var innerH = Math.max(12, this._badgeH - FRAME_VERT_PAD * 2);
         bmp.fontSize = ITEM_FRAME_FONT_SIZE;
         bmp.textColor = ITEM_FRAME_TEXT_COLOR;
-        bmp.outlineColor = 'rgba(0, 0, 0, 0.88)';
+        bmp.outlineColor = 'rgba(38,43,68, 0.88)';
         bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
         var measured = DC.text.width(this._text, ITEM_FRAME_FONT_SIZE);
         if (measured > innerW && measured > 0) {

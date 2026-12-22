@@ -2,10 +2,6 @@
  * @plugindesc v1.9 Battle UI: TP gauge, integrated actor plates, boss HP gauge, announcement banner, combo counter, diamond action menu, hover tooltips, and ally highlight/dimming.
  * @author
  *
- * @param Party Panel Background
- * @desc Optional background image (img/pictures/). Leave empty for none.
- * @default
- *
  * @param Ally Ready SE
  * @desc SE filename played when an ally gauge fills. Leave empty to disable.
  * @default
@@ -65,7 +61,6 @@
     var DoctrineCore = window.DoctrineCore;
 
     var params = PluginManager.parameters('BattleUI');
-    var PARTY_BG      = String(params['Party Panel Background'] || '');
     var ALLY_READY_SE = String(params['Ally Ready SE']          || '');
     var SEG1_SE       = String(params['Segment 1 SE']           || '');
     var SEG2_SE       = String(params['Segment 2 SE']           || '');
@@ -126,7 +121,7 @@
     // PARTY_H / PARTY_Y / PARTY_ROW_H are derived from the gauge
     // and status-icon geometry below (after STATUS_ICON_SIZE).
     var PARTY_X = 18;
-    var PARTY_W = 380;
+    var PARTY_W = 196;
     var PARTY_MAX_MEMBERS = 3;
 
     var CMD_W = 220;
@@ -184,16 +179,15 @@
     // 152 + 152 - 5 = 299px, and the action gauge below is exactly
     // that length (299x8), its left/right slanted edges aligned
     // with the HP left edge and the MP right edge.
-    var BAR_HP_W        = 152;
-    var BAR_HP_H        = 14;
-    var BAR_MP_W        = 152;
-    var BAR_MP_H        = 14;
-    var BAR_ACT_W       = 299;
-    var BAR_ACT_H       = 8;
-    var BAR_SKEW        = 4;
-    var BAR_SEAM_OVERLAP = BAR_SKEW + 1;
+    var BAR_HP_W        = 128;
+    var BAR_HP_H        = 12;
+    var BAR_ACT_W       = 128;
+    var BAR_ACT_H       = 9;
     var BAR_HP_OFFSET_Y = 14;
-    var BAR_GAP_Y       = 2;
+    var BAR_GAP_Y       = 1;
+    var MANA_STAR_SIZE  = 12;
+    var MANA_STAR_PITCH = 14;
+    var MANA_STAR_MAX   = 7;
     // HP/MP fills use the shared DoctrineCore palettes at their
     // original vivid shades (OP revert of the desaturated set):
     // hp ['#ff6b72', '#f23a42', '#621618'],
@@ -229,13 +223,12 @@
     var STATUS_OFFSET_Y  = 2;
     var STATUS_MAX_ICONS = 6;
 
-    // Party row geometry (container-relative): HP top 14, HP 14 +
-    // gap 2 + action 8 ends at 38, status row 40..64. Row pitch
-    // 66 = content bottom 64 + 2, leaving 2px to the next row's
-    // name bitmap top (y -2) and 4px to its portrait top (y 2);
-    // no overlap between rows. Window height 204 = 4 top pad +
-    // 2 pitches (132) + last row content (64) + 4 bottom pad, so
-    // PARTY_Y = 330 at 540 height.
+    // Party row geometry (container-relative): mana stars 0..12,
+    // HP 14..26, action 27..36, status row 38..62. Row pitch
+    // 64 = content bottom 62 + 2. Window height 198 = 4 top pad +
+    // 2 pitches (128) + last row content (62) + 4 bottom pad, so
+    // PARTY_Y = 336 at 540 height. Plate span x2..182 (portrait
+    // 48 + gauges 128 at x54), window width 196.
     var PARTY_ROW_CONTENT_H = BAR_HP_OFFSET_Y + BAR_HP_H + BAR_GAP_Y +
         BAR_ACT_H + STATUS_OFFSET_Y + STATUS_ICON_SIZE;
     var PARTY_ROW_H = PARTY_ROW_CONTENT_H + 2;
@@ -369,9 +362,11 @@
     }
 
     function getBarSize(kind) {
-        if (kind === 'mp')     return { w: BAR_MP_W,  h: BAR_MP_H };
         if (kind === 'action') return { w: BAR_ACT_W, h: BAR_ACT_H };
         return { w: BAR_HP_W, h: BAR_HP_H };
+    }
+    function hexToTint(hex) {
+        return parseInt(String(hex).replace('#', ''), 16);
     }
 
     function getActorPortraitName(actor) {
@@ -486,16 +481,16 @@
             empty: DoctrineCore.skin.load(BATTLE_SPRITE_DIR, 'health_bar_empty'),
             full:  DoctrineCore.skin.load(BATTLE_SPRITE_DIR, 'health_bar_full')
         },
-        mp: {
-            empty: DoctrineCore.skin.load(BATTLE_SPRITE_DIR, 'mana_bar_empty'),
-            full:  DoctrineCore.skin.load(BATTLE_SPRITE_DIR, 'mana_bar_full')
-        },
+        manaStar: DoctrineCore.skin.load(BATTLE_SPRITE_DIR, 'mana_star'),
+        numerals: DoctrineCore.skin.load(BATTLE_SPRITE_DIR, 'numerals'),
+        readyDiamond: DoctrineCore.skin.load(BATTLE_SPRITE_DIR, 'ready_diamond'),
         action: {
             empty: DoctrineCore.skin.load(BATTLE_SPRITE_DIR, 'action_bar_empty'),
             full:  DoctrineCore.skin.load(BATTLE_SPRITE_DIR, 'action_bar_full')
         }
     };
 
+    window.BattleHUDSprites = BAR_ASSETS;
     var EMPTY_ICON_FRAME_BMP  = DoctrineCore.skin.load(BATTLE_SPRITE_DIR, EMPTY_FRAME_FILE);
     var ACTION_MENU_SHEET_BMP = DoctrineCore.skin.load(BATTLE_SPRITE_DIR, ACTION_MENU_FILE);
     var COMPASS_BMP           = DoctrineCore.skin.load(BATTLE_SPRITE_DIR, COMPASS_FILE);
@@ -564,12 +559,12 @@
             if (this._lastQueueRank === rank) return;
             this._lastQueueRank = rank;
             if (!this._queueSprite) return;
-            if (rank > 0) {
-                var numeral = ['', 'I', 'II', 'III'][rank] || String(rank);
-                this._queueSprite.bitmap =
-                    DoctrineCore.diamond.queueBitmap(22, numeral);
+            if (rank > 0 && rank <= 3) {
+                this._queueSprite.bitmap = BAR_ASSETS.numerals;
+                this._queueSprite.setFrame((rank - 1) * 24, 0, 24, 24);
+                this._queueSprite.visible = true;
             } else {
-                this._queueSprite.bitmap = null;
+                this._queueSprite.visible = false;
             }
         };
     }
@@ -593,7 +588,7 @@
     // Window_TPGauge - fully rendered 880x11 gauge, wider than the
     // 816px boss HP bar and thinner than its height (15px), same
     // top-center position. Drawn in the shared gauge language
-    // (skewed polygon, #100e0e track, banded fill, #493d34 outline)
+    // (skewed polygon, #262b44 track, banded fill, #493d34 outline)
     // with a premium gold palette, segment diamonds, specular line
     // and procedural shimmer marking TP as a special resource.
     // No tp_empty / tp_full / flowshader sprite dependency.
@@ -766,7 +761,7 @@
 
         // Track, identical treatment to hudGaugeBitmap empty state.
         DoctrineCore.gauge.polygon(ctx, 0, 0, TP_BAR_W, TP_BAR_H, 4);
-        ctx.fillStyle = '#100e0e';
+        ctx.fillStyle = '#262b44';
         ctx.fill();
         ctx.save();
         ctx.clip();
@@ -828,7 +823,7 @@
         // before, so state reads without color alone.
         for (var seg = 1; seg <= 2; seg++) {
             var segX = Math.round((TP_BAR_W / 3) * seg);
-            ctx.fillStyle = 'rgba(0,0,0,0.78)';
+            ctx.fillStyle = 'rgba(38,43,68,0.78)';
             ctx.fillRect(segX - 1, 1, 2, TP_BAR_H - 2);
             ctx.fillStyle = 'rgba(255,246,184,0.40)';
             ctx.fillRect(segX + 1, 1, 1, TP_BAR_H - 2);
@@ -845,7 +840,7 @@
         ctx.lineWidth = 2;
         ctx.stroke();
         DoctrineCore.gauge.polygon(ctx, 1.5, 1.5, TP_BAR_W - 3, TP_BAR_H - 3, 3);
-        ctx.strokeStyle = 'rgba(0,0,0,0.9)';
+        ctx.strokeStyle = 'rgba(38,43,68,0.9)';
         ctx.lineWidth = 1;
         ctx.stroke();
         ctx.strokeStyle = 'rgba(242,176,30,0.65)';
@@ -878,8 +873,8 @@
     Window_TPGauge.prototype._drawSegmentDiamond = function(ctx, cx, filled) {
         var cy = TP_BAR_H / 2;
         DoctrineCore.diamond.draw(ctx, cx, cy, 4, 4,
-            filled ? TP_PALETTE[0] : '#100e0e',
-            filled ? '#100e0e' : TP_PALETTE[1], filled ? 2 : 1);
+            filled ? TP_PALETTE[0] : '#262b44',
+            filled ? '#262b44' : TP_PALETTE[1], filled ? 2 : 1);
         if (filled) {
             DoctrineCore.diamond.draw(ctx, cx, cy, 1.8, 1.8,
                 TP_PALETTE[1], null, 1);
@@ -965,7 +960,7 @@
             bmp.clear();
             bmp.fontSize = 12;
             bmp.textColor = '#ffffff';
-            bmp.outlineColor = 'rgba(0,0,0,0.95)';
+            bmp.outlineColor = 'rgba(38,43,68,0.95)';
             bmp.outlineWidth = 3;
             bmp.drawText(name, 0, 0, 220, 15, 'center');
             bmp._setDirty();
@@ -977,7 +972,7 @@
             nbmp.clear();
             nbmp.fontSize = 11;
             nbmp.textColor = '#ffffff';
-            nbmp.outlineColor = 'rgba(0,0,0,0.95)';
+            nbmp.outlineColor = 'rgba(38,43,68,0.95)';
             nbmp.outlineWidth = 3;
             nbmp.drawText(numeric, 0, 0, 130, 15, 'right');
             nbmp._setDirty();
@@ -1091,7 +1086,7 @@
             var fctx = fbmp._context;
             fbmp.clear();
             fctx.save();
-            fctx.fillStyle = '#100e0e';
+            fctx.fillStyle = '#262b44';
             fctx.fillRect(clipLeft, 0, clipW, 15);
             if (fillRight > clipLeft) {
                 fctx.fillStyle = '#c42048';
@@ -1279,7 +1274,7 @@
         this._textSprite.bitmap = bmp;
         bmp.fontSize = 14;
         bmp.textColor = '#ffffff';
-        bmp.outlineColor = 'rgba(0, 0, 0, 0.85)';
+        bmp.outlineColor = 'rgba(38,43,68, 0.85)';
         bmp.outlineWidth = 3;
         bmp.drawText(displayText, 0, 0, desiredW, ANN_SLICE_H, 'center');
         bmp._setDirty();
@@ -1505,31 +1500,25 @@
         this._actionTipX = -1;
 
         this._palette = kind === 'hp' ? BAR_HP_PALETTE :
-            kind === 'mp' ? BAR_MP_PALETTE :
             ACTION_SPEED_PALETTES[this._speedState];
 
-        this._bgSprite = new Sprite(DoctrineCore.gauge.plate(kind,
-            this._barW, this._barH, false, this._palette, true));
+        // Sprite gauges: empty sprite as background, full sprite
+        // revealed by horizontal clipping (setFrame), never
+        // stretched. Action sprites are desaturated image files,
+        // tinted in game by speed state.
+        this._bgSprite = new Sprite(BAR_ASSETS[kind].empty);
         this.addChild(this._bgSprite);
 
         this._previewSprite = new Sprite(DoctrineCore.gauge.solid('#9dffb0'));
         this._previewSprite.visible = false;
         this.addChild(this._previewSprite);
 
-        // Action fill is a private dynamic bitmap: fill + arrowhead
-        // are one drawn shape (drawHudActionFill), redrawn on change.
-        this._trailSprite = new Sprite(kind === 'action'
-            ? new Bitmap(this._barW, this._barH)
-            : DoctrineCore.gauge.plate(kind, this._barW, this._barH, true,
-                this._palette, true));
+        this._trailSprite = new Sprite(BAR_ASSETS[kind].full);
         this._trailSprite.opacity = BAR_TRAIL_OPACITY;
         this._trailSprite.visible = false;
         this.addChild(this._trailSprite);
 
-        this._fillSprite = new Sprite(kind === 'action'
-            ? new Bitmap(this._barW, this._barH)
-            : DoctrineCore.gauge.plate(kind, this._barW, this._barH, true,
-                this._palette, true));
+        this._fillSprite = new Sprite(BAR_ASSETS[kind].full);
         this.addChild(this._fillSprite);
 
         this._impactSprite = new Sprite(DoctrineCore.gauge.solid('#ffffff'));
@@ -1544,38 +1533,35 @@
         this._ghostSprite.visible = false;
         this.addChild(this._ghostSprite);
 
-        this._tickSprite = new Sprite(DoctrineCore.gauge.ticks(this._barW, this._barH,
-            kind === 'action' ? [0.5, 0.75, 0.9] : []));
-        this.addChild(this._tickSprite);
-
         if (kind === 'action') {
-            // Raise fill above the track so the arrowhead point is
-            // never covered; ghost/ticks stay above the fill.
             this.addChild(this._trailSprite);
             this.addChild(this._fillSprite);
             this.addChild(this._ghostSprite);
-            this.addChild(this._tickSprite);
-            this._readyDiamond = new Sprite(DoctrineCore.diamond.bitmap(12, ACTION_SPEED_PALETTES[this._speedState][1], true));
+            // ready_diamond.png 12x12 at right tip, desaturated
+            // file tinted by speed state.
+            this._readyDiamond = new Sprite(BAR_ASSETS.readyDiamond);
             this._readyDiamond.anchor.x = 0.5;
             this._readyDiamond.anchor.y = 0.5;
             this._readyDiamond.x = this._barW - 2;
             this._readyDiamond.y = this._barH / 2;
             this._readyDiamond.visible = false;
             this.addChild(this._readyDiamond);
-        }
-
-        if (kind === 'hp' || kind === 'mp') {
-            // Numeric right inside the fill, inset past the slanted
-            // right edge (and, for HP, clear of the MP seam).
-            this._numericSprite = new Sprite(new Bitmap(76, this._barH + 2));
-            this._numericSprite.x = this._barW - 82;
-            this._numericSprite.y = 0;
-            this.addChild(this._numericSprite);
+            this._applyActionTint();
         }
 
         this._fxContainer = new Sprite();
         this.addChild(this._fxContainer);
-        this._refreshNumeric(true);
+    };
+
+    Sprite_AllyBar.prototype._applyActionTint = function() {
+        if (this._kind !== 'action') return;
+        var tint = hexToTint(ACTION_SPEED_PALETTES[this._speedState][1]);
+        var prevTint = hexToTint(
+            ACTION_SPEED_PALETTES[this._prevSpeedState][1]);
+        this._bgSprite.tint = tint;
+        this._fillSprite.tint = tint;
+        this._trailSprite.tint = this._speedTransition > 0 ? prevTint : tint;
+        if (this._readyDiamond) this._readyDiamond.tint = tint;
     };
 
     Sprite_AllyBar.prototype.setPreview = function(deltaRatio, frames) {
@@ -1596,9 +1582,6 @@
         if (!this._actor) return 0;
         if (this._kind === 'hp') {
             return this._actor.mhp > 0 ? Math.max(0, Math.min(1, this._actor.hp / this._actor.mhp)) : 0;
-        }
-        if (this._kind === 'mp') {
-            return this._actor.mmp > 0 ? Math.max(0, Math.min(1, this._actor.mp / this._actor.mmp)) : 0;
         }
         return Math.max(0, Math.min(1, this._actor._charge || 0));
     };
@@ -1638,31 +1621,14 @@
     Sprite_AllyBar.prototype._placeSegment = function(sprite, fromRatio, toRatio, inset) {
         var a = Math.max(0, Math.min(1, Math.min(fromRatio, toRatio)));
         var b = Math.max(0, Math.min(1, Math.max(fromRatio, toRatio)));
-        var x = Math.round(a * (this._barW - 5));
-        var w = Math.max(0, Math.round((b - a) * (this._barW - 5)));
+        var x = Math.round(a * this._barW);
+        var w = Math.max(0, Math.round((b - a) * this._barW));
         sprite.x = x;
         sprite.y = inset || 2;
         sprite.scale.x = w;
         sprite.scale.y = Math.max(1, this._barH - (inset || 2) * 2);
         sprite.visible = w > 0;
         return w;
-    };
-
-    Sprite_AllyBar.prototype._refreshNumeric = function(force) {
-        if (!this._numericSprite) return;
-        var text = this._kind === 'hp'
-            ? Math.max(0, this._actor.hp) + '/' + Math.max(0, this._actor.mhp)
-            : Math.max(0, this._actor.mp) + '/' + Math.max(0, this._actor.mmp);
-        if (!force && text === this._lastNumeric) return;
-        this._lastNumeric = text;
-        var bmp = this._numericSprite.bitmap;
-        bmp.clear();
-        bmp.fontSize = 11;
-        bmp.textColor = '#ffffff';
-        bmp.outlineColor = 'rgba(0,0,0,0.95)';
-        bmp.outlineWidth = 3;
-        bmp.drawText(text, 0, 1, 76, this._barH, 'right');
-        bmp._setDirty();
     };
 
     Sprite_AllyBar.prototype.update = function() {
@@ -1672,8 +1638,6 @@
             if (nextSpeedState !== this._speedState) {
                 this._prevSpeedState = this._speedState;
                 this._speedState = nextSpeedState;
-                this._readyDiamond.bitmap = DoctrineCore.diamond.bitmap(12,
-                    ACTION_SPEED_PALETTES[this._speedState][1], true);
                 this._particleBmp = null;
                 this._speedTransition = 12;
             }
@@ -1717,45 +1681,33 @@
                 : this._trailRatio - trailDiff * BAR_TRAIL_LERP_SPEED;
         }
 
-        var fillW = Math.floor((this._barW - 5) * this._displayRatio);
-        if (this._kind === 'action') {
-            var actionFull = targetRatio >= 1.0;
-            var fillKey = fillW + '|' + this._speedState + '|' + actionFull;
-            if (this._fillDrawKey !== fillKey) {
-                this._fillDrawKey = fillKey;
-                this._actionTipX = DoctrineCore.gauge.actionFill(this._fillSprite.bitmap,
-                    fillW, ACTION_SPEED_PALETTES[this._speedState], actionFull, true);
-            }
-            this._fillSprite.visible = fillW > 0;
-        } else if (fillW > 0) {
-            this._fillSprite.setFrame(0, 0, Math.max(1, fillW + 4), this._barH);
+        // Horizontal clipping of the full sprite at display ratio.
+        var fillW = Math.round(this._barW * this._displayRatio);
+        if (fillW > 0) {
+            this._fillSprite.setFrame(0, 0, fillW, this._barH);
             this._fillSprite.visible = true;
         } else this._fillSprite.visible = false;
 
-        var trailW = Math.floor((this._barW - 5) * this._trailRatio);
+        var trailW = Math.round(this._barW * this._trailRatio);
         this._speedBlend = 1;
         if (this._kind === 'action' && this._speedTransition > 0) {
             this._speedTransition--;
             var blend = 1 - this._speedTransition / 12;
             this._speedBlend = blend;
-            var trailKey = fillW + '|' + this._prevSpeedState + '|' + (targetRatio >= 1.0);
-            if (this._trailDrawKey !== trailKey) {
-                this._trailDrawKey = trailKey;
-                DoctrineCore.gauge.actionFill(this._trailSprite.bitmap, fillW,
-                    ACTION_SPEED_PALETTES[this._prevSpeedState], targetRatio >= 1.0, true);
-            }
+            if (fillW > 0) this._trailSprite.setFrame(0, 0, fillW, this._barH);
             this._trailSprite.opacity = Math.round(255 * (1 - blend));
             this._trailSprite.visible = fillW > 0;
             this._fillSprite.opacity = Math.round(255 * blend);
         } else if (trailW > fillW && this._kind !== 'action') {
             this._trailSprite.opacity = BAR_TRAIL_OPACITY;
-            this._trailSprite.setFrame(0, 0, Math.max(1, trailW + 4), this._barH);
+            this._trailSprite.setFrame(0, 0, trailW, this._barH);
             this._trailSprite.visible = true;
             this._fillSprite.opacity = 255;
         } else {
             this._trailSprite.visible = false;
             this._fillSprite.opacity = 255;
         }
+        this._applyActionTint();
 
         if (this._previewTimer > 0) this._previewTimer--;
         else this._previewDelta = 0;
@@ -1763,12 +1715,9 @@
             var previewTo = Math.max(0, Math.min(1, targetRatio + this._previewDelta));
             this._previewSprite.bitmap = DoctrineCore.gauge.solid(
                 this._previewDelta > 0 ? 'rgba(157,255,176,0.82)' :
-                (this._kind === 'mp' ? 'rgba(10,54,72,0.88)' : 'rgba(255,255,255,0.72)'));
+                'rgba(255,255,255,0.72)');
             this._placeSegment(this._previewSprite, targetRatio, previewTo, 2);
-            if (this._kind === 'mp' && this._previewDelta < 0 &&
-                    this._actor.mp + this._previewDelta * this._actor.mmp < -0.5) {
-                this._previewSprite.opacity = (Graphics.frameCount % 12 < 6) ? 255 : 90;
-            } else this._previewSprite.opacity = 255;
+            this._previewSprite.opacity = 255;
         } else this._previewSprite.visible = false;
 
         if (this._impactTimer > 0) {
@@ -1782,7 +1731,7 @@
             var gainEdge = Math.max(this._gainFrom, this._displayRatio);
             this._placeSegment(this._gainSprite, Math.max(0, gainEdge - 0.018), gainEdge, 1);
             this._gainSprite.bitmap = DoctrineCore.gauge.solid(
-                this._kind === 'hp' ? '#c8ffd2' : '#c8f6ff');
+                '#c8ffd2');
             this._gainSprite.opacity = Math.round(255 * this._gainTimer / 12);
         } else this._gainSprite.visible = false;
 
@@ -1828,7 +1777,144 @@
             this._wasFull = isFull;
             this._updateParticles();
         }
-        this._refreshNumeric(false);
+    };
+
+
+    // ================================================================
+    // Sprite_ManaStars — mana_star.png 36x12 (empty/half/full 12x12
+    // each). Max 7 stars = 14 MP; MP above 14 keeps all stars full
+    // until MP drops below 14. MMP below 14 removes stars rounded
+    // up (slots = ceil(mmp/2)); row right-aligned to HP bar edge.
+    // Full stars oscillate glow, half fainter. Charging pop differs
+    // half (small) vs full (large + glow burst).
+    // ================================================================
+    var _manaGlowBmp = null;
+    function manaGlowBitmap() {
+        if (_manaGlowBmp) return _manaGlowBmp;
+        var bmp = new Bitmap(24, 24);
+        var ctx = bmp._context;
+        var grad = ctx.createRadialGradient(12, 12, 1, 12, 12, 12);
+        grad.addColorStop(0, 'rgba(110,200,255,0.85)');
+        grad.addColorStop(0.5, 'rgba(60,150,255,0.35)');
+        grad.addColorStop(1, 'rgba(60,150,255,0)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, 24, 24);
+        bmp._setDirty();
+        _manaGlowBmp = bmp;
+        return bmp;
+    }
+    function Sprite_ManaStars() { this.initialize.apply(this, arguments); }
+    Sprite_ManaStars.prototype = Object.create(Sprite.prototype);
+    Sprite_ManaStars.prototype.constructor = Sprite_ManaStars;
+    Sprite_ManaStars.prototype.initialize = function(actor) {
+        Sprite.prototype.initialize.call(this);
+        this._actor = actor;
+        this._stars = [];
+        this._previewUnits = 0;
+        this._previewTimer = 0;
+        for (var i = 0; i < MANA_STAR_MAX; i++) {
+            var glow = new Sprite(manaGlowBitmap());
+            glow.anchor.x = 0.5; glow.anchor.y = 0.5;
+            glow.visible = false;
+            this.addChild(glow);
+            var star = new Sprite(BAR_ASSETS.manaStar);
+            star.anchor.x = 0.5; star.anchor.y = 0.5;
+            this.addChild(star);
+            this._stars.push({ glow: glow, star: star, state: -1,
+                popTimer: 0, popKind: 0 });
+        }
+        this._lastUnits = this._units();
+        this._layout();
+    };
+    Sprite_ManaStars.prototype._slots = function() {
+        var mmp = this._actor ? (this._actor.mmp || 0) : 0;
+        return Math.max(0, Math.min(MANA_STAR_MAX, Math.ceil(mmp / 2)));
+    };
+    Sprite_ManaStars.prototype._units = function() {
+        var mp = this._actor ? (this._actor.mp || 0) : 0;
+        return Math.max(0, Math.min(MANA_STAR_MAX * 2, mp));
+    };
+    Sprite_ManaStars.prototype._layout = function() {
+        var slots = this._slots();
+        var span = slots > 0 ? slots * MANA_STAR_PITCH - 2 : 0;
+        // Right-aligned: last star right edge at HP bar right edge
+        // (container x = gauge x; HP width BAR_HP_W).
+        var startX = BAR_HP_W - span;
+        for (var i = 0; i < MANA_STAR_MAX; i++) {
+            var cx = startX + i * MANA_STAR_PITCH + MANA_STAR_SIZE / 2;
+            this._stars[i].star.x = cx;
+            this._stars[i].star.y = MANA_STAR_SIZE / 2;
+            this._stars[i].glow.x = cx;
+            this._stars[i].glow.y = MANA_STAR_SIZE / 2;
+            var vis = i < slots;
+            this._stars[i].star.visible = vis;
+            if (!vis) this._stars[i].glow.visible = false;
+        }
+        this._slotCount = slots;
+    };
+    Sprite_ManaStars.prototype.setPreview = function(deltaRatio, frames) {
+        var mmp = this._actor ? (this._actor.mmp || 0) : 0;
+        this._previewUnits = Math.round((Number(deltaRatio) || 0) * mmp);
+        this._previewTimer = Math.max(this._previewTimer, frames || 8);
+    };
+    Sprite_ManaStars.prototype.update = function() {
+        Sprite.prototype.update.call(this);
+        if (this._slots() !== this._slotCount) this._layout();
+        var units = this._units();
+        var gained = units > this._lastUnits;
+        this._lastUnits = units;
+        if (this._previewTimer > 0) this._previewTimer--;
+        else this._previewUnits = 0;
+        var previewUnits = Math.max(0, Math.min(MANA_STAR_MAX * 2,
+            units + this._previewUnits));
+        var blink = (Graphics.frameCount % 12) < 6;
+        for (var i = 0; i < MANA_STAR_MAX; i++) {
+            var entry = this._stars[i];
+            if (i >= this._slotCount) continue;
+            var state = units >= (i + 1) * 2 ? 2 :
+                units >= i * 2 + 1 ? 1 : 0;
+            var pState = previewUnits >= (i + 1) * 2 ? 2 :
+                previewUnits >= i * 2 + 1 ? 1 : 0;
+            var showState = (this._previewUnits !== 0 && pState !== state &&
+                blink) ? pState : state;
+            if (gained && state > entry.state && entry.state >= 0) {
+                entry.popTimer = state === 2 ? 16 : 10;
+                entry.popKind = state;
+            }
+            if (entry.state !== showState) {
+                entry.state = showState;
+                entry.star.setFrame(showState * MANA_STAR_SIZE, 0,
+                    MANA_STAR_SIZE, MANA_STAR_SIZE);
+            }
+            var wave = (Math.sin(Graphics.frameCount * 0.08 + i * 0.9) + 1) / 2;
+            var popScale = 1;
+            var burst = 0;
+            if (entry.popTimer > 0) {
+                var total = entry.popKind === 2 ? 16 : 10;
+                var t = 1 - entry.popTimer / total;
+                var amp = entry.popKind === 2 ? 0.55 : 0.3;
+                popScale = 1 + Math.sin(t * Math.PI) * amp;
+                burst = (1 - t) * (entry.popKind === 2 ? 160 : 80);
+                entry.popTimer--;
+            }
+            entry.star.scale.x = popScale;
+            entry.star.scale.y = popScale;
+            if (state === 2) {
+                entry.glow.visible = true;
+                entry.glow.opacity = Math.min(255,
+                    Math.round(90 + wave * 110 + burst));
+                var gs = 1 + wave * 0.25 + burst / 300;
+                entry.glow.scale.x = gs; entry.glow.scale.y = gs;
+            } else if (state === 1) {
+                entry.glow.visible = true;
+                entry.glow.opacity = Math.min(255,
+                    Math.round(35 + wave * 45 + burst));
+                entry.glow.scale.x = 0.8; entry.glow.scale.y = 0.8;
+            } else {
+                entry.glow.visible = burst > 0;
+                entry.glow.opacity = Math.round(burst);
+            }
+        }
     };
 
     // ================================================================
@@ -1883,7 +1969,8 @@
         this._drawGuardBadge();
         this.addChild(this._guardBadge);
 
-        this._readyDiamond = new Sprite(DoctrineCore.diamond.bitmap(12, '#eed84c', true));
+        this._readyDiamond = new Sprite(BAR_ASSETS.readyDiamond);
+        this._readyDiamond.tint = 0xeed84c;
         this._readyDiamond.anchor.x = 0.5;
         this._readyDiamond.anchor.y = 0.5;
         this._readyDiamond.x = 0;
@@ -1907,7 +1994,7 @@
         ctx.closePath();
         ctx.fillStyle = '#cfd8dc';
         ctx.fill();
-        ctx.strokeStyle = '#100e0e';
+        ctx.strokeStyle = '#262b44';
         ctx.lineWidth = 2;
         ctx.stroke();
         ctx.fillStyle = '#37474f';
@@ -1955,7 +2042,7 @@
             ctx.lineTo(13, 9);
             ctx.closePath();
             ctx.fill();
-            ctx.strokeStyle = '#100e0e';
+            ctx.strokeStyle = '#262b44';
             ctx.lineWidth = 1;
             ctx.stroke();
         }
@@ -1966,7 +2053,7 @@
             ctx.moveTo(7, 7);
             ctx.lineTo(49, 49);
             ctx.stroke();
-            ctx.strokeStyle = '#100e0e';
+            ctx.strokeStyle = '#262b44';
             ctx.lineWidth = 1;
             ctx.beginPath();
             ctx.moveTo(7, 10);
@@ -2090,7 +2177,6 @@
         this._manualPreviews = [];
         if (this._windowBackSprite) this._windowBackSprite.visible = false;
         if (this._windowFrameSprite) this._windowFrameSprite.visible = false;
-        this._initPartyBackground();
         this._initRowSprites();
         this.refresh();
     };
@@ -2105,22 +2191,6 @@
             parts.push(a._actorId + ':' + a.hp + '/' + a.mhp + ':' + a.mp + '/' + a.mmp + ':' + st);
         }
         return parts.join('|');
-    };
-
-    Window_PartyStatus.prototype._initPartyBackground = function() {
-        if (this._partyBgSprite) {
-            if (this._partyBgSprite.parent) {
-                this._partyBgSprite.parent.removeChild(this._partyBgSprite);
-            }
-            this._partyBgSprite = null;
-        }
-        if (!PARTY_BG) return;
-        var bmp = ImageManager.loadPicture(PARTY_BG);
-        this._partyBgSprite = new Sprite(bmp);
-        this._partyBgSprite.x = 0;
-        this._partyBgSprite.y = 0;
-        this._partyBgSprite.z = 0;
-        this.addChild(this._partyBgSprite);
     };
 
     Window_PartyStatus.prototype._initRowSprites = function() {
@@ -2146,39 +2216,29 @@
             portrait.y = 2;
             container.addChild(portrait);
 
-            // Inset bitmap: outlineWidth 3 drawn at bitmap edge
-            // clipped name left/top. Draw inside padded bitmap.
-            var nameBmp = new Bitmap(BAR_ACT_W, 18);
-            DoctrineCore.text.draw(nameBmp, actor.name(), 3, 1,
-                BAR_ACT_W - 6, 16, 12, '#ffffff', 'left');
-            nameBmp._setDirty();
-            var nameSprite = new Sprite(nameBmp);
-            nameSprite.x = 51;
-            nameSprite.y = -2;
-            container.addChild(nameSprite);
+            // Mana stars above health bar, right-aligned to its
+            // right edge (indented right per example). No party
+            // names, no MP/HP numerics.
+            var manaStars = new Sprite_ManaStars(actor);
+            manaStars.x = 54;
+            manaStars.y = 0;
+            container.addChild(manaStars);
 
-            // HP left, MP right on the same row, touching at the
-            // shared slanted seam (MP bitmap overlaps HP by 5px;
-            // drawn polygons meet exactly). Gauges span x54..352.
             var hpBar = new Sprite_AllyBar(actor, 'hp');
             hpBar.x = 54;
             hpBar.y = BAR_HP_OFFSET_Y;
             container.addChild(hpBar);
 
-            var mpBar = new Sprite_AllyBar(actor, 'mp');
-            mpBar.x = 54 + BAR_HP_W - BAR_SEAM_OVERLAP;
-            mpBar.y = BAR_HP_OFFSET_Y;
-            container.addChild(mpBar);
-
-            // Action gauge below, exactly the HP+MP combined span.
             var actionBar = new Sprite_AllyBar(actor, 'action');
             actionBar.x = 54;
             actionBar.y = BAR_HP_OFFSET_Y + BAR_HP_H + BAR_GAP_Y;
             container.addChild(actionBar);
 
-            var queueSprite = new Sprite(new Bitmap(22, 22));
-            queueSprite.x = -9;
-            queueSprite.y = -9;
+            var queueSprite = new Sprite(BAR_ASSETS.numerals);
+            queueSprite.setFrame(0, 0, 24, 24);
+            queueSprite.visible = false;
+            queueSprite.x = -10;
+            queueSprite.y = -10;
             container.addChild(queueSprite);
 
             // Status icons below the action gauge, 24x24.
@@ -2195,9 +2255,8 @@
                 index: idx,
                 container: container,
                 portrait: portrait,
-                nameSprite: nameSprite,
                 hpBar: hpBar,
-                mpBar: mpBar,
+                manaStars: manaStars,
                 actionBar: actionBar,
                 queueSprite: queueSprite,
                 statusSprite: statusSprite,
@@ -2252,7 +2311,7 @@
             if (!actor || !delta) return;
             self._rowSprites.forEach(function(row) {
                 if (row.actor !== actor) return;
-                var bar = kind === 'hp' ? row.hpBar : kind === 'mp' ? row.mpBar : row.actionBar;
+                var bar = kind === 'hp' ? row.hpBar : kind === 'mp' ? row.manaStars : row.actionBar;
                 var max = kind === 'hp' ? actor.mhp : kind === 'mp' ? actor.mmp : 1;
                 if (bar && max > 0) bar.setPreview(delta / max, 8);
             });
@@ -2292,12 +2351,11 @@
     Window_PartyStatus.prototype._drawQueuePip = function(row, rank) {
         if (row.lastQueueRank === rank) return;
         row.lastQueueRank = rank;
-        if (rank > 0) {
-            var numeral = ['', 'I', 'II', 'III'][rank] || String(rank);
-            row.queueSprite.bitmap =
-                DoctrineCore.diamond.queueBitmap(22, numeral);
+        if (rank > 0 && rank <= 3) {
+            row.queueSprite.setFrame((rank - 1) * 24, 0, 24, 24);
+            row.queueSprite.visible = true;
         } else {
-            row.queueSprite.bitmap = null;
+            row.queueSprite.visible = false;
         }
     };
 
@@ -2578,7 +2636,7 @@
         var bmp = new Bitmap(totalBodyW, ACTION_SPRITE_H);
         bmp.fontSize = ACTION_NODE_FONT_SZ;
         bmp.textColor = this._enabled ? '#ffffff' : '#9aa0a6';
-        bmp.outlineColor = 'rgba(0, 0, 0, 0.85)';
+        bmp.outlineColor = 'rgba(38,43,68, 0.85)';
         bmp.outlineWidth = 3;
         bmp.drawText(
             this._label,
