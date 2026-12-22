@@ -60,7 +60,11 @@
  *
  * The OS cursor is hidden only after the sheet has loaded and the
  * pointer is inside the canvas; it is restored on window blur,
- * pointer leave, and touch input. The sprite updates inside
+ * pointer leave, and touch input. Right-click (M2) never opens the
+ * OS context menu and never hides the sprite or restores the OS
+ * cursor: contextmenu is prevented in capture phase, transient
+ * blur/leave during M2 is ignored, and the OS-hide style is
+ * re-asserted every render. The sprite updates inside
  * Graphics.render, so position and state track at render rate
  * under FramePacing, and the sprite is excluded from transform
  * interpolation. Pointer position is read from DoctrineCore.pointer
@@ -97,6 +101,8 @@
     sprite.z = 9999;
 
     var pressed = false;
+    var rightHeld = false;
+    var rightGraceUntil = 0;
     var touchMode = false;
     var blurred = false;
     var osHidden = false;
@@ -104,30 +110,69 @@
     var currentFrame = -1;
 
     function setOsCursorHidden(hidden) {
-        if (hidden === osHidden || typeof document === 'undefined') return;
-        osHidden = hidden;
+        if (typeof document === 'undefined') return;
         var value = hidden ? 'none' : '';
-        if (document.body) document.body.style.cursor = value;
         var canvas = document.getElementById('GameCanvas');
-        if (canvas) canvas.style.cursor = value;
+        // Re-assert every call: an OS context menu or another writer
+        // can reset the style without changing osHidden, and the
+        // early return then left the OS cursor visible (M2 flicker).
+        if (document.body && document.body.style.cursor !== value) {
+            document.body.style.cursor = value;
+        }
+        if (canvas && canvas.style.cursor !== value) {
+            canvas.style.cursor = value;
+        }
+        osHidden = hidden;
+    }
+
+    function rightActive() {
+        return rightHeld || Date.now() < rightGraceUntil;
     }
 
     if (typeof document !== 'undefined') {
+        // M2 must never open the OS context menu: MV core only sets
+        // oncontextmenu on elements present at init, and the menu
+        // opening fires transient blur/leave that hid the sprite and
+        // restored the OS cursor for a split second.
+        document.addEventListener('contextmenu', function(e) {
+            e.preventDefault();
+            e.stopPropagation();
+            rightGraceUntil = Date.now() + 250;
+        }, true);
         document.addEventListener('mousedown', function(e) {
             if (e.button === 0) pressed = true;
+            if (e.button === 2) {
+                rightHeld = true;
+                rightGraceUntil = Date.now() + 250;
+                e.preventDefault();
+            }
             touchMode = false;
         });
         document.addEventListener('mouseup', function(e) {
             if (e.button === 0) pressed = false;
+            if (e.button === 2) {
+                rightHeld = false;
+                rightGraceUntil = Date.now() + 250;
+                e.preventDefault();
+            }
         });
-        document.addEventListener('mousemove', function() { touchMode = false; });
+        document.addEventListener('mousemove', function(e) {
+            touchMode = false;
+            if (typeof e.buttons === 'number') {
+                rightHeld = (e.buttons & 2) !== 0;
+            }
+        });
         document.addEventListener('touchstart', function() {
             touchMode = true;
             pressed = false;
+            rightHeld = false;
         }, { passive: true });
     }
     if (typeof window !== 'undefined') {
         window.addEventListener('blur', function() {
+            // Transient blur from an M2 context menu is not a real
+            // focus loss; ignoring it keeps sprite + OS-hide stable.
+            if (rightActive()) return;
             blurred = true;
             pressed = false;
         });
@@ -210,7 +255,9 @@
     function updateCursor(stage) {
         var pointer = DoctrineCore.pointer;
         var ready = bitmap && bitmap.isReady && bitmap.isReady();
-        var show = ready && !touchMode && !blurred && pointer.inside();
+        var posKnown = pointer.pos().x > -9000;
+        var show = ready && !touchMode &&
+            ((!blurred && pointer.inside()) || (rightActive() && posKnown));
         if (!show) {
             sprite.visible = false;
             setOsCursorHidden(false);
