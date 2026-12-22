@@ -39,12 +39,12 @@
  *
  * Color (white/grayscale textures tint best):
  *   tint, colorStart, colorMid, colorEnd
- *     Hex number (0xff8040) or string ('#ff8040'; '#f80' also accepted).
+ *     Hex number (0xf77448) or string ('#f77448'; '#f5450a' also accepted).
  *     tint supplies both ends unless colorStart/colorEnd override it.
  *     Missing mid color is the start/end midpoint.
  *   colorMidPoint: 0..1 (default 0.5)
  *   colorEasing: 'linear'|'easeIn'|'easeOut'|'easeInOut'
- *   palette: [0xff8040, '#80c0ff', {start:0xffffff,mid:0xffcc66,end:0xff3300}]
+ *   palette: [0xf77448, '#85c6fa', {start:0xf4f4f4,mid:0xf9c66c,end:0xf5450a}]
  *     One entry is chosen per particle. Explicit tint/color fields override
  *     the corresponding palette component.
  *   onUpdate(p,t) may set p.tint to a hex number/string as an explicit
@@ -133,7 +133,7 @@
  *   ParticleCore.spawn({
  *     images:['smoke_a','smoke_b','smoke_c'], imageMode:'weighted',
  *     imageWeights:[3,2,1], x:480, y:300, life:70,
- *     colorStart:'#ffffff', colorMid:'#ffb060', colorEnd:'#402020',
+ *     colorStart:'#f4f4f4', colorMid:'#f98b66', colorEnd:'#431d24',
  *     trail:{interval:2,life:20,opacityStart:120,opacityEnd:0}
  *   });
  *
@@ -466,7 +466,7 @@
         if (explicitMid != null) mid = explicitMid;
         if (explicitEnd != null) end = explicitEnd;
         if (start == null && end == null) {
-            start = 0xffffff; end = 0xffffff;
+            start = 0xf4f4f4; end = 0xf4f4f4;
         } else if (start == null) {
             start = end;
         } else if (end == null) {
@@ -1503,10 +1503,10 @@
         if (_frame % 12 !== 0) return;
         var b = _debugBitmap, st = getDebugStats(), perf = st.performance;
         b.clear();
-        b.fillRect(8, 8, 392, 188, 'rgba(8,12,18,0.82)');
-        b.fillRect(8, 8, 392, 1, '#7fd4ff'); b.fillRect(8, 195, 392, 1, '#7fd4ff');
-        b.fillRect(8, 8, 1, 188, '#7fd4ff'); b.fillRect(399, 8, 1, 188, '#7fd4ff');
-        b.fontFace = 'GameFont'; b.fontSize = 14; b.textColor = '#ffffff'; b.outlineColor = '#000000'; b.outlineWidth = 2;
+        b.fillRect(8, 8, 392, 188, 'rgba(12,14,23,0.82)');
+        b.fillRect(8, 8, 392, 1, '#84c6fa'); b.fillRect(8, 195, 392, 1, '#84c6fa');
+        b.fillRect(8, 8, 1, 188, '#84c6fa'); b.fillRect(399, 8, 1, 188, '#84c6fa');
+        b.fontFace = 'GameFont'; b.fontSize = 14; b.textColor = '#f4f4f4'; b.outlineColor = '#262b44'; b.outlineWidth = 2;
         var lines = [
             'PARTICLES ' + st.activeParticles + '/' + st.poolSize + ' emitters ' + st.activeEmitters + ' fields ' + st.activeFields,
             'quality ' + perf.quality + ' (' + perf.mode + ') frame ' + perf.frameMs.toFixed(1) + 'ms update ' + perf.updateMs.toFixed(2) + 'ms',
@@ -1521,14 +1521,14 @@
             if (field.space !== 'screen') continue;
             var fw = field.width || (field.radius ? field.radius * 2 : 24);
             var fh = field.height || (field.radius ? field.radius * 2 : 24);
-            b.fillRect(field.x - fw / 2, field.y - fh / 2, fw, 1, 'rgba(127,212,255,0.65)');
-            b.fillRect(field.x - fw / 2, field.y + fh / 2, fw, 1, 'rgba(127,212,255,0.65)');
-            b.fillRect(field.x - fw / 2, field.y - fh / 2, 1, fh, 'rgba(127,212,255,0.65)');
-            b.fillRect(field.x + fw / 2, field.y - fh / 2, 1, fh, 'rgba(127,212,255,0.65)');
+            b.fillRect(field.x - fw / 2, field.y - fh / 2, fw, 1, 'rgba(132,198,250,0.65)');
+            b.fillRect(field.x - fw / 2, field.y + fh / 2, fw, 1, 'rgba(132,198,250,0.65)');
+            b.fillRect(field.x - fw / 2, field.y - fh / 2, 1, fh, 'rgba(132,198,250,0.65)');
+            b.fillRect(field.x + fw / 2, field.y - fh / 2, 1, fh, 'rgba(132,198,250,0.65)');
         }
         for (var pIdx = 0; pIdx < Math.min(200, _activeParticles.length); pIdx++) {
             var p = _activeParticles[pIdx];
-            if (p.sprite) b.fillRect(p.sprite.x - 1, p.sprite.y - 1, 2, 2, '#ffd76a');
+            if (p.sprite) b.fillRect(p.sprite.x - 1, p.sprite.y - 1, 2, 2, '#f9c770');
         }
     }
 

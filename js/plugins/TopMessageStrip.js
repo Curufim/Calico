@@ -272,11 +272,11 @@
     };
 
     var TEXT_COLORS = [
-        '#262b44', '#2456c8', '#c82424', '#16803c', '#0088aa', '#a028a8',
-        '#9a6a00', '#555555', '#888888', '#4d7dff', '#ff5555', '#35b85f',
-        '#35b8d8', '#d85fd8', '#d8a820', '#222222', '#262b44', '#c82424',
-        '#7a1020', '#333333', '#16803c', '#2456c8', '#2456c8', '#2456c8',
-        '#16803c', '#c82424', '#555555', '#555555', '#2456c8', '#c82424',
+        '#262b44', '#2b4fc1', '#bd2f49', '#1c7a3d', '#075ea3', '#61339d',
+        '#946106', '#475772', '#718aa0', '#5e81ee', '#eb6981', '#36b763',
+        '#2891e5', '#9b69ce', '#e69912', '#2b314b', '#262b44', '#bd2f49',
+        '#711929', '#313a54', '#1c7a3d', '#2b4fc1', '#2b4fc1', '#2b4fc1',
+        '#1c7a3d', '#bd2f49', '#475772', '#475772', '#2b4fc1', '#bd2f49',
         '#262b44', '#262b44'
     ];
 
@@ -379,10 +379,19 @@
             named.indexOf(String(value || '').toLowerCase()) >= 0;
     }
 
-    // Doctrine S14 palette: never black; authored black maps to #262b44.
+    // Doctrine P5/S14 palette: never black; authored named colors
+    // map to palette colors. Authored hex passes through (data).
+    var NAMED_PALETTE = {
+        black: '#262b44', white: '#f4f4f4', red: '#b13e53',
+        green: '#38b764', blue: '#3b5dc9', yellow: '#ffcd75',
+        cyan: '#73eff7', magenta: '#5d275d', gray: '#566c86',
+        grey: '#566c86', orange: '#ef7d57', purple: '#5d275d',
+        pink: '#ee7c91', brown: '#ef7d57'
+    };
     function normalizeColor(value) {
         var v = String(value || '').toLowerCase();
-        return (v === 'black' || v === '#000' || v === '#000000') ? '#262b44' : value;
+        if (NAMED_PALETTE[v]) return NAMED_PALETTE[v];
+        return (v === '#000' || v === '#000000') ? '#262b44' : value;
     }
 
     function normalizeSpeakerId(id) {
@@ -1840,7 +1849,7 @@
             var pattern = ctx.createPattern(this._paperBitmap._canvas, 'repeat');
             ctx.fillStyle = pattern;
         } else {
-            ctx.fillStyle = '#ffffff';
+            ctx.fillStyle = '#f4f4f4';
         }
         ctx.fillRect(x, y, w, h);
     };
@@ -1955,7 +1964,7 @@
             ctx.quadraticCurveTo(x0, y0, x0 + radius, y0);
         }
         ctx.closePath();
-        ctx.fillStyle = '#ffffff';
+        ctx.fillStyle = '#f4f4f4';
         ctx.fill();
         ctx.strokeStyle = this._accent || '#262b44';
         ctx.lineWidth = border;
@@ -2063,7 +2072,7 @@
             var anchorLocalY = tail.tipY;
             var edgeScale = placement.side === 'above' || placement.side === 'below' ?
                 h / 160 : w / 440;
-            ctx.fillStyle = '#ffffff';
+            ctx.fillStyle = '#f4f4f4';
             ctx.strokeStyle = this._accent || '#262b44';
             ctx.lineWidth = clamp(6 * edgeScale, 3, 6) + (setting('strongOutline') ? 2 : 0);
             ctx.lineJoin = 'round';
@@ -2148,7 +2157,7 @@
             ctx.lineTo(plateX, plateY + radius);
             ctx.quadraticCurveTo(plateX, plateY, plateX + radius, plateY);
             ctx.closePath();
-            ctx.fillStyle = '#ffffff';
+            ctx.fillStyle = '#f4f4f4';
             ctx.fill();
             ctx.strokeStyle = this._accent || '#262b44';
             ctx.lineWidth = setting('strongOutline') ? 3 : 2;
@@ -2438,7 +2447,7 @@
         var ctx = bmp._context;
         bmp.clear();
         ctx.save();
-        ctx.fillStyle = '#ffffff';
+        ctx.fillStyle = '#f4f4f4';
         ctx.fillRect(0, 0, bmp.width, bmp.height);
         ctx.strokeStyle = '#262b44';
         ctx.lineWidth = 2;
@@ -2568,7 +2577,7 @@
                 var hover = this._inputHoverIndex === i;
                 var pressed = this._inputPressedIndex === i;
                 var dy = 34 + (pressed ? 2 : (hover ? -1 : 0));
-                ctx.fillStyle = selected ? 'rgba(38,43,68,0.10)' : '#ffffff';
+                ctx.fillStyle = selected ? 'rgba(38,43,68,0.10)' : '#f4f4f4';
                 ctx.fillRect(dx, dy, 38, 42);
                 ctx.strokeStyle = '#262b44';
                 ctx.lineWidth = selected ? 3 : 2;
@@ -2610,7 +2619,7 @@
                 var bHover = this._inputHoverIndex === bIndex;
                 var bPressed = this._inputPressedIndex === bIndex;
                 by += bPressed ? 2 : (bHover ? -1 : 0);
-                ctx.fillStyle = bHover ? 'rgba(38,43,68,0.08)' : '#ffffff';
+                ctx.fillStyle = bHover ? 'rgba(38,43,68,0.08)' : '#f4f4f4';
                 ctx.fillRect(bx, by, bw, bh);
                 ctx.strokeStyle = '#262b44';
                 ctx.lineWidth = 2;
@@ -3145,7 +3154,7 @@
         ctx.lineTo(x0, y0 + radius);
         ctx.quadraticCurveTo(x0, y0, x0 + radius, y0);
         ctx.closePath();
-        ctx.fillStyle = '#ffffff';
+        ctx.fillStyle = '#f4f4f4';
         ctx.fill();
         ctx.strokeStyle = item.accent || '#262b44';
         ctx.lineWidth = border;
@@ -3327,7 +3336,7 @@
         var bmp = new Bitmap(192, 192);
         var ctx = bmp._context;
         ctx.clearRect(0, 0, 192, 192);
-        ctx.fillStyle = '#ffffff';
+        ctx.fillStyle = '#f4f4f4';
         ctx.fillRect(0, 0, 96, 192);
         // Frame region.
         ctx.strokeStyle = '#262b44';
@@ -3339,7 +3348,7 @@
         ctx.strokeStyle = '#262b44';
         ctx.lineWidth = 2;
         ctx.strokeRect(97, 97, 46, 46);
-        ctx.fillStyle = '#ffffff';
+        ctx.fillStyle = '#f4f4f4';
         ctx.fillRect(99, 3, 90, 90);
         ctx.strokeStyle = '#262b44';
         ctx.lineWidth = 3;

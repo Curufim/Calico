@@ -1,7 +1,7 @@
 # Calico — Visual Polish Doctrine
 
 Status: BINDING. Hybrid revision approved by OP, 2026-12-18.
-Origin: doctrine finalized by OP assessment, 2026-12-18. Principles P1–P4 and directives S1–S21 preserved. Execution protocol added for prompt use.
+Origin: doctrine finalized by OP assessment, 2026-12-18. Principles P1–P4 and directives S1–S21 preserved; P5 added by amendment 2026-12-22. Execution protocol added for prompt use.
 
 ## Execution protocol
 
@@ -58,6 +58,37 @@ VERIFIED: <syntax / runtime / visual check performed, or UNVERIFIED + cause>
 - **P2. Sharpness.** Rendered output MUST stay sharp. Blurry scaling prohibited.
 - **P3. HUD fluidity.** HUD elements MUST move smoothly. Teleporting interface pieces prohibited.
 - **P4. Interaction weight.** Elements MUST convey physicality: press movement, hover highlight.
+- **P5. Color palette.** All visual design draws from the guiding palette below. Colors outside the palette require explicit OP order or a reported exception with stated justification.
+
+### Guiding palette (amendment, OP order 2026-12-22)
+
+Sixteen colors total: fifteen supplied 2026-12-22 plus `#262b44` from the 2026-12-21 never-black rule.
+
+| Color | Role |
+|---|---|
+| `#5d275d` | Dark plum |
+| `#b13e53` | Red |
+| `#ef7d57` | Orange |
+| `#ffcd75` | Yellow |
+| `#a7f070` | Light green |
+| `#38b764` | Dark green |
+| `#257179` | Teal |
+| `#29366f` | Navy |
+| `#3b5dc9` | Blue |
+| `#41a6f6` | Sky blue |
+| `#73eff7` | Cyan |
+| `#f4f4f4` | White |
+| `#94b0c2` | Gray-blue |
+| `#566c86` | Slate |
+| `#333c57` | Dark slate |
+| `#262b44` | Near-black navy; black substitute |
+
+Rules:
+
+- New visual design MUST draw from this palette. Tints, shades, and alpha variants of palette colors are permitted where a state or gradient requires them; the base color remains a palette color.
+- Never use black. Where black would be used, use `#262b44`, preserving alpha (S14). Pure shadow/overlay darkness is the only permitted exception and must be reported with rationale.
+- Existing semantic colors outside the palette (gauge palettes, snake state colors, element tints, authored assets) migrate only on explicit OP order. No sweep is implied by this amendment.
+- Accent colors remain reserved for interactive and important elements (S14); palette membership does not license saturation everywhere.
 
 ## Motion
 
@@ -102,3 +133,4 @@ VERIFIED: <syntax / runtime / visual check performed, or UNVERIFIED + cause>
 - Parameter changes require OP approval and a dated amendment note.
 - This hybrid revision replaced the prior doctrine text on OP approval, 2026-12-18. Repository copy `VISUAL-POLISH.md` updates only on explicit OP push order.
 - Amendment 2026-12-21 (OP order): S14 color palette rule added — never black, use `#262b44`. UI plugins swept same day; pure shadow/overlay exceptions reported per change.
+- Amendment 2026-12-22 (OP order): P5 color palette added as a main guiding principle — sixteen colors total (fifteen supplied plus `#262b44`). New visual design draws from the palette; existing semantic colors migrate only on explicit OP order; no sweep performed under this amendment.

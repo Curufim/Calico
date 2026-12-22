@@ -430,14 +430,14 @@
         var p = playerPoint();
         var families = [
             { images: ['smoke_a', 'smoke_b', 'smoke_c'], blend: 'normal', palette: [
-                { start: '#ffffff', mid: '#ffb060', end: '#402020' },
-                { start: '#e8dcff', mid: '#a678ff', end: '#241040' },
-                { start: '#dcfff4', mid: '#7fe8d8', end: '#123a4a' }] },
+                { start: '#f4f4f4', mid: '#f98b66', end: '#431d24' },
+                { start: '#e1e2fa', mid: '#8a8fed', end: '#191937' },
+                { start: '#ddfcfe', mid: '#78e8ef', end: '#0c3250' }] },
             { images: ['spark_a', 'spark_b', 'spark_c'], blend: 'add', palette: [
-                '#ffffff', '#ffd23e', '#7fe8d8', '#ff8ac2'] },
+                '#f4f4f4', '#f7b746', '#78e8ef', '#f198a8'] },
             { images: ['leaf_a', 'leaf_b', 'leaf_c'], blend: 'normal', palette: [
-                { start: '#ffffff', mid: '#b8f04a', end: '#2e7a12' },
-                { start: '#fff2d8', mid: '#ffb060', end: '#9a5a24' }] }
+                { start: '#f4f4f4', mid: '#92ee4c', end: '#197338' },
+                { start: '#fdf0da', mid: '#f98b66', end: '#a33d1b' }] }
         ];
         var modes = ['random', 'cycle', 'weighted'];
         var i;
@@ -471,7 +471,7 @@
         var p = playerPoint();
         var sheets = ['flame_flip', 'smoke_flip', 'spark_flip', 'splash_flip', 'rune_flip', 'ring_flip'];
         var modes = ['loop', 'pingpong', 'life', 'once', 'random', 'loop'];
-        var colors = ['#ff9a3e', '#b8a8d8', '#ffe98a', '#7fc4ff', '#d8b0ff', '#7fe8d8'];
+        var colors = ['#f77246', '#a7aad9', '#fad38f', '#84c6fa', '#bfbbf4', '#78e8ef'];
         var i;
         for (i = 0; i < sheets.length; i++) {
             (function(index) {
@@ -485,7 +485,7 @@
                         y: p.y - 72 + Math.floor(index / 3) * 96,
                         speed: 0, life: 120, scaleStart: 1.15, scaleEnd: 1.35,
                         opacityStart: 235, opacityEnd: 0, easing: 'easeInOut',
-                        colorStart: '#ffffff', colorMid: colors[index], colorEnd: colors[index]
+                        colorStart: '#f4f4f4', colorMid: colors[index], colorEnd: colors[index]
                     });
                 });
             })(i);
@@ -499,7 +499,7 @@
                 layer: 'world', space: 'world', blend: 'add',
                 x: p.x, y: p.y - 120, speed: 0, life: 150,
                 scaleStart: 1.5, scaleEnd: 1.7, opacityStart: 220, opacityEnd: 0,
-                colorStart: '#ffffff', colorEnd: '#f4c542'
+                colorStart: '#f4f4f4', colorEnd: '#f7b43f'
             });
         });
         playSe('Magic2', 30, 110);
@@ -523,7 +523,7 @@
             tag: tag('trails'), images: ['orb_a', 'orb_b'], imageMode: 'cycle',
             layer: 'world', space: 'world', blend: 'add', faceVelocity: true,
             scaleStart: 0.9, scaleEnd: 0.75, opacityStart: 255, opacityEnd: 230,
-            colorStart: '#ffffff', colorMid: '#ffd23e', colorEnd: '#ff6a1a',
+            colorStart: '#f4f4f4', colorMid: '#f7b746', colorEnd: '#f65823',
             trail: { interval: 2, life: 24, images: ['ember_a', 'ember_b'],
                 blend: 'add', scaleStart: 0.8, scaleEnd: 0.1,
                 opacityStart: 190, opacityEnd: 0, inheritVelocity: 0.08,
@@ -545,7 +545,7 @@
                     vx: 4.6, vy: 1.15, life: 24, faceVelocity: true,
                     scaleXStart: 1.25, scaleXEnd: 0.7, scaleYStart: 0.55, scaleYEnd: 0.3,
                     opacityStart: 235, opacityEnd: 0,
-                    colorStart: '#ffffff', colorEnd: '#93a5b8',
+                    colorStart: '#f4f4f4', colorEnd: '#87a2b6',
                     trail: { interval: 1, life: 14, image: 'spark_b', blend: 'add',
                         scaleStart: 0.55, scaleEnd: 0.05, opacityStart: 150,
                         opacityEnd: 0, inheritColor: true, maxCount: 14 }
@@ -561,7 +561,7 @@
                 angleMin: 0, angleMax: 360, speedMin: 0.25, speedMax: 0.65,
                 waveAmp: 0.8, waveFreq: 0.1, lifeMin: 70, lifeMax: 105,
                 scaleStart: 0.5, scaleEnd: 0.9, opacityStart: 190, opacityEnd: 0,
-                palette: ['#ffffff', '#bcd4ff', '#7fe8d8'],
+                palette: ['#f4f4f4', '#c3cff8', '#78e8ef'],
                 trail: { interval: 4, life: 28, image: 'glow', blend: 'add',
                     scaleStart: 0.45, scaleEnd: 0.05, opacityStart: 95,
                     opacityEnd: 0, inheritColor: true, maxCount: 10 }
@@ -578,7 +578,7 @@
             layer: 'world', space: 'world', blend: 'add',
             x: p.x, y: p.y - 84, vx: 0, vy: -0.35, life: 96,
             scaleStart: 1.05, scaleEnd: 0.8, opacityStart: 245, opacityEnd: 210,
-            colorStart: '#ffffff', colorMid: '#a678ff', colorEnd: '#5a2ea6',
+            colorStart: '#f4f4f4', colorMid: '#8a8fed', colorEnd: '#36399e',
             subEmitters: [
                 { trigger: 'birth', count: 14, inheritColor: true,
                     config: { images: ['rune_a', 'rune_b'], layer: 'ground', space: 'world',
@@ -710,7 +710,7 @@
             {x:p.x-120,y:p.y-70,interval:7,burstCount:3,initialBurst:12,duration:360,maxParticles:70});
         spawn({tag:tag('collision'),image:'ring_a',layer:'ground',space:'world',blend:'screen',
             x:p.x,y:groundY,life:360,scaleXStart:3.2,scaleXEnd:3.2,scaleYStart:0.28,scaleYEnd:0.28,
-            opacityStart:120,opacityEnd:120,tint:0x7fd8ff});
+            opacityStart:120,opacityEnd:120,tint:0x84c6fa});
         notify('Collision: droplet splash sub-emitters + spark bounce/blocker.');
         playSe('Water1',30,110);
     }
@@ -842,9 +842,9 @@
             ['shard_a', 'shard_b', 'shard_c', 'dust_a']
         ];
         var palettes = [
-            ['#ffffff', '#ffd23e', '#ff6a1a'], ['#ffffff', '#bfe9ff', '#2f7fe0'],
-            ['#ffffff', '#b8f04a', '#2e7a12'], ['#ffffff', '#ffe98a', '#f4c542'],
-            ['#e8dcff', '#a678ff', '#5a2ea6'], ['#fff2d8', '#e0a458', '#9a5a24']
+            ['#f4f4f4', '#f7b746', '#f65823'], ['#f4f4f4', '#c2e2fc', '#385ed7'],
+            ['#f4f4f4', '#92ee4c', '#197338'], ['#f4f4f4', '#fad38f', '#f7b43f'],
+            ['#e1e2fa', '#8a8fed', '#36399e'], ['#fdf0da', '#e67752', '#a33d1b']
         ];
         var i;
         for (i = 0; i < families.length; i++) {
@@ -1041,7 +1041,7 @@
             gravityY: -0.018, damping: 0.988, waveAmp: 0.7, waveFreq: 0.08,
             lifeMin: 65, lifeMax: 125, scaleStart: 0.48, scaleEnd: 0.95,
             opacityStart: 220, opacityEnd: 0, easing: 'easeOut',
-            palette: ['#ffffff', '#ffd23e', '#7fe8d8', '#ff8ac2'],
+            palette: ['#f4f4f4', '#f7b746', '#78e8ef', '#f198a8'],
             trail: { interval: 5, life: 14, image: 'glow', blend: 'add',
                 scaleStart: 0.4, scaleEnd: 0.05, opacityStart: 85,
                 opacityEnd: 0, inheritColor: true, maxCount: 3 }
@@ -1090,7 +1090,7 @@
             tangentialAccel: 0.035, waveAmp: 0.8, waveFreq: 0.09,
             lifeMin: 150, lifeMax: 240, scaleStart: 0.55, scaleEnd: 0.95,
             opacityStart: 235, opacityEnd: 0, easing: 'easeInOut',
-            palette: ['#ffffff', '#ffe98a', '#7fe8d8', '#d8b0ff'],
+            palette: ['#f4f4f4', '#fad38f', '#78e8ef', '#bfbbf4'],
             trail: { interval: 4, life: 22, image: 'glow', blend: 'add',
                 scaleStart: 0.42, scaleEnd: 0.05, opacityStart: 100,
                 opacityEnd: 0, inheritColor: true, maxCount: 8 }
@@ -1098,7 +1098,7 @@
             x: p.x, y: p.y - 58, interval: 4, burstCount: 3,
             initialBurst: 18, duration: 600, maxParticles: 90
         });
-        phase3Marker(p.x, p.y + 28, '#ffe98a', 'time-marker');
+        phase3Marker(p.x, p.y + 28, '#fad38f', 'time-marker');
         if (state === 'pause') {
             safeCall(pc, 'pauseParticles', []);
             pausedResult = safeCall(pc, 'isPaused', []);
@@ -1131,8 +1131,8 @@
                 gravityY: 0.035, damping: 0.985,
                 lifeMin: 58, lifeMax: 98, scaleStart: 0.62, scaleEnd: 0.12,
                 opacityStart: 245, opacityEnd: 0, easing: 'easeOut',
-                palette: seeded ? ['#ffffff', '#7fe8d8', '#2f7fe0']
-                    : ['#ffffff', '#ffd23e', '#ff6a1a'],
+                palette: seeded ? ['#f4f4f4', '#78e8ef', '#385ed7']
+                    : ['#f4f4f4', '#f7b746', '#f65823'],
                 vRotMin: -4, vRotMax: 4,
                 trail: { interval: 5, life: 16, image: 'glow', blend: 'add',
                     scaleStart: 0.38, scaleEnd: 0.05, opacityStart: 90,
@@ -1149,7 +1149,7 @@
             }
             emitter(config, opts);
             phase3Marker(p.x + offsets[index], p.y + 28,
-                seeded ? '#7fe8d8' : '#ffb060', seeded ? 'seeded-marker' : 'unseeded-marker');
+                seeded ? '#78e8ef' : '#f98b66', seeded ? 'seeded-marker' : 'unseeded-marker');
         }
         for (i = 0; i < offsets.length; i++) burst(i);
         notify([
@@ -1179,7 +1179,7 @@
             gravityY: 0.085, lifeMin: 46, lifeMax: 98,
             scaleStart: 0.52, scaleEnd: 0.72,
             opacityStart: 230, opacityEnd: 70, easing: 'easeOut',
-            palette: ['#ffffff', '#bfe9ff', '#7fe8d8'],
+            palette: ['#f4f4f4', '#c2e2fc', '#78e8ef'],
             audio: audio,
             collide: { groundY: groundY, response: 'splash', radius: 3, cooldown: 8 },
             subEmitters: [{ trigger: 'collision', count: 2,
@@ -1198,7 +1198,7 @@
         } else {
             emitter(config, opts);
         }
-        phase3Marker(p.x, groundY, '#7fd8ff', 'audio-marker');
+        phase3Marker(p.x, groundY, '#84c6fa', 'audio-marker');
         notify([
             'Audio Pairing: spawn=Magic1, collision=Water1, expire=Bell1.',
             'Cooldowns: spawn 24f, collision 18f, expire 30f.'

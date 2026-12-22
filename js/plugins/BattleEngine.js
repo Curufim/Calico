@@ -90,9 +90,9 @@
     var ENEMY_ACTION_OFFSET_Y       = GAUGE_OFFSET_Y;
     var ENEMY_ACTION_LERP_SPEED     = 0.22;
     var ENEMY_ACTION_EPSILON        = 0.001;
-    var ENEMY_ACTION_TIP_COLOR      = '#fff3a1';
+    var ENEMY_ACTION_TIP_COLOR      = '#fbdca5';
     var ENEMY_ACTION_TIP_WIDTH      = 2;
-    var ENEMY_ACTION_PARTICLE_COLOR = '#ffcc44';
+    var ENEMY_ACTION_PARTICLE_COLOR = '#f8b94b';
     var ENEMY_ACTION_PARTICLE_COUNT = 6;
     var ENEMY_ACTION_PARTICLE_LIFE  = 22;
     var ENEMY_ACTION_MOTE_INTERVAL  = 16;
@@ -125,13 +125,13 @@
     var MULTIHIT_SHAKE_DECAY   = 0.85;
 
     var ELEMENT_GRADIENTS = {
-        fire:     ['#DC143C', '#e34234'],
-        water:    ['#4169E1', '#87CEEB'],
-        earth:    ['#D27D2D', '#7B3F00'],
-        air:      ['#DCDCDC', '#C0C0C0'],
-        physical: ['#708090', '#71797E']
+        fire:     ['#c92745', '#e75e30'],
+        water:    ['#496bd9', '#81c0f1'],
+        earth:    ['#dc5123', '#762105'],
+        air:      ['#d5dee4', '#aec2d0'],
+        physical: ['#6a8199', '#627991']
     };
-    var SPECIAL_GRADIENT = ['#fdda0d', '#f4b330'];
+    var SPECIAL_GRADIENT = ['#f5a415', '#f6ae2e'];
     var SPECIAL_GRAD_ROT_SPEED = 0.045;
 
     var HITSTOP_CRIT_FRAMES     = 4;
@@ -167,11 +167,11 @@
     // Reads $element:<name> first, then shorthand $fire/$water/... flags.
     // No element tag: arcane pale blue default.
     var MAGICAL_ELEMENT_TINTS = {
-        fire:     0xff3b1f,
-        water:    0x2e7bff,
-        air:      0xd8dde2,
-        earth:    0x3fae4a,
-        physical: 0x555a60
+        fire:     0xf65b28,
+        water:    0x426beb,
+        air:      0xd4dde3,
+        earth:    0x3cb164,
+        physical: 0x4b5c77
     };
     function magicalCastElement(action) {
         var note = '';
@@ -208,7 +208,7 @@
             battler: attacker,
             space: 'screen',
             element: element,
-            tint: element ? MAGICAL_ELEMENT_TINTS[element] : 0xcfe8ff
+            tint: element ? MAGICAL_ELEMENT_TINTS[element] : 0xd1eafd
         });
     }
 
@@ -1140,8 +1140,8 @@
     Sprite_BattlerSV.prototype._drawPlaceholder = function() {
         if (this._placeholderBitmap) return;
         var bmp = new Bitmap(120, 160);
-        bmp.fillRect(0, 0, 120, 160, 'rgba(160, 60, 60, 0.9)');
-        bmp.textColor = '#ffffff';
+        bmp.fillRect(0, 0, 120, 160, 'rgba(161,59,77,0.9)');
+        bmp.textColor = '#f4f4f4';
         bmp.fontSize = 14;
         bmp.drawText(this._battler.name(), 0, 60, 120, 20, 'center');
         bmp.fontSize = 10;
@@ -1215,9 +1215,9 @@
     }
     function enemyActionPalette(state) {
         var palettes = window.BattleHUDActionSpeedPalettes || {
-            normal: ['#fff3a1', '#eed84c', '#8a7414'],
-            haste: ['#ffd09a', '#ff8a2a', '#8a3d08'],
-            slow: ['#e2c6ff', '#a45cff', '#4b2382']
+            normal: ['#fbdca5', '#f6b544', '#93620b'],
+            haste: ['#fbb59e', '#f66433', '#882a0a'],
+            slow: ['#d0cef7', '#7573e8', '#2b2a7b']
         };
         return palettes[state] || palettes.normal;
     }
@@ -1281,7 +1281,7 @@
         this._fillSprite.visible = false;
         this.addChild(this._fillSprite);
 
-        this._ghostSprite = new Sprite(enemySolidBitmap('rgba(255,243,161,0.75)'));
+        this._ghostSprite = new Sprite(enemySolidBitmap('rgba(251,220,165,0.75)'));
         this._ghostSprite.visible = false;
         this.addChild(this._ghostSprite);
 
@@ -1297,7 +1297,7 @@
         this._readyDiamond.visible = false;
         this.addChild(this._readyDiamond);
 
-        this._flashSprite = new Sprite(enemySolidBitmap('#ffffff'));
+        this._flashSprite = new Sprite(enemySolidBitmap('#f4f4f4'));
         this._flashSprite.x = -ENEMY_ACTION_W / 2;
         this._flashSprite.scale.x = ENEMY_ACTION_W;
         this._flashSprite.scale.y = ENEMY_ACTION_H;
@@ -1336,7 +1336,7 @@
         var ctx = bmp._context;
         bmp.clear();
         ctx.save();
-        ctx.strokeStyle = '#ff6060';
+        ctx.strokeStyle = '#ec7389';
         ctx.lineWidth = 2;
         function corner(x, y, dx, dy) {
             ctx.beginPath();
@@ -1437,8 +1437,8 @@
             return;
         }
         var colors = {
-            physical: '#ff7560', magic: '#60b2ff', heal: '#70e090',
-            guard: '#cfd8dc', buff: '#ffd83b', unknown: '#ffffff'
+            physical: '#f98b66', magic: '#66b8f9', heal: '#74dc98',
+            guard: '#c9d5dd', buff: '#f7b643', unknown: '#f4f4f4'
         };
         ctx.save();
         ctx.beginPath();
@@ -1447,13 +1447,13 @@
         ctx.lineTo(10, 19);
         ctx.lineTo(1, 10);
         ctx.closePath();
-        ctx.fillStyle = '#100e0e';
+        ctx.fillStyle = '#262b44';
         ctx.fill();
-        ctx.strokeStyle = colors[category] || '#ffffff';
+        ctx.strokeStyle = colors[category] || '#f4f4f4';
         ctx.lineWidth = 2;
         ctx.stroke();
-        ctx.strokeStyle = colors[category] || '#ffffff';
-        ctx.fillStyle = colors[category] || '#ffffff';
+        ctx.strokeStyle = colors[category] || '#f4f4f4';
+        ctx.fillStyle = colors[category] || '#f4f4f4';
         ctx.lineWidth = 2;
         if (category === 'physical') {
             ctx.beginPath(); ctx.moveTo(6, 14); ctx.lineTo(14, 6); ctx.stroke();
@@ -1473,7 +1473,7 @@
             ctx.closePath(); ctx.fill();
         } else {
             bmp.fontSize = 13;
-            bmp.textColor = colors[category] || '#ffffff';
+            bmp.textColor = colors[category] || '#f4f4f4';
             bmp.outlineWidth = 0;
             bmp.drawText(category === 'buff' ? '+' : '!', 0, 2, 20, 16, 'center');
         }
@@ -1662,7 +1662,7 @@
         }
         if (!b1 && !b2) {
             var bmp = new Bitmap(Graphics.width, Graphics.height);
-            bmp.fillRect(0, 0, Graphics.width, Graphics.height, '#223');
+            bmp.fillRect(0, 0, Graphics.width, Graphics.height, '#29366e');
             this._back1Sprite = new Sprite(bmp);
             this._battleField.addChild(this._back1Sprite);
         }

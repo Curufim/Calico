@@ -114,9 +114,9 @@
 
     // Side colors follow the target-snake semantics: red enemy,
     // green ally; gold marks a boss, matching the TP rarity accent.
-    var COLOR_ENEMY = '#e83a4e';
-    var COLOR_ALLY  = '#3fd96b';
-    var COLOR_BOSS  = '#f2b01e';
+    var COLOR_ENEMY = '#d94964';
+    var COLOR_ALLY  = '#46d277';
+    var COLOR_BOSS  = '#f5a61b';
 
     // Style SE pairing (S9). Names verified present in audio/se.
     var STYLE_SE = {
@@ -215,7 +215,7 @@
                 ctx.lineTo(s * 2, s);
                 ctx.lineTo(0, s);
                 ctx.closePath();
-                ctx.fillStyle = 'rgba(255,255,255,0.35)';
+                ctx.fillStyle = 'rgba(244,244,244,0.35)';
                 ctx.fill();
                 ctx.restore();
             });
@@ -255,7 +255,7 @@
                 // Fallback if canvas is tainted or inaccessible.
             }
         }
-        var fallbackPalette = ['#f8f4e8', '#e6d8b8', '#c9b28a', '#98a6b8', '#d48c6a'];
+        var fallbackPalette = ['#fbf3e4', '#f1d8ad', '#e1b972', '#8aa5b8', '#e07f5e'];
         while (samples.length < count) {
             samples.push({
                 color: fallbackPalette[samples.length % fallbackPalette.length],

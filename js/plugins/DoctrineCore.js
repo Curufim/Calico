@@ -159,7 +159,7 @@
             performance.now() : Date.now();
     }
     function rgbObj(c) {
-        if (!c) return { r: 255, g: 242, b: 92 };
+        if (!c) return { r: 248, g: 194, b: 99 };
         if (Array.isArray(c)) return { r: c[0], g: c[1], b: c[2] };
         return { r: c.r, g: c.g, b: c.b };
     }
@@ -186,22 +186,38 @@
                  b: x.b + (y.b - x.b) * t };
     }
 
+    // Guiding palette (P5, OP order 2026-12-22): sixteen colors.
+    // All code colors are palette colors or palette-derived
+    // tints/shades/alpha. Never black; ink is the substitute.
+    var PALETTE = {
+        plum: '#5d275d', red: '#b13e53', orange: '#ef7d57',
+        yellow: '#ffcd75', lightGreen: '#a7f070', green: '#38b764',
+        teal: '#257179', navy: '#29366f', blue: '#3b5dc9',
+        sky: '#41a6f6', cyan: '#73eff7', white: '#f4f4f4',
+        grayBlue: '#94b0c2', slate: '#566c86', darkSlate: '#333c57',
+        ink: '#262b44'
+    };
+    // Palette cycle for rainbow effects (EXP gauge): hue input
+    // selects the nearest palette step instead of raw HSL.
+    var PALETTE_CYCLE = [PALETTE.red, PALETTE.orange, PALETTE.yellow,
+        PALETTE.lightGreen, PALETTE.green, PALETTE.teal, PALETTE.cyan,
+        PALETTE.sky, PALETTE.blue, PALETTE.plum];
     // Semantic palette (S14). Yellow is the default snake color.
     var COLORS = {
-        yellow: { head: [255, 242, 92], tail: [255, 190, 0] },
-        gold:   { head: [255, 242, 92], tail: [255, 190, 0] },
-        red:    { head: [255, 96, 96],  tail: [232, 24, 24] },
-        green:  { head: [96, 255, 128], tail: [0, 204, 72] },
-        blue:   { head: [140, 220, 255], tail: [64, 140, 255] },
-        modeEquip:   { head: [156, 245, 178], tail: [64, 190, 110] },
-        modeUnlock:  { head: [255, 242, 92], tail: [255, 190, 0] }
+        yellow: { head: [248, 194, 99], tail: [245, 160, 10] },
+        gold:   { head: [248, 194, 99], tail: [245, 160, 10] },
+        red:    { head: [236, 115, 137],  tail: [213, 43, 74] },
+        green:  { head: [113, 238, 156], tail: [22, 182, 77] },
+        blue:   { head: [145, 204, 250], tail: [83, 119, 236] },
+        modeEquip:   { head: [163, 238, 189], tail: [62, 192, 107] },
+        modeUnlock:  { head: [248, 194, 99], tail: [245, 160, 10] }
     };
     // Empty item-cell grid line (S10/S14): muted lavender lightened from
     // the shared window-skin accents (142,78,99)/(77,71,131) over the
     // item_window purple (66,31,89) and window_main navy (17,19,67).
     // Visible against both skins, subordinate to snake/hover accents.
-    var GRID_LINE_COLOR = 'rgba(186,158,214,0.40)';
-    var GRID_FILL_COLOR = 'rgba(8,10,18,0.18)';
+    var GRID_LINE_COLOR = 'rgba(162,159,213,0.40)';
+    var GRID_FILL_COLOR = 'rgba(38,43,68,0.18)';
     function resolveSnakeColors(opts) {
         opts = opts || {};
         var base = COLORS[opts.color] || COLORS.yellow;
@@ -301,7 +317,7 @@
         bitmap: function(w, h, str, fontSize, color, align, outlineWidth) {
             var bmp = new Bitmap(Math.max(1, Math.round(w)), Math.max(1, Math.round(h)));
             bmp.fontSize = fontSize || 14;
-            bmp.textColor = color || '#ffffff';
+            bmp.textColor = color || '#f4f4f4';
             bmp.outlineColor = 'rgba(38,43,68,0.92)';
             bmp.outlineWidth = outlineWidth != null ? outlineWidth : 3;
             bmp.drawText(String(str || ''), 0, 0, bmp.width, bmp.height, align || 'left');
@@ -310,7 +326,7 @@
         },
         draw: function(bmp, str, x, y, w, h, fontSize, color, align) {
             bmp.fontSize = fontSize || 14;
-            bmp.textColor = color || '#ffffff';
+            bmp.textColor = color || '#f4f4f4';
             bmp.outlineColor = 'rgba(38,43,68,0.92)';
             bmp.outlineWidth = 3;
             bmp.drawText(String(str || ''), x, y, w, h, align || 'left');
@@ -554,7 +570,7 @@
             return cachedBitmap('queue|' + size + '|' + (numeral || ''),
                 size, size, function(bmp, ctx) {
                     diamondPath(ctx, size / 2, size / 2, size / 2 - 0.5, size / 2 - 0.5);
-                    ctx.fillStyle = '#eed84c';
+                    ctx.fillStyle = '#f6b544';
                     ctx.fill();
                     ctx.strokeStyle = '#262b44';
                     ctx.lineWidth = 2;
@@ -572,14 +588,14 @@
 
     // ---- gauge ----
     var GAUGE_PALETTES = {
-        hp: ['#ff6b72', '#f23a42', '#621618'],
-        mp: ['#8cecff', '#37cbe7', '#18515c'],
-        action: ['#fff3a1', '#eed84c', '#8a7414'],
-        haste: ['#ffd09a', '#ff8a2a', '#8a3d08'],
-        slow: ['#e2c6ff', '#a45cff', '#4b2382'],
-        exp: ['#ffffff', '#f2f2f2', '#8a8a8a'],
-        tp: ['#fff6b8', '#f2b01e', '#7a4806'],
-        boss: ['#ff9a8a', '#e83a2a', '#5c1410']
+        hp: ['#ee7c91', '#df4d67', '#5e1a26'],
+        mp: ['#91f4fa', '#32e1ec', '#19545b'],
+        action: ['#fbdca5', '#f6b544', '#93620b'],
+        haste: ['#fbb59e', '#f66433', '#882a0a'],
+        slow: ['#d0cef7', '#7573e8', '#2b2a7b'],
+        exp: ['#f4f4f4', '#94b0c2', '#566c86'],
+        tp: ['#fce4bb', '#f5a61b', '#782408'],
+        boss: ['#ee7c91', '#df4d67', '#5e1a26']
     };
     function gaugePolygon(ctx, x, y, w, h, skew) {
         ctx.beginPath();
@@ -611,12 +627,13 @@
             ctx.fillStyle = palette[2];
             ctx.fillRect(0, h - Math.max(2, Math.floor(h * 0.28)), fillW, h);
             if (opts.shineX != null && opts.shineX >= 0) {
-                ctx.fillStyle = 'rgba(255,255,255,0.55)';
+                ctx.fillStyle = 'rgba(244,244,244,0.55)';
                 ctx.fillRect(Math.round(opts.shineX), 0, 3, h);
             }
             if (opts.rainbow) {
                 var hue = opts.hue || 0;
-                ctx.strokeStyle = 'hsl(' + (hue % 360) + ',90%,65%)';
+                var step = Math.floor((((hue % 360) + 360) % 360) / 36);
+                ctx.strokeStyle = PALETTE_CYCLE[step % PALETTE_CYCLE.length];
                 ctx.lineWidth = 2;
                 gaugePolygon(ctx, 1, 1, w - 2, h - 2, skew);
                 ctx.stroke();
@@ -634,7 +651,7 @@
         if (!opts.borderless) {
             ctx.save();
             gaugePolygon(ctx, 0.5, 0.5, w - 1, h - 1, skew);
-            ctx.strokeStyle = opts.outline || '#493d34';
+            ctx.strokeStyle = opts.outline || PALETTE.darkSlate;
             ctx.lineWidth = 2;
             ctx.stroke();
             gaugePolygon(ctx, 1.5, 1.5, w - 3, h - 3, Math.max(0, skew - 1));
@@ -671,7 +688,7 @@
                 ctx.lineTo(4, h - 1); ctx.lineTo(0, h - 1);
                 ctx.closePath();
                 ctx.fillStyle = '#262b44'; ctx.fill();
-                ctx.strokeStyle = '#6b5847'; ctx.lineWidth = 2; ctx.stroke();
+                ctx.strokeStyle = '#84442e'; ctx.lineWidth = 2; ctx.stroke();
             });
         },
         ticks: function(w, h, ratios) {
@@ -681,7 +698,7 @@
                         var x = Math.round(w * r);
                         ctx.fillStyle = 'rgba(38,43,68,0.72)';
                         ctx.fillRect(x, 1, 1, h - 2);
-                        ctx.fillStyle = 'rgba(255,255,255,0.35)';
+                        ctx.fillStyle = 'rgba(244,244,244,0.35)';
                         ctx.fillRect(x + 1, 1, 1, h - 2);
                     });
                 });
@@ -722,7 +739,7 @@
             ctx.fillRect(0, h - Math.max(2, Math.floor(h * 0.28)), w, h);
             ctx.restore();
             if (!borderless) {
-                ctx.strokeStyle = '#493d34'; ctx.lineWidth = 2; ctx.stroke();
+                ctx.strokeStyle = '#5c3021'; ctx.lineWidth = 2; ctx.stroke();
                 ctx.strokeStyle = 'rgba(38,43,68,0.9)'; ctx.lineWidth = 1; ctx.stroke();
             }
             ctx.restore();
@@ -744,9 +761,9 @@
         return cachedBitmap('skinFallback|' + kind + '|' + size, size, size,
             function(bmp, ctx) {
                 var fills = {
-                    status: ['rgba(18,24,38,0.92)', 'rgba(120,165,235,0.75)'],
-                    grid: ['rgba(14,24,34,0.92)', 'rgba(92,214,152,0.75)'],
-                    item: ['rgba(15,19,30,0.92)', 'rgba(180,195,220,0.65)']
+                    status: ['rgba(40,49,91,0.92)', 'rgba(126,151,229,0.75)'],
+                    grid: ['rgba(13,25,35,0.92)', 'rgba(95,211,135,0.75)'],
+                    item: ['rgba(39,47,83,0.92)', 'rgba(180,199,211,0.65)']
                 };
                 var f = fills[kind] || fills.item;
                 ctx.fillStyle = f[0];
@@ -1227,6 +1244,8 @@
 
     var snake = {
         colors: COLORS,
+        palette: PALETTE,
+        paletteCycle: PALETTE_CYCLE,
         resolveColors: resolveSnakeColors,
         pointAtDistance: snakePointAtDistance,
         drawRect: drawRectSnake,
@@ -1294,14 +1313,14 @@
         var bmp = this.bitmap, ctx = bmp._context;
         bmp.clear();
         ctx.save();
-        ctx.fillStyle = 'rgba(10,12,18,0.94)';
+        ctx.fillStyle = 'rgba(38,43,70,0.94)';
         ctx.fillRect(0, 0, boxW, boxH);
-        ctx.strokeStyle = this._opts.border || '#ffd83b';
+        ctx.strokeStyle = this._opts.border || '#f7b643';
         ctx.lineWidth = 1;
         ctx.strokeRect(0.5, 0.5, boxW - 1, boxH - 1);
         ctx.restore();
         bmp.fontSize = fontSize;
-        bmp.textColor = this._opts.color || '#ffffff';
+        bmp.textColor = this._opts.color || '#f4f4f4';
         bmp.outlineColor = 'rgba(38,43,68,0.92)';
         bmp.outlineWidth = 2;
         bmp.drawText(String(str), padX, 2, textW + 2, boxH, 'left');
@@ -1352,7 +1371,7 @@
     // ---- sparkle factory ----
     var sparkle = {
         bitmap: function(size, color) {
-            return diamond.bitmap(size || 12, color || '#fff3a1', true, 'rgba(38,43,68,0)');
+            return diamond.bitmap(size || 12, color || '#fbdca5', true, 'rgba(38,43,68,0)');
         },
         create: function(opts) {
             opts = opts || {};
@@ -1415,15 +1434,15 @@
         } else {
             var ctx = bmp._context;
             ctx.save();
-            ctx.fillStyle = 'rgba(28,36,54,0.95)';
+            ctx.fillStyle = 'rgba(41,54,111,0.95)';
             ctx.fillRect(0, 0, w, h);
-            ctx.strokeStyle = 'rgba(220,230,250,0.8)';
+            ctx.strokeStyle = 'rgba(222,228,248,0.8)';
             ctx.lineWidth = 2;
             ctx.strokeRect(1, 1, w - 2, h - 2);
             ctx.restore();
         }
         bmp.fontSize = fontSize;
-        bmp.textColor = o.color || '#ffffff';
+        bmp.textColor = o.color || '#f4f4f4';
         bmp.outlineColor = 'rgba(38,43,68,0.92)';
         bmp.outlineWidth = 3;
         // MV drawText centers glyphs inside the lineHeight box
@@ -1483,8 +1502,8 @@
         // centered on it so filled cells align with grid slots and
         // hover scale/lift pivot on the cell center.
         this._plate = new Sprite(skin.fallbackRect(this._size, this._size,
-            opts.plateFill || 'rgba(20,28,42,0.95)',
-            opts.plateStroke || 'rgba(190,210,240,0.65)'));
+            opts.plateFill || 'rgba(40,50,96,0.95)',
+            opts.plateStroke || 'rgba(191,203,239,0.65)'));
         this._plate.x = -this._size / 2;
         this._plate.y = -this._size / 2;
         this.addChild(this._plate);
@@ -1510,7 +1529,7 @@
         bmp.clear();
         if (qty != null && qty !== '') {
             bmp.fontSize = 11;
-            bmp.textColor = '#ffd83b';
+            bmp.textColor = '#f7b643';
             bmp.outlineColor = 'rgba(38,43,68,0.92)';
             bmp.outlineWidth = 3;
             bmp.drawText(String(qty), 2, 0, this._size - 4, 13, 'left');
@@ -1580,6 +1599,8 @@
         version: '1.0',
         config: CFG,
         colors: COLORS,
+        palette: PALETTE,
+        paletteCycle: PALETTE_CYCLE,
         clamp: clamp, clamp01: clamp01, nowMs: nowMs,
         rgbObj: rgbObj, rgbArr: rgbArr, rgba: rgba, mixRgb: mixRgb,
         snake: snake, tooltip: tooltip, gauge: gauge, skin: skin,

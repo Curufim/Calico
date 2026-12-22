@@ -71,15 +71,15 @@
     var HEARTS_Y_OFFSET = Number(params['Hearts Y Offset']     || -4);
 
     var LAYER_COLORS = [
-        '#e02020',  // 0: Red     (0–80 HP)
-        '#f0e020',  // 1: Yellow  (81–160 HP)
-        '#e020a0',  // 2: Fuchsia (161–240 HP)
-        '#f08020',  // 3: Orange
-        '#a020e0',  // 4: Magenta
-        '#2060e0',  // 5: Blue
-        '#f080c0',  // 6: Pink
-        '#20a020',  // 7: Green
-        '#a0e020'   // 8: Lime
+        '#d0304d',  // 0: Red     (0–80 HP)
+        '#f5a61b',  // 1: Yellow  (81–160 HP)
+        '#c434cc',  // 2: Fuchsia (161–240 HP)
+        '#ed5523',  // 3: Orange
+        '#5135cb',  // 4: Magenta
+        '#2b54d5',  // 5: Blue
+        '#e68a9b',  // 6: Pink
+        '#269a4e',  // 7: Green
+        '#72e31d'   // 8: Lime
     ];
     var MAX_HEARTS   = 8;
     var HP_PER_HEART = 10;
@@ -194,13 +194,13 @@
         var ctx = bmp._context;
         var i = 1, w = HEART_SIZE - 2, h = HEART_SIZE - 2;
         if (state === 'empty') {
-            ctx.fillStyle = 'rgba(80,80,80,0.85)';
+            ctx.fillStyle = 'rgba(67,82,109,0.85)';
             ctx.fillRect(i, i, w, h);
         } else if (state === 'full') {
-            ctx.fillStyle = '#ffffff';
+            ctx.fillStyle = '#f4f4f4';
             ctx.fillRect(i, i, w, h);
         } else {
-            ctx.fillStyle = '#ffffff';
+            ctx.fillStyle = '#f4f4f4';
             ctx.fillRect(i, i, Math.ceil(w / 2), h);
         }
         bmp._setDirty();
@@ -512,7 +512,7 @@
         var ctx = bmp._context;
         bmp.clear();
         ctx.save();
-        ctx.strokeStyle = '#ff6060';
+        ctx.strokeStyle = '#ec7389';
         ctx.lineWidth = 2;
         function corner(x, y, dx, dy) {
             ctx.beginPath();
@@ -566,7 +566,7 @@
             var contentW = romanW + 2 + pipCount * 7;
             var startX = bmp.width - contentW;
             bmp.fontSize = 10;
-            bmp.textColor = '#ffffff';
+            bmp.textColor = '#f4f4f4';
             bmp.outlineColor = 'rgba(38,43,68,0.95)';
             bmp.outlineWidth = 3;
             bmp.drawText(roman, startX, 0, romanW + 4, 14, 'left');
@@ -621,7 +621,7 @@
         bmp.clear();
         if (show) {
             bmp.fontSize = 10;
-            bmp.textColor = '#ffffff';
+            bmp.textColor = '#f4f4f4';
             bmp.outlineColor = 'rgba(38,43,68,0.95)';
             bmp.outlineWidth = 3;
             bmp.drawText(key, 0, 0, 64, 14, 'right');
@@ -654,7 +654,7 @@
                 bmp.clear();
                 if (kind === 'damage') {
                     ctx.save();
-                    ctx.strokeStyle = '#ffffff';
+                    ctx.strokeStyle = '#f4f4f4';
                     ctx.lineWidth = 2;
                     ctx.beginPath();
                     ctx.moveTo(6, 1);
@@ -775,7 +775,7 @@
                 var animT = this._heartAnimTimers[i] / 18;
                 var animWave = Math.sin(Math.max(0, Math.min(1, animT)) * Math.PI);
                 if (this._heartAnimKinds[i] === 'damage') {
-                    hSpr.tint = animWave > 0.45 ? 0xffffff : 0xffb0b0;
+                    hSpr.tint = animWave > 0.45 ? 0xffffff : 0xf6b9c4;
                     hSpr.scale.x *= 1 - animWave * 0.18;
                     hSpr.scale.y *= 1 - animWave * 0.18;
                     if (hSpr._crackSprite) {
@@ -783,7 +783,7 @@
                         hSpr._crackSprite.opacity = Math.round(255 * animT);
                     }
                 } else if (this._heartAnimKinds[i] === 'heal') {
-                    hSpr.tint = 0xc8ffd2;
+                    hSpr.tint = 0xcef9dd;
                     hSpr.scale.x *= 1 + animWave * 0.22;
                     hSpr.scale.y *= 1 + animWave * 0.22;
                     hSpr.y -= animWave * 2;

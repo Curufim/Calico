@@ -159,13 +159,13 @@
     var SNAKE_TAIL_DARKEN     = 0.78;
 
     var CATEGORY_STYLES = {
-        special:  { border: '#ffd83b', icon: 'element_special',  costColor: '#ffe066', label: 'Special' },
-        fire:     { border: '#ff4238', icon: 'element_fire',     costColor: '#ff8a80', label: 'Fire' },
-        water:    { border: '#3898ff', icon: 'element_water',    costColor: '#82c4ff', label: 'Water' },
-        air:      { border: '#cfd8dc', icon: 'element_air',      costColor: '#eceff1', label: 'Air' },
-        earth:    { border: '#43d668', icon: 'element_earth',    costColor: '#8cf0a5', label: 'Earth' },
-        item:     { border: '#a66b38', icon: 'element_item',     costColor: '#d9a473', label: 'Item' },
-        physical: { border: '#555b64', icon: 'element_physical', costColor: '#b0b7c0', label: 'Physical' }
+        special:  { border: '#f7b643', icon: 'element_special',  costColor: '#f9c66c', label: 'Special' },
+        fire:     { border: '#e84f6b', icon: 'element_fire',     costColor: '#faa285', label: 'Fire' },
+        water:    { border: '#40a6f7', icon: 'element_water',    costColor: '#87c7fa', label: 'Water' },
+        air:      { border: '#c9d5dd', icon: 'element_air',      costColor: '#eef0f1', label: 'Air' },
+        earth:    { border: '#49d078', icon: 'element_earth',    costColor: '#93e9b1', label: 'Earth' },
+        item:     { border: '#b74b27', icon: 'element_item',     costColor: '#e38769', label: 'Item' },
+        physical: { border: '#4c5e79', icon: 'element_physical', costColor: '#a3baca', label: 'Physical' }
     };
 
     function loadSubmenuBitmap(name) {
@@ -173,7 +173,7 @@
     }
 
     function getFallbackBadgeBitmap(w, h, color) {
-        return DC.skin.fallbackRect(w, h, 'rgba(16, 20, 30, 0.92)', color);
+        return DC.skin.fallbackRect(w, h, 'rgba(39,47,84,0.92)', color);
     }
 
     function hasActorUsedItemThisTurn(actor) {
@@ -248,7 +248,7 @@
     }
 
     function hexToRgb(hex) {
-        var clean = String(hex || '#ffffff').replace('#', '');
+        var clean = String(hex || '#f4f4f4').replace('#', '');
         if (clean.length !== 6) return { r: 255, g: 255, b: 255 };
         return {
             r: parseInt(clean.slice(0, 2), 16),
@@ -374,15 +374,15 @@
 
         ctx.save();
         ctx.fillStyle = this._isSelected
-            ? 'rgba(255, 255, 255, 0.13)'
-            : 'rgba(10, 14, 22, 0.52)';
+            ? 'rgba(244,244,244,0.13)'
+            : 'rgba(38,44,73,0.52)';
         ctx.fillRect(0, 0, bw, bh);
 
         if (!this._entry) {
             ctx.restore();
             bmp.fontSize = FONT_SIZE_EMPTY;
             bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
-            bmp.textColor = 'rgba(200, 210, 225, 0.55)';
+            bmp.textColor = 'rgba(199,212,221,0.55)';
             bmp.drawText('Empty', Math.round(EMPTY_TEXT_OFFSET_X), Math.round(EMPTY_TEXT_OFFSET_Y), Math.max(20, bw - 24), bh, 'center');
             bmp._setDirty();
             return;
@@ -396,7 +396,7 @@
 
         bmp.fontSize = FONT_SIZE_ENTRY_NAME;
         bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
-        bmp.textColor = this._entry.enabled ? '#f5f8ff' : '#8d96a5';
+        bmp.textColor = this._entry.enabled ? '#f4f4f4' : '#819bb0';
         var costSpace = this._entry.costText ? 68 : 14;
         var nameX = Math.round(ENTRY_NAME_OFFSET_X);
         var nameY = Math.round(ENTRY_NAME_OFFSET_Y);
@@ -405,7 +405,7 @@
         if (this._entry.costText) {
             bmp.fontSize = FONT_SIZE_COST;
             bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
-            bmp.textColor = this._entry.enabled ? st.costColor : '#6e7685';
+            bmp.textColor = this._entry.enabled ? st.costColor : '#637b93';
             var costX = Math.round(bw - costSpace + COST_TEXT_OFFSET_X);
             var costY = Math.round(COST_TEXT_OFFSET_Y);
             bmp.drawText(this._entry.costText, costX, costY, costSpace, bh, 'right');
@@ -663,7 +663,7 @@
 
         this._tooltipSpr = DC.tooltip.create({
             delay: TOOLTIP_HOVER_FRAMES, fontSize: FONT_SIZE_TOOLTIP,
-            border: '#ffd83b'
+            border: '#f7b643'
         });
         this.addChild(this._tooltipSpr);
     };
@@ -946,7 +946,7 @@
         if (this._totalRows > this._visibleRows) {
             sb.fontSize = FONT_SIZE_SCROLL_HINT;
             sb.outlineWidth = TEXT_OUTLINE_WIDTH;
-            sb.textColor = 'rgba(230, 238, 255, 0.75)';
+            sb.textColor = 'rgba(227,233,252,0.75)';
             var upArrow = this._scrollRow > 0 ? '▲ ' : '';
             var downArrow = (this._scrollRow + this._visibleRows < this._totalRows) ? ' ▼' : '';
             sb.drawText(upArrow + (this._scrollRow + 1) + '/' + (this._totalRows - this._visibleRows + 1) + downArrow, 0, 0, sb.width, sb.height, 'right');
@@ -967,7 +967,7 @@
         var lines = String(entry.description || '').split(/\r?\n/);
         bmp.fontSize = FONT_SIZE_DESC;
         bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
-        bmp.textColor = '#e6ecf7';
+        bmp.textColor = '#e6eaf7';
         var yPos = Math.round(DESC_TEXT_OFFSET_Y);
         var drawX = Math.round(DESC_TEXT_OFFSET_X);
         var drawW = Math.max(20, bmp.width - drawX);

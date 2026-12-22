@@ -89,7 +89,7 @@
 
     var ITEM_FRAME_TEXT_OFFSET_X = 0;
     var ITEM_FRAME_TEXT_OFFSET_Y = 0;
-    var ITEM_FRAME_TEXT_COLOR    = '#ffffff';
+    var ITEM_FRAME_TEXT_COLOR    = '#f4f4f4';
     var DESC_TEXT_OFFSET_X       = 1;
     var DESC_TEXT_OFFSET_Y       = 0;
     var SCROLL_HINT_OFFSET_X     = -138;
@@ -274,7 +274,7 @@
                 FRAME_LEFT_W, FRAME_MID_W, FRAME_RIGHT_W, ITEM_FRAME_SRC_H);
         } else {
             var fallback = DC.skin.fallbackRect(this._badgeW, this._badgeH,
-                'rgba(18, 24, 38, 0.94)', 'rgba(255, 216, 59, 0.85)');
+                'rgba(40,49,91,0.94)', 'rgba(247,182,67,0.85)');
             bmp.blt(fallback, 0, 0, this._badgeW, this._badgeH, 0, 0);
         }
         var midSpanW = Math.max(12, this._badgeW - FRAME_LEFT_W - FRAME_RIGHT_W);
@@ -282,7 +282,7 @@
         var innerH = Math.max(12, this._badgeH - FRAME_VERT_PAD * 2);
         bmp.fontSize = ITEM_FRAME_FONT_SIZE;
         bmp.textColor = ITEM_FRAME_TEXT_COLOR;
-        bmp.outlineColor = 'rgba(38,43,68, 0.88)';
+        bmp.outlineColor = 'rgba(38,43,68,0.88)';
         bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
         var measured = DC.text.width(this._text, ITEM_FRAME_FONT_SIZE);
         if (measured > innerW && measured > 0) {
@@ -348,7 +348,7 @@
         this._hpPreviewSpr = new Sprite();
         this._hpPreviewSpr.x = 0;
         this._hpPreviewSpr.y = POPUP_PORTRAIT_SIZE;
-        this._hpPreviewSpr.tint = 0x9bffb8;
+        this._hpPreviewSpr.tint = 0xa6f4c1;
         this.addChild(this._hpPreviewSpr);
 
         this._hpFillSpr = new Sprite();
@@ -364,7 +364,7 @@
         this._mpPreviewSpr = new Sprite();
         this._mpPreviewSpr.x = 0;
         this._mpPreviewSpr.y = POPUP_PORTRAIT_SIZE + POPUP_GAUGE_H;
-        this._mpPreviewSpr.tint = 0x99dcff;
+        this._mpPreviewSpr.tint = 0x9dd1fb;
         this.addChild(this._mpPreviewSpr);
 
         this._mpFillSpr = new Sprite();
@@ -403,7 +403,7 @@
 
         var frameBmp = (this._frameBmp && this._frameBmp.isReady() && this._frameBmp.width > 0)
             ? this._frameBmp
-            : DC.skin.fallbackRect(POPUP_PORTRAIT_SIZE, POPUP_PORTRAIT_SIZE, 'rgba(20, 26, 38, 0.92)', 'rgba(200, 214, 238, 0.55)');
+            : DC.skin.fallbackRect(POPUP_PORTRAIT_SIZE, POPUP_PORTRAIT_SIZE, 'rgba(40,49,93,0.92)', 'rgba(199,209,239,0.55)');
         this._frameSpr.bitmap = frameBmp;
         this._frameSpr.setFrame(0, 0, frameBmp.width, frameBmp.height);
         this._frameSpr.scale.x = POPUP_PORTRAIT_SIZE / frameBmp.width;
@@ -679,7 +679,7 @@
         this._root.addChild(this._dropdownContainer);
 
         this._tooltipSpr = DC.tooltip.create({
-            fontSize: TOOLTIP_FONT_SIZE, border: '#ffd83b',
+            fontSize: TOOLTIP_FONT_SIZE, border: '#f7b643',
             offsetX: 10, offsetY: -28
         });
         this._root.addChild(this._tooltipSpr);
@@ -847,7 +847,7 @@
 
             var cellSpr = DC.iconCell.create({
                 size: ICON_SIZE,
-                plateFill: 'rgba(255, 255, 255, 0.08)',
+                plateFill: 'rgba(244,244,244,0.08)',
                 plateStroke: 'rgba(190, 210, 240, 0)'
             });
             cellSpr._entryIndex = idx;
@@ -879,7 +879,7 @@
         if (this._totalRows > this._visibleRows) {
             sb.fontSize = SCROLL_HINT_FONT_SIZE;
             sb.outlineWidth = TEXT_OUTLINE_WIDTH;
-            sb.textColor = 'rgba(230, 238, 255, 0.75)';
+            sb.textColor = 'rgba(227,233,252,0.75)';
             var upA = this._scrollRow > 0 ? '▲ ' : '';
             var dnA = (this._scrollRow + this._visibleRows < this._totalRows) ? ' ▼' : '';
             sb.drawText(upA + (this._scrollRow + 1) + '/' + (this._totalRows - this._visibleRows + 1) + dnA, 0, 0, sb.width, sb.height, 'right');
@@ -922,7 +922,7 @@
         bmp = this._descTextSprite.bitmap;
         bmp.fontSize = DESC_FONT_SIZE;
         bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
-        bmp.textColor = '#e6ecf7';
+        bmp.textColor = '#e6eaf7';
         var yPos = Math.round(DESC_TEXT_OFFSET_Y);
         var drawX = Math.round(DESC_TEXT_OFFSET_X);
         var drawW = Math.max(20, bmp.width - drawX - 2);

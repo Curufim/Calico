@@ -240,9 +240,9 @@
         }
         var bmp = _resBoxBitmap;
         bmp.clear();
-        bmp.fillRect(0, 0, bmp.width, bmp.height, 'rgb(92, 92, 92)');
+        bmp.fillRect(0, 0, bmp.width, bmp.height, 'rgb(76,94,120)');
         bmp.fontSize = 14;
-        bmp.textColor = '#ffffff';
+        bmp.textColor = '#f4f4f4';
         bmp.drawText(text, 0, 0, bmp.width, bmp.height, 'center');
         bmp._setDirty();
         return bmp;

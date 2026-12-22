@@ -185,8 +185,8 @@
     var MANA_STAR_MAX   = 7;
     // HP/MP fills use the shared DoctrineCore palettes at their
     // original vivid shades (OP revert of the desaturated set):
-    // hp ['#ff6b72', '#f23a42', '#621618'],
-    // mp ['#8cecff', '#37cbe7', '#18515c'].
+    // hp ['#ee7c91', '#df4d67', '#5e1a26'],
+    // mp ['#91f4fa', '#32e1ec', '#19545b'].
     var BAR_HP_PALETTE  = DoctrineCore.gauge.palettes.hp;
     var BAR_MP_PALETTE  = DoctrineCore.gauge.palettes.mp;
 
@@ -200,9 +200,9 @@
     var LOW_HP_OPACITY_DELTA  = 35;
 
     // Action gauge edge gleam, ready burst & ambient full motes
-    var ACTION_TIP_COLOR      = '#fff3a1';
+    var ACTION_TIP_COLOR      = '#fbdca5';
     var ACTION_TIP_WIDTH      = 2;
-    var ACTION_PARTICLE_COLOR = '#ffcc44';
+    var ACTION_PARTICLE_COLOR = '#f8b94b';
     var ACTION_PARTICLE_COUNT = 8;
     var ACTION_PARTICLE_LIFE  = 24;
     var ACTION_MOTE_INTERVAL  = 14;
@@ -262,8 +262,8 @@
     var NODE_UNSELECTED_OPACITY  = 185;
     var NODE_DISABLED_OPACITY    = 112;
     var NODE_SELECTED_TINT       = 0xFFFFFF;
-    var NODE_UNSELECTED_TINT     = 0xC6CEDB;
-    var NODE_DISABLED_TINT       = 0x767C86;
+    var NODE_UNSELECTED_TINT     = 0xc1d0da;
+    var NODE_DISABLED_TINT       = 0x687f97;
     var NODE_DESATURATE_UNSEL    = 0.35;
     var NODE_DESATURATE_DISABLED = 0.90;
 
@@ -277,7 +277,7 @@
 
     var CONFIRM_ANIM_FRAMES = 6;
     var CONFIRM_KICK_DIST   = 6;
-    var CONFIRM_FLASH_COLOR = 'rgba(255, 246, 195, 0.85)';
+    var CONFIRM_FLASH_COLOR = 'rgba(253,233,197,0.85)';
     var HOVER_HIT_HALF_W    = 64;
     var HOVER_HIT_HALF_H    = 22;
 
@@ -288,11 +288,11 @@
     }
 
     var NODE_ACCENTS = {
-        attack:  { rgb: [255, 118, 92],  hint: 'Standard strike' },
-        magic:   { rgb: [96, 178, 255],  hint: 'Cast elemental magic' },
-        special: { rgb: [255, 216, 59],  hint: 'Unleash Limit' },
-        items:   { rgb: [112, 224, 144], hint: 'Use an item from bag' },
-        escape:  { rgb: [200, 205, 220], hint: 'Escape battle (F)' }
+        attack:  { rgb: [248, 136, 99],  hint: 'Standard strike' },
+        magic:   { rgb: [102, 184, 249],  hint: 'Cast elemental magic' },
+        special: { rgb: [247, 182, 67],  hint: 'Unleash Limit' },
+        items:   { rgb: [116, 220, 152], hint: 'Use an item from bag' },
+        escape:  { rgb: [195, 210, 219], hint: 'Escape battle (F)' }
     };
 
     // Turn-owner edge-glow snake (DoctrineCore contour snake, two
@@ -308,7 +308,7 @@
     var ALLY_DIM_FACTOR     = 0.9;
     var ALLY_DIM_OPACITY    = Math.round(255 * ALLY_DIM_FACTOR);
     var ALLY_DIM_DESAT      = 0.35;
-    var ALLY_DIM_TINT       = 0xDCE2EC;
+    var ALLY_DIM_TINT       = 0xdfe5e9;
     var ALLY_DIM_LERP_SPEED = 0.25;
 
     function rgbToHex(rgbArr) {
@@ -590,7 +590,7 @@
     // Window_TPGauge - fully rendered 880x11 gauge, wider than the
     // 816px boss HP bar and thinner than its height (15px), same
     // top-center position. Drawn in the shared gauge language
-    // (skewed polygon, #262b44 track, banded fill, #493d34 outline)
+    // (skewed polygon, #262b44 track, banded fill, #5c3021 outline)
     // with a premium gold palette, segment diamonds, specular line
     // and procedural shimmer marking TP as a special resource.
     // No tp_empty / tp_full / flowshader sprite dependency.
@@ -767,9 +767,9 @@
         ctx.fill();
         ctx.save();
         ctx.clip();
-        ctx.fillStyle = 'rgba(73,61,52,0.55)';
+        ctx.fillStyle = 'rgba(92,48,33,0.55)';
         ctx.fillRect(0, TP_BAR_H - 2, TP_BAR_W, 2);
-        ctx.fillStyle = 'rgba(255,246,184,0.10)';
+        ctx.fillStyle = 'rgba(252,228,187,0.10)';
         ctx.fillRect(0, 1, TP_BAR_W, 1);
         ctx.restore();
 
@@ -778,9 +778,9 @@
             this._fillPath(ctx, trailW + 4);
             ctx.save();
             ctx.clip();
-            ctx.fillStyle = 'rgba(255,246,184,0.40)';
+            ctx.fillStyle = 'rgba(252,228,187,0.40)';
             ctx.fillRect(0, 0, TP_BAR_W, TP_BAR_H);
-            ctx.fillStyle = 'rgba(122,72,6,0.45)';
+            ctx.fillStyle = 'rgba(120,36,8,0.45)';
             ctx.fillRect(0, TP_BAR_H - Math.max(2, Math.floor(TP_BAR_H * 0.28)), TP_BAR_W, TP_BAR_H);
             ctx.restore();
         }
@@ -799,12 +799,12 @@
             // Completed segments carry a slow rarity pulse.
             if (segLevel > 0) {
                 var pulse = 0.10 + 0.08 * (Math.sin(this._pulseFrame * 0.09) + 1) * 0.5;
-                ctx.fillStyle = 'rgba(255,252,230,' + pulse.toFixed(3) + ')';
+                ctx.fillStyle = 'rgba(254,244,226,' + pulse.toFixed(3) + ')';
                 ctx.fillRect(0, 0, (TP_BAR_W / 3) * segLevel, TP_BAR_H);
             }
             // Procedural flow: diagonal shimmer bands replacing the
             // old flowshader pattern scroll.
-            ctx.fillStyle = 'rgba(255,255,240,0.16)';
+            ctx.fillStyle = 'rgba(244,244,244,0.16)';
             for (var sx = -72 + this._shimmerX; sx < fillW + 4; sx += 72) {
                 ctx.beginPath();
                 ctx.moveTo(sx, TP_BAR_H);
@@ -815,7 +815,7 @@
                 ctx.fill();
             }
             // Specular line, brighter than the other gauges.
-            ctx.fillStyle = 'rgba(255,253,240,0.90)';
+            ctx.fillStyle = 'rgba(244,244,244,0.90)';
             ctx.fillRect(0, 2, fillW + 4, 1);
             ctx.restore();
         }
@@ -827,7 +827,7 @@
             var segX = Math.round((TP_BAR_W / 3) * seg);
             ctx.fillStyle = 'rgba(38,43,68,0.78)';
             ctx.fillRect(segX - 1, 1, 2, TP_BAR_H - 2);
-            ctx.fillStyle = 'rgba(255,246,184,0.40)';
+            ctx.fillStyle = 'rgba(252,228,187,0.40)';
             ctx.fillRect(segX + 1, 1, 1, TP_BAR_H - 2);
             this._drawSegmentDiamond(ctx, segX, segLevel >= seg);
         }
@@ -838,14 +838,14 @@
         // Outline identical to the other gauges, plus a gold
         // pinstripe along the top edge for weight.
         DoctrineCore.gauge.polygon(ctx, 0.5, 0.5, TP_BAR_W - 1, TP_BAR_H - 1, 4);
-        ctx.strokeStyle = '#493d34';
+        ctx.strokeStyle = '#5c3021';
         ctx.lineWidth = 2;
         ctx.stroke();
         DoctrineCore.gauge.polygon(ctx, 1.5, 1.5, TP_BAR_W - 3, TP_BAR_H - 3, 3);
         ctx.strokeStyle = 'rgba(38,43,68,0.9)';
         ctx.lineWidth = 1;
         ctx.stroke();
-        ctx.strokeStyle = 'rgba(242,176,30,0.65)';
+        ctx.strokeStyle = 'rgba(245,166,27,0.65)';
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(4.5, 1.5);
@@ -861,7 +861,7 @@
                 var sp = this._sparks[i];
                 var px = sparkX + sp.x + Math.sin(this._animFrame * 0.4 + sp.phase) * 6;
                 var py = TP_BAR_H * 0.5 + sp.y * 0.25 + sp.vy * this._animFrame;
-                ctx.fillStyle = 'rgba(255, 240, 150, ' + alpha + ')';
+                ctx.fillStyle = 'rgba(251,216,154,' + alpha + ')';
                 ctx.beginPath();
                 ctx.arc(px, py, sp.size, 0, Math.PI * 2);
                 ctx.fill();
@@ -961,7 +961,7 @@
             var bmp = this._nameSprite.bitmap;
             bmp.clear();
             bmp.fontSize = 12;
-            bmp.textColor = '#ffffff';
+            bmp.textColor = '#f4f4f4';
             bmp.outlineColor = 'rgba(38,43,68,0.95)';
             bmp.outlineWidth = 3;
             bmp.drawText(name, 0, 0, 220, 15, 'center');
@@ -973,7 +973,7 @@
             var nbmp = this._numericSprite.bitmap;
             nbmp.clear();
             nbmp.fontSize = 11;
-            nbmp.textColor = '#ffffff';
+            nbmp.textColor = '#f4f4f4';
             nbmp.outlineColor = 'rgba(38,43,68,0.95)';
             nbmp.outlineWidth = 3;
             nbmp.drawText(numeric, 0, 0, 130, 15, 'right');
@@ -1091,10 +1091,10 @@
             fctx.fillStyle = '#262b44';
             fctx.fillRect(clipLeft, 0, clipW, 15);
             if (fillRight > clipLeft) {
-                fctx.fillStyle = '#c42048';
+                fctx.fillStyle = '#b82c46';
                 fctx.fillRect(clipLeft, 5, fillRight - clipLeft, 5);
             }
-            fctx.strokeStyle = '#493d34';
+            fctx.strokeStyle = '#5c3021';
             fctx.lineWidth = 2;
             fctx.strokeRect(clipLeft + 1, 1, Math.max(0, clipW - 2), 13);
             fctx.restore();
@@ -1139,7 +1139,7 @@
         var lineHalf = 408 * lineEase;
         var lineAlpha = ef < 30 ? 0.85 : Math.max(0, 0.85 * (1 - (ef - 30) / 14));
         if (lineAlpha > 0) {
-            ctx.fillStyle = 'rgba(255,246,220,' + lineAlpha.toFixed(3) + ')';
+            ctx.fillStyle = 'rgba(254,242,221,' + lineAlpha.toFixed(3) + ')';
             ctx.fillRect(cx - lineHalf, 7, lineHalf * 2, 1);
         }
         // Center diamond flash: grows and fades as the frame opens.
@@ -1148,8 +1148,8 @@
         var diaAlpha = Math.max(0, 1 - diaT);
         if (diaAlpha > 0) {
             DoctrineCore.diamond.draw(ctx, cx, cy, diaR, diaR,
-                'rgba(255,240,200,' + (0.9 * diaAlpha).toFixed(3) + ')',
-                'rgba(196,32,72,' + diaAlpha.toFixed(3) + ')', 1);
+                'rgba(253,234,202,' + (0.9 * diaAlpha).toFixed(3) + ')',
+                'rgba(184,44,70,' + diaAlpha.toFixed(3) + ')', 1);
         }
         // Edge diamonds ride the expanding frame ends.
         if (ef >= 6 && ef < 40 && clipRight > clipLeft) {
@@ -1157,15 +1157,15 @@
             var ends = [clipLeft + 2, clipRight - 2];
             for (var i = 0; i < ends.length; i++) {
                 DoctrineCore.diamond.draw(ctx, ends[i], cy, 4, 4,
-                    'rgba(255,240,200,' + edgeAlpha.toFixed(3) + ')', null, 1);
+                    'rgba(253,234,202,' + edgeAlpha.toFixed(3) + ')', null, 1);
             }
         }
         // Bright leading edge on the fill sweep.
         if (ef >= 24 && ef < 50 && sweepW > 0 && sweepW < 816) {
             var sweepAlpha = ef < 44 ? 0.95 : 0.95 * (1 - (ef - 44) / 6);
-            ctx.fillStyle = 'rgba(255,250,230,' + sweepAlpha.toFixed(3) + ')';
+            ctx.fillStyle = 'rgba(254,244,226,' + sweepAlpha.toFixed(3) + ')';
             ctx.fillRect(sweepW - 1, 1, 2, 13);
-            ctx.fillStyle = 'rgba(255,180,190,' + (0.45 * sweepAlpha).toFixed(3) + ')';
+            ctx.fillStyle = 'rgba(246,189,199,' + (0.45 * sweepAlpha).toFixed(3) + ')';
             ctx.fillRect(sweepW - 4, 1, 3, 13);
         }
         ctx.restore();
@@ -1275,8 +1275,8 @@
         this._textBitmap = bmp;
         this._textSprite.bitmap = bmp;
         bmp.fontSize = 14;
-        bmp.textColor = '#ffffff';
-        bmp.outlineColor = 'rgba(38,43,68, 0.85)';
+        bmp.textColor = '#f4f4f4';
+        bmp.outlineColor = 'rgba(38,43,68,0.85)';
         bmp.outlineWidth = 3;
         bmp.drawText(displayText, 0, 0, desiredW, ANN_SLICE_H, 'center');
         bmp._setDirty();
@@ -1510,7 +1510,7 @@
         this._bgSprite = new Sprite(BAR_ASSETS[kind].empty);
         this.addChild(this._bgSprite);
 
-        this._previewSprite = new Sprite(DoctrineCore.gauge.solid('#9dffb0'));
+        this._previewSprite = new Sprite(DoctrineCore.gauge.solid('#a7f5c2'));
         this._previewSprite.visible = false;
         this.addChild(this._previewSprite);
 
@@ -1522,15 +1522,15 @@
         this._fillSprite = new Sprite(BAR_ASSETS[kind].full);
         this.addChild(this._fillSprite);
 
-        this._impactSprite = new Sprite(DoctrineCore.gauge.solid('#ffffff'));
+        this._impactSprite = new Sprite(DoctrineCore.gauge.solid('#f4f4f4'));
         this._impactSprite.visible = false;
         this.addChild(this._impactSprite);
 
-        this._gainSprite = new Sprite(DoctrineCore.gauge.solid('#ffffff'));
+        this._gainSprite = new Sprite(DoctrineCore.gauge.solid('#f4f4f4'));
         this._gainSprite.visible = false;
         this.addChild(this._gainSprite);
 
-        this._ghostSprite = new Sprite(DoctrineCore.gauge.solid('rgba(255,243,161,0.75)'));
+        this._ghostSprite = new Sprite(DoctrineCore.gauge.solid('rgba(251,220,165,0.75)'));
         this._ghostSprite.visible = false;
         this.addChild(this._ghostSprite);
 
@@ -1715,8 +1715,8 @@
         if (this._previewDelta !== 0) {
             var previewTo = Math.max(0, Math.min(1, targetRatio + this._previewDelta));
             this._previewSprite.bitmap = DoctrineCore.gauge.solid(
-                this._previewDelta > 0 ? 'rgba(157,255,176,0.82)' :
-                'rgba(255,255,255,0.72)');
+                this._previewDelta > 0 ? 'rgba(167,245,194,0.82)' :
+                'rgba(244,244,244,0.72)');
             this._placeSegment(this._previewSprite, targetRatio, previewTo, 2);
             this._previewSprite.opacity = 255;
         } else this._previewSprite.visible = false;
@@ -1732,7 +1732,7 @@
             var gainEdge = Math.max(this._gainFrom, this._displayRatio);
             this._placeSegment(this._gainSprite, Math.max(0, gainEdge - 0.018), gainEdge, 1);
             this._gainSprite.bitmap = DoctrineCore.gauge.solid(
-                '#c8ffd2');
+                '#cef9dd');
             this._gainSprite.opacity = Math.round(255 * this._gainTimer / 12);
         } else this._gainSprite.visible = false;
 
@@ -1795,8 +1795,8 @@
         var bmp = new Bitmap(24, 24);
         var ctx = bmp._context;
         var grad = ctx.createRadialGradient(12, 12, 1, 12, 12, 12);
-        grad.addColorStop(0, 'rgba(110,200,255,0.85)');
-        grad.addColorStop(0.5, 'rgba(60,150,255,0.35)');
+        grad.addColorStop(0, 'rgba(116,190,249,0.85)');
+        grad.addColorStop(0.5, 'rgba(79,117,236,0.35)');
         grad.addColorStop(1, 'rgba(60,150,255,0)');
         ctx.fillStyle = grad;
         ctx.fillRect(0, 0, 24, 24);
@@ -1897,7 +1897,7 @@
                 var cs = this._stateFor(units, c);
                 if (cs > this._stateFor(prevUnits, c)) {
                     this._stars[c].pendingState = cs;
-                    this._stars[c].pendingTimer = 26 + charged.length * 4;
+                    this._stars[c].pendingTimer = 66 + charged.length * 10;
                     charged.push(this._stars[c]);
                 }
             }
@@ -2063,7 +2063,7 @@
         this.addChild(this._guardBadge);
 
         this._readyDiamond = new Sprite(BAR_ASSETS.readyDiamond);
-        this._readyDiamond.tint = 0xeed84c;
+        this._readyDiamond.tint = 0xf6b544;
         this._readyDiamond.anchor.x = 0.5;
         this._readyDiamond.anchor.y = 0.5;
         this._readyDiamond.x = 0;
@@ -2085,12 +2085,12 @@
         ctx.lineTo(3, 10);
         ctx.lineTo(2, 3);
         ctx.closePath();
-        ctx.fillStyle = '#cfd8dc';
+        ctx.fillStyle = '#c9d5dd';
         ctx.fill();
         ctx.strokeStyle = '#262b44';
         ctx.lineWidth = 2;
         ctx.stroke();
-        ctx.fillStyle = '#37474f';
+        ctx.fillStyle = '#303a5d';
         ctx.fillRect(7, 4, 2, 7);
         ctx.restore();
         bmp._setDirty();
@@ -2113,17 +2113,17 @@
         // Active (current turn) is marked by the yellow rect snake
         // around the portrait, not by an overlay bracket/chevron.
         if (targeted) {
-            corner(6, 6, 1, 1, '#60ff80');
-            corner(50, 6, -1, 1, '#60ff80');
-            corner(6, 50, 1, -1, '#60ff80');
-            corner(50, 50, -1, -1, '#60ff80');
+            corner(6, 6, 1, 1, '#71ee9c');
+            corner(50, 6, -1, 1, '#71ee9c');
+            corner(6, 50, 1, -1, '#71ee9c');
+            corner(50, 50, -1, -1, '#71ee9c');
         }
         if (lowHp && !dead) {
             var pulse = 0.55 + Math.sin(Graphics.frameCount * 0.22) * 0.35;
-            ctx.strokeStyle = 'rgba(255,64,72,' + pulse + ')';
+            ctx.strokeStyle = 'rgba(233,86,113,' + pulse + ')';
             ctx.lineWidth = 2;
             ctx.strokeRect(5, 5, 46, 46);
-            ctx.fillStyle = '#ff4048';
+            ctx.fillStyle = '#e95671';
             ctx.beginPath();
             ctx.moveTo(10, 13);
             ctx.lineTo(7, 9);
@@ -2140,7 +2140,7 @@
             ctx.stroke();
         }
         if (dead) {
-            ctx.strokeStyle = '#ff4048';
+            ctx.strokeStyle = '#e95671';
             ctx.lineWidth = 4;
             ctx.beginPath();
             ctx.moveTo(7, 7);
@@ -2598,7 +2598,7 @@
         this._partsContainer = new Sprite();
         this.addChild(this._partsContainer);
 
-        this._iconSprite = new Sprite(ACTION_ICON_BMPS[this._iconId] || DoctrineCore.skin.fallbackRect(24, 24, 'rgba(255,255,255,0.2)', '#ffffff'));
+        this._iconSprite = new Sprite(ACTION_ICON_BMPS[this._iconId] || DoctrineCore.skin.fallbackRect(24, 24, 'rgba(244,244,244,0.2)', '#f4f4f4'));
         this._iconSprite.anchor.x = 0.5;
         this._iconSprite.anchor.y = 0.5;
         this._iconSprite.scale.x = this._flipSide ? -1 : 1;
@@ -2728,8 +2728,8 @@
     Sprite_DiamondActionNode.prototype._makeLabelBitmap = function(totalBodyW) {
         var bmp = new Bitmap(totalBodyW, ACTION_SPRITE_H);
         bmp.fontSize = ACTION_NODE_FONT_SZ;
-        bmp.textColor = this._enabled ? '#ffffff' : '#9aa0a6';
-        bmp.outlineColor = 'rgba(38,43,68, 0.85)';
+        bmp.textColor = this._enabled ? '#f4f4f4' : '#87a2b6';
+        bmp.outlineColor = 'rgba(38,43,68,0.85)';
         bmp.outlineWidth = 3;
         bmp.drawText(
             this._label,
@@ -2751,7 +2751,7 @@
         var halfIcon = ACTION_SPRITE_H * 0.5;
         var sheetBmp = (ACTION_MENU_SHEET_BMP && ACTION_MENU_SHEET_BMP.isReady())
             ? ACTION_MENU_SHEET_BMP
-            : DoctrineCore.skin.fallbackRect(ACTION_BODY_W + ACTION_BORDER_W, ACTION_SPRITE_H, 'rgba(22, 28, 42, 0.9)', '#b0c4de');
+            : DoctrineCore.skin.fallbackRect(ACTION_BODY_W + ACTION_BORDER_W, ACTION_SPRITE_H, 'rgba(40,51,98,0.9)', '#acb9e2');
 
         if (this._flipSide) {
             var rightEdge = -halfIcon;
@@ -2942,8 +2942,8 @@
         this._pulseFrame = 0;
         this._compassBreathePhase = 0;
 
-        this._currentModeTint = [255, 216, 59];
-        this._targetModeTint = [255, 216, 59];
+        this._currentModeTint = [247, 182, 67];
+        this._targetModeTint = [247, 182, 67];
 
         this._pointerInitialized = false;
         this._pointerCurrentX = 0;
@@ -3018,7 +3018,7 @@
         this.addChild(this._tooltipSpr);
 
         this._escapeHintSpr = new Sprite(DoctrineCore.text.bitmap(
-            160, 16, 'F \u2014 Escape', 12, 'rgba(220,226,240,0.85)', 'center'));
+            160, 16, 'F \u2014 Escape', 12, 'rgba(218,224,242,0.85)', 'center'));
         this._escapeHintSpr.anchor.x = 0.5;
         this._escapeHintSpr.x = cx;
         this._escapeHintSpr.y = cy + ry + 22;

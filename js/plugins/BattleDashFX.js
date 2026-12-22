@@ -42,7 +42,7 @@
     var DASH_ECHO_MAX_COUNT      = 5;
     var DASH_ECHO_STEP_FRAMES    = 3;
     var DASH_ECHO_BASE_OPACITY   = 200;
-    var DASH_ECHO_TINT_COLOR     = '#9be7ff';
+    var DASH_ECHO_TINT_COLOR     = '#9fd2fb';
 
     var _dashEchoTintCache = {};
     function getDashEchoBitmap(srcBmp, frameRect, tintHex) {

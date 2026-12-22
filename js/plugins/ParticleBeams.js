@@ -10,7 +10,7 @@
  * @type boolean
  * @on Show
  * @off Hide
- * @desc Draw bright green (#00FF00) crosshairs on battler anchor points in Scene_Battle for tuning.
+ * @desc Draw bright green (#1be461) crosshairs on battler anchor points in Scene_Battle for tuning.
  * @default false
  *
  * @param Default Count
@@ -1206,7 +1206,7 @@
         var ix = Math.round(x);
         var iy = Math.round(y);
         var arm = 7;
-        var green = '#00FF00';
+        var green = '#1be461';
 
         bmp.clearRect(ix - arm - 1, iy - arm - 1, (arm + 1) * 2 + 1, (arm + 1) * 2 + 1);
         bmp.fillRect(ix - arm, iy, arm * 2 + 1, 1, green);

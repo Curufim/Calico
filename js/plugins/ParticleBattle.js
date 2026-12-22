@@ -71,7 +71,7 @@
             impact: ['ember_a', 'ember_b', 'spark_a', 'spark_b', 'flame_a'],
             aura: ['ember_a', 'ember_b', 'mote_a'],
             flip: 'flame_flip', blend: 'add',
-            colors: ['#ffffff', '#ffd23e', '#ff6a1a', '#7a1608'],
+            colors: ['#f4f4f4', '#f7b746', '#f65823', '#792509'],
             gravityY: -0.03, impactGravityY: 0.02, se: 'Fire1', impactCount: 16
         },
         water: {
@@ -80,7 +80,7 @@
             impact: ['droplet_a', 'droplet_b', 'splash_a', 'splash_b', 'bubble_a'],
             aura: ['bubble_a', 'bubble_b', 'droplet_a'],
             flip: 'splash_flip', blend: 'add',
-            colors: ['#ffffff', '#bfe9ff', '#2f7fe0', '#123a7a'],
+            colors: ['#f4f4f4', '#c2e2fc', '#385ed7', '#182e74'],
             gravityY: 0.01, impactGravityY: 0.09, se: 'Water1', impactCount: 15
         },
         earth: {
@@ -89,7 +89,7 @@
             impact: ['shard_a', 'shard_b', 'shard_c', 'dust_a', 'dust_b'],
             aura: ['dust_a', 'dust_b', 'mote_b'],
             flip: 'smoke_flip', blend: 'normal',
-            colors: ['#fff2d8', '#e0a458', '#9a5a24', '#4a2c10'],
+            colors: ['#fdf0da', '#e67752', '#a33d1b', '#462114'],
             gravityY: 0.02, impactGravityY: 0.13, se: 'Earth1', impactCount: 15
         },
         air: {
@@ -98,7 +98,7 @@
             impact: ['spark_a', 'spark_c', 'wave_a', 'wave_b', 'leaf_b'],
             aura: ['mote_a', 'mote_b', 'leaf_c'],
             flip: 'spark_flip', blend: 'add',
-            colors: ['#ffffff', '#dcfff4', '#7fe8d8', '#2a7a86'],
+            colors: ['#f4f4f4', '#ddfcfe', '#78e8ef', '#2a7e86'],
             gravityY: -0.015, impactGravityY: -0.01, se: 'Wind1', impactCount: 14
         },
         holy: {
@@ -107,7 +107,7 @@
             impact: ['star_a', 'star_b', 'spark_b', 'halo_b', 'rune_b'],
             aura: ['star_a', 'mote_a', 'halo_a'],
             flip: 'rune_flip', blend: 'add',
-            colors: ['#ffffff', '#fff3b0', '#f4c542', '#9a6a10'],
+            colors: ['#f4f4f4', '#fce2b3', '#f7b43f', '#a16a09'],
             gravityY: -0.02, impactGravityY: -0.02, se: 'Bell1', impactCount: 15
         },
         shadow: {
@@ -116,7 +116,7 @@
             impact: ['smoke_a', 'smoke_b', 'smoke_c', 'mote_b', 'shard_c'],
             aura: ['smoke_a', 'smoke_c', 'mote_b'],
             flip: 'smoke_flip', blend: 'add',
-            colors: ['#e8dcff', '#a678ff', '#5a2ea6', '#180a33'],
+            colors: ['#e1e2fa', '#8a8fed', '#36399e', '#12132b'],
             gravityY: -0.01, impactGravityY: 0.01, se: 'Darkness1', impactCount: 15
         },
         poison: {
@@ -125,7 +125,7 @@
             impact: ['bubble_a', 'bubble_b', 'droplet_a', 'droplet_b', 'splash_b'],
             aura: ['bubble_a', 'bubble_b', 'mote_a'],
             flip: 'splash_flip', blend: 'add',
-            colors: ['#f4ffd8', '#b8f04a', '#4fae1e', '#173d08'],
+            colors: ['#e9fdda', '#92ee4c', '#5bb319', '#11341d'],
             gravityY: -0.02, impactGravityY: 0.05, se: 'Poison', impactCount: 14
         },
         heal: {
@@ -134,7 +134,7 @@
             impact: ['star_a', 'star_b', 'petal_a', 'petal_b', 'halo_b'],
             aura: ['petal_a', 'star_a', 'mote_a'],
             flip: 'rune_flip', blend: 'add',
-            colors: ['#ffffff', '#d8ffd0', '#5fd86a', '#1e6a3a'],
+            colors: ['#f4f4f4', '#d5fae2', '#62d58a', '#1f6939'],
             gravityY: -0.025, impactGravityY: -0.04, se: 'Heal1', impactCount: 14
         },
         physical: {
@@ -143,7 +143,7 @@
             impact: ['spark_a', 'spark_b', 'spark_c', 'shard_a', 'dust_b'],
             aura: ['dust_a', 'mote_b'],
             flip: 'spark_flip', blend: 'add',
-            colors: ['#ffffff', '#e8eef4', '#93a5b8', '#3a4654'],
+            colors: ['#f4f4f4', '#eeeff1', '#87a2b6', '#313b5b'],
             gravityY: 0.01, impactGravityY: 0.07, se: 'Magic1', impactCount: 13
         }
     };
@@ -157,34 +157,34 @@
 
     var STATUS_AURAS = {
         poison:  { priority: 80, anchor: 'chest', images: ['bubble_a', 'bubble_b', 'mote_a'],
-                   colors: ['#f4ffd8', '#9fe84a', '#2e7a12'], blend: 'add',
+                   colors: ['#e9fdda', '#8eea48', '#197338'], blend: 'add',
                    interval: 13, lifeMin: 34, lifeMax: 52, gravityY: -0.035, waveAmp: 5, waveFreq: 0.09 },
         blind:   { priority: 65, anchor: 'head', images: ['smoke_a', 'smoke_b', 'diamond_b'],
-                   colors: ['#cfc4e8', '#6a5a9a', '#241a3d'], blend: 'normal',
+                   colors: ['#c5c7e7', '#5d748d', '#1e2039'], blend: 'normal',
                    interval: 16, lifeMin: 36, lifeMax: 54, gravityY: 0.004, swirl: 0.02 },
         silence: { priority: 70, anchor: 'head', images: ['rune_a', 'rune_b', 'diamond_a'],
-                   colors: ['#e8e4f4', '#9a8fc4', '#3d3566'], blend: 'add',
+                   colors: ['#e4e5f4', '#8ba6ba', '#343d58'], blend: 'add',
                    interval: 17, lifeMin: 32, lifeMax: 48, gravityY: 0.02 },
         regen:   { priority: 55, anchor: 'chest', images: ['petal_a', 'petal_b', 'star_a'],
-                   colors: ['#ffffff', '#b8ffc8', '#2e9a4a'], blend: 'add',
+                   colors: ['#f4f4f4', '#bff8d3', '#2e9a54'], blend: 'add',
                    interval: 14, lifeMin: 38, lifeMax: 58, gravityY: -0.04, waveAmp: 4, waveFreq: 0.07 },
         sleep:   { priority: 75, anchor: 'head', images: ['mote_a', 'mote_b', 'star_b'],
-                   colors: ['#ffffff', '#bcd4ff', '#4a62b8'], blend: 'add',
+                   colors: ['#f4f4f4', '#c3cff8', '#4360bf'], blend: 'add',
                    interval: 18, lifeMin: 44, lifeMax: 66, gravityY: -0.018, waveAmp: 6, waveFreq: 0.05 },
         fury:    { priority: 60, anchor: 'chest', images: ['flame_a', 'flame_b', 'ember_a'],
-                   colors: ['#ffffff', '#ffb03e', '#c41e0e'], blend: 'add',
+                   colors: ['#f4f4f4', '#f77246', '#c23c10'], blend: 'add',
                    interval: 9, lifeMin: 24, lifeMax: 38, gravityY: -0.06 },
         immune:  { priority: 90, anchor: 'chest', images: ['halo_a', 'halo_b', 'ring_a'],
-                   colors: ['#ffffff', '#ffeeb0', '#c49a2a'], blend: 'add',
+                   colors: ['#f4f4f4', '#fce2b3', '#d79117'], blend: 'add',
                    interval: 20, lifeMin: 40, lifeMax: 56, gravityY: -0.008, scaleStart: 0.5, scaleEnd: 0.9 },
         haste:   { priority: 50, anchor: 'chest', images: ['slash_a', 'mote_a', 'spark_b'],
-                   colors: ['#ffffff', '#ffd09a', '#ff8a2a'], blend: 'add',
+                   colors: ['#f4f4f4', '#fbb59e', '#f66433'], blend: 'add',
                    interval: 11, lifeMin: 20, lifeMax: 32, gravityY: 0, speedMin: 0.7, speedMax: 1.4 },
         slow:    { priority: 50, anchor: 'chest', images: ['droplet_b', 'mote_b', 'bubble_b'],
-                   colors: ['#f0e4ff', '#c49aff', '#5a2ea6'], blend: 'add',
+                   colors: ['#e5e5fb', '#a8a8f1', '#36399e'], blend: 'add',
                    interval: 16, lifeMin: 42, lifeMax: 64, gravityY: 0.028 },
         counter: { priority: 100, anchor: 'chest', images: ['diamond_a', 'diamond_b', 'slash_b'],
-                   colors: ['#ffffff', '#ffe98a', '#d8a41e'], blend: 'add',
+                   colors: ['#f4f4f4', '#fad38f', '#e59811'], blend: 'add',
                    interval: 15, lifeMin: 26, lifeMax: 40, gravityY: -0.012, ring: true }
     };
 
@@ -654,7 +654,7 @@
             angleMin: 0, angleMax: 360, swirl: 0.06, gravityY: -0.02,
             scaleStart: 0.55, scaleEnd: 0.12,
             opacityStart: 240, opacityEnd: 0, easing: 'easeOut',
-            colorStart: '#ffffff', colorMid: '#ffe98a', colorEnd: '#d8a41e', colorMidPoint: 0.35
+            colorStart: '#f4f4f4', colorMid: '#fad38f', colorEnd: '#e59811', colorMidPoint: 0.35
         });
 
         pc.registerPreset('particlebattle_counter_execute', {
@@ -666,7 +666,7 @@
             angleMin: 0, angleMax: 360, damping: 0.9,
             scaleStart: 0.7, scaleEnd: 0.1,
             opacityStart: 250, opacityEnd: 0, easing: 'easeOut',
-            colorStart: '#ffffff', colorMid: '#ffe98a', colorEnd: '#b87a10', colorMidPoint: 0.3
+            colorStart: '#f4f4f4', colorMid: '#fad38f', colorEnd: '#b73a11', colorMidPoint: 0.3
         });
 
         pc.registerPreset('particlebattle_death_ally', {
@@ -678,7 +678,7 @@
             angleMin: 230, angleMax: 310, gravityY: -0.03, waveAmp: 4, waveFreq: 0.06,
             scaleStart: 0.55, scaleEnd: 0.12,
             opacityStart: 190, opacityEnd: 0, easing: 'easeOut',
-            colorStart: '#ffffff', colorMid: '#cfdcff', colorEnd: '#5a6ea6', colorMidPoint: 0.4
+            colorStart: '#f4f4f4', colorMid: '#d4ddfa', colorEnd: '#637a92', colorMidPoint: 0.4
         });
 
         pc.registerPreset('particlebattle_death_enemy', {
@@ -691,7 +691,7 @@
             angleMin: 0, angleMax: 360, damping: 0.95, gravityY: -0.015, swirl: 0.025,
             scaleStart: 0.7, scaleEnd: 0.1,
             opacityStart: 235, opacityEnd: 0, easing: 'easeOut',
-            colorStart: '#ffffff', colorMid: '#b8a6e8', colorEnd: '#2a1a4d', colorMidPoint: 0.35,
+            colorStart: '#f4f4f4', colorMid: '#aaafe4', colorEnd: '#1c1f4b', colorMidPoint: 0.35,
             subEmitters: [
                 { trigger: 'death', count: 1, probability: 0.3, inheritColor: true,
                   config: { images: ['mote_a', 'mote_b'], blend: 'add',
@@ -712,7 +712,7 @@
             waveAmp: 4, waveFreq: 0.06,
             scaleStart: 0.5, scaleEnd: 0.1,
             opacityStart: 175, opacityEnd: 0, easing: 'easeOut',
-            colorStart: '#fff3d8', colorMid: '#ff9a3e', colorEnd: '#5a1408', colorMidPoint: 0.4
+            colorStart: '#fdf0da', colorMid: '#f77246', colorEnd: '#5a1d08', colorMidPoint: 0.4
         });
 
         images = images.concat(['ring_a', 'ring_b', 'ring_flip', 'rune_flip',
@@ -820,7 +820,7 @@
                 bh.nextRingFrame = st.frame + BOSS_RING_INTERVAL;
                 var bfeet = anchorPos(scene, bh.battler, 'feet', false);
                 ringPulse(scene, bfeet.x, bfeet.y + 2, 'particlebattle:boss',
-                    ['#fff3d8', '#ff9a3e', '#7a2408'], 2.0, 36, true);
+                    ['#fdf0da', '#f77246', '#792509'], 2.0, 36, true);
             }
         }
     }
@@ -1275,11 +1275,11 @@
             execute ? 'particlebattle_counter_execute' : 'particlebattle_counter_queue',
             pos.x, pos.y, execute ? 11 : 8, 'particlebattle:counter');
         ringPulse(scene, pos.x, pos.y, 'particlebattle:counter',
-            ['#ffffff', '#ffe98a', '#d8a41e'], execute ? 1.35 : 1.05, 22, false);
+            ['#f4f4f4', '#fad38f', '#e59811'], execute ? 1.35 : 1.05, 22, false);
         if (!execute) {
             var feet = anchorPos(scene, battler, 'feet', false);
             ringPulse(scene, feet.x, feet.y + 2, 'particlebattle:counter',
-                ['#ffffff', '#ffe98a', '#d8a41e'], 1.25, 28, true);
+                ['#f4f4f4', '#fad38f', '#e59811'], 1.25, 28, true);
         }
         playSe(execute ? 'Slash1' : 'Bell1', execute ? 42 : 30, execute ? 108 : 124);
         _counters.counter++;
@@ -1301,7 +1301,7 @@
             ally ? 'particlebattle_death_ally' : 'particlebattle_death_enemy',
             pos.x, pos.y, ally ? 14 : 26, 'particlebattle:death');
         ringPulse(scene, pos.x, pos.y, 'particlebattle:death',
-            ally ? ['#ffffff', '#cfdcff', '#5a6ea6'] : ['#ffffff', '#b8a6e8', '#2a1a4d'],
+            ally ? ['#f4f4f4', '#d4ddfa', '#637a92'] : ['#f4f4f4', '#aaafe4', '#1c1f4b'],
             ally ? 1.15 : 1.6, 28, false);
         if (!ally) flipbookAccent(scene, 'shadow', pos.x, pos.y, 'particlebattle:death', 1.2);
         residue(scene, battler, ally ? 'holy' : 'shadow', 'death', null, null);

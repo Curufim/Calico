@@ -111,7 +111,7 @@
     var WIGGLE_FREQ          = 1.25;
 
     var SELECTION_PAD        = 2;
-    var COLUMN_BG_COLOR      = 'rgba(255, 255, 255, 0.07)';
+    var COLUMN_BG_COLOR      = 'rgba(244,244,244,0.07)';
     var SNAKE_THICKNESS      = 2;
     var SNAKE_LENGTH         = 36;
     var SNAKE_SPEED          = 0.85;
@@ -323,8 +323,8 @@
             gaugeFontSize--;
         }
         textBmp.fontSize = gaugeFontSize;
-        textBmp.textColor = '#ffffff';
-        textBmp.outlineColor = 'rgba(38,43,68, 0.92)';
+        textBmp.textColor = '#f4f4f4';
+        textBmp.outlineColor = 'rgba(38,43,68,0.92)';
         textBmp.outlineWidth = GAUGE_OUTLINE_WIDTH;
         textBmp.drawText(label, gTextX, gTextY,
             Math.max(12, barW - gTextX - 2, DC.text.width(label, gaugeFontSize)), barH, 'left');
@@ -371,15 +371,15 @@
         hBmp.fontSize = FONT_SIZE_LEVEL;
         hBmp.outlineWidth = TEXT_OUTLINE_WIDTH;
         var lvW = DC.text.width(lvText, FONT_SIZE_LEVEL) + 6;
-        hBmp.textColor = '#ffd83b';
-        hBmp.outlineColor = 'rgba(38,43,68, 0.85)';
+        hBmp.textColor = '#f7b643';
+        hBmp.outlineColor = 'rgba(38,43,68,0.85)';
         var lvX = Math.round(ACTOR_NAME_OFFSET_X + DC.text.width(actor.name() || '', FONT_SIZE_ACTOR_NAME) + 8 + LEVEL_TEXT_OFFSET_X);
         var lvY = Math.round(LEVEL_TEXT_OFFSET_Y);
         hBmp.drawText(lvText, lvX, lvY, lvW, 20, 'left');
 
         hBmp.fontSize = FONT_SIZE_ACTOR_NAME;
         hBmp.outlineWidth = TEXT_OUTLINE_WIDTH;
-        hBmp.textColor = isDead ? '#9aa3b2' : '#f7f9ff';
+        hBmp.textColor = isDead ? '#88a3b6' : '#f4f4f4';
         var nameX = Math.round(ACTOR_NAME_OFFSET_X);
         var nameY = Math.round(ACTOR_NAME_OFFSET_Y);
         hBmp.drawText(actor.name() || '', nameX, nameY, Math.max(24, DC.text.width(actor.name() || '', FONT_SIZE_ACTOR_NAME) + 4), 22, 'left');
@@ -388,10 +388,10 @@
         var sBmp = this._statsBmp;
         sBmp.clear();
         var stats = [
-            { label: 'ATK', val: actor.atk, tint: 'rgba(255, 130, 130, 0.58)' },
-            { label: 'AGI', val: actor.agi, tint: 'rgba(130, 185, 255, 0.58)' },
-            { label: 'DEF', val: actor.def, tint: 'rgba(130, 235, 155, 0.58)' },
-            { label: 'LCK', val: actor.luk, tint: 'rgba(255, 185, 115, 0.58)' }
+            { label: 'ATK', val: actor.atk, tint: 'rgba(240,145,162,0.58)' },
+            { label: 'AGI', val: actor.agi, tint: 'rgba(142,166,243,0.58)' },
+            { label: 'DEF', val: actor.def, tint: 'rgba(136,229,168,0.58)' },
+            { label: 'LCK', val: actor.luk, tint: 'rgba(249,153,121,0.58)' }
         ];
         var labelColW = DC.text.width('ATK', FONT_SIZE_STAT_LABEL) + 4;
         var valColX = Math.round(STAT_LABEL_OFFSET_X) + labelColW + 10;
@@ -399,7 +399,7 @@
         for (var i = 0; i < stats.length; i++) {
             var y = Math.round(i * STAT_LINE_H);
             sBmp.fontSize = FONT_SIZE_STAT_LABEL;
-            sBmp.outlineColor = 'rgba(38,43,68, 0.78)';
+            sBmp.outlineColor = 'rgba(38,43,68,0.78)';
             sBmp.outlineWidth = TEXT_OUTLINE_WIDTH;
             sBmp.textColor = stats[i].tint;
             sBmp.drawText(
@@ -413,7 +413,7 @@
 
             sBmp.fontSize = FONT_SIZE_STAT_VALUE;
             sBmp.outlineWidth = TEXT_OUTLINE_WIDTH;
-            sBmp.textColor = isDead ? '#8d96a5' : '#eef3fc';
+            sBmp.textColor = isDead ? '#819bb0' : '#e6ebfa';
             sBmp.drawText(
                 String(stats[i].val != null ? stats[i].val : 0),
                 Math.round(valColX + STAT_VALUE_OFFSET_X),
@@ -427,7 +427,7 @@
 
         var fBmp = (this._frameBmp && this._frameBmp.isReady() && this._frameBmp.width > 0)
             ? this._frameBmp
-            : DC.skin.fallbackRect(PORTRAIT_SIZE, PORTRAIT_SIZE, 'rgba(20, 26, 38, 0.92)', 'rgba(200, 214, 238, 0.55)');
+            : DC.skin.fallbackRect(PORTRAIT_SIZE, PORTRAIT_SIZE, 'rgba(40,49,93,0.92)', 'rgba(199,209,239,0.55)');
         this._frameSpr.bitmap = fBmp;
         this._frameSpr.setFrame(0, 0, fBmp.width, fBmp.height);
         this._frameSpr.scale.x = PORTRAIT_SIZE / fBmp.width;
@@ -496,13 +496,13 @@
             this._skillsSig = sig;
             var kBmp = this._skillsBmp;
             kBmp.clear();
-            kBmp.outlineColor = 'rgba(38,43,68, 0.85)';
+            kBmp.outlineColor = 'rgba(38,43,68,0.85)';
             kBmp.outlineWidth = TEXT_OUTLINE_WIDTH;
             kBmp.fontSize = 13;
-            kBmp.textColor = '#ffd83b';
+            kBmp.textColor = '#f7b643';
             kBmp.drawText('Skills', 0, 0, DC.text.width('Skills', 13) + 4, 18, 'left');
             kBmp.fontSize = 12;
-            kBmp.textColor = isDead ? '#8d96a5' : '#eef3fc';
+            kBmp.textColor = isDead ? '#819bb0' : '#e6ebfa';
             var shown = Math.min(skillList.length, 8);
             for (var sj = 0; sj < shown; sj++) {
                 kBmp.drawText(skillList[sj], 2, 18 + sj * 16,
@@ -659,7 +659,7 @@
         this._panelRoot.addChild(this._snakeBorder);
 
         this._tooltipSpr = DC.tooltip.create({
-            fontSize: FONT_SIZE_TOOLTIP, border: '#ffd83b',
+            fontSize: FONT_SIZE_TOOLTIP, border: '#f7b643',
             offsetX: 10, offsetY: -28
         });
         this._rootLayer.addChild(this._tooltipSpr);

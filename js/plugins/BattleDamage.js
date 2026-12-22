@@ -141,7 +141,7 @@
             shakeAmpY:     0.0,
             shakeFreqX:    0.0,
             shakeFreqY:    0.0,
-            tintHex:       '#4dff77'
+            tintHex:       '#60ec90'
         },
         mp: {
             entryScale:    0.74,
@@ -155,7 +155,7 @@
             shakeAmpY:     0.0,
             shakeFreqX:    0.0,
             shakeFreqY:    0.0,
-            tintHex:       '#55b8ff'
+            tintHex:       '#5cb3f8'
         },
         revive: {
             entryScale:    0.78,
@@ -169,7 +169,7 @@
             shakeAmpY:     0.0,
             shakeFreqX:    0.0,
             shakeFreqY:    0.0,
-            tintHex:       '#ffd940'
+            tintHex:       '#f7b848'
         }
     };
 
@@ -269,10 +269,10 @@
             var cy = GLYPH_H * 0.5 + 1;
 
             ctx.lineWidth = 4;
-            ctx.strokeStyle = 'rgba(38,43,68, 0.9)';
+            ctx.strokeStyle = 'rgba(38,43,68,0.9)';
             ctx.strokeText(ch, cx, cy);
 
-            ctx.fillStyle = '#ffffff';
+            ctx.fillStyle = '#f4f4f4';
             ctx.fillText(ch, cx, cy);
         }
         ctx.restore();
@@ -303,9 +303,9 @@
     }
 
     function hexToNumberTint(hex) {
-        if (!hex || typeof hex !== 'string') return 0xFFFFFF;
+        if (!hex || typeof hex !== 'string') return 0xf4f4f4;
         var clean = hex.replace('#', '');
-        if (clean.length !== 6) return 0xFFFFFF;
+        if (clean.length !== 6) return 0xf4f4f4;
         return parseInt(clean, 16);
     }
 

@@ -291,7 +291,7 @@
         var bitmap = new Bitmap(width, height);
         var ctx = bitmap.context;
         ctx.save();
-        ctx.strokeStyle = 'rgba(4, 6, 12, 0.34)';
+        ctx.strokeStyle = 'rgba(11,14,24,0.34)';
         ctx.lineWidth = 1;
         ctx.beginPath();
         for (var x = 16; x < width; x += 16) {
@@ -303,7 +303,7 @@
             ctx.lineTo(width, y + 0.5);
         }
         ctx.stroke();
-        ctx.strokeStyle = 'rgba(255, 242, 92, 0.055)';
+        ctx.strokeStyle = 'rgba(248,194,99,0.055)';
         ctx.beginPath();
         for (var x2 = 15; x2 < width; x2 += 16) {
             ctx.moveTo(x2 + 0.5, 0);
@@ -329,8 +329,8 @@
             width * 0.5, height * 0.5, radius
         );
         gradient.addColorStop(0, 'rgba(0, 0, 0, 0)');
-        gradient.addColorStop(0.72, 'rgba(3, 5, 14, 0.08)');
-        gradient.addColorStop(1, 'rgba(2, 3, 10, 0.34)');
+        gradient.addColorStop(0.72, 'rgba(10,13,25,0.08)');
+        gradient.addColorStop(1, 'rgba(38,43,68,0.34)');
         ctx.fillStyle = gradient;
         ctx.fillRect(0, 0, width, height);
         bitmap.smooth = true;
@@ -347,7 +347,7 @@
         tile.width = tileSize;
         tile.height = tileSize;
         var ctx = tile.getContext('2d');
-        ctx.fillStyle = '#ffffff';
+        ctx.fillStyle = '#f4f4f4';
         for (var y = 0; y < 8; y++) {
             for (var x = 0; x < 8; x++) {
                 if (BAYER_8[y][x] < level) {
@@ -543,7 +543,7 @@
                 accentCtx.globalCompositeOperation = 'destination-out';
                 fillMaskRings(accentCtx, transition, progress);
                 accentCtx.globalCompositeOperation = 'source-in';
-                accentCtx.fillStyle = '#fff25c';
+                accentCtx.fillStyle = '#f8c263';
                 accentCtx.fillRect(0, 0, width, height);
                 accentCtx.restore();
                 ctx.save();

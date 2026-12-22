@@ -197,7 +197,7 @@
         return DC.cache.bitmap('partyArrowFallback', ARROW_SRC_W, ARROW_SRC_H,
             function(bmp, ctx) {
                 ctx.save();
-                ctx.fillStyle = '#ffd83b';
+                ctx.fillStyle = '#f7b643';
                 ctx.beginPath();
                 ctx.moveTo(18, 2);
                 ctx.lineTo(3, 8);
@@ -216,10 +216,10 @@
                 ctx.save();
                 ctx.beginPath();
                 ctx.arc(size / 2, size / 2, size / 2 - 2, 0, Math.PI * 2);
-                ctx.fillStyle = '#ffd83b';
+                ctx.fillStyle = '#f7b643';
                 ctx.fill();
                 ctx.lineWidth = 2;
-                ctx.strokeStyle = '#b88214';
+                ctx.strokeStyle = '#c17f0b';
                 ctx.stroke();
                 ctx.restore();
             });
@@ -402,7 +402,7 @@
 
     Scene_PartyMenu.prototype._createBackground = function() {
         var bgBmp = new Bitmap(SCREEN_W, SCREEN_H);
-        bgBmp.gradientFillRect(0, 0, SCREEN_W, SCREEN_H, '#161b26', '#0a0d14', true);
+        bgBmp.gradientFillRect(0, 0, SCREEN_W, SCREEN_H, '#28325e', '#262c47', true);
         this._bgSprite = new Sprite(bgBmp);
         this.addChild(this._bgSprite);
 
@@ -611,7 +611,7 @@
 
         var label = String(gold);
         var textW = Math.max(12, DC.text.width(label, 18));
-        var bmp = DC.text.bitmap(textW, 28, label, 18, '#ffd83b', 'right', 3);
+        var bmp = DC.text.bitmap(textW, 28, label, 18, '#f7b643', 'right', 3);
         this._goldTextBmp = bmp;
         this._goldTextSpr.bitmap = bmp;
 
@@ -656,7 +656,7 @@
 
     Scene_PartyMenu.prototype._createTooltip = function() {
         this._tooltipSpr = DC.tooltip.create({
-            fontSize: TOOLTIP_FONT_SIZE, border: '#ffd83b',
+            fontSize: TOOLTIP_FONT_SIZE, border: '#f7b643',
             offsetX: 10, offsetY: -28
         });
         this.addChild(this._tooltipSpr);
@@ -1010,7 +1010,7 @@
         // Insertion line shown while dragging/carrying.
         this._formationInsertSpr = new Sprite(new Bitmap(FORMATION_ROW_W, 3));
         this._formationInsertSpr.bitmap.fillRect(0, 0, FORMATION_ROW_W, 3,
-            '#ffd83b');
+            '#f7b643');
         this._formationInsertSpr.visible = false;
         this._formationContent.addChild(this._formationInsertSpr);
     };
@@ -1088,7 +1088,7 @@
         lb.clear();
         lb.fontSize = LABEL_FONT_SIZE;
         lb.textColor = this._currentFocusKey() === 'formation' ?
-            '#ffd83b' : '#e8f2e4';
+            '#f7b643' : '#e2f4e8';
         lb.drawText('Formation', LABEL_INDENT_X, LABEL_TOP_Y,
             FORMATION_W - LABEL_INDENT_X, LABEL_H, 'left');
         lb._setDirty();
@@ -1142,7 +1142,7 @@
             var plate = row._plateBmp;
             plate.clear();
             if (isActive) {
-                plate.fillRect(0, 0, 3, rowH, '#ffd83b');
+                plate.fillRect(0, 0, 3, rowH, '#f7b643');
             }
             plate._setDirty();
             // Framed actor icon depth-staggers as one unit: frame
@@ -1486,7 +1486,7 @@
         var focusKey = this._currentFocusKey();
 
         bmp.fontSize = LABEL_FONT_SIZE;
-        bmp.textColor = focusKey === 'status' ? '#ffd83b' : '#dce6f7';
+        bmp.textColor = focusKey === 'status' ? '#f7b643' : '#dde3f6';
         bmp.drawText(activeActor ? ('Tab: ' + activeActor.name()) : 'No Party',
             LABEL_INDENT_X - 12, LABEL_TOP_Y - 8, bmp.width - 8, LABEL_H, 'left');
 
@@ -1500,23 +1500,23 @@
             var ry = areaTop + i * rowH;
 
             bmp.fillRect(2, ry + 2, bmp.width - 4, Math.max(20, rowH - 4),
-                         isSelected ? 'rgba(255, 216, 59, 0.14)' : 'rgba(10, 14, 22, 0.45)');
+                         isSelected ? 'rgba(247,182,67,0.14)' : 'rgba(38,44,73,0.45)');
             if (isSelected) {
-                bmp.fillRect(2, ry + 2, 3, Math.max(20, rowH - 4), '#ffd83b');
+                bmp.fillRect(2, ry + 2, 3, Math.max(20, rowH - 4), '#f7b643');
             }
 
             bmp.fontSize = 14;
-            bmp.textColor = isSelected ? '#ffffff' : '#8e98ab';
+            bmp.textColor = isSelected ? '#f4f4f4' : '#7f99ad';
             bmp.drawText(act.name(), 10, ry + 4, 180, 20, 'left');
 
             bmp.fontSize = 13;
-            bmp.textColor = isSelected ? '#ffd83b' : '#7a8496';
+            bmp.textColor = isSelected ? '#f7b643' : '#718aa0';
             bmp.drawText('Lv.' + act.level, 196, ry + 4, 56, 20, 'left');
 
-            bmp.textColor = isSelected ? '#ff8a80' : '#7a6868';
+            bmp.textColor = isSelected ? '#faa285' : '#5c728b';
             bmp.drawText('HP ' + act.hp + '/' + act.mhp, 10, ry + 26, 144, 18, 'left');
 
-            bmp.textColor = isSelected ? '#82c4ff' : '#657285';
+            bmp.textColor = isSelected ? '#87c7fa' : '#586e88';
             bmp.drawText('MP ' + act.mp + '/' + act.mmp, 196, ry + 26, 160, 18, 'left');
         }
         bmp._setDirty();
@@ -1535,13 +1535,13 @@
         // Normalized label; preview sprite sits at +8/+8, so draw
         // offset lands on the shared indent/top. Points in yellow.
         bmp.fontSize = LABEL_FONT_SIZE;
-        var labelColor = focusKey === 'grid' ? '#ffd83b' : '#dce6f7';
+        var labelColor = focusKey === 'grid' ? '#f7b643' : '#dde3f6';
         var lx = LABEL_INDENT_X - 8;
         var ly = LABEL_TOP_Y - 8;
         bmp.textColor = labelColor;
         bmp.drawText('Relic Grid (', lx, ly, bmp.width, LABEL_H, 'left');
         var prefixW = DC.text.width('Relic Grid (', LABEL_FONT_SIZE);
-        bmp.textColor = '#ffd83b';
+        bmp.textColor = '#f7b643';
         bmp.drawText(String(pts), lx + prefixW, ly, bmp.width,
             LABEL_H, 'left');
         var ptsW = DC.text.width(String(pts), LABEL_FONT_SIZE);
@@ -1567,15 +1567,15 @@
                 var occ = cell ? cell.occupantId : null;
                 var fixedId = cell ? cell.fixedRelicId : null;
 
-                var color = 'rgba(30, 36, 48, 0.55)';
+                var color = 'rgba(41,53,108,0.55)';
                 if (occ) {
-                    color = '#ffd83b';
+                    color = '#f7b643';
                 } else if (fixedId && unlocked) {
-                    color = '#43d668';
+                    color = '#49d078';
                 } else if (fixedId && !unlocked) {
-                    color = 'rgba(67, 214, 104, 0.30)';
+                    color = 'rgba(73,208,120,0.30)';
                 } else if (unlocked) {
-                    color = 'rgba(130, 196, 255, 0.65)';
+                    color = 'rgba(135,199,250,0.65)';
                 }
 
                 bmp.fillRect(gx + c * cellPx, gy + r * cellPx, cellPx - 1, cellPx - 1, color);
@@ -1627,7 +1627,7 @@
 
             bmp.blt(DC.cache.bitmap('partyItemPreviewPlate', iconSize, iconSize,
                 function(plate) {
-                    plate.fillRect(0, 0, iconSize, iconSize, 'rgba(255, 255, 255, 0.08)');
+                    plate.fillRect(0, 0, iconSize, iconSize, 'rgba(244,244,244,0.08)');
                 }), 0, 0, iconSize, iconSize, ix, iy);
             if (iconSet && iconSet.isReady() && it.iconIndex > 0) {
                 var sx = (it.iconIndex % 16) * 32;
@@ -1636,7 +1636,7 @@
             }
 
             DC.text.draw(bmp, String($gameParty.numItems(it)), ix + 2, iy,
-                iconSize - 4, 13, 11, '#ffd83b', 'left');
+                iconSize - 4, 13, 11, '#f7b643', 'left');
             shown++;
         }
         bmp._setDirty();
@@ -1654,9 +1654,9 @@
             bmp._setDirty();
             return;
         }
-        bmp.fillRect(0, 0, bmp.width, bmp.height, 'rgba(12, 16, 26, 0.92)');
+        bmp.fillRect(0, 0, bmp.width, bmp.height, 'rgba(39,45,78,0.92)');
         bmp.fontSize = 15;
-        bmp.textColor = '#ffd83b';
+        bmp.textColor = '#f7b643';
         var labelMap = {
             config: 'Config Sub-Menu (Stubbed for later) — Press Esc to return',
             save:      'Save Sub-Menu (Stubbed for later) — Press Esc to return'

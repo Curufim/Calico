@@ -90,14 +90,14 @@
     // colorIndex 1..8: [start, mid, end]
     var PALETTES = [
         null,
-        [0xffffff, 0xffd24a, 0xff7a1a],
-        [0xffffff, 0x9fd8ff, 0x2a5aff],
-        [0xffffff, 0xaef2c0, 0x1f8a4c],
-        [0xffffff, 0xff9ad5, 0xb01a8a],
-        [0xffffff, 0xc9a0ff, 0x4a1a9a],
-        [0xffffff, 0xffb0a0, 0xc01818],
-        [0xe8f6ff, 0x9fd8e8, 0x3a7a9a],
-        [0xffffff, 0xd8d8dc, 0x3c414a]
+        [0xf4f4f4, 0xf8bb51, 0xf65823],
+        [0xf4f4f4, 0xa3d4fb, 0x3f68ea],
+        [0xf4f4f4, 0xb2eec7, 0x238645],
+        [0xf4f4f4, 0xf3a6b4, 0x8b29a1],
+        [0xf4f4f4, 0xaeadf2, 0x27298d],
+        [0xf4f4f4, 0xfbbaa4, 0xb22640],
+        [0xe2f1fe, 0x97c9f0, 0x2472b0],
+        [0xf4f4f4, 0xd2dce2, 0x3a4661]
     ];
     var BACKGROUNDS = ['dark', 'light', 'checker', 'none'];
     var ANCHORS = ['player', 'screen', 'dummy'];
@@ -322,8 +322,8 @@
                         scaleStart: 0.5 * _values.scale, scaleEnd: 0.1 * _values.scale,
                         opacityStart: clamp(Math.round(200 * _values.opacity), 0, 255),
                         opacityEnd: 0,
-                        colorStart: pal ? pal[0] : 0xffffff,
-                        colorEnd: pal ? pal[2] : 0x9fd8ff
+                        colorStart: pal ? pal[0] : 0xf4f4f4,
+                        colorEnd: pal ? pal[2] : 0xa3d4fb
                     });
                 } catch (e3) { break; }
             }
@@ -464,15 +464,15 @@
         if (_background === 'none') { _bgSprite.visible = false; return; }
         _bgSprite.visible = true;
         if (_background === 'dark') {
-            bmp.fillRect(0, 0, bmp.width, bmp.height, 'rgba(8,10,16,0.82)');
+            bmp.fillRect(0, 0, bmp.width, bmp.height, 'rgba(38,43,68,0.82)');
         } else if (_background === 'light') {
-            bmp.fillRect(0, 0, bmp.width, bmp.height, 'rgba(232,236,242,0.88)');
+            bmp.fillRect(0, 0, bmp.width, bmp.height, 'rgba(236,238,240,0.88)');
         } else if (_background === 'checker') {
             var cell = 24;
             for (var y = 0; y * cell < bmp.height; y++) {
                 for (var x = 0; x * cell < bmp.width; x++) {
                     bmp.fillRect(x * cell, y * cell, cell, cell,
-                        ((x + y) % 2 === 0) ? 'rgba(24,26,34,0.9)' : 'rgba(210,214,222,0.9)');
+                        ((x + y) % 2 === 0) ? 'rgba(40,49,93,0.9)' : 'rgba(204,216,223,0.9)');
                 }
             }
         }
@@ -491,39 +491,39 @@
         var name = currentPreset() || '(no presets)';
         var info = anchorInfo();
         bmp.clear();
-        bmp.fillRect(0, 0, bmp.width, bmp.height, 'rgba(10,12,18,0.92)');
-        bmp.fillRect(0, 0, bmp.width, 2, '#3a6ad8');
-        bmp.fillRect(0, bmp.height - 2, bmp.width, 2, '#3a6ad8');
+        bmp.fillRect(0, 0, bmp.width, bmp.height, 'rgba(38,43,70,0.92)');
+        bmp.fillRect(0, 0, bmp.width, 2, '#3f63d3');
+        bmp.fillRect(0, bmp.height - 2, bmp.width, 2, '#3f63d3');
         bmp.fontFace = 'GameFont, monospace';
         bmp.fontSize = 16;
-        bmp.textColor = '#ffffff';
-        bmp.outlineColor = 'rgba(0,0,0,0.85)';
+        bmp.textColor = '#f4f4f4';
+        bmp.outlineColor = 'rgba(38,43,68,0.85)';
         bmp.outlineWidth = 3;
         var x = 14, y = 8, lh = 22;
         function line(text, color) {
-            bmp.textColor = color || '#ffffff';
+            bmp.textColor = color || '#f4f4f4';
             bmp.drawText(text, x, y, bmp.width - x * 2, lh, 'left');
             y += lh;
         }
-        line('PARTICLE PREVIEW', '#9fd8ff');
+        line('PARTICLE PREVIEW', '#a3d4fb');
         line('Preset ' + (_index + 1) + '/' + Math.max(1, list.length) + ': ' + name);
         y += 4;
         for (var j = 0; j < PARAM_DEFS.length; j++) {
             var def = PARAM_DEFS[j];
             var marker = (j === _selected) ? '> ' : '  ';
             line(marker + def.name + ': ' + fmtValue(def.name),
-                 j === _selected ? '#ffd24a' : '#d8dce6');
+                 j === _selected ? '#f8bb51' : '#d7dfe5');
         }
         y += 4;
         line('Background: ' + _background + '   Anchor: ' + _anchor +
              (_anchor === 'dummy' && !info.dummyFound ? ' (dummy missing)' : ''));
         line('Paused: ' + (_paused ? 'YES' : 'no') +
              '   Time scale: ' + round2(currentTimeScale()).toFixed(2));
-        line('Export: ' + _exportSummary, '#aef2c0');
+        line('Export: ' + _exportSummary, '#b2eec7');
         y += 4;
-        line('<-> preset  R replay  Space pause', '#8a90a0');
-        line('T param  +/- adjust  B bg  G anchor', '#8a90a0');
-        line('P export  Esc close', '#8a90a0');
+        line('<-> preset  R replay  Space pause', '#7d97ac');
+        line('T param  +/- adjust  B bg  G anchor', '#7d97ac');
+        line('P export  Esc close', '#7d97ac');
         _dirty = false;
     }
 

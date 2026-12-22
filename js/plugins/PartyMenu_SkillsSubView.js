@@ -178,12 +178,12 @@
     var POPUP_SNAKE_RGB       = { r: 255, g: 216, b: 59 };
 
     var CATEGORY_STYLES = {
-        special:  { border: '#ffd83b', icon: 'element_special',  costColor: '#ffe066' },
-        fire:     { border: '#ff4238', icon: 'element_fire',     costColor: '#ff8a80' },
-        water:    { border: '#3898ff', icon: 'element_water',    costColor: '#82c4ff' },
-        air:      { border: '#cfd8dc', icon: 'element_air',      costColor: '#eceff1' },
-        earth:    { border: '#43d668', icon: 'element_earth',    costColor: '#8cf0a5' },
-        physical: { border: '#555b64', icon: 'element_physical', costColor: '#b0b7c0' }
+        special:  { border: '#f7b643', icon: 'element_special',  costColor: '#f9c66c' },
+        fire:     { border: '#e84f6b', icon: 'element_fire',     costColor: '#faa285' },
+        water:    { border: '#40a6f7', icon: 'element_water',    costColor: '#87c7fa' },
+        air:      { border: '#c9d5dd', icon: 'element_air',      costColor: '#eef0f1' },
+        earth:    { border: '#49d078', icon: 'element_earth',    costColor: '#93e9b1' },
+        physical: { border: '#4c5e79', icon: 'element_physical', costColor: '#a3baca' }
     };
 
     function loadSubmenuBitmap(name) {
@@ -245,7 +245,7 @@
     }
 
     function hexToRgb(hex) {
-        var clean = String(hex || '#ffffff').replace('#', '');
+        var clean = String(hex || '#f4f4f4').replace('#', '');
         if (clean.length !== 6) return { r: 255, g: 255, b: 255 };
         return {
             r: parseInt(clean.slice(0, 2), 16),
@@ -293,7 +293,7 @@
     }
 
     function getFallbackBadgeBitmap(w, h, color) {
-        return DC.skin.fallbackRect(w, h, 'rgba(16, 20, 30, 0.92)', color);
+        return DC.skin.fallbackRect(w, h, 'rgba(39,47,84,0.92)', color);
     }
 
     // ================================================================
@@ -421,7 +421,7 @@
         this._hpPreviewSpr = new Sprite();
         this._hpPreviewSpr.x = 0;
         this._hpPreviewSpr.y = POPUP_PORTRAIT_SIZE;
-        this._hpPreviewSpr.tint = 0x9bffb8;
+        this._hpPreviewSpr.tint = 0xa6f4c1;
         this.addChild(this._hpPreviewSpr);
 
         this._hpFillSpr = new Sprite();
@@ -437,7 +437,7 @@
         this._mpPreviewSpr = new Sprite();
         this._mpPreviewSpr.x = 0;
         this._mpPreviewSpr.y = POPUP_PORTRAIT_SIZE + POPUP_GAUGE_H;
-        this._mpPreviewSpr.tint = 0x99dcff;
+        this._mpPreviewSpr.tint = 0x9dd1fb;
         this.addChild(this._mpPreviewSpr);
 
         this._mpFillSpr = new Sprite();
@@ -479,7 +479,7 @@
 
         var frameBmp = (this._frameBmp && this._frameBmp.isReady() && this._frameBmp.width > 0)
             ? this._frameBmp
-            : DC.skin.fallbackRect(POPUP_PORTRAIT_SIZE, POPUP_PORTRAIT_SIZE, 'rgba(20, 26, 38, 0.92)', 'rgba(200, 214, 238, 0.55)');
+            : DC.skin.fallbackRect(POPUP_PORTRAIT_SIZE, POPUP_PORTRAIT_SIZE, 'rgba(40,49,93,0.92)', 'rgba(199,209,239,0.55)');
         this._frameSpr.bitmap = frameBmp;
         this._frameSpr.setFrame(0, 0, frameBmp.width, frameBmp.height);
         this._frameSpr.scale.x = POPUP_PORTRAIT_SIZE / frameBmp.width;
@@ -790,7 +790,7 @@
         this._rootLayer.addChild(this._dropdownContainer);
 
         this._tooltipSpr = DC.tooltip.create({
-            fontSize: TOOLTIP_FONT_SIZE, border: '#ffd83b',
+            fontSize: TOOLTIP_FONT_SIZE, border: '#f7b643',
             offsetX: 10, offsetY: -28
         });
         this._rootLayer.addChild(this._tooltipSpr);
@@ -961,8 +961,8 @@
 
         ctx.save();
         ctx.fillStyle = isSelected
-            ? 'rgba(255, 255, 255, 0.11)'
-            : 'rgba(10, 14, 22, 0.52)';
+            ? 'rgba(244,244,244,0.11)'
+            : 'rgba(38,44,73,0.52)';
         ctx.fillRect(0, 0, bw, bh);
 
         if (!entry) {
@@ -970,14 +970,14 @@
             cell.setTargetOpacity(255);
             bmp.fontSize = FONT_SIZE_EMPTY;
             bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
-            bmp.textColor = 'rgba(200, 210, 225, 0.55)';
+            bmp.textColor = 'rgba(199,212,221,0.55)';
             bmp.drawText('No Skills', Math.round(EMPTY_TEXT_OFFSET_X), Math.round(EMPTY_TEXT_OFFSET_Y), Math.max(20, bw - 24), bh, 'center');
             bmp._setDirty();
             return;
         }
 
         var st = CATEGORY_STYLES[entry.category] || CATEGORY_STYLES.physical;
-        ctx.fillStyle = entry.enabled ? st.border : '#6d7584';
+        ctx.fillStyle = entry.enabled ? st.border : '#637a92';
         ctx.globalAlpha = entry.enabled ? 0.92 : 0.35;
         ctx.fillRect(0, 4, 4, Math.max(4, bh - 8));
         ctx.restore();
@@ -986,7 +986,7 @@
 
         bmp.fontSize = FONT_SIZE_ENTRY_NAME;
         bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
-        bmp.textColor = entry.enabled ? '#f5f8ff' : '#8d96a5';
+        bmp.textColor = entry.enabled ? '#f4f4f4' : '#819bb0';
         var costSpace = entry.costText ? 68 : 14;
         var nameX = Math.round(ENTRY_NAME_OFFSET_X);
         var nameY = Math.round(ENTRY_NAME_OFFSET_Y);
@@ -995,7 +995,7 @@
         if (entry.costText) {
             bmp.fontSize = FONT_SIZE_COST;
             bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
-            bmp.textColor = entry.enabled ? st.costColor : '#6e7685';
+            bmp.textColor = entry.enabled ? st.costColor : '#637b93';
             var costX = Math.round(bw - costSpace + COST_TEXT_OFFSET_X);
             var costY = Math.round(COST_TEXT_OFFSET_Y);
             bmp.drawText(entry.costText, costX, costY, costSpace, bh, 'right');
@@ -1042,7 +1042,7 @@
         if (this._totalRows > this._visibleRows) {
             sb.fontSize = FONT_SIZE_SCROLL_HINT;
             sb.outlineWidth = TEXT_OUTLINE_WIDTH;
-            sb.textColor = 'rgba(230, 238, 255, 0.75)';
+            sb.textColor = 'rgba(227,233,252,0.75)';
             var upArrow = this._scrollRow > 0 ? '▲ ' : '';
             var downArrow = (this._scrollRow + this._visibleRows < this._totalRows) ? ' ▼' : '';
             sb.drawText(upArrow + (this._scrollRow + 1) + '/' + (this._totalRows - this._visibleRows + 1) + downArrow, 0, 0, sb.width, sb.height, 'right');
@@ -1081,7 +1081,7 @@
         bmp = this._descTextSprite.bitmap;
         bmp.fontSize = FONT_SIZE_DESC;
         bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
-        bmp.textColor = '#e6ecf7';
+        bmp.textColor = '#e6eaf7';
         var yPos = Math.round(DESC_TEXT_OFFSET_Y);
         var drawX = Math.round(DESC_TEXT_OFFSET_X);
         var drawW = Math.max(20, bmp.width - drawX);

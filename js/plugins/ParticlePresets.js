@@ -97,7 +97,7 @@
             rain: {images:['droplet_a','droplet_b'],layer:'overlay',space:'screen',blend:'screen',
                 interval:1,burstCount:5,duration:-1,maxParticles:180,shape:'rect',width:1000,height:20,
                 lifeMin:46,lifeMax:60,vxMin:1.2,vxMax:2.2,vyMin:11,vyMax:15,scaleStart:0.32,scaleEnd:0.32,
-                opacityStart:150,opacityEnd:120,colorStart:0xbdd8ff,colorEnd:0x6f9fd8,
+                opacityStart:150,opacityEnd:120,colorStart:0xc3d0f9,colorEnd:0x6f88d8,
                 collide:{screenBounds:true,response:'splash',cooldown:4},audio:{collision:'Splash',volume:18,pitch:110,pitchVar:12,cooldown:24,maxConcurrent:1},
                 subEmitters:[{trigger:'collision',count:1,config:{images:['splash_a','splash_b'],life:16,scaleStart:0.25,scaleEnd:0.55,opacityStart:120,opacityEnd:0,blend:'screen'}}]},
             snow: {images:['snow_a','snow_b'],layer:'overlay',space:'screen',interval:3,burstCount:2,
@@ -107,107 +107,107 @@
             waterfall_mist: {images:['smoke_a','smoke_b','smoke_c','droplet_a'],layer:'world',space:'world',
                 blend:'screen',interval:4,burstCount:3,duration:-1,maxParticles:90,shape:'rect',width:128,height:24,
                 lifeMin:80,lifeMax:160,vxMin:-0.35,vxMax:0.35,vyMin:-0.65,vyMax:-0.15,
-                scaleStart:0.58,scaleEnd:1.5,opacityStart:95,opacityEnd:0,colorStart:0xe8f6ff,colorEnd:0x7fb6d8,
+                scaleStart:0.58,scaleEnd:1.5,opacityStart:95,opacityEnd:0,colorStart:0xe2f1fe,colorEnd:0x71b2e6,
                 fields:[{type:'turbulence',radius:128,strength:0.025}]},
             torch: {images:['flame_a','flame_b','ember_a','ember_b'],layer:'world',space:'world',blend:'add',
                 interval:2,burstCount:3,duration:-1,maxParticles:80,shape:'circle',radius:10,
                 lifeMin:28,lifeMax:62,vxMin:-0.25,vxMax:0.25,vyMin:-1.25,vyMax:-0.55,
                 scaleStart:0.45,scaleEnd:0.10,opacityStart:210,opacityEnd:0,
-                colorStart:0xfff2b0,colorMid:0xff8a2a,colorEnd:0x7a1600,
+                colorStart:0xfce2b3,colorMid:0xf66433,colorEnd:0x752105,
                 trail:{interval:3,life:16,images:['smoke_a','smoke_b'],opacityStart:55,opacityEnd:0,scaleStart:0.28,scaleEnd:0.64},
                 shadow:{image:'glow',offsetY:17,scaleX:1.15,scaleY:0.26,opacity:70,tint:0x000000},audio:{spawn:'Fire1',travel:'Fire2',volume:24,pitch:96,pitchVar:8,cooldown:120,travelInterval:150,maxConcurrent:1}},
             chimney_smoke: {images:['smoke_a','smoke_b','smoke_c'],imageMode:'cycle',layer:'world',space:'world',
                 interval:7,burstCount:2,duration:-1,maxParticles:70,shape:'circle',radius:10,
                 lifeMin:150,lifeMax:260,vxMin:0.18,vxMax:0.55,vyMin:-0.85,vyMax:-0.45,
                 scaleStart:0.55,scaleEnd:2.1,opacityStart:105,opacityEnd:0,
-                colorStart:0xd8d8dc,colorMid:0x8a8f98,colorEnd:0x3c414a,depthSort:true},
+                colorStart:0xd2dce2,colorMid:0x7993a8,colorEnd:0x3a4661,depthSort:true},
             pollen: {images:['mote','mote_a','mote_b'],layer:'world',space:'world',blend:'add',
                 interval:6,burstCount:2,duration:-1,maxParticles:75,shape:'rect',width:420,height:240,
                 lifeMin:180,lifeMax:340,vxMin:-0.18,vxMax:0.3,vyMin:-0.12,vyMax:0.18,waveAmp:9,waveFreq:0.02,
-                scaleStart:0.28,scaleEnd:0.42,opacityStart:130,opacityEnd:80,colorStart:0xfff6b8,colorEnd:0xc9a94e,
+                scaleStart:0.28,scaleEnd:0.42,opacityStart:130,opacityEnd:80,colorStart:0xfce4bb,colorEnd:0xe1a336,
                 depthSort:true,depthScale:[0.6,1.15],depthOpacity:[0.5,1]},
             fireflies: {images:['mote','mote_a','mote_b'],layer:'world',space:'world',blend:'add',
                 interval:10,burstCount:1,duration:-1,maxParticles:42,shape:'rect',width:520,height:300,
                 lifeMin:220,lifeMax:420,vxMin:-0.28,vxMax:0.28,vyMin:-0.2,vyMax:0.2,waveAmp:18,waveFreq:0.025,
                 scaleStart:0.32,scaleEnd:0.45,opacityStart:40,opacityEnd:40,opacityPulseAmp:150,opacityPulseFreq:0.055,
-                colorStart:0xeaff9a,colorEnd:0x7fbf3a,depthSort:true},
+                colorStart:0xc6fb9e,colorEnd:0x71ce2b,depthSort:true},
             dust_shaft: {images:['mote','mote_a','dust_a','dust_b'],layer:'overlay',space:'screen',blend:'screen',
                 interval:5,burstCount:2,duration:-1,maxParticles:80,shape:'rect',width:260,height:420,
                 lifeMin:200,lifeMax:380,vxMin:0.05,vxMax:0.28,vyMin:0.08,vyMax:0.3,
-                scaleStart:0.25,scaleEnd:0.5,opacityStart:95,opacityEnd:45,colorStart:0xfff0c0,colorEnd:0xb99a62},
+                scaleStart:0.25,scaleEnd:0.5,opacityStart:95,opacityEnd:45,colorStart:0xfce7c3,colorEnd:0xd9a242},
             magic_ambience: {images:['mote','rune_a','rune_b','star_a','orb_b'],layer:'world',space:'world',blend:'add',
                 interval:8,burstCount:2,duration:-1,maxParticles:65,shape:'ring',radius:120,innerRadius:25,
                 lifeMin:130,lifeMax:260,orbitSpeed:0.45,orbitRadiusRate:-0.03,
                 scaleStart:0.35,scaleEnd:0.7,opacityStart:150,opacityEnd:0,
-                colorStart:0xffffff,colorMid:0x9fd8ff,colorEnd:0x5a3aff,
+                colorStart:0xf4f4f4,colorMid:0xa3d4fb,colorEnd:0x4d73ec,
                 fields:[{type:'vortex',radius:170,strength:0.028}]},
             leaf_drift: {images:['leaf','leaf_a','leaf_b','leaf_c'],layer:'world',space:'world',
                 interval:12,burstCount:2,duration:-1,maxParticles:48,shape:'rect',width:480,height:68,
                 lifeMin:220,lifeMax:380,vxMin:0.45,vxMax:1.05,vyMin:0.18,vyMax:0.55,waveAmp:16,waveFreq:0.03,
                 rotation:0,rotMin:-180,rotMax:180,vRotMin:-2.4,vRotMax:2.4,
                 scaleStart:0.44,scaleEnd:0.52,opacityStart:210,opacityEnd:170,
-                colorStart:0xd8e88a,colorMid:0x7fae4a,colorEnd:0x476b2a,depthSort:true,
+                colorStart:0xb2ec86,colorMid:0x72c533,colorEnd:0x44781d,depthSort:true,
                 shadow:{image:'glow',offsetY:21,scaleX:0.64,scaleY:0.20,opacity:65}},
             ember_rise: {images:['ember_a','ember_b','spark_a'],layer:'world',space:'world',blend:'add',
                 interval:4,burstCount:2,duration:-1,maxParticles:64,shape:'rect',width:180,height:24,
                 lifeMin:90,lifeMax:190,vxMin:-0.3,vxMax:0.3,vyMin:-1.15,vyMax:-0.55,waveAmp:10,waveFreq:0.04,
                 scaleStart:0.4,scaleEnd:0.12,opacityStart:220,opacityEnd:0,
-                colorStart:0xfff0a0,colorMid:0xff7020,colorEnd:0x5a0d00},
+                colorStart:0xfbdca4,colorMid:0xf65c29,colorEnd:0x4c1d0e},
             frost_mist: {images:['smoke_a','frost_a','frost_b','snow_a'],layer:'world',space:'world',blend:'screen',
                 interval:6,burstCount:2,duration:-1,maxParticles:70,shape:'rect',width:300,height:90,
                 lifeMin:150,lifeMax:280,vxMin:-0.22,vxMax:0.22,vyMin:-0.08,vyMax:0.18,
                 scaleStart:0.7,scaleEnd:1.7,opacityStart:105,opacityEnd:0,
-                colorStart:0xffffff,colorMid:0xbfeaff,colorEnd:0x5f8fc9,depthSort:true},
+                colorStart:0xf4f4f4,colorMid:0xc2e2fc,colorEnd:0x5c77cc,depthSort:true},
             poison_bubbles: {images:['bubble_a','bubble_b','orb_a'],layer:'world',space:'world',blend:'screen',
                 interval:7,burstCount:2,duration:-1,maxParticles:48,shape:'rect',width:180,height:30,
                 lifeMin:70,lifeMax:150,vxMin:-0.2,vxMax:0.2,vyMin:-0.75,vyMax:-0.3,
                 scaleStart:0.35,scaleEnd:0.75,opacityStart:165,opacityEnd:0,
-                colorStart:0xd8ff9a,colorMid:0x69c93a,colorEnd:0x1d5a16,
+                colorStart:0xc6fb9e,colorMid:0x76d72c,colorEnd:0x18582e,
                 subEmitters:[{trigger:'death',count:3,probability:0.55,config:{images:['splash_a','splash_b'],life:20,scaleStart:0.3,scaleEnd:0.65,opacityStart:130,opacityEnd:0}}]},
             holy_motes: {images:['mote','star_a','star_b'],layer:'world',space:'world',blend:'add',
                 interval:8,burstCount:2,duration:-1,maxParticles:45,shape:'circle',radius:90,
                 lifeMin:120,lifeMax:240,vxMin:-0.18,vxMax:0.18,vyMin:-0.65,vyMax:-0.25,
                 scaleStart:0.35,scaleEnd:0.65,opacityStart:180,opacityEnd:0,
-                colorStart:0xffffff,colorMid:0xffe9a0,colorEnd:0xd79a2e},
+                colorStart:0xf4f4f4,colorMid:0xfbdca4,colorEnd:0xe99f1c},
             shadow_smoke: {images:['smoke_a','smoke_b','smoke_c','mote_b'],layer:'world',space:'world',blend:'multiply',
                 interval:6,burstCount:2,duration:-1,maxParticles:65,shape:'circle',radius:95,
                 lifeMin:140,lifeMax:260,vxMin:-0.28,vxMax:0.28,vyMin:-0.35,vyMax:0.05,
                 scaleStart:0.8,scaleEnd:1.9,opacityStart:120,opacityEnd:0,
-                colorStart:0x6a5a8a,colorMid:0x2c213f,colorEnd:0x09060f,depthSort:true},
+                colorStart:0x556b85,colorMid:0x2b376a,colorEnd:0x0c0d17,depthSort:true},
             heal_sparkle: {images:['star_a','star_b','petal_a','petal_b','mote'],layer:'world',space:'world',blend:'add',
                 interval:4,burstCount:3,duration:150,maxParticles:70,shape:'circle',radius:55,
                 lifeMin:55,lifeMax:110,vxMin:-0.35,vxMax:0.35,vyMin:-0.95,vyMax:-0.4,
                 scaleStart:0.45,scaleEnd:0.85,opacityStart:210,opacityEnd:0,
-                colorStart:0xffffff,colorMid:0xaef2c0,colorEnd:0x2e9a62,audio:{spawn:'Heal1',expire:'Heal2',volume:42,pitch:104,pitchVar:6,cooldown:45,maxConcurrent:1}},
+                colorStart:0xf4f4f4,colorMid:0xb2eec7,colorEnd:0x2e9a54,audio:{spawn:'Heal1',expire:'Heal2',volume:42,pitch:104,pitchVar:6,cooldown:45,maxConcurrent:1}},
             buff_rise: {images:['diamond_a','diamond_b','spark_b','mote'],layer:'world',space:'world',blend:'add',
                 interval:5,burstCount:2,duration:180,maxParticles:55,shape:'rect',width:90,height:18,
                 lifeMin:70,lifeMax:130,vxMin:-0.2,vxMax:0.2,vyMin:-1.05,vyMax:-0.55,
                 scaleStart:0.42,scaleEnd:0.7,opacityStart:200,opacityEnd:0,
-                colorStart:0xffffff,colorMid:0xffd76a,colorEnd:0xb86a12,audio:{spawn:'Powerup',volume:40,pitch:102,pitchVar:5,cooldown:45,maxConcurrent:1}},
+                colorStart:0xf4f4f4,colorMid:0xf9c770,colorEnd:0xb83b12,audio:{spawn:'Powerup',volume:40,pitch:102,pitchVar:5,cooldown:45,maxConcurrent:1}},
             debuff_sink: {images:['diamond_a','smoke_b','mote_b'],layer:'world',space:'world',blend:'screen',
                 interval:6,burstCount:2,duration:180,maxParticles:55,shape:'rect',width:90,height:18,
                 lifeMin:80,lifeMax:150,vxMin:-0.2,vxMax:0.2,vyMin:0.35,vyMax:0.8,
                 scaleStart:0.45,scaleEnd:0.8,opacityStart:180,opacityEnd:0,
-                colorStart:0xd8c8ff,colorMid:0x7a4ac9,colorEnd:0x24103f,audio:{spawn:'Darkness1',volume:38,pitch:94,pitchVar:5,cooldown:45,maxConcurrent:1}},
+                colorStart:0xcfd2f8,colorMid:0x5254c1,colorEnd:0x191936,audio:{spawn:'Darkness1',volume:38,pitch:94,pitchVar:5,cooldown:45,maxConcurrent:1}},
             ground_splash: {images:['droplet_a','droplet_b','splash_a','splash_b'],layer:'world',space:'world',blend:'screen',
                 interval:999,burstCount:26,duration:2,maxParticles:40,lifeMin:24,lifeMax:48,
                 speedMin:1.2,speedMax:3.4,angleMin:-155,angleMax:-25,gravityY:0.14,
                 scaleStart:0.45,scaleEnd:0.7,opacityStart:210,opacityEnd:0,
-                colorStart:0xe8f8ff,colorEnd:0x4a90c9,depthSort:true,
+                colorStart:0xe2f1fe,colorEnd:0x3693dd,depthSort:true,
                 collide:{response:'splash',cooldown:5},
                 subEmitters:[{trigger:'collision',count:1,config:{image:'ring_a',life:22,scaleXStart:0.3,scaleXEnd:1.1,scaleYStart:0.12,scaleYEnd:0.4,opacityStart:150,opacityEnd:0,blend:'screen'}}],audio:{spawn:'Splash',impact:'Water1',collision:'Splash',volume:48,pitch:100,pitchVar:8,cooldown:30,maxConcurrent:2}},
             impact_sparks: {images:['spark_a','spark_b','spark_c','shard_a'],layer:'world',space:'world',blend:'add',
                 interval:999,burstCount:30,duration:2,maxParticles:48,lifeMin:20,lifeMax:46,
                 speedMin:1.6,speedMax:4.6,angleMin:0,angleMax:360,gravityY:0.09,damping:0.985,
                 scaleStart:0.5,scaleEnd:0.12,opacityStart:255,opacityEnd:0,
-                colorStart:0xffffff,colorMid:0xffc94a,colorEnd:0xb83a08,
+                colorStart:0xf4f4f4,colorMid:0xf8bb51,colorEnd:0xb4360c,
                 trail:{interval:2,life:12,opacityStart:130,opacityEnd:0,scaleStart:0.35,scaleEnd:0.05},audio:{spawn:'Crash',impact:'Explosion1',volume:52,pitch:104,pitchVar:8,cooldown:30,maxConcurrent:2}},
             // Sequenced in spawnMagicalCast; this entry registers the name,
             // list() membership and phase-A config for validation.
             magical_cast: {image:'rune_flip',frameCols:8,frameRows:1,frameMode:'once',animSpeed:0.20,
                 layer:'ground',space:'world',blend:'normal',interval:999,burstCount:1,duration:2,
                 maxParticles:1,life:140,scaleStart:1,scaleEnd:1,opacityStart:255,opacityEnd:255,
-                colorStart:0xcfe8ff,colorEnd:0xcfe8ff,fieldResponse:0,
+                colorStart:0xd1eafd,colorEnd:0xd1eafd,fieldResponse:0,
                 audio:{spawn:'Magic1',volume:70,pitch:100,cooldown:0,maxConcurrent:2}},
             // Sequenced in spawnSoulDeparture; registers name/list and
             // base config for validation.
@@ -224,30 +224,30 @@
             beam_sequence: {images:['beam_a','laser_cap','spark_a'],layer:'overlay',space:'world',
                 blend:'add',interval:999,burstCount:1,duration:106,maxParticles:160,
                 life:14,scaleStart:1,scaleEnd:1,opacityStart:255,opacityEnd:255,
-                colorStart:0x9fd8ff,colorEnd:0x9fd8ff,fieldResponse:0,
+                colorStart:0xa3d4fb,colorEnd:0xa3d4fb,fieldResponse:0,
                 audio:{spawn:'Flash1',volume:55,pitch:125,cooldown:0,maxConcurrent:3}},
             // Sequenced in spawnManaRefill; registers name/list.
             mana_refill: {images:['mote','mote_a','mote_b'],imageMode:'cycle',
                 layer:'overlay',space:'screen',blend:'add',interval:999,
                 burstCount:5,duration:48,maxParticles:5,life:48,
                 scaleStart:0.30,scaleEnd:0.14,opacityStart:0,opacityEnd:0,
-                colorStart:0x9fdcff,colorEnd:0x3a8fe8,fieldResponse:0,
+                colorStart:0xa3d4fb,colorEnd:0x349cee,fieldResponse:0,
                 audio:{spawn:'Heal2',volume:26,pitch:118,cooldown:60,maxConcurrent:2}},
             continuous_laser: {images:['laser_segment','laser_cap','spark_a'],layer:'overlay',space:'world',
                 blend:'add',interval:999,burstCount:1,duration:160,maxParticles:220,
                 life:120,scaleStart:1,scaleEnd:1,opacityStart:255,opacityEnd:255,
-                colorStart:0x9fd8ff,colorEnd:0x9fd8ff,fieldResponse:0,
+                colorStart:0xa3d4fb,colorEnd:0xa3d4fb,fieldResponse:0,
                 audio:{spawn:'Flash1',volume:55,pitch:105,cooldown:0,maxConcurrent:3}},
-            residue_fire: residue(['ember_a','ember_b','flame_a','smoke_b'],[0xffd76a,0xff6a1a,0x3a0d00],{blend:'add'}),
-            residue_water: residue(['droplet_a','bubble_a','splash_a','ring_a'],[0xe8f8ff,0x55aee8,0x174a7a],{blend:'screen'}),
-            residue_earth: residue(['dust_a','dust_b','shard_b','smoke_c'],[0xe8d0a0,0xa67c46,0x3f2c18],{blend:'normal',gravityY:0.025}),
-            residue_air: residue(['leaf_a','wave_a','mote_a','spark_c'],[0xffffff,0xbfe8d8,0x4a8a7a],{blend:'screen',
+            residue_fire: residue(['ember_a','ember_b','flame_a','smoke_b'],[0xf9c770,0xf65823,0x311309],{blend:'add'}),
+            residue_water: residue(['droplet_a','bubble_a','splash_a','ring_a'],[0xe2f1fe,0x4fa8ee,0x104f81],{blend:'screen'}),
+            residue_earth: residue(['dust_a','dust_b','shard_b','smoke_c'],[0xf2d196,0xbc5330,0x402117],{blend:'normal',gravityY:0.025}),
+            residue_air: residue(['leaf_a','wave_a','mote_a','spark_c'],[0xf4f4f4,0xbee9cd,0x3f8d95],{blend:'screen',
                 fields:[{type:'vortex',radius:110,strength:0.035,life:300}]}),
-            residue_holy: residue(['star_a','halo_a','mote','petal_b'],[0xffffff,0xffe9a0,0xa8761e],{blend:'add'}),
-            residue_shadow: residue(['smoke_a','smoke_b','mote_b','shard_c'],[0x8a76b8,0x35234f,0x09060f],{blend:'multiply'}),
-            residue_poison: residue(['bubble_a','bubble_b','droplet_b','splash_b'],[0xe4ff9a,0x69c93a,0x173f10],{blend:'screen'}),
-            residue_heal: residue(['petal_a','petal_b','star_b','mote'],[0xffffff,0xaef2c0,0x237a4c],{blend:'add'}),
-            residue_physical: residue(['dust_a','dust_b','shard_a','spark_c'],[0xffffff,0xc9bda8,0x5a4c3a],{blend:'normal',gravityY:0.035})
+            residue_holy: residue(['star_a','halo_a','mote','petal_b'],[0xf4f4f4,0xfbdca4,0xb67a10],{blend:'add'}),
+            residue_shadow: residue(['smoke_a','smoke_b','mote_b','shard_c'],[0x7993a8,0x23234f,0x0c0d17],{blend:'multiply'}),
+            residue_poison: residue(['bubble_a','bubble_b','droplet_b','splash_b'],[0xc6fb9e,0x76d72c,0x173822],{blend:'screen'}),
+            residue_heal: residue(['petal_a','petal_b','star_b','mote'],[0xf4f4f4,0xb2eec7,0x247941],{blend:'add'}),
+            residue_physical: residue(['dust_a','dust_b','shard_a','spark_c'],[0xf4f4f4,0xe1c490,0x6e3826],{blend:'normal',gravityY:0.035})
         };
     }
 
@@ -326,7 +326,7 @@
         opts = opts || {};
         var tag = opts.tag || 'particlepreset:magical_cast';
         var mult = (opts.scale != null && isFinite(Number(opts.scale))) ? Number(opts.scale) : 1;
-        var tint = parseTint(opts.tint != null ? opts.tint : opts.colorStart, 0xcfe8ff);
+        var tint = parseTint(opts.tint != null ? opts.tint : opts.colorStart, 0xd1eafd);
         var element = (typeof opts.element === 'string')
             ? opts.element.toLowerCase() : '';
         var space = opts.space || 'world';
@@ -734,19 +734,10 @@
         }
         return {activeBursts:_soulBursts.length, bursts:out};
     }
-    function hslToHex(h, sat, light) {
-        var c = (1 - Math.abs(2 * light - 1)) * sat;
-        var x = c * (1 - Math.abs(((h / 60) % 2) - 1));
-        var m = light - c / 2, r = 0, g = 0, b = 0;
-        if (h < 60) { r = c; g = x; }
-        else if (h < 120) { r = x; g = c; }
-        else if (h < 180) { g = c; b = x; }
-        else if (h < 240) { g = x; b = c; }
-        else if (h < 300) { r = x; b = c; }
-        else { r = c; b = x; }
-        return (Math.round((r + m) * 255) << 16) |
-            (Math.round((g + m) * 255) << 8) | Math.round((b + m) * 255);
-    }
+    // Soul motes: faint pastel tints of the P5 palette cycle,
+    // fixed per mote, replacing the raw HSL rainbow (2026-12-22).
+    var SOUL_PALETTE = [0xee7c91, 0xfbb59e, 0xfbdca5, 0xc9f2a8,
+        0x8fe3ae, 0x91f4fa, 0xa3d4fb, 0xb9b7f2, 0xd0cef7, 0xe8a7c9];
     function spawnSoulDeparture(x, y, opts) {
         var pc = core(); if (!pc) return null;
         opts = opts || {};
@@ -807,7 +798,7 @@
         // Bright middle spawn: one near-white core light at the exact
         // center. It anchors the burst while motes depart and fades
         // out over the final stretch as the last particles leave.
-        var coreTint = (tintOverride != null) ? tintOverride : 0xfff6e0;
+        var coreTint = (tintOverride != null) ? tintOverride : 0xfef3e1;
         var coreLife = total;
         var coreFadeStart = Math.round(total * 0.675);
         var coreParticle = pc.spawn({
@@ -857,11 +848,12 @@
                 var drift = dir * (6 + rnd() * 12) * mult;
                 var size = (0.34 + rnd() * 0.28) * mult;
                 var peak = 125 + Math.round(rnd() * 55);
-                // Full rainbow across the burst: hue walks the whole
-                // spectrum with jitter, pastel and faint, fixed per mote.
-                var hue = ((i / count) * 360 + rnd() * 28) % 360;
+                // Palette cycle across the burst: pastel P5 tints
+                // in sequence with jitter, fixed per mote.
                 var tint = (tintOverride != null) ? tintOverride
-                    : hslToHex(hue, 0.52, 0.76);
+                    : SOUL_PALETTE[Math.floor(i / count *
+                        SOUL_PALETTE.length + rnd() * 1.5) %
+                        SOUL_PALETTE.length];
                 // Residue on half the motes only (even indices,
                 // spread across variants/colors) for frame budget.
                 var hasResidue = (i % 2 === 0);
@@ -1134,7 +1126,7 @@
                 ':' + Math.floor(Math.random() * 1000000000)),
             space:space, priority:priority,
             tint:parseTint(opts.tint != null ? opts.tint : opts.colorStart,
-                0x9fd8ff) & 0xffffff,
+                0xa3d4fb) & 0xffffff,
             width:laserClamp(opts.width, 4, 160, 26),
             particles:[], splashCount:0, stopped:false, ctrl:null,
             // String token: core cloneNested deep-clones cfg.data, so
@@ -1482,7 +1474,7 @@
         }
         // White core before halo: core is critical + protected and
         // survives quality drops intact; halo degrades first.
-        var coreSpawned = layer(0.85, 255, 0xffffff, 0.20, 'critical', true);
+        var coreSpawned = layer(0.85, 255, 0xf4f4f4, 0.20, 'critical', true);
         layer(1.9, 150, L.tint, 0.13, L.priority, false);
         if (coreSpawned > 0) laserAudio(L, 105);
         else laserWarn('continuous_laser core dropped (pool saturated); no audio.');
@@ -1503,11 +1495,11 @@
         var targets = (opts.targets && opts.targets.length) ? opts.targets
             : [{ x: Number(x || 0), y: Number(y || 0) }];
         var tag = opts.tag || 'particlepreset:mana_refill';
-        var tint = parseTint(opts.tint, 0x6fc4ff);
-        var travel = Math.max(12, Math.min(48,
-            Math.round(Number(opts.travel) || 24)));
-        var stagger = Math.max(0, Math.min(12,
-            Math.round(opts.stagger != null ? Number(opts.stagger) : 4)));
+        var tint = parseTint(opts.tint, 0x75bff9);
+        var travel = Math.max(12, Math.min(96,
+            Math.round(Number(opts.travel) || 60)));
+        var stagger = Math.max(0, Math.min(24,
+            Math.round(opts.stagger != null ? Number(opts.stagger) : 10)));
         var count = Math.round(Number(opts.count) || 0);
         if (!count) count = targets.length <= 1 ? 3 :
             targets.length === 2 ? 4 : 5;
@@ -1519,7 +1511,7 @@
             (function(i) {
                 var ti = i % targets.length;
                 var tgt = targets[ti];
-                var delay = ti * stagger + (i >= targets.length ? 3 : 0);
+                var delay = ti * stagger + (i >= targets.length ? 8 : 0);
                 // Spawn above the gauge, spread around the target.
                 var sx = tgt.x + (i - (count - 1) / 2) * 13 +
                     (ti - (targets.length - 1) / 2) * 6;
@@ -1559,7 +1551,7 @@
                         p.y = u * u * sy + 2 * u * e * cy + e * e * tgt.y;
                         p.tint = tint;
                         // Fade in above the gauge, hold, soften on entry.
-                        var fade = Math.min(1, age / 7) *
+                        var fade = Math.min(1, age / 18) *
                             (t > 0.85 ? 1 - (t - 0.85) / 0.15 * 0.55 : 1);
                         p.opacity = Math.round(225 * fade);
                     }

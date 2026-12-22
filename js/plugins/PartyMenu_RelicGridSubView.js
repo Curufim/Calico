@@ -39,13 +39,19 @@
     var KEY_ROTATE     = Number(params['Rotate Key'] != null ? params['Rotate Key'] : 82);         // R
 
     var UNLOCK_INV_DIM_OPACITY    = 180;
+    // Unlock mode: window skin desaturates fully and takes a green
+    // blend (P5 light green #a7f070 at 25%); equip mode normal.
     // Equip mode: locked/possible cells (and fixed_locked cell +
-    // piece) drop to this opacity; window skin is never desaturated.
+    // piece) drop to this opacity.
+    var UNLOCK_GRAYSCALE_INTENSITY  = 1.00;
+    var UNLOCK_GREEN_TINT_INTENSITY = 0.25;
+    var UNLOCK_GREEN_TINT_RGB       = { r: 167, g: 240, b: 112 };
+    var UNLOCK_TINT_EASE_SPEED      = 0.10;
     var EDIT_DIM_CELL_OPACITY     = 180;
     var EDIT_DIM_FADE_STEP        = 13; // ~6 frames = S19 fast 100ms
 
-    var MODE_EDIT_COLOR           = '#9cf5b2';
-    var MODE_UNLOCK_COLOR         = '#ffd83b';
+    var MODE_EDIT_COLOR           = '#a3eebd';
+    var MODE_UNLOCK_COLOR         = '#f7b643';
 
     var SCREEN_W           = Graphics.width || 960;
     var SCREEN_H           = Graphics.height || 540;
@@ -90,9 +96,9 @@
     // Inventory dot-shape & cell-count badge constants
     var INV_DOT_SIZE           = 3;
     var INV_DOT_GAP            = 1;
-    var INV_STAR_COLOR         = '#ffd83b';
-    var INV_COUNT_COLOR        = '#9fd3ff';
-    var INV_CELLS_COLOR        = '#ffe985';
+    var INV_STAR_COLOR         = '#f7b643';
+    var INV_COUNT_COLOR        = '#a3d4fb';
+    var INV_CELLS_COLOR        = '#fad18a';
 
     var ROTATE_BTN_SIZE    = 28;
     var ROTATE_BTN_GAP_X   = 4;
@@ -131,11 +137,11 @@
     var SNAKE_SPEED        = 1.4;
 
     var ATTR_COLORS = {
-        ATK: 'rgba(255, 130, 130, 0.58)',
-        AGI: 'rgba(130, 185, 255, 0.58)',
-        DEF: 'rgba(130, 235, 155, 0.58)',
-        LCK: 'rgba(255, 185, 115, 0.58)',
-        LUK: 'rgba(255, 185, 115, 0.58)'
+        ATK: 'rgba(240,145,162,0.58)',
+        AGI: 'rgba(142,166,243,0.58)',
+        DEF: 'rgba(136,229,168,0.58)',
+        LCK: 'rgba(249,153,121,0.58)',
+        LUK: 'rgba(249,153,121,0.58)'
     };
     // Draws text segment by segment; ATK/AGI/DEF/LCK substrings always
     // take their attribute color, including inside relic names.
@@ -205,14 +211,14 @@
             function(bmp, ctx) {
                 ctx.save();
                 if (kind === 'unlocked' || kind === 'fixed_unlocked') {
-                    ctx.fillStyle = 'rgba(72, 136, 212, 0.85)';
-                    ctx.strokeStyle = 'rgba(175, 220, 255, 0.9)';
+                    ctx.fillStyle = 'rgba(75,107,209,0.85)';
+                    ctx.strokeStyle = 'rgba(178,219,252,0.9)';
                 } else if (kind === 'possible') {
-                    ctx.fillStyle = 'rgba(68, 152, 104, 0.62)';
-                    ctx.strokeStyle = 'rgba(155, 245, 185, 0.85)';
+                    ctx.fillStyle = 'rgba(61,159,95,0.62)';
+                    ctx.strokeStyle = 'rgba(162,238,188,0.85)';
                 } else {
-                    ctx.fillStyle = 'rgba(26, 33, 46, 0.88)';
-                    ctx.strokeStyle = 'rgba(78, 92, 118, 0.6)';
+                    ctx.fillStyle = 'rgba(40,52,104,0.88)';
+                    ctx.strokeStyle = 'rgba(71,87,113,0.6)';
                 }
                 ctx.lineWidth = 1.5;
                 ctx.fillRect(0, 0, size, size);
@@ -226,9 +232,9 @@
         return DC.cache.bitmap('relicRotateFallback', size, size,
             function(bmp, ctx) {
                 ctx.save();
-                ctx.fillStyle = 'rgba(24, 34, 48, 0.94)';
+                ctx.fillStyle = 'rgba(40,52,104,0.94)';
                 ctx.fillRect(0, 0, size, size);
-                ctx.strokeStyle = '#ffd83b';
+                ctx.strokeStyle = '#f7b643';
                 ctx.lineWidth = 2;
                 ctx.strokeRect(1, 1, size - 2, size - 2);
                 ctx.beginPath();
@@ -237,6 +243,28 @@
                 ctx.stroke();
                 ctx.restore();
             });
+    }
+
+    // Unlock-mode window tint: DoctrineCore desaturation
+    // (grayscale) plus green blend on the window skin parts only;
+    // grid cells, pieces and text keep their own colors.
+    function applyProgressiveUnlockTintToSprite(sprite, amt) {
+        if (!sprite) return;
+        var clamped = DC.motion.clamp01(amt || 0);
+        if (clamped <= 0.0005) {
+            DC.state.clearDesaturation(sprite);
+            sprite.setBlendColor([0, 0, 0, 0]);
+            return;
+        }
+        var grayAmt = DC.motion.clamp01(UNLOCK_GRAYSCALE_INTENSITY) * clamped;
+        DC.state.setDesaturation(sprite, grayAmt);
+        var tintAmt = DC.motion.clamp01(UNLOCK_GREEN_TINT_INTENSITY) * clamped;
+        sprite.setBlendColor([
+            Math.round(UNLOCK_GREEN_TINT_RGB.r),
+            Math.round(UNLOCK_GREEN_TINT_RGB.g),
+            Math.round(UNLOCK_GREEN_TINT_RGB.b),
+            Math.round(255 * tintAmt)
+        ]);
     }
 
     // Core mode-button width: preserve legacy repeated-middle layout.
@@ -725,7 +753,7 @@
             drawDot ? 1 : 0,
             this._fixedLocked ? 1 : 0,
             dimInEdit ? 1 : 0,
-            hasIcon ? ('icon:' + String(iconName)) : ('color:' + String(relic && relic.color ? relic.color : '#ffd83b'))
+            hasIcon ? ('icon:' + String(iconName)) : ('color:' + String(relic && relic.color ? relic.color : '#f7b643'))
         ].join('|');
 
         if (sig !== this._sig) {
@@ -771,9 +799,9 @@
                 bmp.blt(iBmp, 0, 0, iBmp.width, iBmp.height, ix, iy, CELL_SPRITE_SIZE, CELL_SPRITE_SIZE);
             }
         } else {
-            var fillCol = relic && relic.color ? relic.color : '#ffd83b';
+            var fillCol = relic && relic.color ? relic.color : '#f7b643';
             if (isGhost && isValidPlacement === false) {
-                fillCol = 'rgba(235, 72, 72, 0.78)';
+                fillCol = 'rgba(220,87,111,0.78)';
             }
             ctx.save();
             for (var i = 0; i < offsets.length; i++) {
@@ -781,7 +809,7 @@
                 var cy = offsets[i].dr * pitch;
                 ctx.fillStyle = fillCol;
                 ctx.fillRect(cx, cy, CELL_SPRITE_SIZE, CELL_SPRITE_SIZE);
-                ctx.strokeStyle = isGhost && isValidPlacement === false ? '#ff9b9b' : '#ffffff';
+                ctx.strokeStyle = isGhost && isValidPlacement === false ? '#f3a7b5' : '#f4f4f4';
                 ctx.lineWidth = 1.5;
                 ctx.strokeRect(cx + 0.75, cy + 0.75, CELL_SPRITE_SIZE - 1.5, CELL_SPRITE_SIZE - 1.5);
             }
@@ -794,10 +822,10 @@
             ctx.save();
             ctx.beginPath();
             ctx.arc(px, py, 2.5, 0, Math.PI * 2);
-            ctx.fillStyle = '#ffffff';
+            ctx.fillStyle = '#f4f4f4';
             ctx.fill();
             ctx.lineWidth = 1;
-            ctx.strokeStyle = 'rgba(38,43,68, 0.85)';
+            ctx.strokeStyle = 'rgba(38,43,68,0.85)';
             ctx.stroke();
             ctx.restore();
         }
@@ -890,6 +918,8 @@
             document.addEventListener('wheel', this._onWheel, { passive: true });
         }
 
+        this._unlockTintTarget = 0;
+        this._unlockTintCurrent = 0;
         this._snakeRect = { x: 0, y: 0, w: 64, h: 32, init: false };
         this._lastMouseX = -1;
         this._lastMouseY = -1;
@@ -902,6 +932,33 @@
 
     PartyMenu_RelicGridSubViewController.prototype._resetHoverTooltip = function() {
         if (this._tooltipSpr) this._tooltipSpr.hide();
+    };
+
+    PartyMenu_RelicGridSubViewController.prototype._setUnlockTintTarget = function(isUnlockMode, instant) {
+        this._unlockTintTarget = isUnlockMode ? 1 : 0;
+        if (instant) {
+            this._unlockTintCurrent = this._unlockTintTarget;
+            this._applyUnlockTint();
+        }
+    };
+
+    PartyMenu_RelicGridSubViewController.prototype._applyUnlockTint = function() {
+        if (!this._bgWindow || !this._bgWindow._parts) return;
+        for (var i = 0; i < this._bgWindow._parts.length; i++) {
+            applyProgressiveUnlockTintToSprite(
+                this._bgWindow._parts[i], this._unlockTintCurrent);
+        }
+    };
+
+    PartyMenu_RelicGridSubViewController.prototype._updateUnlockTint = function() {
+        if (Math.abs(this._unlockTintTarget - this._unlockTintCurrent) > 0.001) {
+            this._unlockTintCurrent +=
+                (this._unlockTintTarget - this._unlockTintCurrent) * UNLOCK_TINT_EASE_SPEED;
+            if (Math.abs(this._unlockTintTarget - this._unlockTintCurrent) <= 0.001) {
+                this._unlockTintCurrent = this._unlockTintTarget;
+            }
+            this._applyUnlockTint();
+        }
     };
 
     PartyMenu_RelicGridSubViewController.prototype._syncButtonFeedback = function() {
@@ -1082,7 +1139,7 @@
         this._pageRoot.addChild(this._snakeSpr);
 
         this._tooltipSpr = DC.tooltip.create({
-            fontSize: TOOLTIP_FONT_SIZE, border: '#ffd83b',
+            fontSize: TOOLTIP_FONT_SIZE, border: '#f7b643',
             offsetX: 10, offsetY: -26
         });
         this._pageRoot.addChild(this._tooltipSpr);
@@ -1091,10 +1148,10 @@
     PartyMenu_RelicGridSubViewController.prototype._makeCellCursorBitmap = function() {
         var size = CELL_SPRITE_SIZE;
         return DC.cache.bitmap('relicCellCursor', size, size, function(bmp) {
-            bmp.fillRect(0, 0, size, 2, '#ffffff');
-            bmp.fillRect(0, size - 2, size, 2, '#ffffff');
-            bmp.fillRect(0, 0, 2, size, '#ffffff');
-            bmp.fillRect(size - 2, 0, 2, size, '#ffffff');
+            bmp.fillRect(0, 0, size, 2, '#f4f4f4');
+            bmp.fillRect(0, size - 2, size, 2, '#f4f4f4');
+            bmp.fillRect(0, 0, 2, size, '#f4f4f4');
+            bmp.fillRect(size - 2, 0, 2, size, '#f4f4f4');
         });
     };
 
@@ -1231,7 +1288,7 @@
             var item = window.$dataItems && $dataItems[fDef.itemId];
             var meta = window.RelicGridCore && typeof window.RelicGridCore.getRelicMeta === 'function'
                 ? window.RelicGridCore.getRelicMeta(fDef.itemId)
-                : { icon: '', color: '#ffd83b' };
+                : { icon: '', color: '#f7b643' };
             var baseShape = window.RelicGridCore && typeof window.RelicGridCore.getShapeMatrix === 'function'
                 ? window.RelicGridCore.getShapeMatrix(fDef.itemId, 0)
                 : [[1]];
@@ -1244,7 +1301,7 @@
                 shape: baseShape,
                 rotation: fDef.rotStep || 0,
                 icon: meta.icon || '',
-                color: meta.color || '#ffd83b',
+                color: meta.color || '#f7b643',
                 minR: minR,
                 minC: minC,
                 isFixed: true,
@@ -1297,6 +1354,7 @@
         if (this._scene._snakeSprite) this._scene._snakeSprite.visible = false;
         if (this._scene._subPanelBanner) this._scene._subPanelBanner.visible = false;
 
+        this._setUnlockTintTarget(false, true);
         this._applyTransition(0);
         this._syncModeButtons();
         this._refreshAll();
@@ -1398,6 +1456,7 @@
         this._resetHoverTooltip();
         var changed = (this._mode !== nextMode);
         this._mode = nextMode;
+        this._setUnlockTintTarget(nextMode === 'unlock', false);
         this._selectedUnlockCell = null;
         this._focusTarget = 'btn_mode';
         this._syncModeButtons();
@@ -1419,7 +1478,7 @@
         ];
         for (var i = 0; i < defs.length; i++) {
             var d = defs[i];
-            var color = d.selected ? '#ffffff' : activeColor;
+            var color = d.selected ? '#f4f4f4' : activeColor;
             d.btn._selectedMode = d.selected;
             d.btn._focused = d.focused;
             if (d.btn._consumerLabel !== d.label || d.btn._consumerColor !== color) {
@@ -1671,7 +1730,7 @@
 
         var fBmp = (this._frameBmp && this._frameBmp.isReady() && this._frameBmp.width > 0)
             ? this._frameBmp
-            : DC.skin.fallbackRect(PORTRAIT_BOX_SIZE, PORTRAIT_BOX_SIZE, 'rgba(20, 26, 42, 0.95)', 'rgba(190, 210, 240, 0.65)');
+            : DC.skin.fallbackRect(PORTRAIT_BOX_SIZE, PORTRAIT_BOX_SIZE, 'rgba(40,50,96,0.95)', 'rgba(191,203,239,0.65)');
         this._frameSpr.bitmap = fBmp;
         this._frameSpr.setFrame(0, 0, fBmp.width, fBmp.height);
         this._frameSpr.scale.x = PORTRAIT_BOX_SIZE / fBmp.width;
@@ -1714,7 +1773,7 @@
         pBmp.clear();
         pBmp.fontSize = POINTS_FONT_SIZE;
         pBmp.textColor = modeColor;
-        pBmp.outlineColor = 'rgba(38,43,68, 0.88)';
+        pBmp.outlineColor = 'rgba(38,43,68,0.88)';
         pBmp.outlineWidth = TEXT_OUTLINE_WIDTH;
         pBmp.drawText((actor ? actor.name() : '') + ' Points: ' + pts, 0, 0, pBmp.width, pBmp.height, 'left');
         pBmp._setDirty();
@@ -1723,7 +1782,7 @@
         mBmp.clear();
         mBmp.fontSize = MODE_BADGE_FONT_SIZE;
         mBmp.textColor = modeColor;
-        mBmp.outlineColor = 'rgba(38,43,68, 0.88)';
+        mBmp.outlineColor = 'rgba(38,43,68,0.88)';
         mBmp.outlineWidth = TEXT_OUTLINE_WIDTH;
         mBmp.drawText(this._mode === 'unlock' ? 'UNLOCK MODE' : 'EQUIP MODE', 0, 0, mBmp.width, mBmp.height, 'right');
         mBmp._setDirty();
@@ -2111,11 +2170,11 @@
         var grouped = this._getGroupedUnequippedRelics(actor, state);
         var modeColor = getModeAccentColor(this._mode);
 
-        bmp.fillRect(0, 0, bmp.width, bmp.height, 'rgba(10, 16, 26, 0.72)');
+        bmp.fillRect(0, 0, bmp.width, bmp.height, 'rgba(12,14,24,0.72)');
 
         bmp.fontSize = INV_HEADER_FONT_SIZE;
         bmp.textColor = modeColor;
-        bmp.outlineColor = 'rgba(38,43,68, 0.85)';
+        bmp.outlineColor = 'rgba(38,43,68,0.85)';
         bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
         bmp.drawText(
             'Relics Inventory (' + unequipped.length + ')',
@@ -2130,7 +2189,7 @@
         var bonusBoxH = metrics.bonusBoxH;
         var listTop = metrics.listTop;
         var listH = metrics.listH;
-        bmp.fillRect(10, listTop, bmp.width - 20, listH, 'rgba(6, 10, 18, 0.65)');
+        bmp.fillRect(10, listTop, bmp.width - 20, listH, 'rgba(11,14,24,0.65)');
 
         var inspectedRelic = null;
         if (this._heldRelic && this._heldRelic.relic) {
@@ -2143,7 +2202,7 @@
         if (grouped.length === 0) {
             bmp.fontSize = INV_EMPTY_FONT_SIZE;
             bmp.outlineWidth = SMALL_OUTLINE_WIDTH;
-            bmp.textColor = '#9aa8be';
+            bmp.textColor = '#8ea9bc';
             bmp.drawText(
                 'No unequipped relics',
                 Math.round(18 + INV_ROW_TEXT_OFFSET_X),
@@ -2166,7 +2225,7 @@
                 var sel = (idx === this._invIndex);
 
                 if (sel) {
-                    bmp.fillRect(14, ry, bmp.width - 28, rowDrawH, 'rgba(255, 216, 59, 0.18)');
+                    bmp.fillRect(14, ry, bmp.width - 28, rowDrawH, 'rgba(247,182,67,0.18)');
                 }
 
                 var rightEdge = bmp.width - 18 + Math.round(INV_META_OFFSET_X);
@@ -2182,7 +2241,7 @@
                     INV_ROW_FONT_SIZE + 2, rowDrawH, 'left');
                 var cellsStr = String(entry.cellCount);
                 var cellsX = starX + INV_ROW_FONT_SIZE + 2;
-                bmp.textColor = sel ? INV_CELLS_COLOR : '#e6d899';
+                bmp.textColor = sel ? INV_CELLS_COLOR : '#f1cd8e';
                 bmp.drawText(cellsStr, cellsX, textY + Math.round(INV_META_OFFSET_Y),
                     DC.text.width(cellsStr, INV_ROW_FONT_SIZE) + 2, rowDrawH, 'left');
 
@@ -2192,7 +2251,7 @@
                     rightEdge,
                     ry + Math.round(INV_META_OFFSET_Y),
                     rowDrawH,
-                    sel ? '#ffd83b' : '#b7c7e0'
+                    sel ? '#f7b643' : '#b3bfe4'
                 );
 
                 bmp.fontSize = INV_ROW_FONT_SIZE;
@@ -2200,7 +2259,7 @@
                 var qtyStr = entry.count + 'x';
                 var qtyW = DC.text.width(qtyStr, INV_ROW_FONT_SIZE) + 4;
                 var qtyX = Math.round(rightEdge - shapeW - 8 - qtyW);
-                bmp.textColor = sel ? '#9fd3ff' : INV_COUNT_COLOR;
+                bmp.textColor = sel ? '#a3d4fb' : INV_COUNT_COLOR;
                 bmp.drawText(
                     qtyStr,
                     qtyX,
@@ -2215,7 +2274,7 @@
                 bmp.fontSize = INV_ROW_FONT_SIZE;
                 bmp.outlineWidth = SMALL_OUTLINE_WIDTH;
                 drawAttrText(bmp, entry.name, nameX, textY, INV_ROW_FONT_SIZE,
-                    sel ? '#ffffff' : '#c6d2e6', rowDrawH, nameW);
+                    sel ? '#f4f4f4' : '#c3cce9', rowDrawH, nameW);
             }
 
             if (grouped.length > maxRows) {
@@ -2226,24 +2285,24 @@
                 var maxScrollOffset = Math.max(1, metrics.maxStartRow);
                 var scrollRatio = DC.motion.clamp01(startRow / maxScrollOffset);
                 var thumbY = trackY + Math.round((trackH - thumbH) * scrollRatio);
-                bmp.fillRect(trackX, trackY, 3, trackH, 'rgba(255, 255, 255, 0.14)');
+                bmp.fillRect(trackX, trackY, 3, trackH, 'rgba(244,244,244,0.14)');
                 bmp.fillRect(trackX, thumbY, 3, thumbH, modeColor);
             }
         }
 
         var bonusY = bmp.height - bonusBoxH - 4;
-        bmp.fillRect(10, bonusY, bmp.width - 20, bonusBoxH, 'rgba(8, 13, 22, 0.82)');
+        bmp.fillRect(10, bonusY, bmp.width - 20, bonusBoxH, 'rgba(12,14,24,0.82)');
         var bonusText = this._formatRelicBonusesText(inspectedRelic);
         bmp.fontSize = INV_BONUS_FONT_SIZE;
         bmp.outlineWidth = SMALL_OUTLINE_WIDTH;
         drawAttrText(bmp, bonusText.statsLine,
             Math.round(16 + INV_BONUS_OFFSET_X),
             Math.round(bonusY + 5 + INV_BONUS_OFFSET_Y),
-            INV_BONUS_FONT_SIZE, '#e6f0ff', 17, Math.max(20, bmp.width - 32));
+            INV_BONUS_FONT_SIZE, '#e3e9fc', 17, Math.max(20, bmp.width - 32));
         drawAttrText(bmp, bonusText.skillsLine,
             Math.round(16 + INV_BONUS_OFFSET_X),
             Math.round(bonusY + 23 + INV_BONUS_OFFSET_Y),
-            INV_BONUS_FONT_SIZE, '#9cf5b2', 17, Math.max(20, bmp.width - 32));
+            INV_BONUS_FONT_SIZE, '#a3eebd', 17, Math.max(20, bmp.width - 32));
 
         bmp._setDirty();
     };
@@ -2636,6 +2695,7 @@
             this._openProgress = Math.min(1, this._openProgress + PAGE_TRANS_SPEED);
         }
         this._applyTransition(this._openProgress);
+        this._updateUnlockTint();
         this._syncButtonFeedback();
         this._updateInventoryDimming();
         this._refreshRotateSprite();

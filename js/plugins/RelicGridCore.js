@@ -372,7 +372,7 @@
             itemId: itemId,
             rotatable: true,
             icon: '',
-            color: '#ffd83b',
+            color: '#f7b643',
             params: { mhp: 0, mmp: 0, atk: 0, def: 0, mat: 0, mdf: 0, agi: 0, luk: 0 },
             skills: []
         };

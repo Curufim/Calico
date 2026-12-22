@@ -205,7 +205,7 @@
         this.goImage.x = Graphics.width / 2; this.goImage.y = Graphics.height / 2 + 50;
         this.goImage.opacity = 0;
         this.root.addChild(this.goImage);
-        this.goTitle = textSprite(480, 64, 44, '#f7f9ff', 3);
+        this.goTitle = textSprite(480, 64, 44, '#f4f4f4', 3);
         this.goTitle.anchor.x = 0.5; this.goTitle.anchor.y = 0.5;
         this.goTitle.x = Graphics.width / 2; this.goTitle.y = Graphics.height / 2 - 120;
         this.goTitle.opacity = 0;
@@ -217,11 +217,11 @@
     function fallbackFrameBitmap() {
         var bmp = new Bitmap(77, 48), ctx = bmp._context;
         ctx.save();
-        ctx.fillStyle = '#faf8f2';
+        ctx.fillStyle = '#faf3e5';
         ctx.strokeStyle = '#262b44'; ctx.lineWidth = 3;
         ctx.fillRect(2, 2, 73, 44); ctx.strokeRect(2, 2, 73, 44);
-        DC.diamond.draw(ctx, 10, 24, 7, 9, '#f2b01e', '#262b44', 3);
-        DC.diamond.draw(ctx, 67, 24, 7, 9, '#f2b01e', '#262b44', 3);
+        DC.diamond.draw(ctx, 10, 24, 7, 9, '#f5a61b', '#262b44', 3);
+        DC.diamond.draw(ctx, 67, 24, 7, 9, '#f5a61b', '#262b44', 3);
         ctx.restore();
         bmp._setDirty();
         return bmp;
@@ -270,7 +270,7 @@
         this.header.addChild(this.frameLeft);
         this.header.addChild(this.frameMid);
         this.header.addChild(this.frameRight);
-        this.title = textSprite(textW + 8, 34, titleSize, '#ffffff', 3);
+        this.title = textSprite(textW + 8, 34, titleSize, '#f4f4f4', 3);
         this.title.anchor.x = 0.5; this.title.anchor.y = 0.5;
         setText(this.title, titleText, 'center');
         this.header.addChild(this.title);
@@ -305,7 +305,7 @@
             this.buildLoot(entries, lootH);
         }
         this.tooltip = DC.tooltip.create(
-            { delay: 24, fontSize: 14, border: '#ffd83b' });
+            { delay: 24, fontSize: 14, border: '#f7b643' });
         this.root.addChild(this.tooltip);
     };
 
@@ -366,11 +366,11 @@
         // Name + Lv. on one line above the icon: 'Harold Lv. 5'.
         var nameText = a.name;
         row.nameSpr = textSprite(DC.text.width(nameText, 15) + 4, 20, 15,
-            a.dead ? '#9aa3b2' : '#f7f9ff', 2);
+            a.dead ? '#88a3b6' : '#f4f4f4', 2);
         row.nameSpr.x = px; row.nameSpr.y = -4;
         setText(row.nameSpr, nameText);
         cont.addChild(row.nameSpr);
-        row.lv = textSprite(280, 20, 13, '#ffd83b', 2);
+        row.lv = textSprite(280, 20, 13, '#f7b643', 2);
         row.lv.x = px + DC.text.width(nameText, 15) + 10; row.lv.y = -2;
         cont.addChild(row.lv);
         // Icon; gauges touch its right edge like BattleUI plates.
@@ -398,7 +398,7 @@
         row.expSpr.x = gx; row.expSpr.y = 20 + HP_GAUGE_H + 2 + MP_GAUGE_H + 3;
         cont.addChild(row.expSpr);
         // '+123 EXP' beside the EXP gauge, tight digits, no background.
-        row.digits = textSprite(150, 24, 16, a.dead ? '#9aa3b2' : '#f7f9ff', 2);
+        row.digits = textSprite(150, 24, 16, a.dead ? '#88a3b6' : '#f4f4f4', 2);
         row.digits.x = gx + EXP_GAUGE_W + 12;
         // Aligned to the MP gauge row: middle of the actor panel.
         row.digits.y = row.mpSpr.y - 4;
@@ -457,8 +457,8 @@
             cell.opacity = 0;
             var iconCell = DC.iconCell.create({
                 size: CELL_SIZE,
-                plateFill: 'rgba(10,15,24,0.35)',
-                plateStroke: 'rgba(247,249,255,0.45)'
+                plateFill: 'rgba(12,14,24,0.35)',
+                plateStroke: 'rgba(244,244,244,0.45)'
             });
             cell.addChild(iconCell);
             cell._iconCell = iconCell;
@@ -497,7 +497,7 @@
             this.lootCells.push(cell);
         }
         if (entries.length > maxCells) {
-            var more = textSprite(120, 16, 11, '#f7f9ff', 2);
+            var more = textSprite(120, 16, 11, '#f4f4f4', 2);
             more.x = startX; more.y = lootH / 2 - 24;
             setText(more, '+' + (entries.length - maxCells) + ' more');
             this.lootCont.addChild(more);
@@ -764,7 +764,7 @@
         if (leveled && shownLevel === a.postLevel) {
             lvText += ' + ' + points + ' Grid Points';
         }
-        var lvColor = gold > 0.03 ? mixColor('#ffd83b', '#fff3b0', gold) : '#ffd83b';
+        var lvColor = gold > 0.03 ? mixColor('#f7b643', '#fce2b3', gold) : '#f7b643';
         row.lv._bmp.textColor = lvColor;
         if (row._lvText !== lvText || row._lvColor !== lvColor) {
             row._lvText = lvText; row._lvColor = lvColor;

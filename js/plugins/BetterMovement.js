@@ -1050,7 +1050,7 @@
                 ctx.translate(px, py);
                 ctx.rotate(st.angle);
                 ctx.globalAlpha = (200 / 255) * alpha * fade;
-                ctx.fillStyle = '#e02020';
+                ctx.fillStyle = '#d0304d';
                 roundRect(ctx, -7, -2.5, 14, 5, 2.5);
                 ctx.fill();
                 ctx.restore();
@@ -1075,7 +1075,7 @@
         ctx.translate(center.x, center.y - 6);
         ctx.scale(scale, scale);
         ctx.globalAlpha = alpha;
-        ctx.fillStyle = (s.mode === 'unreachable') ? '#8a8a8a' : '#e02020';
+        ctx.fillStyle = (s.mode === 'unreachable') ? '#738ca2' : '#d0304d';
         brushStroke(ctx, -12, -10, 11, 12, spawn1, 4.2, 1.6);
         brushStroke(ctx, 12, -11, -10, 11, spawn2, 4.2, -1.6);
         ctx.restore();
@@ -1252,7 +1252,7 @@
         ctx.save();
         ctx.beginPath();
         ctx.arc(r, r, r, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(128,128,128,' + (180 / 255) + ')';
+        ctx.fillStyle = 'rgba(106,129,153,' + (180 / 255) + ')';
         ctx.fill();
         if (progress > 0) {
             ctx.beginPath();
@@ -1260,7 +1260,7 @@
             ctx.arc(r, r, r, -Math.PI / 2,
                     -Math.PI / 2 + progress * Math.PI * 2);
             ctx.closePath();
-            ctx.fillStyle = '#2e7fe8';
+            ctx.fillStyle = '#3a61dc';
             ctx.fill();
         }
         ctx.restore();
