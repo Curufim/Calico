@@ -51,10 +51,10 @@
  *   $undead                  - Marks actor/enemy as undead; reverses HP healing into damage.
  *   $magical                 - Skill tag: plays sprite 'casting' row + DB animation #0001,
  *                              waits for both (+ MAGICAL_POST_CAST_EXTRA_DELAY), then executes.
- *                              Also plays the magical_cast preset (rune behind caster,
- *                              MP motes above) tinted by element tag: $fire red,
- *                              $water blue, $air light gray, $earth green,
- *                              $physical dark grey ($element:<name> also read).
+ *                              Also plays the magical_cast preset (hexagram behind
+ *                              caster, MP motes above); element tag selects only
+ *                              the shard ring texture/tint: $fire/$water/$air/
+ *                              $earth/$physical ($element:<name> also read).
  *   $counter:full,<skillId>  - State tag: counters direct damage (single & AoE); skillId optional.
  *   $counter:partial,<skillId>- State tag: counters single-target direct damage only; skillId optional.
  *   $fx:preset_name          - Skill/item tag: spawns ParticleCore preset during DB animation.
@@ -163,15 +163,11 @@
         return /\$magical\b/i.test(note);
     }
 
-    // Element tint for the magical_cast preset on $magical skills.
+    // Element for the magical_cast shard ring on $magical skills.
     // Reads $element:<name> first, then shorthand $fire/$water/... flags.
-    // No element tag: arcane pale blue default.
-    var MAGICAL_ELEMENT_TINTS = {
-        fire:     0xf65b28,
-        water:    0x426beb,
-        air:      0xd4dde3,
-        earth:    0x3cb164,
-        physical: 0x4b5c77
+    // No element tag: arcane default. No preset-wide element tint.
+    var MAGICAL_ELEMENTS = {
+        fire: true, water: true, air: true, earth: true, physical: true
     };
     function magicalCastElement(action) {
         var note = '';
@@ -180,7 +176,7 @@
             note = normalizeNoteText($dataSkills[action.skillId].note);
         }
         var m = note.match(/\$element:\s*([a-z]+)/i);
-        if (m && MAGICAL_ELEMENT_TINTS[m[1].toLowerCase()] != null) {
+        if (m && MAGICAL_ELEMENTS[m[1].toLowerCase()]) {
             return m[1].toLowerCase();
         }
         var names = ['fire', 'water', 'air', 'earth', 'physical'];
@@ -191,8 +187,8 @@
         return '';
     }
 
-    // magical_cast alongside the 'casting' row: rune behind the caster
-    // sprite, MP motes above it, element tint governing both. This is
+    // magical_cast alongside the 'casting' row: hexagram behind the
+    // caster sprite, MP motes above it, element on the shard ring. This is
     // the only automatic skill particle hookup (OP order); the general
     // skill/status detachment otherwise stands.
     function spawnMagicalCastFx(scene, attacker, attackerSpr, action) {
@@ -200,15 +196,25 @@
         if (!window.ParticlePresets || !window.ParticlePresets.spawn) return;
         var fh = (attackerSpr._frame && attackerSpr._frame.height)
             ? attackerSpr._frame.height : (attackerSpr.height || 96);
-        var dispH = fh * Math.abs((attackerSpr.scale && attackerSpr.scale.y) || 1);
-        var cx = attackerSpr.x;
-        var cy = attackerSpr.y - dispH * 0.42;
+        var fw = (attackerSpr._frame && attackerSpr._frame.width)
+            ? attackerSpr._frame.width : (attackerSpr.width || fh);
+        var dispH = fh * ((attackerSpr.scale && attackerSpr.scale.y) || 1);
+        var dispW = fw * ((attackerSpr.scale && attackerSpr.scale.x) || 1);
+        // Circle center = battler frame center. Battler anchor is
+        // (0.5, 1) feet-based, so center sits half a frame above
+        // sprite y; derive from the anchor so either side (party
+        // scale 1, troop svScale/mirror) centers identically.
+        var anchorX = (attackerSpr.anchor && isFinite(attackerSpr.anchor.x))
+            ? attackerSpr.anchor.x : 0.5;
+        var anchorY = (attackerSpr.anchor && isFinite(attackerSpr.anchor.y))
+            ? attackerSpr.anchor.y : 1;
+        var cx = attackerSpr.x + (0.5 - anchorX) * dispW;
+        var cy = attackerSpr.y + (0.5 - anchorY) * dispH;
         var element = magicalCastElement(action);
         window.ParticlePresets.spawn('magical_cast', cx, cy, {
             battler: attacker,
             space: 'screen',
-            element: element,
-            tint: element ? MAGICAL_ELEMENT_TINTS[element] : 0xd1eafd
+            element: element
         });
     }
 

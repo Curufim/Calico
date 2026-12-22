@@ -1491,6 +1491,89 @@ N60. HP/action gauge flicker while another party member takes turn [Major]
              isolate filter vs clip vs interpolation; fix root cause
              only. No fix applied at logging time.
 
+TELEPORT FIX AUDIT 2026-12-22 (commit 63da0b2, logged at OP order, no fixes applied)
+Source: workspace/proactivity/2026-12-22-teleport-fix-audit/teleport-fix-audit.txt
+Counts: 4 major (N61-N64), 6 minor (N65-N70).
+
+N61. Teleport registry mutation crash in stop/overlap paths [Major, audit M1]
+  STATUS: OPEN.
+  Mechanism: combined teleport registers two handles sharing one tag
+             (ParticlePresets.js:2024, :2097). handle.stop() force-kills
+             by tag; kill guard (:1664-1668) cancels sibling handle,
+             splicing _teleportHandles mid-iteration. stop(handle),
+             stop('teleport'), stop('teleport_in') during arrival,
+             stop(uniqueTag) throw TypeError reading 'tag' (:2178-2182).
+             Overlap guard (:1700-1702): phase start on sprite
+             mid-combined throws reading '_tpState', new phase never
+             spawns. Two standalone phases sharing custom tag: stop(tag)
+             throws. Common single-teleport case; tutorial advertises
+             these paths (ParticlesTutorial.txt:291-294). Direct
+             handle.stop() clean.
+
+N62. Prefix kill guard cancels handles without killing particles [Major, audit M2]
+  STATUS: OPEN.
+  Mechanism: guard prefix-matches h.tag.indexOf(tag)===0 (:1667-1668);
+             core killParticlesByTag exact-match only
+             (ParticleCore.js:2607-2618). killByTag(
+             'particlepreset:teleport_out', true) kills 0 particles yet
+             cancels every departure; '...:teleport_out:1' also cancels
+             :10-:19, sprites restored, callbacks suppressed, particles
+             animate to natural death.
+
+N63. Scene transfer/teardown bypasses restore-on-kill [Major, audit M3]
+  STATUS: OPEN.
+  Mechanism: guard wraps only exported pc.clearSceneParticles
+             (:1673-1680). Core clearAllParticlesAndEmitters called
+             directly on SceneManager.goto/push, Scene_Base.terminate,
+             ensureSceneLayers re-attach (ParticleCore.js:3027, :3038,
+             :3058, :970). Sprite not restored, callbacks never fire,
+             handles leak active===true permanently; persistent sprite
+             stays hidden/stretched.
+
+N64. Midpoint conductor unprotected, non-critical [Major, audit M4]
+  STATUS: OPEN.
+  Mechanism: phase conductor protected/critical (:1958); combined
+             midpoint conductor priority high, unprotected (:2055).
+             Auto-quality rejection, pool steal, caller low priority
+             apply. Dropped: midpoint/arrival never fire, sprite stuck
+             opacity 0 scaleY 1.28, handle active forever. Phase-
+             conductor spawn failure and audio cue particle likewise
+             unprotected.
+
+N65. onMidpoint reentrancy unguarded [Minor, audit m1]
+  STATUS: OPEN.
+  Mechanism: stop/kill/clear inside onMidpoint, or new teleport on same
+             sprite, does not prevent arrival spawning afterward
+             (:2060-2070); sprite re-hidden, onComplete fires.
+
+N66. Minimum-duration arrival flash/ring outlast completion [Minor, audit m2]
+  STATUS: OPEN.
+  Mechanism: in-phase fixed 16f/18f (:1923-1954); at duration 22
+             flash/ring decay to frame 26/28, after sprite restore.
+             Visual tail only.
+
+N67. Non-string custom tag crashes kill guard [Minor, audit m3]
+  STATUS: OPEN.
+  Mechanism: opts.tag: 123 registers numeric tag; h.tag.indexOf
+             (:1668) throws on every later string killByTag while
+             handle lives.
+
+N68. Extreme timeScale skips teleport completion [Minor, audit m4]
+  STATUS: OPEN.
+  Mechanism: core releases at age>=maxLife before onUpdate
+             (ParticleCore.js:2713-2714); dt jump past 14f tail can
+             skip midpoint/completion, sprite hidden, handle leaked.
+
+N69. Non-force exact kill leaves invisible conductor residue [Minor, audit m5]
+  STATUS: OPEN.
+  Mechanism: restore/cancel correct; protected conductor survives
+             invisibly to tail expiry. Harmless residue.
+
+N70. stop('teleport_in') during departure false success [Minor, audit m6]
+  STATUS: OPEN.
+  Mechanism: stops nothing, returns true via generic fallthrough
+             (:2209-2213).
+
 TEST CHECKLIST (check off during at-home testing)
 ----------------------------------------------------------------------------------------------------
 
@@ -1542,7 +1625,7 @@ TEST CHECKLIST (check off during at-home testing)
 [ ] 44. (M30) W/Q/E in actor menu -- pass: W moves Up; Q previous tab; E next tab
 [ ] 45. (m1) Idle battle/menu frame profile -- pass: No per-frame rebuilds
 
-End of file. 63 audit findings: K1-K4, C1-C11, M1-M30, m1-m18; plus N1-N9 reported by OP 2026-12-18, N10-N11 reported by OP 2026-12-19, N12 reported by OP 2026-12-20, N13-N15 audit-confirmed 2026-12-20 logged at OP order, N16-N35 laser preset audit 2026-12-21 logged at OP order (4 live, 9 minor, 7 conditional; no fixes applied), N36-N41 FramePacing audit 2026-12-21 logged at OP order (1 major, 3 minor, 2 conditional; no fixes applied), and N42-N58 BattleUI audit 2026-12-21 logged at OP order (5 major, 8 minor, 4 conditional; no fixes applied), plus N59 diamond cap clipping reported by OP 2026-12-21, FIXED-IN-CODE locally unpushed pending OP native test, plus N60 HP/action gauge flicker during another party member's turn reported by OP 2026-12-21, FIXED-IN-CODE locally unpushed pending OP native test.
+End of file. 63 audit findings: K1-K4, C1-C11, M1-M30, m1-m18; plus N1-N9 reported by OP 2026-12-18, N10-N11 reported by OP 2026-12-19, N12 reported by OP 2026-12-20, N13-N15 audit-confirmed 2026-12-20 logged at OP order, N16-N35 laser preset audit 2026-12-21 logged at OP order (4 live, 9 minor, 7 conditional; no fixes applied), N36-N41 FramePacing audit 2026-12-21 logged at OP order (1 major, 3 minor, 2 conditional; no fixes applied), and N42-N58 BattleUI audit 2026-12-21 logged at OP order (5 major, 8 minor, 4 conditional; no fixes applied), plus N59 diamond cap clipping reported by OP 2026-12-21, FIXED-IN-CODE locally unpushed pending OP native test, plus N60 HP/action gauge flicker during another party member's turn reported by OP 2026-12-21, FIXED-IN-CODE locally unpushed pending OP native test, plus N61-N70 teleport fix audit 2026-12-22 logged at OP order (4 major, 6 minor; no fixes applied).
 
 ----------------------------------------------------------------------------------------------------
 CORRECTION SUMMARY 2026-12-21 (BattleUI rearrangement batch)

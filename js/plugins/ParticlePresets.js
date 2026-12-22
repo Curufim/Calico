@@ -15,18 +15,22 @@
  * presets carry opt-in audio defaults; pass audio:false to silence a call.
  * Rain and snow are screen weather: they always anchor at the top edge,
  * regardless of the supplied x/y, unless opts.screenAnchor is false.
- * magical_cast is a sequenced cast rune (rune_flip full 8 frames, then
- * rune_a at 50% size spinning CCW with ramping speed to a sudden stop
- * timed to the end of the 112f casting row, then grow/brighten/fade;
- * Magic1 SE + soft Flash1 stop tick) rendered behind character sprites
- * with a counter-rotating diamond tick ring, inner glow and a stop
- * shockwave, plus tiny tinted motes dispersing outward above the
- * character layer (MP spent; motion varies by opts.element). BattleEngine
- * plays it automatically for $magical skills, tinted by element tag. Target a battler with
- * opts.battler, a map character with opts.character, or a sprite directly
- * with opts.sprite; on maps it defaults behind the player sprite, in
- * battle behind battler sprites via the ground layer. opts.scale is a
- * size multiplier, opts.tint the rune color, audio:false silences it.
+ * magical_cast is a sequenced cast hexagram (hexagram frames 0-18
+ * flipbook, frame 18 frozen while frame 19 fades in behind it, frame
+ * 18 spinning CCW with accelerating speed for 60f, then dissolving as
+ * the shard ring and motes are absorbed into the battler and frame 19
+ * fades out; 140f total, normal blend, Magic1 SE + soft Flash1 tick
+ * at the 112f casting-row end) rendered behind character sprites with
+ * an inner glow and a shockwave ring. No element tint on the preset:
+ * only the 8-shard ring carries the element, one shard texture
+ * repeated around the ring (fire shard_a, water shard_b, earth
+ * shard_c, air shard_a, arcane shard_b, physical shard_c) tinted in
+ * P5 palette colors. BattleEngine plays it automatically for $magical
+ * skills, element read from the skill tag. Target a battler with
+ * opts.battler, a map character with opts.character, or a sprite
+ * directly with opts.sprite; on maps it defaults behind the player
+ * sprite, in battle behind battler sprites via the ground layer.
+ * opts.scale is a size multiplier, audio:false silences it.
  *
  * beam_sequence / continuous_laser are manual sequenced presets
  * (no skill hookup): live-tracked origin/target endpoints via
@@ -79,7 +83,7 @@
         'flare_a','flare_b','slash_a','slash_b','wave_a','wave_b','bubble_a','bubble_b',
         'dust_a','dust_b','flame_a','flame_b','frost_a','frost_b','bolt_a','bolt_b',
         'halo_a','halo_b','diamond_a','diamond_b','smoke_flip','flame_flip','spark_flip',
-        'ring_flip','splash_flip','rune_flip'];
+        'ring_flip','splash_flip','rune_flip','hexagram'];
     var _registered = false;
     var _handles = [];
 
@@ -216,10 +220,11 @@
                 trail:{interval:2,life:12,opacityStart:130,opacityEnd:0,scaleStart:0.35,scaleEnd:0.05},audio:{spawn:'Crash',impact:'Explosion1',volume:52,pitch:104,pitchVar:8,cooldown:30,maxConcurrent:2}},
             // Sequenced in spawnMagicalCast; this entry registers the name,
             // list() membership and phase-A config for validation.
-            magical_cast: {image:'rune_flip',frameCols:8,frameRows:1,frameMode:'once',animSpeed:0.20,
+            magical_cast: {image:'hexagram',frameCols:20,frameRows:1,frameStart:0,frameEnd:18,
+                frameMode:'once',animSpeed:0.475,
                 layer:'ground',space:'world',blend:'normal',interval:999,burstCount:1,duration:2,
-                maxParticles:1,life:140,scaleStart:1,scaleEnd:1,opacityStart:255,opacityEnd:255,
-                colorStart:0xd1eafd,colorEnd:0xd1eafd,fieldResponse:0,
+                maxParticles:1,life:140,scaleStart:1.5,scaleEnd:1.5,opacityStart:255,opacityEnd:255,
+                colorStart:0xf4f4f4,colorEnd:0xf4f4f4,fieldResponse:0,
                 audio:{spawn:'Magic1',volume:70,pitch:100,cooldown:0,maxConcurrent:2}},
             // Sequenced in spawnSoulDeparture; registers name/list and
             // base config for validation.
@@ -286,22 +291,28 @@
 
     // magical_cast timeline (frames @60fps, total 140), designed around
     // the BattleSprite casting row (8 frames x duration 14 = 112f):
-    //   0-40   rune_flip all 8 frames @5f each (animSpeed 0.20), scale 1;
-    //          diamond tick ring orbits CW outside, inner glow builds
-    //   40     last flip frame replaced in place by rune_a at 50% size
-    //   40-112 rune_a spins CCW, angular velocity ramping up (angle ~ t^3,
-    //          2 full turns); tick ring counter-rotates and contracts,
-    //          glow intensifies: energy visibly gathering
-    //   112    sudden stop exactly as casting ends / execution begins;
-    //          shockwave ring + glow flash + soft Flash1 tick punctuate
-    //   112-140 grow 0.5->0.85 scale, tint brightens in-hue, fade out
-    //          as a short release flourish over execution start
-    //   motes: 20 tiny tinted motes above the character layer disperse
-    //          from the center, all spent by ~102f (MP spent read);
-    //          motion varies by opts.element (fire rises, water sinks
-    //          and drifts, air spirals, earth falls heavy, physical
-    //          streaks as shards)
-    var MC_FLIP_FRAMES = 40, MC_SPIN_FRAMES = 72, MC_GROW_FRAMES = 28;
+    //   0-40   hexagram flipbook frames 0-18, freeze on frame 18;
+    //          shard ring orbits CW outside, inner glow builds,
+    //          motes disperse above the character layer
+    //   40     frame 19 spawns behind frozen frame 18, fading in
+    //   40-100 frame 18 spins CCW 1.5 turns, angular velocity ramping
+    //          up from slow (angle ~ t^2.2); shard ring counter-orbits
+    //          and contracts, glow intensifies
+    //   100-140 dissolve: frame 18 keeps turning, grows slightly and
+    //          fades; shards and motes are absorbed into the battler
+    //          center; frame 19 fades out behind; shockwave ring and
+    //          soft Flash1 tick at 112f as casting ends
+    // No element tint on the preset. Only the shard ring carries the
+    // element: one shard texture repeated 8x, P5 palette tint.
+    var MC_FLIP_FRAMES = 40, MC_SPIN_FRAMES = 60, MC_DISSOLVE_FRAMES = 40;
+    var MC_SHARDS = {
+        fire:     {image:'shard_a', tint:0xef7d57},
+        water:    {image:'shard_b', tint:0x3b5dc9},
+        earth:    {image:'shard_c', tint:0x38b764},
+        air:      {image:'shard_a', tint:0x94b0c2},
+        physical: {image:'shard_c', tint:0x566c86},
+        arcane:   {image:'shard_b', tint:0x5d275d}
+    };
     function parseTint(value, fallback) {
         if (typeof value === 'number' && isFinite(value)) return value;
         if (typeof value === 'string') {
@@ -359,13 +370,15 @@
         opts = opts || {};
         var tag = opts.tag || 'particlepreset:magical_cast';
         var mult = (opts.scale != null && isFinite(Number(opts.scale))) ? Number(opts.scale) : 1;
-        var tint = parseTint(opts.tint != null ? opts.tint : opts.colorStart, 0xd1eafd);
         var element = (typeof opts.element === 'string')
             ? opts.element.toLowerCase() : '';
+        var shardDef = MC_SHARDS[element] || MC_SHARDS.arcane;
         var space = opts.space || 'world';
         var targetSprite = resolveBehindSprite(opts);
-        var swapped = false, stopCued = false;
-        var total = MC_FLIP_FRAMES + MC_SPIN_FRAMES + MC_GROW_FRAMES;
+        var stopCued = false;
+        var total = MC_FLIP_FRAMES + MC_SPIN_FRAMES + MC_DISSOLVE_FRAMES;
+        var dissolveStart = MC_FLIP_FRAMES + MC_SPIN_FRAMES; // 100
+        var NEUTRAL = 0xf4f4f4, GLOW_TINT = 0x73eff7;
 
         // MAJOR-12: stable layer blocks. The 11 behind particles
         // (rune, glow, tick ring, shockwave) form one ordered block
@@ -428,8 +441,9 @@
             if (castLayer.above.indexOf(p) < 0) castLayer.above.push(p);
             ensureCastLayer();
         }
-        // Tiny MP motes: staggered during flip+spin, born in the central
-        // middle region and dispersing outward with a slight rise.
+        // Tiny MP motes above the character layer: disperse during
+        // flip+spin (motion varies by element), then absorbed into
+        // the battler center during the dissolve.
         function spawnMotes() {
             var motes = [];
             var seed = (opts.seed != null && isFinite(Number(opts.seed)))
@@ -439,63 +453,85 @@
                 seed = (seed * 1664525 + 1013904223) >>> 0;
                 return seed / 4294967296;
             }
-            var COUNT = 20, LIFE = 48;
+            var COUNT = 20;
             for (var i = 0; i < COUNT; i++) {
                 (function(i) {
                     var angle = (i / COUNT) * Math.PI * 2 + rnd() * 0.6;
                     var dist = (34 + rnd() * 30) * mult;
                     if (element === 'earth') dist *= 0.8;
                     if (element === 'physical') dist *= 1.35;
-                    var delay = Math.floor((i / COUNT) * 46 + rnd() * 8);
+                    var delay = Math.floor((i / COUNT) * 40 + rnd() * 8);
                     var size = (0.10 + rnd() * 0.08) * mult;
                     var rise = 8 + rnd() * 8;
+                    var absorbStart = dissolveStart + (i % 5) * 3;
+                    var absorbDur = 24;
+                    function dispersed(age) {
+                        var t = Math.max(0, Math.min(1, (age - delay) / 55));
+                        var ease = 1 - Math.pow(1 - t, 3);
+                        var r = 6 * mult + dist * ease;
+                        var ang = angle;
+                        if (element === 'air') ang += 1.6 * ease;
+                        var px = x + Math.cos(ang) * r;
+                        var py = y + Math.sin(ang) * r * 0.82 - rise * ease;
+                        if (element === 'fire') {
+                            py -= 26 * mult * ease;
+                            px += Math.sin(age * 0.5 + i * 1.7) * 2 * mult;
+                        } else if (element === 'water') {
+                            py += 12 * mult * ease;
+                            px += Math.sin(t * Math.PI * 2 + i) * 4 * mult;
+                        } else if (element === 'earth') {
+                            py += 30 * mult * ease * ease;
+                        }
+                        return [px, py, ease];
+                    }
                     var mote = pc.spawn({
                         image: (element === 'physical') ? 'shard_a'
                             : ((i % 2) ? 'mote_a' : 'mote_b'),
                         x: x, y: y, life: total,
                         layer: 'overlay', space: space,
-                        blend: opts.blend || 'normal',
+                        blend: 'normal',
                         tag: tag, priority: opts.priority || 'high',
                         fieldResponse: 0,
-                        scaleStart: size, scaleEnd: size * 0.6,
+                        scaleStart: size, scaleEnd: size,
                         opacityStart: 0, opacityEnd: 0,
-                        colorStart: tint, colorEnd: tint,
+                        colorStart: NEUTRAL, colorEnd: NEUTRAL,
                         onUpdate: function(p) {
                             enforceAbove(p);
-                            var age = p.age - delay;
-                            if (age < 0 || age >= LIFE) {
-                                p.opacity = 0;
-                                p.x = x; p.y = y;
-                                return;
+                            if (p.age < delay) {
+                                p.opacity = 0; p.x = x; p.y = y; return;
                             }
-                            var t = age / LIFE;
-                            var ease = 1 - Math.pow(1 - t, 3);
-                            var r = 6 * mult + dist * ease;
-                            var ang = angle;
-                            if (element === 'air') ang += 1.6 * ease; // spiral
-                            p.x = x + Math.cos(ang) * r;
-                            p.y = y + Math.sin(ang) * r * 0.82 - rise * ease;
-                            // Element identity in motion, same tint.
+                            var pos = dispersed(p.age);
+                            var scale = size, opacity;
                             if (element === 'fire') {
-                                p.y -= 26 * mult * ease;
-                                p.x += Math.sin(age * 0.5 + i * 1.7) * 2 * mult;
-                                var flick = size * (0.85 + 0.3 *
-                                    Math.abs(Math.sin(age * 0.45 + i)));
-                                p.startScaleX = p.endScaleX = flick;
-                                p.startScaleY = p.endScaleY = flick;
-                            } else if (element === 'water') {
-                                p.y += 12 * mult * ease;
-                                p.x += Math.sin(t * Math.PI * 2 + i) * 4 * mult;
-                            } else if (element === 'earth') {
-                                p.y += 30 * mult * ease * ease; // heavy fall
+                                scale = size * (0.85 + 0.3 *
+                                    Math.abs(Math.sin(p.age * 0.45 + i)));
                             } else if (element === 'physical') {
-                                p.rotation = angle; // sharp radial streak
-                                p.startScaleX = p.endScaleX = size * 2.2;
-                                p.startScaleY = p.endScaleY = size * 0.55;
+                                p.rotation = angle;
                             }
-                            p.tint = tint;
-                            var fade = Math.min(1, age / 8) * (1 - t * t);
-                            p.opacity = Math.round(205 * fade);
+                            if (p.age < absorbStart) {
+                                var fadeIn = Math.min(1, (p.age - delay) / 8);
+                                opacity = 205 * fadeIn;
+                                p.x = pos[0]; p.y = pos[1];
+                            } else {
+                                var k = Math.min(1,
+                                    (p.age - absorbStart) / absorbDur);
+                                var pull = k * k; // accelerate inward
+                                var from = dispersed(absorbStart);
+                                p.x = from[0] + (x - from[0]) * pull;
+                                p.y = from[1] + (y - from[1]) * pull;
+                                scale = size * (1 - 0.7 * k);
+                                opacity = 205 * (1 - k * k);
+                            }
+                            if (element === 'physical') {
+                                p.startScaleX = p.endScaleX = scale * 2.2;
+                                p.startScaleY = p.endScaleY = scale * 0.55;
+                            } else {
+                                p.startScaleX = p.endScaleX = scale;
+                                p.startScaleY = p.endScaleY = scale;
+                            }
+                            p.tint = NEUTRAL;
+                            p.opacity = Math.round(Math.max(0,
+                                Math.min(255, opacity)));
                         }
                     });
                     if (mote) { enforceAbove(mote); motes.push(mote); }
@@ -504,142 +540,151 @@
             return motes;
         }
         // Supporting layers behind the character, same tag/cleanup:
-        // inner glow (builds with the spin, flashes at the stop),
-        // 8-diamond tick ring counter-rotating CW against the CCW rune
-        // and contracting as energy gathers, then a shockwave ring
-        // released at the sudden stop. 10 particles, all element-tinted.
+        // hexagram frame 19 (behind frozen frame 18, fades in at the
+        // freeze, fades out through the dissolve), inner glow, the
+        // 8-shard element ring, and the 112f shockwave ring.
         function spawnSupport() {
             var extras = [];
-            function support(image, size, update) {
-                var p = pc.spawn({
+            function support(image, size, update, extra) {
+                var cfg = {
                     image: image, x: x, y: y, life: total,
                     layer: 'ground', space: space,
-                    blend: opts.blend || 'normal',
+                    blend: 'normal',
                     tag: tag, priority: opts.priority || 'high',
                     fieldResponse: 0,
                     scaleStart: size, scaleEnd: size,
                     opacityStart: 0, opacityEnd: 0,
-                    colorStart: tint, colorEnd: tint,
+                    colorStart: NEUTRAL, colorEnd: NEUTRAL,
                     onUpdate: function(pp) { enforceBehind(pp); update(pp); }
-                });
+                };
+                if (extra) for (var k in extra) cfg[k] = extra[k];
+                var p = pc.spawn(cfg);
                 if (p) { enforceBehind(p); extras.push(p); }
                 return p;
             }
-            function phase(age) { // 0 flip, 1 spin (t), 2 grow (t)
-                if (age < MC_FLIP_FRAMES) return [0, age / MC_FLIP_FRAMES];
-                if (age < MC_FLIP_FRAMES + MC_SPIN_FRAMES)
-                    return [1, (age - MC_FLIP_FRAMES) / MC_SPIN_FRAMES];
-                return [2, Math.min(1, (age - MC_FLIP_FRAMES -
-                    MC_SPIN_FRAMES) / MC_GROW_FRAMES)];
-            }
-            support('glow', 1.2 * mult, function(p) {
-                var ph = phase(p.age), s, o;
+            // Frame 19 behind frame 18.
+            support('hexagram', 1.5 * mult, function(p) {
+                var o;
                 p.x = x; p.y = y; p.rotation = 0;
-                if (ph[0] === 0) { s = 1.1 + 0.2 * ph[1]; o = 80 * ph[1]; }
-                else if (ph[0] === 1) {
-                    s = 1.3 + 0.25 * ph[1] +
-                        0.06 * Math.sin(p.age * 0.35);
-                    o = 80 + 60 * ph[1];
+                if (p.age < MC_FLIP_FRAMES) o = 0;
+                else if (p.age < dissolveStart) {
+                    var t = Math.min(1, (p.age - MC_FLIP_FRAMES) / 18);
+                    o = 255 * (1 - (1 - t) * (1 - t)); // fade in
                 } else {
-                    var e = 1 - Math.pow(1 - ph[1], 3);
-                    s = 1.55 + 0.75 * e; o = 195 * (1 - ph[1] * ph[1]);
+                    var d = (p.age - dissolveStart) / MC_DISSOLVE_FRAMES;
+                    o = 255 * (1 - d * d); // fade out
+                }
+                p.startScaleX = p.endScaleX = 1.5 * mult;
+                p.startScaleY = p.endScaleY = 1.5 * mult;
+                p.tint = NEUTRAL;
+                p.opacity = Math.round(Math.max(0, Math.min(255, o)));
+            }, {frameCols: 20, frameRows: 1, frameIndex: 19});
+            support('glow', 1.2 * mult, function(p) {
+                var s, o;
+                p.x = x; p.y = y; p.rotation = 0;
+                if (p.age < MC_FLIP_FRAMES) {
+                    var t = p.age / MC_FLIP_FRAMES;
+                    s = 1.1 + 0.2 * t; o = 80 * t;
+                } else if (p.age < dissolveStart) {
+                    var u = (p.age - MC_FLIP_FRAMES) / MC_SPIN_FRAMES;
+                    s = 1.3 + 0.25 * u + 0.06 * Math.sin(p.age * 0.35);
+                    o = 80 + 60 * u;
+                } else {
+                    var d = (p.age - dissolveStart) / MC_DISSOLVE_FRAMES;
+                    var e = 1 - Math.pow(1 - d, 3);
+                    s = 1.55 + 0.75 * e; o = 195 * (1 - d * d);
                 }
                 p.startScaleX = p.endScaleX = s * mult;
                 p.startScaleY = p.endScaleY = s * mult;
-                p.tint = (ph[0] === 2)
-                    ? brightenTint(tint, Math.min(1, ph[1] / 0.5)) : tint;
+                p.tint = GLOW_TINT;
                 p.opacity = Math.round(Math.max(0, Math.min(255, o)));
             });
             for (var i = 0; i < 8; i++) {
                 (function(i) {
                     var base = (i / 8) * Math.PI * 2;
-                    support('diamond_a', 0.16 * mult, function(p) {
-                        var ph = phase(p.age), radius, rot, o;
-                        if (ph[0] === 0) {
-                            radius = 52 - 6 * ph[1];
-                            rot = 0.5 * ph[1];
-                            o = 200 * Math.min(1, p.age / 10);
-                        } else if (ph[0] === 1) {
-                            var e = ph[1] * ph[1];
-                            radius = 46 - 10 * e;
+                    support(shardDef.image, 0.22 * mult, function(p) {
+                        var radius, rot, o, scale = 0.22 * mult;
+                        // Hexagram frame is 64px at 1.5 scale (96px,
+                        // radius 48); shards are ~14px. Ring radius
+                        // stays >= 62 (circular, no ellipse squash)
+                        // until the dissolve, so shard inner edges
+                        // clear the circle by ~8px at closest.
+                        if (p.age < MC_FLIP_FRAMES) {
+                            var t = p.age / MC_FLIP_FRAMES;
+                            radius = 70 - 4 * t;
+                            rot = 0.5 * t;
+                            o = 220 * Math.min(1, p.age / 10);
+                        } else if (p.age < dissolveStart) {
+                            var u = (p.age - MC_FLIP_FRAMES) / MC_SPIN_FRAMES;
+                            var e = u * u;
+                            radius = 66 - 4 * e;
                             rot = 0.5 + Math.PI * 2 * e; // 1 CW turn
-                            o = 200 + 55 * ph[1];
+                            o = 220 + 35 * u;
                         } else {
-                            var g = 1 - Math.pow(1 - ph[1], 3);
-                            radius = 36 + 30 * g;
-                            rot = 0.5 + Math.PI * 2;
-                            o = 255 * (1 - ph[1] * ph[1]);
+                            // Absorbed into the battler center, staggered.
+                            var aStart = dissolveStart + i * 2;
+                            var k = Math.max(0, Math.min(1,
+                                (p.age - aStart) / 26));
+                            var pull = k * k;
+                            radius = 62 * (1 - pull);
+                            rot = 0.5 + Math.PI * 2 + 1.2 * pull;
+                            scale = 0.22 * mult * (1 - 0.75 * k);
+                            o = 255 * (1 - k * k);
                         }
                         var ang = base + rot;
                         p.x = x + Math.cos(ang) * radius * mult;
-                        p.y = y + Math.sin(ang) * radius * 0.82 * mult;
-                        p.rotation = ang + Math.PI / 4;
-                        p.tint = (ph[0] === 2)
-                            ? brightenTint(tint, Math.min(1, ph[1] / 0.5))
-                            : tint;
+                        p.y = y + Math.sin(ang) * radius * mult;
+                        p.rotation = ang + Math.PI / 2;
+                        p.startScaleX = p.endScaleX = scale;
+                        p.startScaleY = p.endScaleY = scale;
+                        p.tint = shardDef.tint;
                         p.opacity = Math.round(Math.max(0, Math.min(255, o)));
                     });
                 })(i);
             }
             support('ring_a', 0.5 * mult, function(p) {
-                var ph = phase(p.age);
                 p.x = x; p.y = y; p.rotation = 0;
-                if (ph[0] < 2) { p.opacity = 0; return; }
-                var e = 1 - Math.pow(1 - ph[1], 3);
+                var start = 112; // casting row ends
+                if (p.age < start) { p.opacity = 0; return; }
+                var d = Math.min(1, (p.age - start) / (total - start));
+                var e = 1 - Math.pow(1 - d, 3);
                 var s = (0.5 + 1.5 * e) * mult;
                 p.startScaleX = p.endScaleX = s;
                 p.startScaleY = p.endScaleY = s * 0.82;
-                p.tint = brightenTint(tint, 0.6);
-                p.opacity = Math.round(215 * (1 - ph[1]) * (1 - ph[1]));
+                p.tint = GLOW_TINT;
+                p.opacity = Math.round(215 * (1 - d) * (1 - d));
             });
             return extras;
         }
         function choreograph(p) {
-            var age = p.age, scale, opacity;
+            var age = p.age, scale = 1.5 * mult, opacity;
             enforceBehind(p);
+            p.tint = NEUTRAL;
             if (age < MC_FLIP_FRAMES) {
-                scale = 1 * mult;
                 var fadeIn = Math.min(1, age / 6);
                 opacity = 255 * (1 - (1 - fadeIn) * (1 - fadeIn));
                 p.rotation = 0;
-                p.tint = tint;
+            } else if (age < dissolveStart) {
+                // Frozen frame 18 spins, slow start, accelerating.
+                var st = (age - MC_FLIP_FRAMES) / MC_SPIN_FRAMES;
+                p.rotation = -3 * Math.PI * Math.pow(st, 2.2);
+                opacity = 255;
             } else {
-                if (!swapped) {
-                    swapped = true;
-                    p.image = 'rune_a';
-                    p.sprite.bitmap = pc.loadBitmap('rune_a');
-                    p.frameCols = 1; p.frameRows = 1;
-                    p.frameStart = 0; p.frameEnd = 0; p.frameIndex = null;
-                }
-                var spinAge = age - MC_FLIP_FRAMES;
-                if (spinAge < MC_SPIN_FRAMES) {
-                    var st = spinAge / MC_SPIN_FRAMES;
-                    p.rotation = -4 * Math.PI * st * st * st; // CCW, ramping up
-                    scale = 0.5 * mult;
-                    opacity = 255;
-                    p.tint = tint;
-                } else {
-                    p.rotation = -4 * Math.PI; // sudden stop @112f
-                    if (!stopCued) {
-                        stopCued = true;
-                        if (opts.audio !== false && pc.playAudioCue) {
-                            var stopName = (opts.audio &&
-                                typeof opts.audio === 'object' && opts.audio.stop)
-                                ? opts.audio.stop : 'Flash1';
-                            pc.playAudioCue({spawn: stopName, volume: 32,
-                                pitch: 118, cooldown: 0, maxConcurrent: 2},
-                                {x: x, y: y, space: space}, 'spawn');
-                        }
-                    }
-                    var g = Math.min(1, (spinAge - MC_SPIN_FRAMES) / MC_GROW_FRAMES);
-                    var growEase = 1 - Math.pow(1 - g, 3);
-                    scale = mult * (0.5 + 0.35 * growEase);
-                    p.tint = brightenTint(tint, Math.min(1, g / 0.5));
-                    if (g < 0.28) {
-                        opacity = 255;
-                    } else {
-                        var ft = (g - 0.28) / 0.72;
-                        opacity = 255 * (1 - ft * ft);
+                var d = Math.min(1, (age - dissolveStart) /
+                    MC_DISSOLVE_FRAMES);
+                var settle = 1 - Math.pow(1 - d, 3);
+                p.rotation = -3 * Math.PI - 0.6 * Math.PI * settle;
+                scale = mult * (1.5 + 0.18 * settle);
+                opacity = 255 * (1 - d * d);
+                if (!stopCued && age >= 112) {
+                    stopCued = true;
+                    if (opts.audio !== false && pc.playAudioCue) {
+                        var stopName = (opts.audio &&
+                            typeof opts.audio === 'object' && opts.audio.stop)
+                            ? opts.audio.stop : 'Flash1';
+                        pc.playAudioCue({spawn: stopName, volume: 32,
+                            pitch: 118, cooldown: 0, maxConcurrent: 2},
+                            {x: x, y: y, space: space}, 'spawn');
                     }
                 }
             }
@@ -648,20 +693,21 @@
             p.opacity = Math.max(0, Math.min(255, opacity));
         }
 
+        var support = spawnSupport();
         var particle = pc.spawn({
-            image: 'rune_flip', frameCols: 8, frameRows: 1,
-            frameMode: 'once', animSpeed: 0.20,
+            image: 'hexagram', frameCols: 20, frameRows: 1,
+            frameStart: 0, frameEnd: 18,
+            frameMode: 'once', animSpeed: 19 / MC_FLIP_FRAMES,
             x: x, y: y, life: total,
-            layer: 'ground', space: space, blend: opts.blend || 'normal',
+            layer: 'ground', space: space, blend: 'normal',
             tag: tag, priority: opts.priority || 'high', seed: opts.seed,
             fieldResponse: 0,
-            scaleStart: 1 * mult, scaleEnd: 1 * mult,
+            scaleStart: 1.5 * mult, scaleEnd: 1.5 * mult,
             opacityStart: 0, opacityEnd: 255,
-            colorStart: tint, colorEnd: tint,
+            colorStart: NEUTRAL, colorEnd: NEUTRAL,
             onUpdate: choreograph
         });
         if (particle) castLayer.behind.push(particle);
-        var support = spawnSupport();
         var motes = spawnMotes();
         placeCastLayer();
         if (opts.audio !== false && pc.playAudioCue) {
@@ -672,6 +718,7 @@
         // Pseudo-emitter so start()/stop() handles work via tag cleanup.
         return {name:'magical_cast', tag:tag, fields:[], particle:particle,
             support:support, motes:motes, active:true,
+            element:element, shard:shardDef.image, shardTint:shardDef.tint,
             getLayerStats:function() {
                 return {reparentCount:castLayer.reparentCount,
                     placements:castLayer.placements,
@@ -679,7 +726,6 @@
                     above:castLayer.above.length};
             }};
     }
-
 
     // soul_departure timeline (frames @60fps, total 240 = 4s):
     //   One bright core light spawns at the exact center and anchors
