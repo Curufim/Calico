@@ -77,7 +77,7 @@
     var BTN_VIBRATE_AMP_Y  = 1.4;
 
     // Typography — Font Sizes & Text X/Y Offsets
-    var BTN_FONT_SIZE          = 14;
+    var BTN_FONT_SIZE          = 15;
     var POINTS_FONT_SIZE       = 15;
     var MODE_BADGE_FONT_SIZE   = 14;
     var INV_HEADER_FONT_SIZE   = 15;

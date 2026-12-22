@@ -1420,7 +1420,7 @@
         var o = this._opts;
         var fontSize = o.fontSize || 15;
         var w = o.width || Math.max(64, dogicaTextWidth(this._label, fontSize) + 36);
-        var h = o.height || 32;
+        var h = o.height || 36; // S22 canonical
         this._btnW = w; this._btnH = h;
         if (!this.bitmap || this.bitmap.width !== w || this.bitmap.height !== h) {
             this.bitmap = new Bitmap(w, h);

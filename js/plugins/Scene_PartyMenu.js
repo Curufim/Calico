@@ -71,10 +71,10 @@
     var BTN_LEFT_W      = 12;
     var BTN_MID_W       = 17;
     var BTN_RIGHT_W     = 12;
-    var BTN_RENDER_H    = 30;
-    var BTN_MIN_INNER   = 51; // Multiple of 17px (3 * 17 = 51) for clean middle tiling
-    var BTN_PAD_X       = 14;
-    var BTN_GAP_X       = 10;
+    var BTN_RENDER_H    = 36; // S22 canonical
+    var BTN_MIN_INNER   = 24; // S22 canonical
+    var BTN_PAD_X       = 2; // S22 canonical
+    var BTN_GAP_X       = 2; // S22 canonical
     var BTN_FONT_SIZE   = 15;
     var BTN_TEXT_OFFSET_Y = 0;
 
@@ -1935,7 +1935,7 @@
 
         var btn = this._findButtonByKey(key) || this._buttons[0];
         var bw = (btn ? btn._btnW : 64) * (btn && btn.scale ? btn.scale.x : 1);
-        var bh = (btn ? btn._btnH : 30) * (btn && btn.scale ? btn.scale.y : 1);
+        var bh = (btn ? btn._btnH : 36) * (btn && btn.scale ? btn.scale.y : 1);
         var bx = btn ? btn.x : 0;
         var by = btn ? btn.y : 0;
         return { x: bx, y: by, w: bw, h: bh };
@@ -2134,7 +2134,7 @@
             }
             var popOp = this._popoutOpacity[b._keyName] != null ?
                 this._popoutOpacity[b._keyName] : 255;
-            b.opacity = Math.min(b._enabled ? (focused ? 255 : 228) : 130, popOp);
+            b.opacity = Math.min(b._enabled ? (focused ? 255 : 225) : 112, popOp);
 
             // S7 hover/focus lift, response within one frame (S16).
             var liftTarget = (focused && b._enabled) ? HOVER_LIFT_Y : 0;

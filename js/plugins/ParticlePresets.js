@@ -223,7 +223,7 @@
             magical_cast: {image:'hexagram',frameCols:20,frameRows:1,frameStart:0,frameEnd:18,
                 frameMode:'once',animSpeed:0.475,
                 layer:'ground',space:'world',blend:'normal',interval:999,burstCount:1,duration:2,
-                maxParticles:1,life:140,scaleStart:1.5,scaleEnd:1.5,opacityStart:255,opacityEnd:255,
+                maxParticles:1,life:140,scaleStart:1.5,scaleEnd:1.5,opacityStart:170,opacityEnd:170,
                 colorStart:0xf4f4f4,colorEnd:0xf4f4f4,fieldResponse:0,
                 audio:{spawn:'Magic1',volume:70,pitch:100,cooldown:0,maxConcurrent:2}},
             // Sequenced in spawnSoulDeparture; registers name/list and
@@ -295,7 +295,8 @@
     //          shard ring orbits CW outside, inner glow builds,
     //          motes disperse above the character layer
     //   40     frame 19 spawns behind frozen frame 18, fading in
-    //   40-100 frame 18 spins CCW 1.5 turns, angular velocity ramping
+    //   40-100 frame 18 (peak opacity 170) spins CCW 0.75 turn,
+    //          angular velocity ramping
     //          up from slow (angle ~ t^2.2); shard ring counter-orbits
     //          and contracts, glow intensifies
     //   100-140 dissolve: frame 18 keeps turning, grows slightly and
@@ -305,6 +306,8 @@
     // No element tint on the preset. Only the shard ring carries the
     // element: one shard texture repeated 8x, P5 palette tint.
     var MC_FLIP_FRAMES = 40, MC_SPIN_FRAMES = 60, MC_DISSOLVE_FRAMES = 40;
+    var MC_FRAME18_OPACITY = 170; // reduced peak, frame 19 reads through
+    var MC_SPIN_RADIANS = 1.5 * Math.PI; // 0.75 turn over the spin phase
     var MC_SHARDS = {
         fire:     {image:'shard_a', tint:0xef7d57},
         water:    {image:'shard_b', tint:0x3b5dc9},
@@ -592,7 +595,7 @@
                 } else {
                     var d = (p.age - dissolveStart) / MC_DISSOLVE_FRAMES;
                     var e = 1 - Math.pow(1 - d, 3);
-                    s = 1.55 + 0.75 * e; o = 195 * (1 - d * d);
+                    s = 1.55 + 0.75 * e; o = 140 * (1 - d * d);
                 }
                 p.startScaleX = p.endScaleX = s * mult;
                 p.startScaleY = p.endScaleY = s * mult;
@@ -662,20 +665,21 @@
             p.tint = NEUTRAL;
             if (age < MC_FLIP_FRAMES) {
                 var fadeIn = Math.min(1, age / 6);
-                opacity = 255 * (1 - (1 - fadeIn) * (1 - fadeIn));
+                opacity = MC_FRAME18_OPACITY *
+                    (1 - (1 - fadeIn) * (1 - fadeIn));
                 p.rotation = 0;
             } else if (age < dissolveStart) {
                 // Frozen frame 18 spins, slow start, accelerating.
                 var st = (age - MC_FLIP_FRAMES) / MC_SPIN_FRAMES;
-                p.rotation = -3 * Math.PI * Math.pow(st, 2.2);
-                opacity = 255;
+                p.rotation = -MC_SPIN_RADIANS * Math.pow(st, 2.2);
+                opacity = MC_FRAME18_OPACITY;
             } else {
                 var d = Math.min(1, (age - dissolveStart) /
                     MC_DISSOLVE_FRAMES);
                 var settle = 1 - Math.pow(1 - d, 3);
-                p.rotation = -3 * Math.PI - 0.6 * Math.PI * settle;
+                p.rotation = -MC_SPIN_RADIANS - 0.3 * Math.PI * settle;
                 scale = mult * (1.5 + 0.18 * settle);
-                opacity = 255 * (1 - d * d);
+                opacity = MC_FRAME18_OPACITY * (1 - d * d);
                 if (!stopCued && age >= 112) {
                     stopCued = true;
                     if (opts.audio !== false && pc.playAudioCue) {
@@ -703,7 +707,7 @@
             tag: tag, priority: opts.priority || 'high', seed: opts.seed,
             fieldResponse: 0,
             scaleStart: 1.5 * mult, scaleEnd: 1.5 * mult,
-            opacityStart: 0, opacityEnd: 255,
+            opacityStart: 0, opacityEnd: MC_FRAME18_OPACITY,
             colorStart: NEUTRAL, colorEnd: NEUTRAL,
             onUpdate: choreograph
         });

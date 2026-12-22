@@ -1,136 +1,187 @@
-# Calico — Visual Polish Doctrine
-
-Status: BINDING. Hybrid revision approved by OP, 2026-12-18.
-Origin: doctrine finalized by OP assessment, 2026-12-18. Principles P1–P4 and directives S1–S21 preserved; P5 added by amendment 2026-12-22. Execution protocol added for prompt use.
-
-## Execution protocol
+# CALICO // VISUAL-POLISH-DOCTRINE // MACHINE-INSTRUCTION
 
 ```text
-TRIGGER:    Read this file in full before any Calico code change.
-AUTHORITY:  Repository changes occur only on explicit OP order.
-SCOPE:      Apply every directive relevant to touched visual behavior.
-            Non-visual change: verify no visual side effect, then report N/A.
-PRECEDENCE: OP order > function > doctrine > decoration.
-            Directive conflict: higher precedence wins; deviation reported.
-PROCEDURE:  1. Identify touched surfaces. 2. List applicable IDs.
-            3. Implement. 4. Verify. 5. Report by ID.
-EXCEPTION:  Silent deviation prohibited. Every exception requires
-            directive ID, cause, and visible consequence.
+STATUS=BINDING
+REVISION=HYBRID; OP_APPROVED=2026-12-18
+ORIGIN=OP_ASSESSMENT_FINALIZED=2026-12-18
+RANGE=P1-P5,S1-S22; P5_ADDED=2026-12-22; S22_ADDED=2026-12-22
+CONSUMER=AGENT; FORM=PROMPT-INSTRUCTION; HUMAN_PROSE=NONE
 ```
 
-### Applicability
+## [EXEC]
 
-| Work type | Minimum directive set |
+```text
+TRIGGER: READ_THIS_FILE_FULL BEFORE ANY_CALICO_CODE_CHANGE
+AUTHORITY: REPO_CHANGE_ONLY_ON_EXPLICIT_OP_ORDER
+SCOPE: APPLY_ALL_DIRECTIVES_RELEVANT_TO_TOUCHED_VISUAL_BEHAVIOR
+  NON_VISUAL_CHANGE: VERIFY_NO_VISUAL_SIDE_EFFECT; REPORT_N/A
+PRECEDENCE: OP_ORDER > FUNCTION > DOCTRINE > DECORATION
+  CONFLICT: HIGHER_PRECEDENCE_WINS; REPORT_DEVIATION
+PROCEDURE:
+  01 IDENTIFY_TOUCHED_SURFACES
+  02 LIST_APPLICABLE_IDS
+  03 IMPLEMENT
+  04 VERIFY
+  05 REPORT_BY_ID
+EXCEPTION: SILENT_DEVIATION=PROHIBITED
+  REQUIRED_FIELDS=DIRECTIVE_ID+CAUSE+VISIBLE_CONSEQUENCE
+```
+
+## [APPLICABILITY]
+
+```text
+SETS=MINIMUM_NOT_CEILING; ADD_ANY_DIRECTIVE_TOUCHED_BEHAVIOR_IMPLICATES
+```
+
+| WORK_TYPE | MIN_IDS |
 |---|---|
-| Menu / HUD | P1, P3, P4, S1, S2, S4–S7, S9, S10, S16, S18–S21 |
-| Battle feedback | P1, P4, S1, S3–S5, S8–S10, S15, S19–S21 |
-| Map / camera | P1, P2, S5, S13, S15, S17, S19, S20 |
-| Particles / beams | P2, S4, S8, S9, S13–S15, S19, S20 |
-| Text / rendering | P2, S11–S14 |
-| Non-visual logic | Read doctrine; confirm no visual side effect; report N/A |
+| MENU/HUD | P1,P3,P4,S1,S2,S4-S7,S9,S10,S16,S18-S21 |
+| BATTLE_FEEDBACK | P1,P4,S1,S3-S5,S8-S10,S15,S19-S21 |
+| MAP/CAMERA | P1,P2,S5,S13,S15,S17,S19,S20 |
+| PARTICLES/BEAMS | P2,S4,S8,S9,S13-S15,S19,S20 |
+| TEXT/RENDERING | P2,S11-S14 |
+| NON_VISUAL_LOGIC | READ_DOCTRINE; CONFIRM_NO_VISUAL_SIDE_EFFECT; REPORT_N/A |
 
-Sets are minimums, not ceilings. Add any further directive the touched behavior implicates.
+## [VERIFY]
 
-### Verification
+```text
+[ ] TIMING_FROM_S19_SCALE_OR_EXCEPTION_REPORTED
+[ ] EASING_SHARED_FAMILY(S1,S20); LINEAR_UI_MOTION=NONE
+[ ] INPUT_RESPONSE<=1_FRAME; ANIMATION_INTERRUPTIBLE(S5,S16)
+[ ] STATE_LEGIBLE_WITHOUT_COLOR_ALONE(S10)
+[ ] VISUAL_FEEDBACK_PAIRED_AUDIO_CUE(S9)
+[ ] SHARPNESS: INTEGER_SCALING+FINAL_RESOLUTION_TEXT+NO_SHIMMER(S11-S13)
+[ ] FRAME_BUDGET_CHECKED_WORST_EXPECTED_LOAD(S15)
+[ ] ORDER: FUNCTION>FEEDBACK>DECORATION(S21)
+```
 
-- [ ] Timing values drawn from S19 scale, or exception reported.
-- [ ] Easing from the shared family (S1, S20); no linear UI motion.
-- [ ] Input response within one frame; animation interruptible (S5, S16).
-- [ ] States legible without color alone (S10).
-- [ ] Visual feedback paired with audio cue (S9).
-- [ ] Sharpness preserved: integer scaling, final-resolution text, no shimmer (S11–S13).
-- [ ] Frame budget checked under worst expected load (S15).
-- [ ] Function verified before feedback, feedback before decoration (S21).
-
-### Report format
+## [REPORT]
 
 ```text
 DOCTRINE: read
-APPLIED:  <directive IDs actually implemented or verified>
-N/A:      <directive IDs considered and ruled inapplicable, with reason>
-EXCEPTION:<directive ID + cause + visible consequence, or NONE>
-VERIFIED: <syntax / runtime / visual check performed, or UNVERIFIED + cause>
+APPLIED:  <IDS_IMPLEMENTED_OR_VERIFIED>
+N/A:      <IDS_CONSIDERED_INAPPLICABLE+REASON>
+EXCEPTION:<ID+CAUSE+VISIBLE_CONSEQUENCE|NONE>
+VERIFIED: <SYNTAX|RUNTIME|VISUAL_CHECK|UNVERIFIED+CAUSE>
 ```
 
-## Principles
+## [PRINCIPLES]
 
-- **P1. Animated transitions.** State and scene changes MUST be animated. Instant cuts prohibited.
-- **P2. Sharpness.** Rendered output MUST stay sharp. Blurry scaling prohibited.
-- **P3. HUD fluidity.** HUD elements MUST move smoothly. Teleporting interface pieces prohibited.
-- **P4. Interaction weight.** Elements MUST convey physicality: press movement, hover highlight.
-- **P5. Color palette.** All visual design draws from the guiding palette below. Colors outside the palette require explicit OP order or a reported exception with stated justification.
+```text
+P1 ANIMATED_TRANSITIONS: STATE/SCENE_CHANGE=MUST_ANIMATE; INSTANT_CUT=PROHIBITED
+P2 SHARPNESS: OUTPUT=MUST_STAY_SHARP; BLURRY_SCALING=PROHIBITED
+P3 HUD_FLUIDITY: HUD=MUST_MOVE_SMOOTHLY; TELEPORTING_UI=PROHIBITED
+P4 INTERACTION_WEIGHT: ELEMENT=MUST_CONVEY_PHYSICALITY; PRESS_MOVEMENT+HOVER_HIGHLIGHT=REQUIRED
+P5 COLOR_PALETTE: ALL_VISUAL_DESIGN=DRAW_FROM_PALETTE_BELOW
+  OFF_PALETTE_COLOR: REQUIRES_EXPLICIT_OP_ORDER|REPORTED_EXCEPTION+JUSTIFICATION
+```
 
-### Guiding palette (amendment, OP order 2026-12-22)
+## [PALETTE] AMENDMENT OP_ORDER=2026-12-22
 
-Sixteen colors total: fifteen supplied 2026-12-22 plus `#262b44` from the 2026-12-21 never-black rule.
+```text
+COUNT=16; SUPPLIED_2026-12-22=15; PLUS=#262b44(FROM_2026-12-21_NEVER_BLACK_RULE)
+```
 
-| Color | Role |
+| HEX | ROLE |
 |---|---|
-| `#5d275d` | Dark plum |
-| `#b13e53` | Red |
-| `#ef7d57` | Orange |
-| `#ffcd75` | Yellow |
-| `#a7f070` | Light green |
-| `#38b764` | Dark green |
-| `#257179` | Teal |
-| `#29366f` | Navy |
-| `#3b5dc9` | Blue |
-| `#41a6f6` | Sky blue |
-| `#73eff7` | Cyan |
-| `#f4f4f4` | White |
-| `#94b0c2` | Gray-blue |
-| `#566c86` | Slate |
-| `#333c57` | Dark slate |
-| `#262b44` | Near-black navy; black substitute |
+| `#5d275d` | DARK_PLUM |
+| `#b13e53` | RED |
+| `#ef7d57` | ORANGE |
+| `#ffcd75` | YELLOW |
+| `#a7f070` | LIGHT_GREEN |
+| `#38b764` | DARK_GREEN |
+| `#257179` | TEAL |
+| `#29366f` | NAVY |
+| `#3b5dc9` | BLUE |
+| `#41a6f6` | SKY_BLUE |
+| `#73eff7` | CYAN |
+| `#f4f4f4` | WHITE |
+| `#94b0c2` | GRAY_BLUE |
+| `#566c86` | SLATE |
+| `#333c57` | DARK_SLATE |
+| `#262b44` | NEAR_BLACK_NAVY; BLACK_SUBSTITUTE |
 
-Rules:
+```text
+RULE_01: NEW_DESIGN=MUST_DRAW_FROM_PALETTE
+  TINT/SHADE/ALPHA_OF_PALETTE=PERMITTED_WHERE_STATE|GRADIENT_REQUIRES; BASE=PALETTE_COLOR
+RULE_02: BLACK=NEVER; BLACK_SLOT=#262b44; PRESERVE_ALPHA(S14)
+  EXCEPTION_ONLY=PURE_SHADOW/OVERLAY_DARKNESS; REPORT_WITH_RATIONALE
+RULE_03: EXISTING_OFF_PALETTE_SEMANTIC_COLORS(GAUGES,SNAKE_STATES,ELEMENT_TINTS,AUTHORED_ASSETS):
+  MIGRATE_ONLY_ON_EXPLICIT_OP_ORDER; SWEEP_NOT_IMPLIED_BY_AMENDMENT
+RULE_04: ACCENT=RESERVED_INTERACTIVE+IMPORTANT(S14); PALETTE_MEMBERSHIP!=SATURATION_LICENSE
+```
 
-- New visual design MUST draw from this palette. Tints, shades, and alpha variants of palette colors are permitted where a state or gradient requires them; the base color remains a palette color.
-- Never use black. Where black would be used, use `#262b44`, preserving alpha (S14). Pure shadow/overlay darkness is the only permitted exception and must be reported with rationale.
-- Existing semantic colors outside the palette (gauge palettes, snake state colors, element tints, authored assets) migrate only on explicit OP order. No sweep is implied by this amendment.
-- Accent colors remain reserved for interactive and important elements (S14); palette membership does not license saturation everywhere.
+## [MOTION]
 
-## Motion
+```text
+S1 EASING: LINEAR_UI_MOTION=PROHIBITED; ENTRANCE=EASE_OUT; EXIT=EASE_IN; OVERSHOOT=EMPHASIS_ONLY
+S2 STAGGER: GROUP_ENTRANCE=SEQUENTIAL; OFFSET=30-60ms; SIMULTANEOUS_GROUP_ENTRANCE=PROHIBITED
+S3 ANTICIPATION+FOLLOW_THROUGH: ACTION=MUST_TELEGRAPH_BEFORE+SETTLE_AFTER; APPLIES=DASH,CAST,MENU_CONFIRM
+S4 HIERARCHY: PRIMARY_MOVES_MOST; SUPPORT_MOVES_LESS; WHOLE_SCREEN_SIMULTANEOUS_MOTION=PROHIBITED
+S5 INTERRUPTIBILITY: ANIMATION=MUST_CANCEL_CLEANLY_INTO_INPUT
+  CONTROL_LOCK<=ACTION_REQUIREMENT; TEST=INPUT_DURING_ANIMATION_EFFECTIVE+ZERO_VISUAL_RESIDUE
+```
 
-- **S1. Easing discipline.** Linear UI motion prohibited. Entrances ease-out, exits ease-in, overshoot reserved for emphasis.
-- **S2. Stagger.** Grouped elements MUST enter in sequence, 30–60ms offsets. Simultaneous group entrance prohibited.
-- **S3. Anticipation and follow-through.** Actions MUST telegraph before execution and settle after: dash, cast, menu confirm.
-- **S4. Motion hierarchy.** Primary element moves most, supporting elements move less. Whole-screen simultaneous motion prohibited.
-- **S5. Interruptibility.** Animations MUST cancel cleanly into player input. Polish MUST NOT lock control longer than the action requires. Test: input during animation takes effect without visual residue.
+## [WEIGHT+FEEDBACK]
 
-## Weight and feedback
+```text
+S6 PRESS_DEPTH: BUTTON_DEPRESS=2-4px+SHADOW_REDUCTION; RELEASE=SPRING_BACK
+S7 HOVER_LIFT: RAISE=1-2px; BRIGHTNESS=+5%; CURSOR_RESPONSE=IMMEDIATE; DELAY=NONE
+S8 IMPACT_WEIGHT: HIT_STOP+KNOCKBACK=PROPORTIONAL_TO_FORCE; SCREEN_SHAKE=CONSTANT; SHAKE_SCALED_TO_DAMAGE=PROHIBITED
+S9 SOUND_VISUAL_PAIRING: VISUAL_FEEDBACK_EVENT=MUST_HAVE_MATCHED_AUDIO_CUE; INTENSITY=EQUAL
+  SILENT_FEEDBACK=BROKEN; TEST=EACH_NEW_FEEDBACK_PATH_NAMES_CUE_IN_REPORT
+S10 STATE_LEGIBILITY: DISABLED|SELECTED|FOCUSED|PRESSED=DISTINCT_AT_GLANCE; COLOR_ALONE=PROHIBITED
+```
 
-- **S6. Press depth.** Button MUST depress 2–4px with shadow reduction. Release MUST spring back.
-- **S7. Hover lift.** Element MUST raise 1–2px, brightness +5%, cursor response immediate, no delay.
-- **S8. Impact weight.** Hit-stop frames and knockback proportional to force. Screen shake MUST be constant, never scaled to damage.
-- **S9. Sound-visual pairing.** Every visual feedback event MUST have a matched audio cue at equal intensity. Silent feedback reads as broken. Test: each new visual feedback path names its cue in the report.
-- **S10. State legibility.** Disabled, selected, focused, and pressed states MUST be visually distinct at a glance. State communicated by color alone prohibited.
+## [SHARPNESS+RENDERING]
 
-## Sharpness and rendering
+```text
+S11 INTEGER_SCALING: APPLY_WHERE_POSSIBLE; NON_UNIFORM_PIXEL_ART_SAMPLING=PROHIBITED
+S12 TEXT: RENDER_AT_FINAL_RESOLUTION; SCALED_BITMAP_TEXT=PROHIBITED
+S13 SUB_PIXEL: MOVING_ELEMENT=SNAP|INTERPOLATE_CONSISTENTLY; CAMERA_MOVE_SHIMMER=PROHIBITED
+S14 COLOR_DISCIPLINE: PALETTE_PER_SCENE=LIMITED; ACCENT=INTERACTIVE+IMPORTANT_ONLY
+  NEW_COLOR: JUSTIFICATION_IN_REPORT=REQUIRED
+  S14.AMENDMENT(OP_ORDER=2026-12-21): BLACK=NEVER
+    BLACK_SLOT(FILLS,OUTLINES,TEXT,TRACKS,ACCENTS,AUTHORED_NAMES/CODES)=#262b44; PRESERVE_ALPHA
+    EXCEPTION_ONLY=PURE_SHADOW/OVERLAY_DARKNESS; REPORT_WITH_RATIONALE
+```
 
-- **S11. Integer scaling** where possible. Non-uniform pixel-art sampling prohibited.
-- **S12. Text at final resolution.** Scaled bitmap text prohibited.
-- **S13. Sub-pixel discipline.** Moving elements MUST snap or interpolate consistently. Shimmering edges during camera movement prohibited.
-- **S14. Color discipline.** Limited palette per scene. Accent color reserved for interactive and important elements. New colors require stated justification in the report.
-  - **Color palette rule (amendment, OP order 2026-12-21):** Never use black. Where black would be used — fills, outlines, text, tracks, accents, authored color names/codes — use `#262b44` instead, preserving alpha. Pure shadow/overlay darkness is the only permitted exception and must be reported with rationale.
+## [FLUIDITY]
 
-## Fluidity
+```text
+S15 FRAME_BUDGET: TARGET=60FPS_UNDER_PARTICLE_STRESS; EFFECTS_DEGRADE_BEFORE_FPS
+  IF_TOUCHED: REPORT_DEGRADATION_ORDER+THRESHOLD
+S16 INPUT_LATENCY: HOVER/PRESS_RESPONSE<=1_FRAME; ANIMATION_FOLLOWS_INPUT; ANIMATION_PRECEDES_INPUT=PROHIBITED
+S17 CAMERA: LEAD_MOVEMENT_DIRECTION(LOOKAHEAD)+SMOOTH; SETTLE_OSCILLATION=NONE
+S18 TRANSITION_CONTINUITY: SHARED_ELEMENT_BETWEEN_SCREENS=TRAVEL_NOT_FADE
+  PRIME_CANDIDATE=Scene_PartyMenu+ALL_SUB_MENUS
+```
 
-- **S15. Frame budget.** 60 FPS target under particle stress. Effects MUST degrade before frame rate does. Degradation order and threshold stated in the report when touched.
-- **S16. Input latency ceiling.** Hover and press response MUST land within one frame. Animation follows input, never precedes it.
-- **S17. Camera smoothing with lookahead.** Camera MUST lead movement direction and settle without oscillation.
-- **S18. Transition continuity.** Elements shared between screens MUST travel instead of fading. Prime candidate: `Scene_PartyMenu` and all its sub-menus.
+## [CONSISTENCY]
 
-## Consistency
+```text
+S19 TIMING_SCALE: FAST=100ms; STANDARD=200ms; EMPHASIS=400ms; ALL_DURATIONS_FROM_SCALE
+S20 EASING_FAMILY: ONE_ACROSS_BATTLE+MENUS+MAP; SINGLE_AUTHORSHIP_FEEL=REQUIRED
+S21 POLISH_ORDER: FUNCTION>FEEDBACK>DECORATION; DECORATION_ON_BROKEN_INTERACTION=PROHIBITED
+S22 CANONICAL_BUTTON: SOURCE=PartyMenu_RelicGridSubView.createModeButton+modeButtonWidth+DoctrineCore.button.create; ALL_NEW_BUTTONS=MUST_USE_THIS_SETUP; DEVIATION=EXPLICIT_OP_ORDER_ONLY+REPORTED_EXCEPTION
+  CONSTRUCTION: DC.button.create({label,sheet:'button',dir:'img/battle/',width:modeButtonWidth(label),height:36,fontSize:15,color:<accent>,leftW:12,midW:17,rightW:12,srcH:22})
+  SHEET: THREE_SLICE_LEFT12+MID17_REPEATED+RIGHT12; SRC_H=22; RENDER_H=36; SCALE_Y=36/22
+  WIDTH: scaleY=36/22; inner=max(24,textWidth(label,15)+max(2,2)*2); repeats=max(1,ceil(inner/(17*scaleY))); width=round(12*scaleY)+repeats*round(17*scaleY)+round(12*scaleY); PAD_X=2; MIN_INNER=24; GAP_X=2
+  LABEL: FONT_SIZE=15; CENTERED_FULL_BOX drawText(label,0,0,w,36,'center'); OUTLINE=rgba(38,43,68,0.92)_WIDTH3; DEFAULT_COLOR=#f4f4f4; SELECTED=#f4f4f4; UNSELECTED=MODE_ACCENT(equip=#a3eebd,unlock=#f7b643)
+  STATES: FOCUSED|SELECTED_OPACITY=255; UNFOCUSED_UNSELECTED=225; HOVER_LIFT=2px+audio.hover; PRESS_DEPTH=3px_FAST6f+audio.press; DISABLED=opacity112+desaturation0.9+audio.buzzer_ON_PRESS; MOTION_LERP=0.5/frame
+  ANCHOR=TOP_LEFT(0,0); BASE_POS_VIA_setBasePos; HIT_RECT=anchorX..anchorX+btnW,anchorY..anchorY+36
+  SNAKE=NONE; TOOLTIP=NONE_ON_BUTTON; AUDIO=DoctrineCore.audio.hover/press/buzzer/confirm_ONLY
+```
 
-- **S19. One timing scale.** Fast 100ms, standard 200ms, emphasis 400ms. All animation durations MUST draw from this scale.
-- **S20. One easing family** across battle, menus, and map. Systems feel authored by one hand.
-- **S21. Polish pass order.** Function first, feedback second, decoration last. Decorative animation on a broken interaction prohibited.
+## [CHANGE_CONTROL]
 
-## Change control
-
-- Directive IDs are stable. Renumbering prohibited; new directives append.
-- Parameter changes require OP approval and a dated amendment note.
-- This hybrid revision replaced the prior doctrine text on OP approval, 2026-12-18. Repository copy `VISUAL-POLISH.md` updates only on explicit OP push order.
-- Amendment 2026-12-21 (OP order): S14 color palette rule added — never black, use `#262b44`. UI plugins swept same day; pure shadow/overlay exceptions reported per change.
-- Amendment 2026-12-22 (OP order): P5 color palette added as a main guiding principle — sixteen colors total (fifteen supplied plus `#262b44`). New visual design draws from the palette; existing semantic colors migrate only on explicit OP order; no sweep performed under this amendment.
+```text
+IDS=STABLE; RENUMBER=PROHIBITED; NEW_DIRECTIVE=APPEND_ONLY
+PARAMETER_CHANGE: REQUIRES_OP_APPROVAL+DATED_AMENDMENT_NOTE
+REVISION_2026-12-18: HYBRID_REPLACED_PRIOR_TEXT_ON_OP_APPROVAL
+REPO_COPY=VISUAL-POLISH.md; UPDATE_ONLY_ON_EXPLICIT_OP_PUSH_ORDER
+AMENDMENT_2026-12-21(OP_ORDER): S14_NEVER_BLACK_USE_#262b44; UI_PLUGINS_SWEPT_SAME_DAY; SHADOW/OVERLAY_EXCEPTIONS_REPORTED_PER_CHANGE
+AMENDMENT_2026-12-22(OP_ORDER): P5_PALETTE_MAIN_GUIDING_PRINCIPLE; COUNT=16(15_SUPPLIED+#262b44)
+  NEW_DESIGN_FROM_PALETTE; EXISTING_SEMANTIC_MIGRATE_ONLY_ON_EXPLICIT_OP_ORDER; NO_SWEEP_UNDER_AMENDMENT
+AMENDMENT_2026-12-22(OP_ORDER): S22_CANONICAL_BUTTON=RelicGridSubView_SETUP; ALL_NEW_BUTTONS_MUST_USE; DEVIATION_EXPLICIT_OP_ORDER_ONLY
+```
