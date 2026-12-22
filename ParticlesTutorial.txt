@@ -268,30 +268,37 @@ endpoints tracked through dashes and knockback):
       count: 5, tint: 0xffcc44 });
 
 teleport_out / teleport_in / teleport are manual sequenced presets
-(no skill hookup), 48 frames per phase by default. x/y is the
-figure center; the foot ring sits at y + height/2. Departure
+(no skill hookup), 70 frames per phase by default: 60f visible
+effect plus a 10f character-invisible hold. x/y is the figure
+center; the foot ring sits at the figure base (y+48 at default
+height) and the taller beam extends upward from it. Departure
 (teleport_out): the foot ring contracts, a cyan light column
 (#73eff7 core sheath, #41a6f6 secondary, #f4f4f4 white core)
 rises around the figure, motes spiral inward and upward, vertical
 streaks race up the column, and a flash implosion with shockwave
-ring closes the phase. Arrival (teleport_in) mirrors it: ignition
-flash, descending column, motes spiral outward and downward, ring
-expands, settle. Combined teleport runs out, fires
-opts.onMidpoint exactly at the phase boundary (move the character
-there), then runs in at opts.to {x,y} or opts.toX + opts.toY
-(default destination x+192, y). Teleport SE plays per phase
+ring closes the visible 60f; the character then stays invisible
+for the final 10f before restore/complete. Arrival
+(teleport_in) mirrors it: character invisible for the first 10f,
+then ignition flash, descending column, motes spiral outward and
+downward, ring expands, settle over the visible 60f. Combined
+teleport runs out (70f), fires opts.onMidpoint exactly at the
+phase boundary (move the character there), then runs in (70f,
+140f total) at opts.to {x,y} or opts.toX + opts.toY (default
+destination x+192, y). Teleport SE plays per visible phase
 (pitch 112 out, 88 in) with a Bell2 chime on the flash beat;
 audio:false silences both.
 
-Options: duration 12..240f per phase (default 48), tint hex
-(default 0x73eff7), height 48..240px (default 96), radius
-16..96px (default 36), motes 8..80 (default 36), space ('world'
-map / 'screen' battle), tag, seed, priority, onComplete.
-Passing opts.character (map), opts.battler (battle) or
-opts.sprite also fades and vertically stretches that sprite
-across the phase and restores it at the end; combined teleport
-keeps it hidden through the midpoint so onMidpoint can relocate
-it invisibly, then the arrival phase restores it.
+Options: duration 22..240f total per phase (default 70; the
+first/final 10f is the invisible hold, the rest is visible),
+tint hex (default 0x73eff7), height 48..240px beam height
+(default 144), radius 16..96px (default 36), motes 8..80
+(default 36), space ('world' map / 'screen' battle), tag, seed,
+priority, onComplete. Passing opts.character (map), opts.battler
+(battle) or opts.sprite also fades and vertically stretches that
+sprite across the visible phase and restores it at the end;
+combined teleport keeps it hidden through the midpoint and the
+arrival hold so onMidpoint can relocate it invisibly, then the
+arrival phase restores it.
 
 Map event Script test (combined, player position, arrival four
 tiles right; onMidpoint moves the player):
@@ -310,7 +317,7 @@ Separate phases at the player position (out, then in):
   var py = $gamePlayer._realY * 48 + 12;
   ParticlePresets.spawn('teleport_out', px, py,
       { character: $gamePlayer });
-  // 48f later, e.g. after a Wait 48 event command:
+  // 70f later, e.g. after a Wait 70 event command:
   ParticlePresets.spawn('teleport_in', px, py,
       { character: $gamePlayer });
 

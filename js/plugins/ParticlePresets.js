@@ -35,7 +35,8 @@
  * See ParticlesTutorial.txt laser section for options and clamps.
  *
  * teleport_out / teleport_in / teleport are manual sequenced
- * presets (no skill hookup): 48f per phase by default. Departure
+ * presets (no skill hookup): 70f per phase by default
+ * (60f visible effect + 10f character-invisible hold). Departure
  * contracts a foot ring, raises a cyan light column, spirals motes
  * inward and upward and ends in a flash implosion; arrival mirrors
  * it (expanding ring, descending column, outward spiral, settle).
@@ -250,22 +251,23 @@
                 colorStart:0xa3d4fb,colorEnd:0xa3d4fb,fieldResponse:0,
                 audio:{spawn:'Flash1',volume:55,pitch:105,cooldown:0,maxConcurrent:3}},
             // Sequenced in spawnTeleportPhase/spawnTeleport; registers
-            // name/list and base config for validation. 48f per phase.
+            // name/list and base config for validation. 70f per phase
+            // (60f visible + 10f invisible hold).
             teleport_out: {images:['beam','ring_a','mote','mote_a','glow','laser_cap'],
                 layer:'overlay',space:'world',blend:'add',interval:999,
-                burstCount:1,duration:48,maxParticles:90,life:48,
+                burstCount:1,duration:70,maxParticles:90,life:70,
                 scaleStart:1,scaleEnd:1,opacityStart:255,opacityEnd:0,
                 colorStart:0x73eff7,colorEnd:0x41a6f6,fieldResponse:0,
                 audio:{spawn:'Teleport',volume:60,pitch:112,cooldown:0,maxConcurrent:2}},
             teleport_in: {images:['beam','ring_a','mote','mote_a','glow','laser_cap'],
                 layer:'overlay',space:'world',blend:'add',interval:999,
-                burstCount:1,duration:48,maxParticles:90,life:48,
+                burstCount:1,duration:70,maxParticles:90,life:70,
                 scaleStart:1,scaleEnd:1,opacityStart:0,opacityEnd:255,
                 colorStart:0x73eff7,colorEnd:0x41a6f6,fieldResponse:0,
                 audio:{spawn:'Teleport',volume:60,pitch:88,cooldown:0,maxConcurrent:2}},
             teleport: {images:['beam','ring_a','mote','mote_a','glow','laser_cap'],
                 layer:'overlay',space:'world',blend:'add',interval:999,
-                burstCount:1,duration:96,maxParticles:180,life:96,
+                burstCount:1,duration:140,maxParticles:180,life:140,
                 scaleStart:1,scaleEnd:1,opacityStart:255,opacityEnd:255,
                 colorStart:0x73eff7,colorEnd:0x41a6f6,fieldResponse:0,
                 audio:{spawn:'Teleport',volume:60,pitch:112,cooldown:0,maxConcurrent:2}},
@@ -1624,18 +1626,24 @@
     }
 
     // teleport_out / teleport_in / teleport (manual presets).
-    // x,y is the figure center; the foot ring sits at y + height/2.
-    // Each phase runs opts.duration frames (default 48):
+    // x,y is the figure center; foot ring sits at the figure base
+    // (y+48 at default height) and the beam extends upward from it.
+    // Each phase runs opts.duration frames total (default 70):
+    // 60f visible effect plus a 10f character-invisible hold.
     //   out: foot ring contracts, light column rises, motes spiral
-    //        inward and upward, flash implosion at the end.
-    //   in:  flash at the start, column descends, motes spiral
-    //        outward and downward, ring expands, settle dust.
-    // Combined teleport runs out, fires opts.onMidpoint exactly at
-    // the phase boundary (move the character there), then runs in
-    // at opts.to {x,y} or opts.toX/opts.toY (default x+192, y).
-    // opts: duration (12..240, default 48/phase), tint (default
-    // palette cyan #73eff7; sky #41a6f6 secondary, white #f4f4f4
-    // core), height (48..240, default 96), radius (16..96, default
+    //        inward and upward, flash implosion; sprite then stays
+    //        hidden for the final 10f before restore/complete.
+    //   in:  sprite stays hidden for the first 10f, then ignition
+    //        flash, column descends, motes spiral outward and
+    //        downward, ring expands, settle dust over 60f.
+    // Combined teleport runs out (70f), fires opts.onMidpoint
+    // exactly at the phase boundary (move the character there),
+    // then runs in (70f, 140f total) at opts.to {x,y} or
+    // opts.toX/opts.toY (default x+192, y).
+    // opts: duration (22..240 total, default 70/phase; final/first
+    // 10f is the invisible hold), tint (default palette cyan
+    // #73eff7; sky #41a6f6 secondary, white #f4f4f4 core),
+    // height (48..240, default 144 beam height), radius (16..96, default
     // 36), motes (8..80, default 36), space, tag, seed, priority,
     // audio:false, onComplete. Passing character/battler/sprite
     // fades + vertically stretches that sprite across the phase(s)
@@ -1697,8 +1705,11 @@
     function spawnTeleportPhase(x, y, opts, dir) {
         var pc = core(); if (!pc) return null;
         opts = opts || {};
-        var duration = Math.round(teleportClamp(opts.duration, 12, 240, 48));
-        var height = teleportClamp(opts.height, 48, 240, 96);
+        var duration = Math.round(teleportClamp(opts.duration, 22, 240, 70));
+        var hold = 10;
+        var visibleDuration = duration - hold;
+        var effectOffset = dir === 'in' ? hold : 0;
+        var height = teleportClamp(opts.height, 48, 240, 144);
         var radius = teleportClamp(opts.radius, 16, 96, 36);
         var moteCount = Math.round(teleportClamp(opts.motes, 8, 80, 36));
         var tint = parseTint(opts.tint, 0x73eff7);
@@ -1706,8 +1717,9 @@
         var white = 0xf4f4f4;
         var space = opts.space || 'world';
         var tag = opts.tag || ('particlepreset:teleport_' + dir);
-        var feetY = y + height / 2;
-        var topY = y - height / 2;
+        var feetY = y + Math.min(48, height / 2);
+        var topY = feetY - height;
+        var beamY = feetY - height / 2;
         var tail = 14;
         var life = duration + tail;
         var particles = [];
@@ -1738,13 +1750,13 @@
             add({
                 image: 'beam', scaleStart: 1, scaleEnd: 1,
                 onUpdate: function(p) {
-                    var t = Math.max(0, Math.min(1, (p.age - delay) / duration));
+                    var t = Math.max(0, Math.min(1, (p.age - effectOffset - delay) / visibleDuration));
                     var grow = dir === 'out'
                         ? easeInOut(Math.min(1, t / 0.45))
                         : easeInOut(Math.min(1, (1 - t) / 0.45 + 0.25));
                     var w = widthScale * (0.35 + 0.65 * grow) *
                         (1 + 0.07 * Math.sin(p.age * 0.55));
-                    p.x = x; p.y = y;
+                    p.x = x; p.y = beamY;
                     p.rotation = Math.PI / 2;
                     p.startScaleX = p.endScaleX = (height * 1.18) / 64;
                     p.startScaleY = p.endScaleY = w;
@@ -1760,9 +1772,9 @@
         add({
             image: 'glow', scaleStart: 1, scaleEnd: 1,
             onUpdate: function(p) {
-                var t = Math.min(1, p.age / duration);
+                var t = Math.max(0, Math.min(1, (p.age - effectOffset) / visibleDuration));
                 var s = (radius * 2.6 / 64) * (0.8 + 0.45 * bell(t));
-                p.x = x; p.y = y; p.rotation = 0;
+                p.x = x; p.y = beamY; p.rotation = 0;
                 p.startScaleX = p.endScaleX = s;
                 p.startScaleY = p.endScaleY = s * (height / (radius * 2.2));
                 p.tint = tint;
@@ -1776,7 +1788,7 @@
                 image: 'ring_a', blend: 'normal',
                 scaleStart: 1, scaleEnd: 1,
                 onUpdate: function(p) {
-                    var t = Math.max(0, Math.min(1, (p.age - delay) / (duration - delay)));
+                    var t = Math.max(0, Math.min(1, (p.age - effectOffset - delay) / (visibleDuration - delay)));
                     var e = dir === 'out' ? t * t : 1 - Math.pow(1 - t, 3);
                     var r = dir === 'out'
                         ? radius * (1.35 - 1.05 * e)
@@ -1790,15 +1802,15 @@
             });
         }
         footRing(0, 235, tint);
-        footRing(Math.round(duration * 0.22), 170, white);
+        footRing(Math.round(visibleDuration * 0.22), 170, white);
         // Spiral motes: inward/up on departure, outward/down on
         // arrival, staggered so the column fills progressively.
         for (var i = 0; i < moteCount; i++) {
             (function(i) {
                 var baseAngle = rnd() * Math.PI * 2;
                 var turns = 1.4 + rnd() * 1.1;
-                var delay = Math.floor(rnd() * duration * 0.38);
-                var span = Math.max(8, duration - delay);
+                var delay = Math.floor(rnd() * visibleDuration * 0.38);
+                var span = Math.max(8, visibleDuration - delay);
                 var size = 0.16 + rnd() * 0.22;
                 var lane = 0.45 + rnd() * 0.65;
                 var color = (i % 5 === 0) ? white :
@@ -1808,7 +1820,7 @@
                         ((i % 3 === 1) ? 'mote_a' : 'star_a'),
                     scaleStart: size, scaleEnd: size,
                     onUpdate: function(p) {
-                        var age = p.age - delay;
+                        var age = p.age - effectOffset - delay;
                         if (age < 0 || age > span + 6) { p.opacity = 0; return; }
                         var t = Math.max(0, Math.min(1, age / span));
                         var e = easeInOut(t);
@@ -1838,12 +1850,12 @@
         for (var j = 0; j < 12; j++) {
             (function(j) {
                 var laneX = (rnd() * 2 - 1) * radius * 0.55;
-                var delay = Math.floor(rnd() * duration * 0.55);
-                var span = Math.max(8, duration * 0.5);
+                var delay = Math.floor(rnd() * visibleDuration * 0.55);
+                var span = Math.max(8, visibleDuration * 0.5);
                 add({
                     image: 'spark_a', scaleStart: 1, scaleEnd: 1,
                     onUpdate: function(p) {
-                        var age = p.age - delay;
+                        var age = p.age - effectOffset - delay;
                         if (age < 0 || age > span) { p.opacity = 0; return; }
                         var t = age / span;
                         var e = dir === 'out' ? t * t : 1 - (1 - t) * (1 - t);
@@ -1866,8 +1878,8 @@
             image: 'laser_cap', scaleStart: 1, scaleEnd: 1,
             onUpdate: function(p) {
                 var ft = dir === 'out'
-                    ? (p.age - (duration - 9)) / 16
-                    : p.age / 16;
+                    ? (p.age - (visibleDuration - 9)) / 16
+                    : (p.age - effectOffset) / 16;
                 if (ft < 0 || ft > 1) { p.opacity = 0; return; }
                 var s = (radius * 2.4 / 64) * (0.45 + 1.15 * easeInOut(ft));
                 p.x = x; p.y = y; p.rotation = p.age * 0.06;
@@ -1882,8 +1894,8 @@
             image: 'ring_a', blend: 'normal', scaleStart: 1, scaleEnd: 1,
             onUpdate: function(p) {
                 var ft = dir === 'out'
-                    ? (p.age - (duration - 9)) / 18
-                    : p.age / 18;
+                    ? (p.age - (visibleDuration - 9)) / 18
+                    : (p.age - effectOffset) / 18;
                 if (ft < 0 || ft > 1) { p.opacity = 0; return; }
                 var r = radius * (0.35 + 1.9 * easeInOut(ft));
                 p.x = x; p.y = y; p.rotation = 0;
@@ -1899,7 +1911,13 @@
             image: 'mote', scaleStart: 0.01, scaleEnd: 0.01,
             onUpdate: function(p) {
                 p.opacity = 0; p.x = x; p.y = y;
-                var t = Math.min(1, p.age / duration);
+                // Tail life outlasts the phase; never re-apply the
+                // hidden end state after restore/complete.
+                if (finished) return;
+                var t = dir === 'out'
+                    ? Math.min(1, p.age / visibleDuration)
+                    : Math.max(0, Math.min(1,
+                        (p.age - hold) / visibleDuration));
                 teleportApplySprite(state, dir, t);
                 if (p.age >= duration && !finished) {
                     finished = true;
@@ -1916,14 +1934,22 @@
                 pitch: dir === 'out' ? 112 : 88,
                 cooldown: 0, maxConcurrent: 2
             }, (opts.audio && typeof opts.audio === 'object') ? opts.audio : {});
-            pc.playAudioCue(cue, {x: x, y: y, space: space}, 'spawn');
+            // Arrival audio waits out the invisible hold so it lands
+            // with the visible materialization, not the empty beat.
+            var audioDelay = effectOffset;
+            var cued = false;
             // Chime lands with the flash beat.
-            var chimeDelay = dir === 'out' ? Math.max(0, duration - 9) : 0;
+            var chimeDelay = dir === 'out'
+                ? Math.max(0, visibleDuration - 9) : effectOffset;
             var chimed = false;
             add({
                 image: 'mote', scaleStart: 0.01, scaleEnd: 0.01,
                 onUpdate: function(p) {
                     p.opacity = 0;
+                    if (!cued && p.age >= audioDelay) {
+                        cued = true;
+                        pc.playAudioCue(cue, {x: x, y: y, space: space}, 'spawn');
+                    }
                     if (!chimed && p.age >= chimeDelay) {
                         chimed = true;
                         pc.playAudioCue({spawn: 'Bell2', volume: 34,
@@ -1937,13 +1963,14 @@
         return {
             name: 'teleport_' + dir, tag: tag, particles: particles,
             conductor: conductor, duration: duration,
+            visibleDuration: visibleDuration, hold: hold, height: height,
             getParticles: function() { return particles.slice(); }
         };
     }
     function spawnTeleport(x, y, opts) {
         var pc = core(); if (!pc) return null;
         opts = opts || {};
-        var duration = Math.round(teleportClamp(opts.duration, 12, 240, 48));
+        var duration = Math.round(teleportClamp(opts.duration, 22, 240, 70));
         var dest = (opts.to && isFinite(Number(opts.to.x)) && isFinite(Number(opts.to.y)))
             ? {x: Number(opts.to.x), y: Number(opts.to.y)}
             : (isFinite(Number(opts.toX)) && isFinite(Number(opts.toY)))
