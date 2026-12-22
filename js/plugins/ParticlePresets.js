@@ -264,7 +264,7 @@
                 burstCount:1,duration:70,maxParticles:90,life:70,
                 scaleStart:1,scaleEnd:1,opacityStart:0,opacityEnd:255,
                 colorStart:0x73eff7,colorEnd:0x41a6f6,fieldResponse:0,
-                audio:{spawn:'Teleport',volume:60,pitch:88,cooldown:0,maxConcurrent:2}},
+                audio:{spawn:'Absorb1',volume:60,pitch:88,cooldown:0,maxConcurrent:2}},
             teleport: {images:['beam','ring_a','mote','mote_a','glow','laser_cap'],
                 layer:'overlay',space:'world',blend:'add',interval:999,
                 burstCount:1,duration:140,maxParticles:180,life:140,
