@@ -50,9 +50,10 @@
  * and fades out as the last motes leave. 240 frames total, no SE. BattleDeathAnim plays it automatically on enemy/boss death
  * and holds the battle end sequence until it completes. opts.count,
  * opts.scale, opts.duration (total frames), opts.tint (single-color
- * override), opts.seed and opts.tag are supported. Simultaneous
+ * override), opts.seed, opts.tag and opts.boss (brighter core,
+ * longer residue) are supported. Simultaneous
  * bursts share 72% of the particle pool (residue trails scale down
- * first); a single normal/boss burst is unchanged.
+ * first); a single normal burst is unchanged, boss residue cap 14.
  */
 (function() {
     'use strict';
@@ -662,8 +663,8 @@
     // All simultaneous soul bursts share 72% of the pool; trails
     // degrade first (S15 order): residue ghost cap/interval scale
     // down per burst, mote count only at 4+ concurrent. A single
-    // normal or boss (34-mote) burst fits the budget untouched, so
-    // the approved single/boss look is unchanged. Existing bursts
+    // normal burst fits untouched; a single boss (41-mote) burst
+    // stays inside the same 72% share with residue cap 14. Existing bursts
     // are re-capped when a new death joins; ghosts already alive
     // above the new cap simply stop being replaced.
     var _soulBursts = [];
@@ -698,7 +699,8 @@
             var cap = Math.floor(ghostRoom / residueMotes);
             b.trailCap = Math.max(2, Math.min(16, cap));
             b.trailInterval = b.trailCap >= 15 ? 5
-                : Math.max(5, Math.ceil(75 / Math.max(1, b.trailCap)));
+                : Math.max(5, Math.ceil((b.trailLife || 75) /
+                    Math.max(1, b.trailCap)));
             b.perBurstBudget = perBurst;
             b.concurrent = concurrent;
             // Re-cap residue already assigned on live motes.
@@ -720,7 +722,7 @@
         for (var i = 0; i < _soulBursts.length; i++) {
             var b = _soulBursts[i];
             out.push({tag:b.tag, count:b.count, trailCap:b.trailCap,
-                trailInterval:b.trailInterval,
+                trailInterval:b.trailInterval, trailLife:b.trailLife,
                 perBurstBudget:b.perBurstBudget, concurrent:b.concurrent});
         }
         return {activeBursts:_soulBursts.length, bursts:out};
@@ -751,6 +753,14 @@
             ? Math.max(30, Math.round(Number(opts.duration)))
             : SD_TOTAL_FRAMES;
         var timeScale = total / SD_TOTAL_FRAMES;
+        // Boss variant (OP order 2026-12-21, +20% over prior boss):
+        // count/scale arrive from BattleDeathAnim (41 motes, 1.62x,
+        // scaling mote size, rise, lateral amplitude, drift, spawn
+        // area and core size); core peak 235*1.2 capped at 255 and
+        // residue life 75f*1.2 = 90f apply here. Normal unchanged.
+        var boss = !!opts.boss;
+        var corePeak = boss ? 255 : 235;
+        var trailLife = Math.round((boss ? 90 : 75) * timeScale);
         var space = opts.space || 'world';
         var tintOverride = (opts.tint != null)
             ? parseTint(opts.tint, null) : null;
@@ -769,6 +779,7 @@
             createdFrame: (typeof Graphics !== 'undefined' &&
                 Graphics.frameCount) || 0,
             particles: particles, trailCap: 16, trailInterval: 5,
+            trailLife: trailLife,
             perBurstBudget: 0, concurrent: 1
         };
         _soulBursts.push(burstState);
@@ -812,7 +823,7 @@
                         Math.max(1, coreLife - coreFadeStart));
                 var pulse = 0.92 + 0.08 *
                     Math.sin(age * 0.09 + corePhase);
-                pp.opacity = Math.round(235 * fadeIn *
+                pp.opacity = Math.round(corePeak * fadeIn *
                     fadeOut * fadeOut * pulse);
             }
         });
@@ -876,7 +887,7 @@
                             // start opacity/scale are raised.
                             pp.trail = {
                                 interval: burstState.trailInterval,
-                                life: Math.round(75 * timeScale),
+                                life: burstState.trailLife,
                                 maxCount: burstState.trailCap,
                                 images: images.slice(),
                                 imageMode: 'random',
@@ -914,6 +925,7 @@
                 perBurstBudget:burstState.perBurstBudget,
                 trailCap:burstState.trailCap,
                 trailInterval:burstState.trailInterval,
+                trailLife:burstState.trailLife,
                 count:count}};
     }
 

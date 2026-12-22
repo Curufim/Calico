@@ -469,8 +469,9 @@
                     this._centerX, this._centerY, {
                         space: 'screen',
                         tag: this._soulTag,
-                        count: this._isBoss ? 34 : 22,
-                        scale: this._isBoss ? 1.35 : 1,
+                        count: this._isBoss ? 41 : 22,
+                        scale: this._isBoss ? 1.62 : 1,
+                        boss: this._isBoss,
                         battler: this._targetSprite &&
                             this._targetSprite._battler
                     });
