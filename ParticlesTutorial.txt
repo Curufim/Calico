@@ -284,9 +284,14 @@ downward, ring expands, settle over the visible 60f. Combined
 teleport runs out (70f), fires opts.onMidpoint exactly at the
 phase boundary (move the character there), then runs in (70f,
 140f total) at opts.to {x,y} or opts.toX + opts.toY (default
-destination x+192, y). Teleport SE plays per visible phase
-(pitch 112 out, 88 in) with a Bell2 chime on the flash beat;
-audio:false silences both.
+destination x+192, y). Departure plays Absorb1 (pitch 112, volume 60), arrival plays
+Teleport (pitch 88, volume 60) at visible start; audio:false
+silences both. Each instance carries a unique default tag;
+ParticlePresets.stop(handle) or handle.stop() cancels one
+instance and restores its sprite, stop('teleport_out') stops
+every live departure. Killing particles mid-phase also restores
+the sprite. Starting a phase on a sprite already teleporting
+cancels and restores the earlier phase first.
 
 Options: duration 22..240f total per phase (default 70; the
 first/final 10f is the invisible hold, the rest is visible),

@@ -253,24 +253,24 @@
             // Sequenced in spawnTeleportPhase/spawnTeleport; registers
             // name/list and base config for validation. 70f per phase
             // (60f visible + 10f invisible hold).
-            teleport_out: {images:['beam','ring_a','mote','mote_a','glow','laser_cap'],
+            teleport_out: {images:['beam','ring_a','mote','mote_a','star_a','spark_a','glow','laser_cap'],
                 layer:'overlay',space:'world',blend:'add',interval:999,
                 burstCount:1,duration:70,maxParticles:90,life:70,
                 scaleStart:1,scaleEnd:1,opacityStart:255,opacityEnd:0,
                 colorStart:0x73eff7,colorEnd:0x41a6f6,fieldResponse:0,
-                audio:{spawn:'Teleport',volume:60,pitch:112,cooldown:0,maxConcurrent:2}},
-            teleport_in: {images:['beam','ring_a','mote','mote_a','glow','laser_cap'],
+                audio:{spawn:'Absorb1',volume:60,pitch:112,cooldown:0,maxConcurrent:2}},
+            teleport_in: {images:['beam','ring_a','mote','mote_a','star_a','spark_a','glow','laser_cap'],
                 layer:'overlay',space:'world',blend:'add',interval:999,
                 burstCount:1,duration:70,maxParticles:90,life:70,
                 scaleStart:1,scaleEnd:1,opacityStart:0,opacityEnd:255,
                 colorStart:0x73eff7,colorEnd:0x41a6f6,fieldResponse:0,
-                audio:{spawn:'Absorb1',volume:60,pitch:88,cooldown:0,maxConcurrent:2}},
-            teleport: {images:['beam','ring_a','mote','mote_a','glow','laser_cap'],
+                audio:{spawn:'Teleport',volume:60,pitch:88,cooldown:0,maxConcurrent:2}},
+            teleport: {images:['beam','ring_a','mote','mote_a','star_a','spark_a','glow','laser_cap'],
                 layer:'overlay',space:'world',blend:'add',interval:999,
                 burstCount:1,duration:140,maxParticles:180,life:140,
                 scaleStart:1,scaleEnd:1,opacityStart:255,opacityEnd:255,
                 colorStart:0x73eff7,colorEnd:0x41a6f6,fieldResponse:0,
-                audio:{spawn:'Teleport',volume:60,pitch:112,cooldown:0,maxConcurrent:2}},
+                audio:{spawn:'Absorb1',volume:60,pitch:112,cooldown:0,maxConcurrent:2}},
             residue_fire: residue(['ember_a','ember_b','flame_a','smoke_b'],[0xf9c770,0xf65823,0x311309],{blend:'add'}),
             residue_water: residue(['droplet_a','bubble_a','splash_a','ring_a'],[0xe2f1fe,0x4fa8ee,0x104f81],{blend:'screen'}),
             residue_earth: residue(['dust_a','dust_b','shard_b','smoke_c'],[0xf2d196,0xbc5330,0x402117],{blend:'normal',gravityY:0.025}),
@@ -1649,23 +1649,65 @@
     // fades + vertically stretches that sprite across the phase(s)
     // and restores it at the end; combined keeps it hidden through
     // the midpoint so onMidpoint can relocate it invisibly.
+    var _teleportSeq = 0;
+    var _teleportHandles = [];
+    // Restore-on-kill guard: external killByTag/clearSceneParticles
+    // would remove conductors before sprite restore runs. Intercept
+    // once per core instance; cancel matching handles (restoring
+    // sprites) before the kill proceeds.
+    function teleportInstallKillGuard(pc) {
+        if (!pc || pc._tpKillGuard) return;
+        pc._tpKillGuard = true;
+        var origKill = pc.killByTag;
+        if (typeof origKill === 'function') {
+            pc.killByTag = function(tag, force) {
+                for (var i = _teleportHandles.length - 1; i >= 0; i--) {
+                    var h = _teleportHandles[i];
+                    if (h.tag === tag ||
+                        (typeof tag === 'string' && tag &&
+                         h.tag.indexOf(tag) === 0)) h._cancel();
+                }
+                return origKill.call(pc, tag, force);
+            };
+        }
+        var origClear = pc.clearSceneParticles;
+        if (typeof origClear === 'function') {
+            pc.clearSceneParticles = function() {
+                for (var i = _teleportHandles.length - 1; i >= 0; i--) {
+                    _teleportHandles[i]._cancel();
+                }
+                return origClear.apply(pc, arguments);
+            };
+        }
+    }
+    function teleportUnregister(handle) {
+        var i = _teleportHandles.indexOf(handle);
+        if (i >= 0) _teleportHandles.splice(i, 1);
+    }
     function teleportClamp(v, lo, hi, fallback) {
         var n = Number(v);
         if (!isFinite(n)) return fallback;
         return Math.max(lo, Math.min(hi, n));
     }
     function teleportSpriteState(opts) {
-        if (opts._tpState) return opts._tpState;
+        if (opts._tpCombined && opts._tpState) return opts._tpState;
         if (!opts.sprite && !opts.character && !opts.battler) return null;
         var spr = resolveBehindSprite(opts);
         if (!spr) return null;
+        // Overlap guard: cancel any live phase on this sprite and
+        // restore it BEFORE capturing the baseline, so the new
+        // phase never inherits a mid-fade opacity/scale.
+        for (var oi = _teleportHandles.length - 1; oi >= 0; oi--) {
+            var oh = _teleportHandles[oi];
+            if (oh._tpState && oh._tpState.sprite === spr) oh.stop();
+        }
         var state = {
             sprite: spr,
             opacity: (typeof spr.opacity === 'number') ? spr.opacity : 255,
             scaleX: (spr.scale && typeof spr.scale.x === 'number') ? spr.scale.x : 1,
             scaleY: (spr.scale && typeof spr.scale.y === 'number') ? spr.scale.y : 1
         };
-        opts._tpState = state;
+        if (opts._tpCombined) opts._tpState = state;
         return state;
     }
     function teleportApplySprite(state, dir, t) {
@@ -1716,13 +1758,14 @@
         var secondary = (opts.tint == null) ? 0x41a6f6 : brightenTint(tint, 0.25);
         var white = 0xf4f4f4;
         var space = opts.space || 'world';
-        var tag = opts.tag || ('particlepreset:teleport_' + dir);
+        var tag = opts.tag || ('particlepreset:teleport_' + dir + ':' + (++_teleportSeq));
         var feetY = y + Math.min(48, height / 2);
         var topY = feetY - height;
         var beamY = feetY - height / 2;
         var tail = 14;
         var life = duration + tail;
         var particles = [];
+        teleportInstallKillGuard(pc);
         var state = teleportSpriteState(opts);
         var seed = (opts.seed != null && isFinite(Number(opts.seed)))
             ? (Number(opts.seed) >>> 0) || 1 : 0;
@@ -1758,7 +1801,7 @@
                         (1 + 0.07 * Math.sin(p.age * 0.55));
                     p.x = x; p.y = beamY;
                     p.rotation = Math.PI / 2;
-                    p.startScaleX = p.endScaleX = (height * 1.18) / 64;
+                    p.startScaleX = p.endScaleX = height / 64;
                     p.startScaleY = p.endScaleY = w;
                     p.tint = color;
                     p.opacity = Math.round(peak * Math.pow(bell(t), 0.7));
@@ -1877,8 +1920,9 @@
         add({
             image: 'laser_cap', scaleStart: 1, scaleEnd: 1,
             onUpdate: function(p) {
+                var flashDur = Math.min(16, visibleDuration);
                 var ft = dir === 'out'
-                    ? (p.age - (visibleDuration - 9)) / 16
+                    ? (p.age - (visibleDuration - flashDur)) / flashDur
                     : (p.age - effectOffset) / 16;
                 if (ft < 0 || ft > 1) { p.opacity = 0; return; }
                 var s = (radius * 2.4 / 64) * (0.45 + 1.15 * easeInOut(ft));
@@ -1893,8 +1937,9 @@
         add({
             image: 'ring_a', blend: 'normal', scaleStart: 1, scaleEnd: 1,
             onUpdate: function(p) {
+                var ringDur = Math.min(18, visibleDuration);
                 var ft = dir === 'out'
-                    ? (p.age - (visibleDuration - 9)) / 18
+                    ? (p.age - (visibleDuration - ringDur)) / ringDur
                     : (p.age - effectOffset) / 18;
                 if (ft < 0 || ft > 1) { p.opacity = 0; return; }
                 var r = radius * (0.35 + 1.9 * easeInOut(ft));
@@ -1907,13 +1952,15 @@
         });
         // Conductor: sprite fade/stretch, completion restore/callback.
         var finished = false;
+        var cancelled = false;
         var conductor = add({
             image: 'mote', scaleStart: 0.01, scaleEnd: 0.01,
+            protected: true, priority: 'critical',
             onUpdate: function(p) {
                 p.opacity = 0; p.x = x; p.y = y;
                 // Tail life outlasts the phase; never re-apply the
                 // hidden end state after restore/complete.
-                if (finished) return;
+                if (finished || cancelled) return;
                 var t = dir === 'out'
                     ? Math.min(1, p.age / visibleDuration)
                     : Math.max(0, Math.min(1,
@@ -1921,16 +1968,20 @@
                 teleportApplySprite(state, dir, t);
                 if (p.age >= duration && !finished) {
                     finished = true;
+                    teleportUnregister(handle);
                     if (dir === 'in' || !opts._tpCombined) {
                         teleportRestoreSprite(state);
                     }
-                    if (typeof opts.onComplete === 'function') opts.onComplete();
+                    if (typeof opts.onComplete === 'function') {
+                        try { opts.onComplete(); }
+                        catch (e) { laserWarn('teleport onComplete threw: ' + e); }
+                    }
                 }
             }
         });
         if (opts.audio !== false && pc.playAudioCue) {
             var cue = merge({
-                spawn: 'Teleport', volume: 60,
+                spawn: dir === 'out' ? 'Absorb1' : 'Teleport', volume: 60,
                 pitch: dir === 'out' ? 112 : 88,
                 cooldown: 0, maxConcurrent: 2
             }, (opts.audio && typeof opts.audio === 'object') ? opts.audio : {});
@@ -1938,10 +1989,6 @@
             // with the visible materialization, not the empty beat.
             var audioDelay = effectOffset;
             var cued = false;
-            // Chime lands with the flash beat.
-            var chimeDelay = dir === 'out'
-                ? Math.max(0, visibleDuration - 9) : effectOffset;
-            var chimed = false;
             add({
                 image: 'mote', scaleStart: 0.01, scaleEnd: 0.01,
                 onUpdate: function(p) {
@@ -1950,22 +1997,32 @@
                         cued = true;
                         pc.playAudioCue(cue, {x: x, y: y, space: space}, 'spawn');
                     }
-                    if (!chimed && p.age >= chimeDelay) {
-                        chimed = true;
-                        pc.playAudioCue({spawn: 'Bell2', volume: 34,
-                            pitch: dir === 'out' ? 124 : 104,
-                            cooldown: 0, maxConcurrent: 2},
-                            {x: x, y: y, space: space}, 'spawn');
-                    }
                 }
             });
         }
-        return {
+        var handle = {
             name: 'teleport_' + dir, tag: tag, particles: particles,
             conductor: conductor, duration: duration,
             visibleDuration: visibleDuration, hold: hold, height: height,
-            getParticles: function() { return particles.slice(); }
+            _tpState: state,
+            getParticles: function() { return particles.slice(); },
+            _cancel: function() {
+                if (finished || cancelled) return false;
+                cancelled = true;
+                teleportUnregister(handle);
+                teleportRestoreSprite(state);
+                return true;
+            },
+            stop: function() {
+                if (!handle._cancel()) return false;
+                pc.killByTag(tag, true);
+                return true;
+            }
         };
+        Object.defineProperty(handle, 'active', {enumerable: true,
+            get: function() { return !finished && !cancelled; }});
+        _teleportHandles.push(handle);
+        return handle;
     }
     function spawnTeleport(x, y, opts) {
         var pc = core(); if (!pc) return null;
@@ -1976,15 +2033,16 @@
             : (isFinite(Number(opts.toX)) && isFinite(Number(opts.toY)))
                 ? {x: Number(opts.toX), y: Number(opts.toY)}
                 : {x: Number(x || 0) + 192, y: Number(y || 0)};
-        var tag = opts.tag || 'particlepreset:teleport';
+        var tag = opts.tag || ('particlepreset:teleport:' + (++_teleportSeq));
         var outOpts = merge(opts, {tag: tag, duration: duration,
-            _tpCombined: true, onComplete: null});
+            _tpCombined: true, _tpState: null, onComplete: null});
         var out = spawnTeleportPhase(Number(x || 0), Number(y || 0), outOpts, 'out');
         if (!out) return null;
         var handle = {
             name: 'teleport', tag: tag, duration: duration * 2,
             out: out, into: null, midpointFired: false,
             particles: out.particles.slice(),
+            _tpState: out._tpState,
             getParticles: function() {
                 var all = out.particles.slice();
                 if (handle.into) all = all.concat(handle.into.particles);
@@ -2001,7 +2059,10 @@
                 p.opacity = 0;
                 if (!handle.midpointFired && p.age >= duration) {
                     handle.midpointFired = true;
-                    if (typeof opts.onMidpoint === 'function') opts.onMidpoint();
+                    if (typeof opts.onMidpoint === 'function') {
+                        try { opts.onMidpoint(); }
+                        catch (e) { laserWarn('teleport onMidpoint threw: ' + e); }
+                    }
                     var inOpts = merge(opts, {tag: tag, duration: duration,
                         _tpCombined: true, _tpState: outOpts._tpState || null});
                     handle.into = spawnTeleportPhase(dest.x, dest.y, inOpts, 'in');
@@ -2010,6 +2071,30 @@
         });
         if (conductor) handle.particles.push(conductor);
         handle.conductor = conductor;
+        // Combined cancel restores the sprite and kills both phases
+        // plus the midpoint conductor under the shared unique tag.
+        // Registered after the out phase so kill-guard iteration
+        // cancels this handle first; phase cancel then no-ops on
+        // the already-restored state.
+        handle._cancel = function() {
+            if (handle._tpCancelled) return false;
+            handle._tpCancelled = true;
+            teleportUnregister(handle);
+            teleportRestoreSprite(handle._tpState);
+            return true;
+        };
+        handle.stop = function() {
+            if (!handle._cancel()) return false;
+            pc.killByTag(tag, true);
+            return true;
+        };
+        Object.defineProperty(handle, 'active', {enumerable: true,
+            get: function() {
+                return !handle._tpCancelled &&
+                    (out.active || (handle.into && handle.into.active) ||
+                     !handle.midpointFired);
+            }});
+        _teleportHandles.push(handle);
         return handle;
     }
 
@@ -2088,6 +2173,16 @@
     function stop(handleOrTag) {
         var pc = core(); if (!pc) return false;
         var stopped = false;
+        // Teleport instances: exact handle or unique tag stops one
+        // (restoring its sprite); preset name stops every live one.
+        for (var ti = _teleportHandles.length - 1; ti >= 0; ti--) {
+            var th = _teleportHandles[ti];
+            if (th === handleOrTag || th.tag === handleOrTag ||
+                    th.name === handleOrTag) {
+                if (th.stop()) stopped = true;
+            }
+        }
+        if (stopped) return true;
         // Laser instances: exact handle or unique tag stops one;
         // the preset name stops every live instance of that preset.
         for (var li = _laserHandles.length - 1; li >= 0; li--) {
