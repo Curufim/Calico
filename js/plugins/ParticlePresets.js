@@ -50,11 +50,13 @@
  * vertically stretches that sprite (restored at the end).
  * See ParticlesTutorial.txt teleport section for options.
  *
- * helix_rise is a manual sequenced preset (no skill hookup): two
+ * helix_rise is a sequenced preset (manual, plus BattleEngine
+ * skill hookup via the $helix_rise skill note tag): two
  * green lines (#38b764 / #a7f070) draw upward from opposite sides
  * of a 128px-wide base as a narrowing double helix, touch at the
- * top 168px above the spawn point after 90f, and burst into 24
- * motes that fall slowly and fade over 60f (150f total). The
+ * top 168px above the spawn point after 120f, and burst into 24
+ * motes that fall 84px over 64f at full opacity, then fade out
+ * over 32f (216f total). The
  * bottom end of each line trails off snake-style, fading through
  * white (#f4f4f4) to transparent as the lines lengthen; the
  * touch explosion fades both lines out completely. Line
@@ -290,11 +292,11 @@
                 colorStart:0x73eff7,colorEnd:0x41a6f6,fieldResponse:0,
                 audio:{spawn:'Absorb1',volume:60,pitch:112,cooldown:0,maxConcurrent:2}},
             // Sequenced in spawnHelixRise; registers name/list and
-            // base config for validation. 150f total (90f rise +
-            // 60f mote explosion), 168px tall, 128px base diameter.
+            // base config for validation. 216f total (120f rise +
+            // 96f mote explosion), 168px tall, 128px base diameter.
             helix_rise: {images:['beam_a','mote','mote_a','mote_b','glow'],
                 layer:'overlay',space:'world',blend:'add',interval:999,
-                burstCount:1,duration:150,maxParticles:180,life:150,
+                burstCount:1,duration:216,maxParticles:180,life:216,
                 scaleStart:1,scaleEnd:1,opacityStart:235,opacityEnd:0,
                 colorStart:0x38b764,colorEnd:0xa7f070,fieldResponse:0,
                 audio:{spawn:'Bell2',volume:38,pitch:140,cooldown:0,maxConcurrent:2}},
@@ -2170,16 +2172,19 @@
         return handle;
     }
 
-    // helix_rise (manual preset, no skill hookup). Timeline at the
-    // default 150f: 0-90 two lines draw upward as a narrowing
+    // helix_rise (manual preset; BattleEngine also spawns it on
+    // each target of a $helix_rise-tagged skill). Timeline at the
+    // default 216f: 0-120 two lines draw upward as a narrowing
     // double helix (128px base diameter -> 0 at the top, 168px
     // tall, 5px thick at the base tapering to 2px), the bottom
     // end trailing off through white to transparent snake-style;
-    // at 90 the lines touch at (x, y-168), a soft chime sounds,
-    // 24 motes burst radially then fall slowly, and both lines
-    // fade out completely over the first 16f of the explosion;
-    // motes fade to zero by 150. opts.duration scales the whole
-    // timeline keeping the 60/40 rise/explosion split.
+    // at 120 the lines touch at (x, y-168), a soft chime sounds,
+    // 24 motes burst radially, and both lines fade out completely
+    // over the first 16f of the explosion. Motes then fall 84px
+    // over 64f at full opacity before fading out over the final
+    // 32f (still sinking slowly), reaching zero by 216.
+    // opts.duration scales the whole timeline keeping the
+    // 120/96 rise/explosion split.
     var _helixSeq = 0;
     var _helixHandles = [];
     function helixMixTint(a, b, t) {
@@ -2197,9 +2202,14 @@
             return null;
         }
         x = Number(x); y = Number(y);
-        var duration = Math.round(laserClamp(opts.duration, 30, 600, 150));
-        var rise = Math.max(10, Math.round(duration * 0.6));
+        var duration = Math.round(laserClamp(opts.duration, 30, 600, 216));
+        var rise = Math.max(10, Math.round(duration * 120 / 216));
         var burst = Math.max(10, duration - rise);
+        // Mote fall/fade split inside the burst phase: fall 84px
+        // at full opacity (64f of the default 96f burst), then
+        // fade out over the remainder (32f default).
+        var moteFall = Math.max(1, Math.round(burst * 2 / 3));
+        var moteFade = Math.max(1, burst - moteFall);
         var height = laserClamp(opts.height, 48, 480, 168);
         var width = laserClamp(opts.width, 24, 384, 128);
         var turns = laserClamp(opts.turns, 0.5, 6, 2);
@@ -2323,9 +2333,12 @@
             }
         });
         // Explosion: 24 motes burst radially from the touch point,
-        // decelerate, then fall slowly and fade across the burst
-        // phase. Analytic damped-ballistic path from age, so the
-        // motion is frame-rate independent of update order.
+        // fall 84px over the fall phase at full opacity, then fade
+        // out over the fade phase while still sinking slowly.
+        // Analytic path from age, frame-rate independent. The
+        // radial y-offset decays to zero as the fall completes, so
+        // every mote is exactly 84px below the touch point when
+        // its fade starts.
         var moteCount = Math.round(laserClamp(opts.motes, 4, 64, 24));
         for (var m = 0; m < moteCount; m++) {
             (function(m) {
@@ -2345,19 +2358,26 @@
                     onUpdate: function(p) {
                         var age = p.age - rise - delay;
                         if (age < 0 || age > burst) { p.opacity = 0; return; }
-                        var t = Math.min(1, (age + delay) / burst);
-                        // Damped radial travel + slow gravity fall.
+                        var fallT = clamp01(age / moteFall);
+                        var fadeT = clamp01((age - moteFall) / moteFade);
+                        // Damped radial travel; radial y decays out
+                        // as the 84px fall (gravity-eased) completes.
                         var damp = (1 - Math.pow(0.94, age)) / 0.06;
                         p.x = touchX + vx * damp;
-                        p.y = touchY + vy * damp + 0.011 * age * age;
+                        p.y = touchY + vy * damp * (1 - fallT) +
+                            84 * Math.pow(fallT, 1.35) +
+                            14 * fadeT * fadeT;
                         p.rotation = ang;
+                        var t = Math.min(1, (age + delay) / burst);
                         var sc = size * (1.25 - 0.55 * t);
                         p.startScaleX = p.endScaleX = sc;
                         p.startScaleY = p.endScaleY = sc;
                         p.tint = color;
+                        // Full opacity through the 84px fall; fade
+                        // only after it completes.
                         p.opacity = Math.round(240 *
                             Math.min(1, age / 3 + 0.25) *
-                            Math.pow(1 - t, 0.8));
+                            Math.pow(1 - fadeT, 0.8));
                     }
                 });
             })(m);
@@ -2398,7 +2418,8 @@
         var handle = {
             name: 'helix_rise', tag: tag, particles: particles,
             conductor: conductor, duration: duration, rise: rise,
-            burst: burst, height: height, width: width,
+            burst: burst, moteFall: moteFall, moteFade: moteFade,
+            height: height, width: width,
             touch: {x: touchX, y: touchY},
             getParticles: function() { return particles.slice(); },
             stop: function() {

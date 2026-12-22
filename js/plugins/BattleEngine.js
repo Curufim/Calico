@@ -55,6 +55,10 @@
  *                              caster, MP motes above); element tag selects only
  *                              the shard ring texture/tint: $fire/$water/$air/
  *                              $earth/$physical ($element:<name> also read).
+ *   $helix_rise              - Skill tag: spawns the helix_rise preset at each
+ *                              target's feet (screen space) when the action
+ *                              begins executing; all-target skills spawn one
+ *                              per target, ally and enemy alike.
  *   $counter:full,<skillId>  - State tag: counters direct damage (single & AoE); skillId optional.
  *   $counter:partial,<skillId>- State tag: counters single-target direct damage only; skillId optional.
  *   $fx:preset_name          - Skill/item tag: spawns ParticleCore preset during DB animation.
@@ -188,9 +192,10 @@
     }
 
     // magical_cast alongside the 'casting' row: hexagram behind the
-    // caster sprite, MP motes above it, element on the shard ring. This is
-    // the only automatic skill particle hookup (OP order); the general
-    // skill/status detachment otherwise stands.
+    // caster sprite, MP motes above it, element on the shard ring. This
+    // and $helix_rise below are the only automatic skill particle
+    // hookups (OP order); the general skill/status detachment
+    // otherwise stands.
     function spawnMagicalCastFx(scene, attacker, attackerSpr, action) {
         if (!attacker || !attackerSpr) return;
         if (!window.ParticlePresets || !window.ParticlePresets.spawn) return;
@@ -216,6 +221,36 @@
             space: 'screen',
             element: element
         });
+    }
+
+    function isHelixRiseSkillAction(action) {
+        if (!action || action.type !== 'skill' || !action.skillId) return false;
+        if (typeof $dataSkills === 'undefined' || !$dataSkills[action.skillId]) return false;
+        var note = normalizeNoteText($dataSkills[action.skillId].note);
+        return /\$helix_rise\b/i.test(note);
+    }
+
+    // helix_rise on each target of a $helix_rise skill: base center
+    // at the target sprite's feet (anchor 0.5,1, so sprite x/y is
+    // the feet point on both sides), screen space. Called from
+    // _beginAction once targets are normalized, so all-target
+    // skills spawn one helix per target and a $magical+$helix_rise
+    // skill fires the helix after the cast resolves, at execution.
+    function spawnHelixRiseFx(scene, action, targets) {
+        if (!scene || !targets || !targets.length) return;
+        if (!window.ParticlePresets || !window.ParticlePresets.spawn) return;
+        var seen = [];
+        for (var i = 0; i < targets.length; i++) {
+            var target = targets[i];
+            if (!target || seen.indexOf(target) >= 0) continue;
+            seen.push(target);
+            if (target.hasFled && target.hasFled()) continue;
+            var spr = scene._spriteFor ? scene._spriteFor(target) : null;
+            if (!spr) continue;
+            window.ParticlePresets.spawn('helix_rise', spr.x, spr.y, {
+                space: 'screen'
+            });
+        }
     }
 
     function getBattlerNoteRaw(battler) {
@@ -3526,6 +3561,10 @@
             }
             this._resolveTimer = 1;
             return;
+        }
+
+        if (isHelixRiseSkillAction(action)) {
+            spawnHelixRiseFx(this, action, targets);
         }
 
         var dbObj = getActionDatabaseObject(action, attacker);

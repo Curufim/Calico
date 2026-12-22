@@ -15,6 +15,8 @@ authored later.
 
 Automatic battle behavior currently retained:
 - $boss enemies receive boss ambience/aura.
+- $magical skills play magical_cast on the caster.
+- $helix_rise skills spawn helix_rise at each target's feet.
 - Manual ParticleBattle effects are cleaned up at battle end.
 
 Everything else is started explicitly by:
@@ -326,11 +328,12 @@ Separate phases at the player position (out, then in):
   ParticlePresets.spawn('teleport_in', px, py,
       { character: $gamePlayer });
 
-helix_rise is a manual sequenced preset (no skill hookup), 150
-frames total by default: two green lines (#38b764 and #a7f070)
-draw upward from opposite sides of the base as a narrowing
-double helix and touch at the top after 90f, bursting into 24
-motes that fall slowly and fade over the remaining 60f. x/y is
+helix_rise is a sequenced preset, 216 frames total by default:
+two green lines (#38b764 and #a7f070) draw upward from opposite
+sides of the base as a narrowing double helix and touch at the
+top after 120f, bursting into 24 motes that fall 84px over 64f
+at full opacity, then fade out over the final 32f while still
+sinking slowly. x/y is
 the base center; the helix is 168px tall and 128px wide at the
 base by default, so the lines touch exactly at x, y-168. Line
 thickness tapers from 5px at the base to 2px at the touch
@@ -338,14 +341,22 @@ point. The bottom end of each line trails off snake-style as
 the lines lengthen, fading through white (#f4f4f4) to
 transparent; the touch explosion fades both lines out
 completely over its first 16f while the motes burst radially,
-decelerate, then sink and fade. A soft Bell2 chime (pitch 140,
-volume 38) marks the touch; audio:false silences it, an audio
+then fall the 84px before any fading starts. A soft Bell2
+chime (pitch 140, volume 38) marks the touch; audio:false silences it, an audio
 object overrides name/volume/pitch. Each instance carries a
 unique default tag; ParticlePresets.stop(handle), handle.stop()
 or stop('helix_rise') cancels it.
 
-Options: duration 30..600f total (default 150; rise is 60% and
-the mote burst 40% of it), height 48..480px (default 168),
+Skill hookup: put $helix_rise in a skill's note. BattleEngine
+spawns helix_rise at each target's feet (screen space) when the
+action begins executing: one per target on all-target skills,
+ally and enemy targets alike. Combined with $magical, the helix
+fires after the cast resolves. Untagged skills spawn nothing.
+
+Options: duration 30..600f total (default 216; rise is 120/216
+and the mote burst 96/216 of it, motes falling 84px over the
+first 2/3 of the burst before fading), height 48..480px
+(default 168),
 width 24..384px base diameter (default 128), turns 0.5..6
 helix revolutions over the height (default 2), motes 4..64
 explosion motes (default 24), tint hex (default 0x38b764; the
@@ -1357,10 +1368,12 @@ Footprint decals:
 ------------------------------------------
 
 Automatic:
-- $boss ambience/aura only.
+- $boss ambience/aura.
+- $magical skills: magical_cast on the caster.
+- $helix_rise skills: helix_rise at each target's feet.
 
 Detached:
-- Skill/item $tags do not spawn cast/projectile/impact/residue.
+- Other skill/item $tags do not spawn cast/projectile/impact/residue.
 - Status effects do not spawn auras.
 - Counter/death/heal/revive do not spawn automatically.
 
@@ -1551,7 +1564,8 @@ Audio repeats too much:
 
 Skill/status effect does not appear:
 - Expected under the current detached model.
-- Skill $tags and status effects are not automatic particle triggers.
+- Skill $tags other than $magical/$helix_rise and status effects
+  are not automatic particle triggers.
 - Use presets/manual APIs only when authoring that system later.
 - Boss aura remains automatic for $boss.
 
