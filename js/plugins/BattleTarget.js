@@ -558,6 +558,19 @@
     Scene_Battle.prototype.onCommandAttack = function() {
         var actor = this._getActiveSelectionBattler();
         if (!actor) return;
+        // $attack swap: basic command resolves to the actor/relic
+        // skill; scope and costs come from that skill and deduct
+        // at target confirm like any skill action.
+        if (window.BattleEngine && BattleEngine.makeBasicAttackAction) {
+            if (BattleEngine.isBasicAttackEnabled &&
+                    !BattleEngine.isBasicAttackEnabled(actor)) {
+                DoctrineCore.audio.buzzer();
+                return;
+            }
+            this._beginTargetSelection(
+                BattleEngine.makeBasicAttackAction(actor), 'command');
+            return;
+        }
         this._beginTargetSelection({ type: 'attack' }, 'command');
     };
 

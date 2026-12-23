@@ -172,8 +172,8 @@
     var PORTRAIT_SIZE     = 48;
     var PORTRAIT_SCALE_X  = 1.0;
     var PORTRAIT_SCALE_Y  = 1.0;
-    var PORTRAIT_OFFSET_X = 2;
-    var PORTRAIT_OFFSET_Y = 0;
+    var PORTRAIT_OFFSET_X = -1;
+    var PORTRAIT_OFFSET_Y = -3;
     var GAUGE_OVERLAP_PX  = 1;
 
     // Gauge sizes (sprite HUD): HP 144x17 sprite gauge, action
@@ -1541,8 +1541,8 @@
 
         // Sprite gauges: empty sprite as background, full sprite
         // revealed by horizontal clipping (setFrame), never
-        // stretched. Action sprites are desaturated image files,
-        // tinted in game by speed state.
+        // stretched. Action fill/trail are tinted in game by speed
+        // state; action_bar_empty keeps its authored colors.
         this._bgSprite = new Sprite(BAR_ASSETS[kind].empty);
         this.addChild(this._bgSprite);
 
@@ -1586,14 +1586,14 @@
             this.addChild(this._fillSprite);
             this.addChild(this._previewSprite);
             this.addChild(this._ghostSprite);
-            // action_bar_diamond.png 15x15 authored sprite centered
-            // on the action gauge right tip, overlapping it. Not
-            // tinted: authored colors match the frame ornaments;
-            // speed state already tints both gauge sprites.
+            // action_bar_diamond.png 15x15 authored sprite fitted
+            // inside the action gauge right end, right edge flush
+            // with the gauge. Not tinted: authored colors match
+            // the frame ornaments.
             this._readyDiamond = new Sprite(BAR_ASSETS.actionDiamond);
             this._readyDiamond.anchor.x = 0.5;
             this._readyDiamond.anchor.y = 0.5;
-            this._readyDiamond.x = this._barW;
+            this._readyDiamond.x = this._barW - 7.5;
             this._readyDiamond.y = this._barH / 2;
             this._readyDiamond.visible = false;
             this.addChild(this._readyDiamond);
@@ -1609,7 +1609,7 @@
         var tint = hexToTint(ACTION_SPEED_PALETTES[this._speedState][1]);
         var prevTint = hexToTint(
             ACTION_SPEED_PALETTES[this._prevSpeedState][1]);
-        this._bgSprite.tint = tint;
+        this._bgSprite.tint = 0xffffff;
         this._fillSprite.tint = tint;
         this._trailSprite.tint = this._speedTransition > 0 ? prevTint : tint;
     };
@@ -2334,9 +2334,9 @@
         this._frameSprite.x = Math.round(offsetX);
         this._frameSprite.y = Math.round(offsetY);
         this._faceSprite.x = Math.round((FRAME_W - PORTRAIT_W) / 2) +
-            Math.round(offsetX);
+            PORTRAIT_OFFSET_X + Math.round(offsetX);
         this._faceSprite.y = Math.round((FRAME_H - PORTRAIT_H) / 2) +
-            Math.round(offsetY);
+            PORTRAIT_OFFSET_Y + Math.round(offsetY);
         this._readyDiamond.x = FRAME_W / 2 + Math.round(offsetX);
         this._readyDiamond.y = FRAME_H - 12 + Math.round(offsetY);
 
@@ -2780,6 +2780,17 @@
         this._iconSprite.y = 0;
         this.addChild(this._iconSprite);
 
+        // Resolved attack skill icon above the diamond icon
+        // (diamond below, database attack above), native IconSet
+        // cell. Shown always, default skill 1 included.
+        this._skillIconSprite = new Sprite(ImageManager.loadSystem('IconSet'));
+        this._skillIconSprite.anchor.x = 0.5;
+        this._skillIconSprite.anchor.y = 0.5;
+        this._skillIconSprite.x = 0;
+        this._skillIconSprite.y = -26;
+        this._skillIconSprite.visible = false;
+        this.addChild(this._skillIconSprite);
+
         this._flashSprite = new Sprite();
         this._flashSprite.blendMode = (window.PIXI && PIXI.BLEND_MODES) ? PIXI.BLEND_MODES.ADD : 0;
         this._flashSprite.opacity = 0;
@@ -2880,6 +2891,29 @@
     Sprite_DiamondActionNode.prototype._expectedBuiltKey = function(enabled, repeatCount) {
         return this._label + ':' + !!enabled + ':' + repeatCount +
             ':' + (this._sheetReady() ? 'sheet' : 'fallback');
+    };
+
+    Sprite_DiamondActionNode.prototype.setAttackSkill = function(skill) {
+        // Label and icon always come from the resolved attack
+        // skill in the database, including default skill 1 when
+        // no $attack tag overrides it.
+        var label = (skill && skill.name) ? skill.name : 'Attack';
+        var iconIndex = skill ? (skill.iconIndex || 0) : 0;
+        var showIcon = !!skill;
+        if (this._attackSkillId === (skill ? skill.id : 0) &&
+                this._attackIconIndex === iconIndex &&
+                this._label === label) return;
+        this._attackSkillId = skill ? skill.id : 0;
+        this._attackIconIndex = iconIndex;
+        this._label = label;
+        if (this._skillIconSprite) {
+            this._skillIconSprite.setFrame(
+                (iconIndex % 16) * 32, Math.floor(iconIndex / 16) * 32,
+                32, 32);
+            this._skillIconSprite.visible = showIcon;
+        }
+        this._repeatCount = this._computeRepeatCount();
+        this._rebuildBar();
     };
 
     Sprite_DiamondActionNode.prototype.setEnabled = function(enabled) {
@@ -3100,6 +3134,7 @@
         this.opacity += (targetOpacity - this.opacity) * 0.35;
         this._partsContainer.tint = targetTint;
         this._iconSprite.tint = targetTint;
+        if (this._skillIconSprite) this._skillIconSprite.tint = targetTint;
         this._applySaturationFilter(targetDesat);
 
         if (this._flashSprite) {
@@ -3540,6 +3575,16 @@
     Window_BattleCommand.prototype._refreshNodeStates = function() {
         var actor = this._actor;
         var canAtk = !actor || !actor.canAttack || actor.canAttack();
+        if (actor && window.BattleEngine &&
+                BattleEngine.getBasicAttackSkill) {
+            if (this._nodes[0]) {
+                this._nodes[0].setAttackSkill(
+                    BattleEngine.getBasicAttackSkill(actor));
+            }
+            if (BattleEngine.isBasicAttackEnabled) {
+                canAtk = BattleEngine.isBasicAttackEnabled(actor);
+            }
+        }
         var itemLocked = !!(actor && actor.hasUsedItemThisTurn && actor.hasUsedItemThisTurn());
         if (this._nodes[0]) this._nodes[0].setEnabled(!!canAtk);
         if (this._nodes[1]) this._nodes[1].setEnabled(true);

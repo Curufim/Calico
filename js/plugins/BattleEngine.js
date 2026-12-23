@@ -74,6 +74,10 @@
  *                              land at frames 12/36/60 from spawn; pair with
  *                              $multihit:[3:0.34, 9:0.33, 15:0.33] (x4
  *                              scaling) to land damage on the hit frames.
+ *   $attack:<skillId>        - Actor note: basic attack command uses this
+ *                              skill (cost/scope from skill). Relic note with
+ *                              same tag overrides; one slotted $attack relic
+ *                              per actor. Counter/forced/enemy excluded.
  *   $counter:full,<skillId>  - State tag: counters direct damage (single & AoE); skillId optional.
  *   $counter:partial,<skillId>- State tag: counters single-target direct damage only; skillId optional.
  *   $fx:preset_name          - Skill/item tag: spawns ParticleCore preset during DB animation.
@@ -199,11 +203,12 @@
     var MAGICAL_ELEMENTS = {
         fire: true, water: true, air: true, earth: true, physical: true
     };
-    function magicalCastElement(action) {
+    function magicalCastElement(action, attacker) {
         var note = '';
-        if (action && action.skillId && typeof $dataSkills !== 'undefined' &&
-            $dataSkills[action.skillId]) {
-            note = normalizeNoteText($dataSkills[action.skillId].note);
+        var elSkillId = actionSkillId(action, attacker);
+        if (elSkillId && typeof $dataSkills !== 'undefined' &&
+            $dataSkills[elSkillId]) {
+            note = normalizeNoteText($dataSkills[elSkillId].note);
         }
         var m = note.match(/\$element:\s*([a-z]+)/i);
         if (m && MAGICAL_ELEMENTS[m[1].toLowerCase()]) {
@@ -250,7 +255,7 @@
         var center = battlerFrameCenter(attackerSpr);
         var cx = center.x;
         var cy = center.y;
-        var element = magicalCastElement(action);
+        var element = magicalCastElement(action, attacker);
         window.ParticlePresets.spawn('magical_cast', cx, cy, {
             battler: attacker,
             space: 'screen',
@@ -376,6 +381,66 @@
             return $dataActors[battler._actorId].note || '';
         }
         return '';
+    }
+
+    // $attack:<skillId>: basic attack command swap. Actor note sets
+    // the actor default; a slotted relic with the same tag overrides
+    // it (RelicGridCore enforces one slotted $attack relic). Party
+    // actors only; counter, forced/confusion and enemy attacks keep
+    // skill 1. Invalid/missing ids fall through to the next source,
+    // finally skill 1.
+    function parseAttackTagSkillId(note) {
+        var m = normalizeNoteText(note).match(/\$attack:\s*(\d+)/i);
+        if (!m) return 0;
+        var id = Math.floor(Number(m[1]));
+        return (id > 0 && isFinite(id)) ? id : 0;
+    }
+    function validSkillId(id) {
+        return !!(id > 0 && typeof $dataSkills !== 'undefined' && $dataSkills[id]);
+    }
+    function resolveBasicAttackSkillId(actor) {
+        if (!actor || !actor.isActor || !actor.isActor()) return 1;
+        if (window.RelicGridCore &&
+                typeof RelicGridCore.getAttackSkillOverride === 'function') {
+            var relicId = RelicGridCore.getAttackSkillOverride(actor);
+            if (validSkillId(relicId)) return relicId;
+        }
+        var actorId = parseAttackTagSkillId(getBattlerNoteRaw(actor));
+        if (validSkillId(actorId)) return actorId;
+        return 1;
+    }
+    function getBasicAttackSkill(actor) {
+        var id = resolveBasicAttackSkillId(actor);
+        return (typeof $dataSkills !== 'undefined' && $dataSkills[id]) || null;
+    }
+    function isBasicAttackEnabled(actor) {
+        var skill = getBasicAttackSkill(actor);
+        if (!actor || !skill) return false;
+        if (!actor.isAlive || !actor.isAlive()) return false;
+        if (actor.isSkillWtypeOk && !actor.isSkillWtypeOk(skill)) return false;
+        if (actor.isSkillSealed && actor.isSkillSealed(skill.id)) return false;
+        if (actor.isSkillTypeSealed && actor.isSkillTypeSealed(skill.stypeId)) return false;
+        if ((actor.mp || 0) < (skill.mpCost || 0)) return false;
+        var tpCost = getSkillTpCost(skill);
+        var groupTp = ($gameParty && $gameParty.groupTp) ? $gameParty.groupTp() : 0;
+        if (groupTp < tpCost) return false;
+        return skillScopeHasTargets(actor, skill);
+    }
+    // Basic command becomes a skill action carrying the resolved
+    // skill, so scope, costs, damage, $melee/$magical and preset
+    // hooks ($tri_slash etc.) all read the override skill. Costs
+    // deduct at target confirm (BattleTarget) like other skills.
+    function makeBasicAttackAction(actor) {
+        var skill = getBasicAttackSkill(actor);
+        var skillId = skill ? skill.id : 1;
+        return {
+            type: 'skill',
+            skillId: skillId,
+            mpCost: skill ? (skill.mpCost || 0) : 0,
+            tpCost: skill ? getSkillTpCost(skill) : 0,
+            basicAttack: true,
+            source: 'action'
+        };
     }
 
     function getBattlerNoteValue(battler, tag, defaultValue) {
@@ -2904,11 +2969,23 @@
     };
 
     Scene_Battle.prototype.onCommandAttack = function() {
+        var actor = (this._activeStep && this._activeStep.battler) || this._currentBattler;
+        if (actor && actor.isActor && actor.isActor() &&
+                !isBasicAttackEnabled(actor)) {
+            if (window.DoctrineCore) DoctrineCore.audio.buzzer();
+            return;
+        }
         if (this._commandWindow) {
             this._commandWindow.deactivate();
             this._commandWindow.close();
         }
-        this._queueAction({ type: 'attack', source: 'action' });
+        var act = makeBasicAttackAction(actor);
+        // No BattleTarget confirm step on this path: deduct here.
+        if (actor && act.mpCost > 0) actor.gainMp(-act.mpCost);
+        if (act.tpCost > 0 && $gameParty && $gameParty.gainGroupTp) {
+            $gameParty.gainGroupTp(-act.tpCost);
+        }
+        this._queueAction(act);
     };
 
     Scene_Battle.prototype.onCommandEscape = function() {
@@ -3311,10 +3388,7 @@
     };
 
     Scene_Battle.prototype._parseMultiHitEntries = function(action, attacker) {
-        var skillId = (action && action.skillId) ? Number(action.skillId) : 0;
-        if (!skillId && attacker && attacker.attackSkillId) {
-            skillId = Number(attacker.attackSkillId()) || 0;
-        }
+        var skillId = actionSkillId(action, attacker);
         var skill = (skillId > 0 && typeof $dataSkills !== 'undefined') ? $dataSkills[skillId] : null;
         if (!skill || !skill.note) return null;
 
@@ -4139,6 +4213,10 @@
         getActionAnimationId: getActionAnimationId,
         getAnimationFrameStep: getAnimationFrameStep,
         getSkillTpCost: getSkillTpCost,
+        resolveBasicAttackSkillId: resolveBasicAttackSkillId,
+        getBasicAttackSkill: getBasicAttackSkill,
+        isBasicAttackEnabled: isBasicAttackEnabled,
+        makeBasicAttackAction: makeBasicAttackAction,
         isSkillEnabledInBattle: isSkillEnabledInBattle,
         skillScopeHasTargets: skillScopeHasTargets,
         rollDamageStyle: rollDamageStyle,

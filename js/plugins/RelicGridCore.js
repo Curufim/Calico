@@ -374,7 +374,8 @@
             icon: '',
             color: '#f7b643',
             params: { mhp: 0, mmp: 0, atk: 0, def: 0, mat: 0, mdf: 0, agi: 0, luk: 0 },
-            skills: []
+            skills: [],
+            attackSkillId: 0
         };
         if (!item || !item.note) {
             _metaCache[itemId] = meta;
@@ -407,6 +408,12 @@
             }
         }
 
+        var attackMatch = note.match(/\$attack:\s*(\d+)/i);
+        if (attackMatch) {
+            var atkId = Math.floor(Number(attackMatch[1]));
+            if (atkId > 0 && isFinite(atkId)) meta.attackSkillId = atkId;
+        }
+
         var skillMatches = note.match(/<RelicSkill:\s*([^>]+)>/gi);
         if (skillMatches) {
             for (var sm = 0; sm < skillMatches.length; sm++) {
@@ -432,7 +439,7 @@
         // <relicId:> alone is only an identifier (present on real
         // relics alongside shape/param tags); alone it must not
         // create a phantom 1x1 relic (m2).
-        return /<RelicShape|<RelicParam:|<RelicSkill:|<relicStats:/i.test(String(item.note));
+        return /<RelicShape|<RelicParam:|<RelicSkill:|<relicStats:|\$attack:\s*\d+/i.test(String(item.note));
     }
 
     function createEmptyGrid(size) {
@@ -1236,6 +1243,22 @@
         };
     };
 
+    // $attack:<skillId> relic override: at most one slotted
+    // $attack relic per actor. Equipping another returns the
+    // previously slotted one to party inventory.
+    RelicGridManager.getRelicAttackSkillId = function(itemId) {
+        return getRelicMeta(itemId).attackSkillId || 0;
+    };
+
+    RelicGridManager.getAttackSkillOverride = function(actorOrId) {
+        var ids = this.getActiveRelicItemIds(actorOrId);
+        for (var i = 0; i < ids.length; i++) {
+            var sid = getRelicMeta(ids[i]).attackSkillId;
+            if (sid > 0) return sid;
+        }
+        return 0;
+    };
+
     RelicGridManager.equipFromInventory = function(actorOrId, itemId, hoveredRow, hoveredCol, rotStep) {
         if (this.isBattleBlocked()) return { ok: false, reason: 'battle' };
         var actor = typeof actorOrId === 'object' && actorOrId ? actorOrId : $gameActors.actor(Number(actorOrId));
@@ -1246,12 +1269,38 @@
             return { ok: false, reason: 'not_in_inventory' };
         }
 
+        var state = this.getActorState(actor);
+        // $attack exclusivity: detach slotted $attack relics first
+        // so their cells free up for the incoming relic; restore
+        // them untouched if placement fails.
+        var detachedAttack = [];
+        if (getRelicMeta(itemId).attackSkillId > 0 && state) {
+            for (var dk in state.equipped) {
+                if (!state.equipped.hasOwnProperty(dk)) continue;
+                var dInst = state.equipped[dk];
+                if (getRelicMeta(dInst.itemId).attackSkillId > 0) {
+                    detachedAttack.push(dInst);
+                }
+            }
+            for (var di = 0; di < detachedAttack.length; di++) {
+                clearRelicOccupancy(state, detachedAttack[di].instanceId);
+                delete state.equipped[detachedAttack[di].instanceId];
+            }
+            if (detachedAttack.length > 0) bumpStateEpoch(state.actorId);
+        }
+
         var evalRes = this.evaluatePlacementOrSwap(actor, itemId, hoveredRow, hoveredCol, rotStep, null);
         if (!evalRes.ok) {
+            for (var ri = 0; ri < detachedAttack.length; ri++) {
+                var rInst = detachedAttack[ri];
+                state.equipped[rInst.instanceId] = rInst;
+                var rCells = collectFootprintCellsFromAnchor(rInst.itemId, rInst.row, rInst.col, rInst.rotStep, state.size);
+                if (rCells) applyRelicOccupancy(state, rInst.instanceId, rCells);
+            }
+            if (detachedAttack.length > 0) bumpStateEpoch(state.actorId);
             return evalRes;
         }
 
-        var state = this.getActorState(actor);
         var displacedItemId = null;
 
         if (evalRes.action === 'swap') {
@@ -1283,6 +1332,13 @@
         };
         applyRelicOccupancy(state, newInstId, evalRes.cells);
 
+        var returnedAttackItemIds = [];
+        for (var gi = 0; gi < detachedAttack.length; gi++) {
+            var gItem = $dataItems && $dataItems[detachedAttack[gi].itemId];
+            if (gItem && $gameParty) $gameParty.gainItem(gItem, 1, false);
+            returnedAttackItemIds.push(detachedAttack[gi].itemId);
+        }
+
         bumpStateEpoch(state.actorId);
         this.refreshActorGrants(actor);
         this.getRelics(actor);
@@ -1291,7 +1347,8 @@
             ok: true,
             action: evalRes.action,
             instanceId: newInstId,
-            swappedItemId: displacedItemId
+            swappedItemId: displacedItemId,
+            returnedAttackItemIds: returnedAttackItemIds
         };
     };
 
