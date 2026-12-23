@@ -496,6 +496,7 @@
         manaStar: DoctrineCore.skin.load(BATTLE_SPRITE_DIR, 'mana_star'),
         numerals: DoctrineCore.skin.load(BATTLE_SPRITE_DIR, 'numerals'),
         readyDiamond: DoctrineCore.skin.load(BATTLE_SPRITE_DIR, 'ready_diamond'),
+        actionDiamond: DoctrineCore.skin.load(BATTLE_SPRITE_DIR, 'action_bar_diamond'),
         action: {
             empty: DoctrineCore.skin.load(BATTLE_SPRITE_DIR, 'action_bar_empty'),
             full:  DoctrineCore.skin.load(BATTLE_SPRITE_DIR, 'action_bar_full')
@@ -1585,12 +1586,14 @@
             this.addChild(this._fillSprite);
             this.addChild(this._previewSprite);
             this.addChild(this._ghostSprite);
-            // ready_diamond.png 12x12 at right tip, desaturated
-            // file tinted by speed state.
-            this._readyDiamond = new Sprite(BAR_ASSETS.readyDiamond);
+            // action_bar_diamond.png 15x15 authored sprite centered
+            // on the action gauge right tip, overlapping it. Not
+            // tinted: authored colors match the frame ornaments;
+            // speed state already tints both gauge sprites.
+            this._readyDiamond = new Sprite(BAR_ASSETS.actionDiamond);
             this._readyDiamond.anchor.x = 0.5;
             this._readyDiamond.anchor.y = 0.5;
-            this._readyDiamond.x = this._barW - 2;
+            this._readyDiamond.x = this._barW;
             this._readyDiamond.y = this._barH / 2;
             this._readyDiamond.visible = false;
             this.addChild(this._readyDiamond);
@@ -1609,7 +1612,6 @@
         this._bgSprite.tint = tint;
         this._fillSprite.tint = tint;
         this._trailSprite.tint = this._speedTransition > 0 ? prevTint : tint;
-        if (this._readyDiamond) this._readyDiamond.tint = tint;
     };
 
     Sprite_AllyBar.prototype.setPreview = function(deltaRatio, frames) {
@@ -2155,12 +2157,14 @@
         this._hudTargeted = false;
         this._hudQueueRank = 0;
 
-        this._frameSprite = new Sprite(EMPTY_ICON_FRAME_BMP);
-        this.addChild(this._frameSprite);
-
+        // Portrait below, empty_icon_frame layer above it (OP
+        // order): frame ornaments overlap the portrait edges.
         this._faceSprite = new Sprite(this._portraitBmp);
         this._faceSprite.visible = false;
         this.addChild(this._faceSprite);
+
+        this._frameSprite = new Sprite(EMPTY_ICON_FRAME_BMP);
+        this.addChild(this._frameSprite);
 
         this._overlaySprite = new Sprite(new Bitmap(FRAME_W + 8, FRAME_H + 8));
         this._overlaySprite.x = -4;
@@ -2192,8 +2196,7 @@
         this._readyDiamond.anchor.x = 0.5;
         this._readyDiamond.anchor.y = 0.5;
         this._readyDiamond.x = FRAME_W / 2;
-        this._readyDiamond.y = (FRAME_H - PORTRAIT_H) / 2 +
-            PORTRAIT_H - 2 - 6;
+        this._readyDiamond.y = FRAME_H - 12;
         this._readyDiamond.visible = false;
         this.addChild(this._readyDiamond);
     };
@@ -2335,8 +2338,7 @@
         this._faceSprite.y = Math.round((FRAME_H - PORTRAIT_H) / 2) +
             Math.round(offsetY);
         this._readyDiamond.x = FRAME_W / 2 + Math.round(offsetX);
-        this._readyDiamond.y = (FRAME_H - PORTRAIT_H) / 2 +
-            PORTRAIT_H - 2 - 6 + Math.round(offsetY);
+        this._readyDiamond.y = FRAME_H - 12 + Math.round(offsetY);
 
         if (this._hudActive && !dead) {
             if (!this._turnSnake.visible) {
@@ -2472,8 +2474,9 @@
             queueSprite.setFrame(0, 0, 24, 24);
             queueSprite.visible = false;
             queueSprite.x = Math.round((FRAME_W - 24) / 2);
-            queueSprite.y = Math.round((FRAME_H - PORTRAIT_H) / 2) +
-                PORTRAIT_H - 2 - 24;
+            // Bottom point flush with frame bottom, filling the
+            // center gap between the frame bottom ornaments.
+            queueSprite.y = FRAME_H - 24;
             container.addChild(queueSprite);
 
             // Status icons below the action gauge, 24x24.
