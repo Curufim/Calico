@@ -101,7 +101,7 @@ General presets:
   residue_fire, residue_water, residue_earth, residue_air,
   residue_holy, residue_shadow, residue_poison, residue_heal,
   residue_physical, soul_departure, beam_sequence, continuous_laser, teleport_out, teleport_in,
-  teleport, helix_rise.
+  teleport, helix_rise, tri_slash.
 
 Rain and snow are screen weather. They always spawn from the top edge,
 regardless of the x/y supplied to start/spawn. Pass
@@ -393,6 +393,41 @@ Battle test (screen pixels, first enemy feet):
   var e = $gameTroop.members()[0];
   var spr = SceneManager._scene._spriteFor(e);
   ParticlePresets.spawn('helix_rise', spr.x, spr.y,
+      { space: 'screen' });
+
+tri_slash is a manual sequenced preset (no skill hookup): 3
+straight slashes (slash_straight), same size (168px default),
+different angles, loosely overlapping the spawn center, drawn
+in sequence at equal interval. Default interval 24f, draw 12f:
+slashes start at 0/24/48f, hit frames 12/36/60f, each previous
+slash begins fading (12f) the frame the next starts drawing,
+third fades after its draw; total 72f. A small impact_star
+flash marks each hit frame. Slash1 SE per slash start, pitch
+rising 100/112/125; audio:false silences, an audio object
+overrides name/volume/base pitch. x/y is the overlap center.
+Options: interval 8..120f (default 24), draw 4..interval
+(default 12), fade 4..60f (default 12), size 48..384px
+(default 168), angle base rotation radians, tint hex (default
+0xf4f4f4), space ('world' map / 'screen' battle), tag,
+priority, onComplete. Handle exposes hits [12,36,60] default.
+Multihit timing (shared clock, x4 scaling): hits 12/36/60f =
+$multihit:[3:0.34, 9:0.33, 15:0.33] if a hookup is added later.
+New tintable textures: slash_straight 128x32, helix_segment
+64x16 (helix_rise line ribbon, flat alpha, no pinch gaps),
+claw_rake 128x128, pierce_lance 128x32, impact_star 128x128.
+Assets are git-ignored; install into img/particles/.
+
+Map event Script test:
+
+  var px = $gamePlayer._realX * 48 + 24;
+  var py = $gamePlayer._realY * 48 + 12;
+  ParticlePresets.spawn('tri_slash', px, py);
+
+Battle test (screen pixels, first enemy center):
+
+  var e = $gameTroop.members()[0];
+  var spr = SceneManager._scene._spriteFor(e);
+  ParticlePresets.spawn('tri_slash', spr.x, spr.y - 48,
       { space: 'screen' });
 
 Useful preset options:

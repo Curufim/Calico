@@ -65,6 +65,14 @@
  * Bell2 chime marks the touch; audio:false silences it.
  * See ParticlesTutorial.txt helix_rise section for options.
  *
+ * tri_slash is a manual sequenced preset: 3 straight slashes
+ * (slash_straight) same size, different angles, loosely
+ * overlapping the spawn center, drawn in sequence at equal
+ * interval (default starts 0/24/48f, draw 12f, hits 12/36/60f).
+ * When the next slash starts drawing the previous begins
+ * fading; Slash1 SE per slash, pitch rising 100/112/125.
+ * See ParticlesTutorial.txt tri_slash section for options.
+ *
  * Presets: rain, snow, waterfall_mist, torch, chimney_smoke, pollen,
  * fireflies, dust_shaft, magic_ambience, magical_cast, leaf_drift, ember_rise,
  * frost_mist, poison_bubbles, holy_motes, shadow_smoke, heal_sparkle,
@@ -98,7 +106,8 @@
         'flare_a','flare_b','slash_a','slash_b','wave_a','wave_b','bubble_a','bubble_b',
         'dust_a','dust_b','flame_a','flame_b','frost_a','frost_b','bolt_a','bolt_b',
         'halo_a','halo_b','diamond_a','diamond_b','smoke_flip','flame_flip','spark_flip',
-        'ring_flip','splash_flip','rune_flip','hexagram'];
+        'ring_flip','splash_flip','rune_flip','hexagram','slash_straight','helix_segment',
+        'claw_rake','pierce_lance','impact_star'];
     var _registered = false;
     var _handles = [];
 
@@ -294,12 +303,20 @@
             // Sequenced in spawnHelixRise; registers name/list and
             // base config for validation. 216f total (120f rise +
             // 96f mote explosion), 168px tall, 128px base diameter.
-            helix_rise: {images:['beam_a','mote','mote_a','mote_b','glow'],
+            helix_rise: {images:['helix_segment','mote','mote_a','mote_b','glow'],
                 layer:'overlay',space:'world',blend:'add',interval:999,
                 burstCount:1,duration:216,maxParticles:180,life:216,
                 scaleStart:1,scaleEnd:1,opacityStart:235,opacityEnd:0,
                 colorStart:0x38b764,colorEnd:0xa7f070,fieldResponse:0,
                 audio:{spawn:'Ice5',volume:50,pitch:100,cooldown:0,maxConcurrent:2}},
+            // Sequenced in spawnTriSlash; 3 straight slashes at
+            // equal interval, hit frames 12/36/60 default.
+            tri_slash: {images:['slash_straight','impact_star'],
+                layer:'overlay',space:'world',blend:'normal',interval:999,
+                burstCount:1,duration:72,maxParticles:16,life:72,
+                scaleStart:1,scaleEnd:1,opacityStart:255,opacityEnd:0,
+                colorStart:0xf4f4f4,colorEnd:0x73eff7,fieldResponse:0,
+                audio:{spawn:'Slash1',volume:60,pitch:100,cooldown:0,maxConcurrent:3}},
             residue_fire: residue(['ember_a','ember_b','flame_a','smoke_b'],[0xf9c770,0xf65823,0x311309],{blend:'add'}),
             residue_water: residue(['droplet_a','bubble_a','splash_a','ring_a'],[0xe2f1fe,0x4fa8ee,0x104f81],{blend:'screen'}),
             residue_earth: residue(['dust_a','dust_b','shard_b','smoke_c'],[0xf2d196,0xbc5330,0x402117],{blend:'normal',gravityY:0.025}),
@@ -2282,7 +2299,7 @@
                         Math.pow(pb.y - pa.y, 2)) / 0.02 / segCount;
                     var thick = 9 + (3 - 9) * s;
                     add({
-                        image: 'beam_a', blend: 'normal',
+                        image: 'helix_segment', blend: 'normal',
                         scaleStart: 1, scaleEnd: 1,
                         onUpdate: function(p) {
                             var head = headAt(p.age);
@@ -2301,8 +2318,9 @@
                             p.x = pt.x; p.y = pt.y; p.rotation = rot;
                             p.startScaleX = p.endScaleX =
                                 Math.max(0.05, segLen * 2.1 / 64);
-                            // Beam core is ~12px of the 64px sheet;
-                            // scale so the core reads thick px.
+                            // helix_segment flat core is 6px of the
+                            // 16px sheet; scale so core reads thick px.
+                            // Flat alpha plateau: no pinch gaps.
                             p.startScaleY = p.endScaleY = thick / 6;
                             // Bottom end fades through white
                             // before fading out.
@@ -2442,6 +2460,172 @@
         return handle;
     }
 
+
+    // tri_slash (manual preset, no skill hookup): 3 straight
+    // slashes, same size, different angles, loosely overlapping
+    // the spawn center. Sequence at equal interval: slash n
+    // starts at n*interval, draws over `draw` frames (hit frame
+    // = start+draw), and begins fading the frame the next slash
+    // starts drawing. Third slash fades after its draw. Default
+    // interval 24 / draw 12: starts 0/24/48, hits 12/36/60,
+    // total 72f. Slash1 SE per slash, pitch 100/112/125.
+    var _triSeq = 0;
+    var _triHandles = [];
+    function spawnTriSlash(x, y, opts) {
+        var pc = core(); if (!pc) return null;
+        opts = opts || {};
+        if (!laserFinite(x) || !laserFinite(y)) {
+            laserWarn('tri_slash spawn coordinates non-finite; spawn aborted.');
+            return null;
+        }
+        x = Number(x); y = Number(y);
+        var interval = Math.round(laserClamp(opts.interval, 8, 120, 24));
+        var draw = Math.round(laserClamp(opts.draw, 4, interval, Math.min(12, interval)));
+        var fade = Math.round(laserClamp(opts.fade, 4, 60, 12));
+        var size = laserClamp(opts.size, 48, 384, 168);
+        var space = opts.space;
+        if (space != null && space !== 'world' && space !== 'screen') {
+            laserWarn('tri_slash invalid space "' + space + '"; using world.');
+            space = null;
+        }
+        space = space || 'world';
+        var tint = parseTint(opts.tint != null ? opts.tint : opts.colorStart,
+            0xf4f4f4) & 0xffffff;
+        var baseAngle = laserFinite(opts.angle) ? Number(opts.angle) : 0;
+        var tag = opts.tag || ('particlepreset:tri_slash:' + (++_triSeq));
+        var duration = interval * 2 + draw + fade;
+        var hits = [draw, interval + draw, interval * 2 + draw];
+        var particles = [];
+        function clamp01(v) { return Math.max(0, Math.min(1, v)); }
+        function add(cfg) {
+            var p = pc.spawn(merge({
+                x: x, y: y, life: duration + 8, layer: 'overlay',
+                space: space, blend: 'normal', tag: tag,
+                priority: opts.priority || 'high', fieldResponse: 0,
+                opacityStart: 0, opacityEnd: 0,
+                colorStart: tint, colorEnd: tint
+            }, cfg));
+            if (p) particles.push(p);
+            return p;
+        }
+        var angles = [-0.9, 0.6, -0.25];
+        var offPerp = [-16, 12, 0];
+        var offAxis = [0, 8, -8];
+        for (var n = 0; n < 3; n++) {
+            (function(n) {
+                var ang = baseAngle + angles[n];
+                var start = n * interval;
+                var fadeStart = (n < 2) ? (n + 1) * interval : start + draw;
+                var cx = x + Math.cos(ang) * offAxis[n] - Math.sin(ang) * offPerp[n];
+                var cy = y + Math.sin(ang) * offAxis[n] + Math.cos(ang) * offPerp[n];
+                var sc = size / 128;
+                add({
+                    image: 'slash_straight',
+                    scaleStart: sc, scaleEnd: sc,
+                    onUpdate: function(p) {
+                        var age = p.age - start;
+                        if (age < 0 || age > fadeStart - start + fade) {
+                            p.opacity = 0; return;
+                        }
+                        var dt = clamp01(age / draw);
+                        var ease = 1 - Math.pow(1 - dt, 2.2);
+                        var ft = clamp01((p.age - fadeStart) / fade);
+                        // Tip sweeps: center travels along the slash
+                        // axis while length grows to full size.
+                        var shift = (ease - 1) * size * 0.32;
+                        p.x = cx + Math.cos(ang) * shift;
+                        p.y = cy + Math.sin(ang) * shift;
+                        p.rotation = ang;
+                        p.startScaleX = p.endScaleX =
+                            sc * (0.18 + 0.82 * ease);
+                        p.startScaleY = p.endScaleY =
+                            sc * (1 - 0.45 * ft * ft);
+                        p.tint = tint;
+                        p.opacity = Math.round(255 *
+                            Math.min(1, age / Math.max(1, draw * 0.45)) *
+                            Math.pow(1 - ft, 1.4));
+                    }
+                });
+                // Small impact star flash at the hit frame.
+                add({
+                    image: 'impact_star', blend: 'add',
+                    scaleStart: 0.5, scaleEnd: 0.5,
+                    onUpdate: function(p) {
+                        var age = p.age - hits[n];
+                        if (age < 0 || age > 10) { p.opacity = 0; return; }
+                        var t = age / 10;
+                        var s2 = (size / 128) * (0.34 + 0.3 * t);
+                        p.x = cx; p.y = cy; p.rotation = ang + t * 0.4;
+                        p.startScaleX = p.endScaleX = s2;
+                        p.startScaleY = p.endScaleY = s2;
+                        p.tint = tint;
+                        p.opacity = Math.round(190 * Math.pow(1 - t, 1.3));
+                    }
+                });
+            })(n);
+        }
+        var finished = false;
+        var cancelled = false;
+        var sounded = [false, false, false];
+        var pitches = [100, 112, 125];
+        var conductor = add({
+            image: 'mote', scaleStart: 0.01, scaleEnd: 0.01,
+            protected: true, priority: 'critical',
+            onUpdate: function(p) {
+                p.opacity = 0; p.x = x; p.y = y;
+                if (finished || cancelled) return;
+                for (var n = 0; n < 3; n++) {
+                    if (!sounded[n] && p.age >= n * interval) {
+                        sounded[n] = true;
+                        if (opts.audio !== false && pc.playAudioCue) {
+                            var cue = merge({
+                                spawn: 'Slash1', volume: 60,
+                                pitch: pitches[n], cooldown: 0,
+                                maxConcurrent: 3
+                            }, (opts.audio &&
+                                typeof opts.audio === 'object')
+                                ? opts.audio : {});
+                            if (opts.audio && typeof opts.audio === 'object' &&
+                                    opts.audio.pitch != null) {
+                                cue.pitch = Math.round(opts.audio.pitch *
+                                    pitches[n] / 100);
+                            }
+                            pc.playAudioCue(cue, {x: x, y: y,
+                                space: space}, 'spawn');
+                        }
+                    }
+                }
+                if (p.age >= duration && !finished) {
+                    finished = true;
+                    var ti = _triHandles.indexOf(handle);
+                    if (ti >= 0) _triHandles.splice(ti, 1);
+                    if (typeof opts.onComplete === 'function') {
+                        try { opts.onComplete(); }
+                        catch (e) { laserWarn('tri_slash onComplete threw: ' + e); }
+                    }
+                }
+            }
+        });
+        var handle = {
+            name: 'tri_slash', tag: tag, particles: particles,
+            conductor: conductor, duration: duration,
+            interval: interval, draw: draw, fade: fade, hits: hits,
+            getParticles: function() { return particles.slice(); },
+            stop: function() {
+                if (finished || cancelled) return false;
+                cancelled = true;
+                var ti = _triHandles.indexOf(handle);
+                if (ti >= 0) _triHandles.splice(ti, 1);
+                pc.killByTag(tag, true);
+                return true;
+            }
+        };
+        Object.defineProperty(handle, 'active', {enumerable: true,
+            get: function() { return !finished && !cancelled; }});
+        _triHandles.push(handle);
+        return handle;
+    }
+
     function registerAll(force) {
         var pc = core();
         if (!pc || (_registered && !force)) return false;
@@ -2487,6 +2671,9 @@
         }
         if (key === 'helix_rise') {
             return spawnHelixRise(x == null ? 0 : x, y == null ? 0 : y, opts || {});
+        }
+        if (key === 'tri_slash') {
+            return spawnTriSlash(x == null ? 0 : x, y == null ? 0 : y, opts || {});
         }
         if (key === 'magical_cast') {
             return spawnMagicalCast(Number(x || 0), Number(y || 0),
@@ -2536,6 +2723,15 @@
             if (hh === handleOrTag || hh.tag === handleOrTag ||
                     hh.name === handleOrTag) {
                 if (hh.stop()) stopped = true;
+            }
+        }
+        if (stopped) return true;
+        // Tri-slash instances: exact handle, unique tag, or name.
+        for (var qi = _triHandles.length - 1; qi >= 0; qi--) {
+            var qh = _triHandles[qi];
+            if (qh === handleOrTag || qh.tag === handleOrTag ||
+                    qh.name === handleOrTag) {
+                if (qh.stop()) stopped = true;
             }
         }
         if (stopped) return true;

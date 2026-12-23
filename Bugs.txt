@@ -1625,6 +1625,71 @@ N77. Documentation gaps tutorial/help vs code [Minor, audit MINOR-05]
   Mechanism: stop('helix_rise') stops every instance; chime maxConcurrent 2
              undocumented; authoring constraints N71-N74 undocumented.
 
+----------------------------------------------------------------------------------------------------
+BEAM_SEQUENCE + $MULTIHIT AUDIT 2026-12-22 (head 46e359d; source
+workspace/proactivity/2026-12-22-beam-sequence-audit/beam-sequence-audit.txt;
+logged at OP order, no fixes applied; skill 26 Slime Tri-attack already
+carries $beam_sequence + $multihit:[3:0.2, 7:0.2, 11:0.2, 15:0.2, 19:0.2],
+MAJOR-01/02 live in data; no all-target $beam_sequence skill exists yet)
+----------------------------------------------------------------------------------------------------
+
+N78. Live skill 26 damage drift +2..+10f vs beam hits [Major, audit MAJOR-01]
+  STATUS: OPEN.
+  Mechanism: default hits 10/24/38/52/66 (travel 10, interval 14);
+             $multihit triggers multiples of 4, exact alignment impossible
+             at defaults. Skill 26 triggers 12/28/44/60/76, drift grows
+             2f/hit, last number 10f after last splash. Fractional frames
+             silently floored. No $multihit example in help/tutorial.
+             Fixes: retime hookup travel 12 interval 16 (zero data change)
+             or CEIL retag [3,6,10,13,17]. OP disposition pending.
+
+N79. Action resolve tail double-counts trigger, beam magnitudes [Major, audit MAJOR-02]
+  STATUS: OPEN.
+  Mechanism: same mechanism as N72. Skill 26 conclude 167f vs preset 106f,
+             61f dead stage, 91f after last damage. CEIL tags 151f/45f
+             dead. No $multihit: damage frame 0, action ends ~30f, beams
+             overlap next action ~76f. Counter/victory/next action wait.
+
+N80. All-target beam audio triple-stack then silence [Major conditional, audit MAJOR-03]
+  STATUS: OPEN.
+  Mechanism: Flash1 per bolt, maxConcurrent 3, 30f stamp window, cadence
+             14f. 3 targets: bolts 1/4 triple same-pitch cue, bolts 2/3/5
+             silent. Parameter retune alone cannot fix both 1- and
+             3-target cases. Conditional on all-target authoring.
+
+N81. Death/fled mid-sequence, beams continue, no handle [Minor, audit MINOR-01]
+  STATUS: OPEN.
+  Mechanism: target killed hit 1-4: queued hits drop, preset fires all
+             5 bolts into corpse/frozen endpoint. BattleEngine discards
+             spawn handle; stop('beam_sequence') stops every instance.
+
+N82. Desync / inert authoring paths [Minor, audit MINOR-02]
+  STATUS: OPEN.
+  Mechanism: no/invalid $multihit, revive, buff, self, heal-on-undead
+             resolve frame 0 under 106f beams. Random scopes duplicate
+             picks: 10-15 hits under 5 bolts. Item/basic-attack tag inert.
+             $beam_sequence:<anything> silently defaults.
+
+N83. Frame-0 side effects, DB animation, $magical/$melee/tint [Minor, audit MINOR-03]
+  STATUS: OPEN.
+  Mechanism: effects/status/DB animation frame 0, 10-12f before first hit;
+             animationId<=0 defaults animation 1 (skill 26 anim 0 plays
+             it). Actor $melee point-blank 80px beams, enemy full length.
+             No element tint, default 0xa3d4fb always. $helix_rise combo
+             cannot align both, inherits N71 truncation.
+
+N84. First-bolt asymmetry and stale documentation [Minor, audit MINOR-04]
+  STATUS: OPEN.
+  Mechanism: first bolt fires conductor age 1, splash ~1% beam length ahead
+             of tip. ParticlePresets header still "no skill hookup";
+             tutorial tint default 0x9fd8ff vs code 0xa3d4fb.
+
+N85. Adaptive-quality bolt drops, damage without bolt [Minor, audit MINOR-05]
+  STATUS: OPEN.
+  Mechanism: bolts priority high, quality 2 drops ~10%, quality 3 ~25%;
+             dropped bolt no audio/splash, queued damage lands invisible.
+             Designed S15 degradation; bolt is core read. Low-end exposure.
+
 TEST CHECKLIST (check off during at-home testing)
 ----------------------------------------------------------------------------------------------------
 
@@ -1676,7 +1741,7 @@ TEST CHECKLIST (check off during at-home testing)
 [ ] 44. (M30) W/Q/E in actor menu -- pass: W moves Up; Q previous tab; E next tab
 [ ] 45. (m1) Idle battle/menu frame profile -- pass: No per-frame rebuilds
 
-End of file. 63 audit findings: K1-K4, C1-C11, M1-M30, m1-m18; plus N1-N9 reported by OP 2026-12-18, N10-N11 reported by OP 2026-12-19, N12 reported by OP 2026-12-20, N13-N15 audit-confirmed 2026-12-20 logged at OP order, N16-N35 laser preset audit 2026-12-21 logged at OP order (4 live, 9 minor, 7 conditional; no fixes applied), N36-N41 FramePacing audit 2026-12-21 logged at OP order (1 major, 3 minor, 2 conditional; no fixes applied), and N42-N58 BattleUI audit 2026-12-21 logged at OP order (5 major, 8 minor, 4 conditional; no fixes applied), plus N59 diamond cap clipping reported by OP 2026-12-21, FIXED-IN-CODE locally unpushed pending OP native test, plus N60 HP/action gauge flicker during another party member's turn reported by OP 2026-12-21, FIXED-IN-CODE locally unpushed pending OP native test, plus N61-N70 teleport fix audit 2026-12-22 logged at OP order (4 major, 6 minor; no fixes applied), plus N71-N77 helix/multihit audit 2026-12-22 logged at OP order (2 major, 5 minor; no fixes applied).
+End of file. 63 audit findings: K1-K4, C1-C11, M1-M30, m1-m18; plus N1-N9 reported by OP 2026-12-18, N10-N11 reported by OP 2026-12-19, N12 reported by OP 2026-12-20, N13-N15 audit-confirmed 2026-12-20 logged at OP order, N16-N35 laser preset audit 2026-12-21 logged at OP order (4 live, 9 minor, 7 conditional; no fixes applied), N36-N41 FramePacing audit 2026-12-21 logged at OP order (1 major, 3 minor, 2 conditional; no fixes applied), and N42-N58 BattleUI audit 2026-12-21 logged at OP order (5 major, 8 minor, 4 conditional; no fixes applied), plus N59 diamond cap clipping reported by OP 2026-12-21, FIXED-IN-CODE locally unpushed pending OP native test, plus N60 HP/action gauge flicker during another party member's turn reported by OP 2026-12-21, FIXED-IN-CODE locally unpushed pending OP native test, plus N61-N70 teleport fix audit 2026-12-22 logged at OP order (4 major, 6 minor; no fixes applied), plus N71-N77 helix/multihit audit 2026-12-22 logged at OP order (2 major, 5 minor; no fixes applied), plus N78-N85 beam_sequence/multihit audit 2026-12-22 logged at OP order (3 major, 5 minor; no fixes applied).
 
 ----------------------------------------------------------------------------------------------------
 CORRECTION SUMMARY 2026-12-21 (BattleUI rearrangement batch)
