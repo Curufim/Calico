@@ -158,16 +158,16 @@
  *   FloatingDialogue RegisterSpeaker id speaker=actor:1 voice=Cursor2 pitch=100
  *
  * Assets (optional, procedural fallback included):
- *   img/battle/dialogue_frame_normal.png
- *   img/battle/dialogue_frame_thought.png
- *   img/battle/dialogue_frame_shout.png
- *   img/battle/dialogue_frame_whisper.png
- *   img/battle/dialogue_frame_narration.png
- *   img/battle/dialogue_frame_action.png
- *   img/battle/dialogue_icon_prompt.png
- *   img/battle/dialogue_icon_auto.png
- *   img/battle/dialogue_icon_skip.png
- *   img/battle/dialogue_paper.png
+ *   img/system/dialogue_frame_normal.png
+ *   img/system/dialogue_frame_thought.png
+ *   img/system/dialogue_frame_shout.png
+ *   img/system/dialogue_frame_whisper.png
+ *   img/system/dialogue_frame_narration.png
+ *   img/system/dialogue_frame_action.png
+ *   img/system/dialogue_icon_prompt.png
+ *   img/system/dialogue_icon_auto.png
+ *   img/system/dialogue_icon_skip.png
+ *   img/system/dialogue_paper.png
  */
 (function() {
     'use strict';
@@ -868,7 +868,7 @@
     }
 
     function loadDialogueBitmap(name) {
-        return ImageManager.loadBitmap('img/battle/', name, 0, true);
+        return ImageManager.loadBitmap('img/system/', name, 0, true);
     }
 
     function bitmapReady(bmp) {

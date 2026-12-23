@@ -32,6 +32,11 @@
  *   party_menu_paper_bg.png - 960x540 light beige pixel-art paper texture
  *                             with gold border details; gradient fallback
  *                             remains if the image is absent
+ *   empty_icon_frame_mini.png - 48x48 px formation portrait frame
+ *
+ * FORMATION PORTRAIT: $portrait:<name> -> img/faces/<name>_mini.png;
+ *   no tag -> img/faces/actor<id>_mini.png; missing mini = frame only
+ *   (no fallback to the full portrait or to actor1).
  *
  * OPENING THE SCENE (from Event Script or JS):
  *   Scene_PartyMenu.open();
@@ -56,6 +61,7 @@
     var params = PluginManager.parameters(PLUGIN_NAME);
 
     var IMG_DIR       = String(params['Image Directory'] || 'img/battle/');
+    var FACE_DIR      = 'img/faces/';
     var KEY_LEFT_TAB  = Number(params['Left Arrow Key'] != null ? params['Left Arrow Key'] : 81); // Q
     var KEY_RIGHT_TAB = Number(params['Right Arrow Key'] != null ? params['Right Arrow Key'] : 69); // E
 
@@ -980,17 +986,18 @@
         return this._partyMembers();
     };
 
+    // Mini portrait only: $portrait:<name> -> img/faces/<name>_mini.png;
+    // no tag -> img/faces/actor<id>_mini.png. Missing mini returns a
+    // zero-width bitmap and _applyFormationPortrait hides the sprite;
+    // the frame still renders. No full-portrait/actor1 fallback.
     Scene_PartyMenu.prototype._resolveFormationPortrait = function(actor) {
-        var name = 'actor1';
-        var dataActor = actor && actor.actor ? actor.actor() : null;
+        if (!actor) return null;
+        var name = 'actor' + (actor.actorId ? actor.actorId() : 1);
+        var dataActor = actor.actor ? actor.actor() : null;
         var note = dataActor && dataActor.note ? String(dataActor.note) : '';
         var match = note.match(/\$portrait\s*:\s*([^\s\r\n<>,]+)/i);
         if (match && match[1]) name = match[1].replace(/\.png$/i, '').trim();
-        var bmp = DC.skin.load(IMG_DIR, name);
-        if (bmp && bmp.isReady() && bmp.width <= 0 && name !== 'actor1') {
-            bmp = DC.skin.load(IMG_DIR, 'actor1');
-        }
-        return bmp;
+        return DC.skin.load(FACE_DIR, name + '_mini');
     };
 
     Scene_PartyMenu.prototype._createFormationContent = function(left) {
@@ -1051,8 +1058,8 @@
         // icon + frame in every state, including drag/carry lift
         // (audit 4.2), and the yellow lines around icon/frame.
         // Lift reads through scale and the insertion line instead.
-        // empty_icon_frame (48x48, img/battle/) behind the actor icon.
-        row._frameSpr = new Sprite(loadUiBitmap('empty_icon_frame'));
+        // empty_icon_frame_mini (48x48, img/battle/) behind the actor icon.
+        row._frameSpr = new Sprite(loadUiBitmap('empty_icon_frame_mini'));
         row.addChild(row._frameSpr);
         row._portraitSpr = new Sprite();
         row.addChild(row._portraitSpr);
@@ -1150,7 +1157,10 @@
             var baseIcon = Math.min(48, rowH - 6);
             var pSize = Math.max(30, baseIcon - depth * 3);
             row._portraitBmp = this._resolveFormationPortrait(actor);
-            row._portraitSize = Math.max(24, pSize - 8);
+            // Portrait mini and frame mini are the same native
+            // size (48x48): portrait renders at frame size, no
+            // inset (OP order 2026-12-23).
+            row._portraitSize = pSize;
             this._applyFormationPortrait(row);
             var iconX = 40;
             var iconY = Math.floor((rowH - pSize) / 2) + depth * 2;

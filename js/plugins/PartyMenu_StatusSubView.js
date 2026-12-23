@@ -3,7 +3,7 @@
  * @author
  *
  * @param Image Directory
- * @desc Folder path for UI and portrait sprites (with trailing slash).
+ * @desc Folder path for UI sprites (with trailing slash). Mini portraits load from img/faces/.
  * @default img/battle/
  *
  * @param Dim Opacity
@@ -29,14 +29,15 @@
  *
  * SPRITES (in img/battle/ by default, with automatic fallbacks):
  *   status_window.png    - 96x96 px (32x32 corners) - single status panel
- *   empty_icon_frame.png - portrait frame
- *   health_bar_empty.png - HP gauge background (full width used)
- *   health_bar_full.png  - HP gauge fill (full width used)
+ *   empty_icon_frame_mini.png - 48x48 px portrait frame
+ *   health_bar_empty.png - 144x17 px HP gauge background (native size)
+ *   health_bar_full.png  - 144x17 px HP gauge fill (native, clipped)
  *   MP gauge is procedural (DoctrineCore palette plate); no
  *   MP gauge asset is loaded or required.
  *
  * NOTE TAGS:
- *   Actor note: $portrait:actor1  (loads img/battle/actor1.png)
+ *   Actor note: $portrait:actor1  (loads img/faces/actor1_mini.png;
+ *   no tag -> img/faces/actor<id>_mini.png; missing mini = frame only)
  */
 (function() {
     'use strict';
@@ -49,6 +50,7 @@
     var PLUGIN_NAME      = 'PartyMenu_StatusSubView';
     var params           = PluginManager.parameters(PLUGIN_NAME);
     var IMG_DIR          = String(params['Image Directory'] || 'img/battle/');
+    var FACE_DIR         = 'img/faces/';
     var DIM_OPACITY      = Math.max(0, Math.min(255, Number(params['Dim Opacity'] != null ? params['Dim Opacity'] : 135)));
     var STATUS_BTN_KEY   = String(params['Status Button Key'] || 'status');
     var KEY_LEFT_TAB     = Number(params['Left Arrow Key'] != null ? params['Left Arrow Key'] : 81);
@@ -124,8 +126,12 @@
         return DC.skin.load(IMG_DIR, name);
     }
 
+    // Mini portrait: $portrait:<name> -> img/faces/<name>_mini.png;
+    // no tag -> img/faces/actor<id>_mini.png. Missing mini shows
+    // nothing (frame still renders); no fallback to the full
+    // portrait or to actor1.
     function resolveActorPortraitName(actor) {
-        if (!actor) return 'actor1';
+        if (!actor) return null;
         var dataActor = actor.actor ? actor.actor() : null;
         var note = dataActor && dataActor.note ? String(dataActor.note) : '';
         var match = note.match(/\$portrait\s*:\s*([^\s\r\n<>,]+)/i);
@@ -137,15 +143,9 @@
     }
 
     function loadPortraitBitmap(actor) {
-        var primary = resolveActorPortraitName(actor);
-        var candidates = [primary];
-        if (primary !== 'actor1') candidates.push('actor1');
-        for (var i = 0; i < candidates.length; i++) {
-            var bmp = DC.skin.load(IMG_DIR, candidates[i]);
-            if (!bmp.isReady()) return bmp;
-            if (bmp.width > 0 && bmp.height > 0) return bmp;
-        }
-        return null;
+        var name = resolveActorPortraitName(actor);
+        if (!name) return null;
+        return DC.skin.load(FACE_DIR, name + '_mini');
     }
 
     // ================================================================
@@ -181,7 +181,7 @@
         this._bgSpr.y = 0;
         this.addChild(this._bgSpr);
 
-        this._frameBmp = loadStatusBitmap('empty_icon_frame');
+        this._frameBmp = loadStatusBitmap('empty_icon_frame_mini');
         this._hpEmptyBmp = loadStatusBitmap('health_bar_empty');
         this._hpFullBmp = loadStatusBitmap('health_bar_full');
 

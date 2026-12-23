@@ -488,7 +488,7 @@ excessive page counts; and choice overflow.
 13. Assets
 ----------
 
-Optional dialogue assets live under img/battle/:
+Optional dialogue assets live under img/system/:
 
     dialogue_frame_normal.png
     dialogue_frame_thought.png
@@ -507,7 +507,7 @@ shout use their frame assets when present. Procedural fallback rendering is
 used when assets are absent.
 
 The asset package must be extracted into the project root so the files land
-under img/battle/. Repository pushes do not transfer git-ignored image
+under img/system/. Repository pushes do not transfer git-ignored image
 assets.
 
 

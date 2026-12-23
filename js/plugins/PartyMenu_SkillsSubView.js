@@ -3,7 +3,7 @@
  * @author
  *
  * @param Image Directory
- * @desc Folder path for UI and portrait sprites (with trailing slash).
+ * @desc Folder path for UI sprites (with trailing slash). Mini portraits load from img/faces/.
  * @default img/battle/
  *
  * @param Dim Opacity
@@ -58,13 +58,14 @@
  *   element_earth.png      - 32x32 px
  *   element_physical.png   - 32x32 px
  *   element_special.png    - 32x32 px
- *   empty_icon_frame.png   - 48x48 px
+ *   empty_icon_frame_mini.png - 48x48 px
  *   gauge_mini_empty.png   - 48x8 px
  *   hp_mini_full.png       - 48x8 px
  *   mp_mini_full.png       - 48x8 px
  *
  * NOTE TAGS:
- *   Actor note: $portrait:actor1  (loads img/battle/actor1.png)
+ *   Actor note: $portrait:actor1  (loads img/faces/actor1_mini.png;
+ *   no tag -> img/faces/actor<id>_mini.png; missing mini = frame only)
  *   Skill note: $special, $lb:1..3, $fire, $water, $air, $earth, $physical
  */
 (function() {
@@ -78,6 +79,7 @@
     var PLUGIN_NAME   = 'PartyMenu_SkillsSubView';
     var params        = PluginManager.parameters(PLUGIN_NAME);
     var IMG_DIR       = String(params['Image Directory'] || 'img/battle/');
+    var FACE_DIR      = 'img/faces/';
     var DIM_OPACITY   = Math.max(0, Math.min(255, Number(params['Dim Opacity'] != null ? params['Dim Opacity'] : 135)));
     var KEY_LEFT_TAB  = Number(params['Left Arrow Key'] != null ? params['Left Arrow Key'] : 81);  // Q
     var KEY_RIGHT_TAB = Number(params['Right Arrow Key'] != null ? params['Right Arrow Key'] : 69); // E
@@ -193,8 +195,12 @@
         return DC.skin.load(IMG_DIR, clean);
     }
 
+    // Mini portrait: $portrait:<name> -> img/faces/<name>_mini.png;
+    // no tag -> img/faces/actor<id>_mini.png. Missing mini shows
+    // nothing (frame still renders); no fallback to the full
+    // portrait or to actor1.
     function resolveActorPortraitName(actor) {
-        if (!actor) return 'actor1';
+        if (!actor) return null;
         var dataActor = actor.actor ? actor.actor() : null;
         var note = dataActor && dataActor.note ? String(dataActor.note) : '';
         var match = note.match(/\$portrait\s*:\s*([^\s\r\n<>,]+)/i);
@@ -206,15 +212,9 @@
     }
 
     function loadPortraitBitmap(actor) {
-        var primary = resolveActorPortraitName(actor);
-        var candidates = [primary];
-        if (primary !== 'actor1') candidates.push('actor1');
-        for (var i = 0; i < candidates.length; i++) {
-            var bmp = DC.skin.load(IMG_DIR, candidates[i]);
-            if (!bmp.isReady()) return bmp;
-            if (bmp.width > 0 && bmp.height > 0) return bmp;
-        }
-        return null;
+        var name = resolveActorPortraitName(actor);
+        if (!name) return null;
+        return DC.skin.load(FACE_DIR, name + '_mini');
     }
 
     function resolveSkillCategory(skill) {
@@ -397,7 +397,7 @@
         this._vibrateFrames = 0;
         this._wiggleFrames = 0;
 
-        this._frameBmp = loadSubmenuBitmap('empty_icon_frame');
+        this._frameBmp = loadSubmenuBitmap('empty_icon_frame_mini');
         this._hpEmptyBmp = loadSubmenuBitmap('gauge_mini_empty');
         this._hpFullBmp = loadSubmenuBitmap('hp_mini_full');
         this._mpEmptyBmp = loadSubmenuBitmap('gauge_mini_empty');

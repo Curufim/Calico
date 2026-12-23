@@ -42,6 +42,10 @@
  * Result title sits inside img/battle/result_frame.png (77x48:
  * 19px left segment, 39px stretchable middle, 19px right segment);
  * procedural fallback frame renders if the asset is absent.
+ * Row portrait: empty_icon_frame_mini.png (img/battle/, 48x48) with
+ * $portrait:<name> -> img/faces/<name>_mini.png; no tag ->
+ * img/faces/actor<id>_mini.png; missing mini = frame only (no
+ * fallback to the full portrait or to actor1).
  */
 (function() {
     'use strict';
@@ -60,6 +64,7 @@
     var SE_VOLUME = Math.max(0, Math.min(100, Number(params['Level Up SE Volume'] != null ? params['Level Up SE Volume'] : 90)));
 
     var IMG_DIR = 'img/battle/';
+    var FACE_DIR = 'img/faces/';
     // Phase budget (frames @60fps): 48+42+270+132+48 = 540 = 9.0s.
     var DIM_FRAMES = 48;
     var HEADER_FRAMES = 42;
@@ -114,12 +119,14 @@
         bmp.drawText(text, 0, 0, bmp.width, bmp.height, align || 'left');
         bmp._setDirty();
     }
+    // Mini portrait only (see header): missing mini renders nothing
+    // inside the frame; no full-portrait/actor1 fallback.
     function portraitName(actor) {
         var data = actor && actor.actor ? actor.actor() : null;
         var note = data && data.note ? String(data.note) : '';
         var m = note.match(/\$portrait\s*:\s*([^\s\r\n<>,]+)/i);
-        if (m && m[1]) return m[1].replace(/\.png$/i, '');
-        return 'actor' + (actor && actor.actorId ? actor.actorId() : 1);
+        if (m && m[1]) return m[1].replace(/\.png$/i, '').trim() + '_mini';
+        return 'actor' + (actor && actor.actorId ? actor.actorId() : 1) + '_mini';
     }
     function gridPointsOf(actor) {
         if (window.RelicGridCore && RelicGridCore.getUnlockPoints) {
@@ -382,11 +389,11 @@
         row.lv.x = px + DC.text.width(nameText, 15) + 10; row.lv.y = -2;
         cont.addChild(row.lv);
         // Icon; gauges touch its right edge like BattleUI plates.
-        var frame = new Sprite(loadBmp('empty_icon_frame'));
+        var frame = new Sprite(loadBmp('empty_icon_frame_mini'));
         frame.x = px; frame.y = 18;
         frame.opacity = a.dead ? 140 : 255;
         cont.addChild(frame);
-        var portrait = new Sprite(loadBmp(portraitName(a.actor)));
+        var portrait = new Sprite(DC.skin.load(FACE_DIR, portraitName(a.actor)));
         portrait.x = px; portrait.y = 18;
         portrait.opacity = a.dead ? 105 : 255;
         if (a.dead) DC.state.setDesaturation(portrait, 1);

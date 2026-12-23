@@ -121,7 +121,7 @@
     // PARTY_H / PARTY_Y / PARTY_ROW_H are derived from the gauge
     // and status-icon geometry below (after STATUS_ICON_SIZE).
     var PARTY_X = 18;
-    var PARTY_W = 196;
+    var PARTY_W = 213;
     var PARTY_MAX_MEMBERS = 3;
 
     var CMD_W = 220;
@@ -163,7 +163,12 @@
 
     var EMPTY_FRAME_FILE = 'empty_icon_frame';
 
-    // Portrait (48x48) & 1px overlap with gauges
+    // Portrait frame 61x70, portrait 52x56 centered inside.
+    // Gauges butt directly against the frame (no gap).
+    var FRAME_W           = 61;
+    var FRAME_H           = 70;
+    var PORTRAIT_W        = 52;
+    var PORTRAIT_H        = 56;
     var PORTRAIT_SIZE     = 48;
     var PORTRAIT_SCALE_X  = 1.0;
     var PORTRAIT_SCALE_Y  = 1.0;
@@ -171,15 +176,16 @@
     var PORTRAIT_OFFSET_Y = 0;
     var GAUGE_OVERLAP_PX  = 1;
 
-    // Gauge sizes (sprite HUD): HP 128x12 sprite gauge, action
-    // 128x9 sprite gauge directly below, edges aligned. Mana is
+    // Gauge sizes (sprite HUD): HP 144x17 sprite gauge, action
+    // 128x15 sprite gauge directly below, left edges aligned. Mana is
     // stars above HP, not a bar.
-    var BAR_HP_W        = 128;
-    var BAR_HP_H        = 12;
+    var BAR_HP_W        = 144;
+    var BAR_HP_H        = 17;
     var BAR_ACT_W       = 128;
-    var BAR_ACT_H       = 9;
-    var BAR_HP_OFFSET_Y = 14;
-    var BAR_GAP_Y       = 1;
+    var BAR_ACT_H       = 15;
+    // Mana stars 12px + 1px gap above HP; HP/action no gap.
+    var BAR_HP_OFFSET_Y = 13;
+    var BAR_GAP_Y       = 0;
     var MANA_STAR_SIZE  = 12;
     var MANA_STAR_PITCH = 14;
     var MANA_STAR_MAX   = 7;
@@ -210,24 +216,23 @@
     var RATIO_EPSILON         = 0.001;
 
     // Status icons below action gauge at 24x24 (OP order; 32 was
-    // too large, 16 too small). Cap 5: span 5*24 + 4*2 = 128px,
-    // exactly the gauge width, x54..182 in the 196px window. A
-    // sixth icon would span x184..208, past gauge and window edge.
+    // too large, 16 too small). Cap 4 per page: span 4*24 + 3*2 = 102px. Overflow states
+    // page-flip: current page hides, overflow page shows, repeat.
     var STATUS_ICON_SIZE = 24;
     var STATUS_ICON_GAP  = 2;
     var STATUS_OFFSET_X  = 0;
     var STATUS_OFFSET_Y  = 2;
-    var STATUS_MAX_ICONS = 5;
+    var STATUS_MAX_ICONS = 4;
+    var STATUS_PAGE_FRAMES = 120;
 
     // Party row geometry (container-relative): mana stars 0..12,
-    // HP 14..26, action 27..36, status row 38..62. Row pitch
-    // 64 = content bottom 62 + 2. Window height 198 = 4 top pad +
-    // 2 pitches (128) + last row content (62) + 4 bottom pad, so
-    // PARTY_Y = 336 at 540 height. Plate span x2..182 (portrait
-    // 48 + gauges 128 at x54), window width 196.
+    // HP 13..30, action 30..45, status row 47..71. Frame 61x70
+    // at x0, gauges at x61 (no gap), HP ends x205. Row pitch
+    // 74 = content 71 + 3 gap between party member panels
+    // (OP order 2026-12-23, +1px). Window 213 wide, height 227.
     var PARTY_ROW_CONTENT_H = BAR_HP_OFFSET_Y + BAR_HP_H + BAR_GAP_Y +
         BAR_ACT_H + STATUS_OFFSET_Y + STATUS_ICON_SIZE;
-    var PARTY_ROW_H = PARTY_ROW_CONTENT_H + 2;
+    var PARTY_ROW_H = PARTY_ROW_CONTENT_H + 3;
     var PARTY_H = 4 + (PARTY_MAX_MEMBERS - 1) * PARTY_ROW_H +
         PARTY_ROW_CONTENT_H + 4;
     var PARTY_Y = SCREEN_H - PARTY_H - 6;
@@ -1489,8 +1494,8 @@
     };
 
     // ================================================================
-    // Sprite_AllyBar — sprite HP gauge (128x12) over a sprite
-    // action gauge (128x9), fill revealed by horizontal clipping,
+    // Sprite_AllyBar — sprite HP gauge (144x17) over a sprite
+    // action gauge (128x15), fill revealed by horizontal clipping,
     // with previews, impact and ghost FX.
     // ================================================================
     function Sprite_AllyBar() { this.initialize.apply(this, arguments); }
@@ -2140,7 +2145,7 @@
         Sprite.prototype.initialize.call(this);
         this._actor = actor;
         this._portraitName = getActorPortraitName(actor);
-        this._portraitBmp = this._portraitName ? DoctrineCore.skin.load(BATTLE_SPRITE_DIR, this._portraitName) : null;
+        this._portraitBmp = this._portraitName ? DoctrineCore.skin.load('img/faces/', this._portraitName) : null;
         this._lastHp = actor ? actor.hp : 0;
         this._lastCharge = actor ? (actor._charge || 0) : 0;
         this._reactionTimer = 0;
@@ -2157,18 +2162,18 @@
         this._faceSprite.visible = false;
         this.addChild(this._faceSprite);
 
-        this._overlaySprite = new Sprite(new Bitmap(56, 56));
+        this._overlaySprite = new Sprite(new Bitmap(FRAME_W + 8, FRAME_H + 8));
         this._overlaySprite.x = -4;
         this._overlaySprite.y = -4;
         this.addChild(this._overlaySprite);
 
         // Current-turn marker: yellow DoctrineCore rect snake around
-        // the portrait icon (48x48, pad 2), replacing the former
+        // the portrait frame (61x70, pad 2), replacing the former
         // left-bracket/chevron marker.
         this._turnSnake = DoctrineCore.snake.createRect({
             color: 'yellow',
             thickness: 2,
-            length: 56,
+            length: 72,
             speed: 2.2,
             pad: 2
         });
@@ -2177,7 +2182,7 @@
 
         this._guardBadge = new Sprite(new Bitmap(16, 16));
         this._guardBadge.x = -3;
-        this._guardBadge.y = 34;
+        this._guardBadge.y = FRAME_H - 18;
         this._guardBadge.visible = false;
         this._drawGuardBadge();
         this.addChild(this._guardBadge);
@@ -2186,8 +2191,9 @@
         this._readyDiamond.tint = 0xf6b544;
         this._readyDiamond.anchor.x = 0.5;
         this._readyDiamond.anchor.y = 0.5;
-        this._readyDiamond.x = 0;
-        this._readyDiamond.y = 0;
+        this._readyDiamond.x = FRAME_W / 2;
+        this._readyDiamond.y = (FRAME_H - PORTRAIT_H) / 2 +
+            PORTRAIT_H - 2 - 6;
         this._readyDiamond.visible = false;
         this.addChild(this._readyDiamond);
     };
@@ -2234,15 +2240,15 @@
         // around the portrait, not by an overlay bracket/chevron.
         if (targeted) {
             corner(6, 6, 1, 1, '#71ee9c');
-            corner(50, 6, -1, 1, '#71ee9c');
-            corner(6, 50, 1, -1, '#71ee9c');
-            corner(50, 50, -1, -1, '#71ee9c');
+            corner(FRAME_W + 2, 6, -1, 1, '#71ee9c');
+            corner(6, FRAME_H + 2, 1, -1, '#71ee9c');
+            corner(FRAME_W + 2, FRAME_H + 2, -1, -1, '#71ee9c');
         }
         if (lowHp && !dead) {
             var pulse = 0.55 + Math.sin(Graphics.frameCount * 0.22) * 0.35;
             ctx.strokeStyle = 'rgba(233,86,113,' + pulse + ')';
             ctx.lineWidth = 2;
-            ctx.strokeRect(5, 5, 46, 46);
+            ctx.strokeRect(5, 5, FRAME_W - 2, FRAME_H - 2);
             ctx.fillStyle = '#e95671';
             ctx.beginPath();
             ctx.moveTo(10, 13);
@@ -2264,13 +2270,13 @@
             ctx.lineWidth = 4;
             ctx.beginPath();
             ctx.moveTo(7, 7);
-            ctx.lineTo(49, 49);
+            ctx.lineTo(FRAME_W - 3, FRAME_H - 3);
             ctx.stroke();
             ctx.strokeStyle = '#262b44';
             ctx.lineWidth = 1;
             ctx.beginPath();
             ctx.moveTo(7, 10);
-            ctx.lineTo(46, 49);
+            ctx.lineTo(FRAME_W - 6, FRAME_H - 3);
             ctx.stroke();
         }
         ctx.restore();
@@ -2324,13 +2330,18 @@
         }
         this._frameSprite.x = Math.round(offsetX);
         this._frameSprite.y = Math.round(offsetY);
-        this._faceSprite.x = Math.round(offsetX);
-        this._faceSprite.y = Math.round(offsetY);
+        this._faceSprite.x = Math.round((FRAME_W - PORTRAIT_W) / 2) +
+            Math.round(offsetX);
+        this._faceSprite.y = Math.round((FRAME_H - PORTRAIT_H) / 2) +
+            Math.round(offsetY);
+        this._readyDiamond.x = FRAME_W / 2 + Math.round(offsetX);
+        this._readyDiamond.y = (FRAME_H - PORTRAIT_H) / 2 +
+            PORTRAIT_H - 2 - 6 + Math.round(offsetY);
 
         if (this._hudActive && !dead) {
             if (!this._turnSnake.visible) {
                 this._turnSnake.resetTrail();
-                this._turnSnake.showRect(0, 0, PORTRAIT_SIZE, PORTRAIT_SIZE, true);
+                this._turnSnake.showRect(0, 0, FRAME_W, FRAME_H, true);
             }
             this._turnSnake.x = -2 + Math.round(offsetX);
             this._turnSnake.y = -2 + Math.round(offsetY);
@@ -2435,33 +2446,34 @@
             this.addChild(container);
 
             var portrait = new Sprite_AllyPortrait(actor);
-            portrait.x = 2;
-            portrait.y = 2;
+            portrait.x = 0;
+            portrait.y = 0;
             container.addChild(portrait);
 
             // Mana stars above health bar, right-aligned to its
             // right edge (indented right per example). No party
             // names, no MP/HP numerics.
             var manaStars = new Sprite_ManaStars(actor);
-            manaStars.x = 54;
+            manaStars.x = FRAME_W;
             manaStars.y = 0;
             container.addChild(manaStars);
 
             var hpBar = new Sprite_AllyBar(actor, 'hp');
-            hpBar.x = 54;
+            hpBar.x = FRAME_W;
             hpBar.y = BAR_HP_OFFSET_Y;
             container.addChild(hpBar);
 
             var actionBar = new Sprite_AllyBar(actor, 'action');
-            actionBar.x = 54;
+            actionBar.x = FRAME_W;
             actionBar.y = BAR_HP_OFFSET_Y + BAR_HP_H + BAR_GAP_Y;
             container.addChild(actionBar);
 
             var queueSprite = new Sprite(BAR_ASSETS.numerals);
             queueSprite.setFrame(0, 0, 24, 24);
             queueSprite.visible = false;
-            queueSprite.x = -10;
-            queueSprite.y = -10;
+            queueSprite.x = Math.round((FRAME_W - 24) / 2);
+            queueSprite.y = Math.round((FRAME_H - PORTRAIT_H) / 2) +
+                PORTRAIT_H - 2 - 24;
             container.addChild(queueSprite);
 
             // Status icons below the action gauge, 24x24.
@@ -2469,7 +2481,7 @@
                 (STATUS_MAX_ICONS - 1) * STATUS_ICON_GAP;
             var statusSprite = new Sprite(
                 new Bitmap(statusW, STATUS_ICON_SIZE));
-            statusSprite.x = 54 + STATUS_OFFSET_X;
+            statusSprite.x = FRAME_W + STATUS_OFFSET_X;
             statusSprite.y = actionBar.y + BAR_ACT_H + STATUS_OFFSET_Y;
             container.addChild(statusSprite);
 
@@ -2584,18 +2596,29 @@
 
     Window_PartyStatus.prototype._drawStatusIcons = function(row) {
         var states = row.actor.states ? row.actor.states() : [];
-        var iconStates = [];
+        var allIcons = [];
         states.forEach(function(state) {
-            if (state && state.iconIndex > 0 && state.id !== 1 &&
-                    iconStates.length < STATUS_MAX_ICONS) {
-                iconStates.push(state.iconIndex);
+            if (state && state.iconIndex > 0 && state.id !== 1) {
+                allIcons.push(state.iconIndex);
             }
         });
-        var key = iconStates.join(',') + '|' + Math.max(0, states.length - iconStates.length);
+        // Overflow page flip (OP order): cap 4 shown; when more
+        // states exist, pages cycle every STATUS_PAGE_FRAMES:
+        // current page hides (fade dip), overflow page shows,
+        // repeat. Page derives from frameCount so all rows flip
+        // in sync; the flip dip is applied in update().
+        var pageCount = Math.max(1,
+            Math.ceil(allIcons.length / STATUS_MAX_ICONS));
+        var page = pageCount > 1
+            ? Math.floor(Graphics.frameCount / STATUS_PAGE_FRAMES) %
+                pageCount
+            : 0;
+        row.statusPageCount = pageCount;
+        var iconStates = allIcons.slice(page * STATUS_MAX_ICONS,
+            (page + 1) * STATUS_MAX_ICONS);
+        var key = iconStates.join(',') + '|' + page + '/' + pageCount;
         if (key === row.lastStatusKey) return;
         var iconBmp = ImageManager.loadSystem('IconSet');
-        // IconSet not loaded yet: leave the key uncached so the
-        // next update retries instead of caching a blank row.
         if (iconStates.length > 0 && !(iconBmp && iconBmp.isReady())) return;
         row.lastStatusKey = key;
         var bmp = row.statusSprite.bitmap;
@@ -2647,6 +2670,18 @@
             row.portrait.setHudState(active, targeted, queueRank);
             self._drawQueuePip(row, queueRank);
             self._drawStatusIcons(row);
+            // Page-flip dip: fade out/in across the flip frame
+            // when overflow pages exist (S1 ease, no hard cut).
+            if (row.statusPageCount > 1) {
+                var flipPhase = Graphics.frameCount %
+                    STATUS_PAGE_FRAMES;
+                var dip = Math.min(flipPhase,
+                    STATUS_PAGE_FRAMES - flipPhase);
+                row.statusSprite.opacity = dip >= 8 ? 255
+                    : Math.round(40 + 215 * (dip / 8));
+            } else {
+                row.statusSprite.opacity = 255;
+            }
 
             if (!row._satCache) row._satCache = { lastSat: null, filter: null };
             var dimmed = !!(activeActor && !active && row.actor.isAlive());

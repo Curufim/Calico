@@ -3,7 +3,7 @@
  * @author
  *
  * @param Image Directory
- * @desc Folder path for UI and portrait sprites (with trailing slash).
+ * @desc Folder path for UI sprites (with trailing slash). Mini portraits load from img/faces/.
  * @default img/battle/
  *
  * @param Left Arrow Key
@@ -22,6 +22,10 @@
  * PartyMenu_RelicGridSubView.js (v1.10)
  * ======================================
  * Load AFTER DoctrineCore.js (hard requirement), RelicGridCore.js and Scene_PartyMenu.js.
+ *
+ * PORTRAIT: $portrait:<name> -> img/faces/<name>_mini.png in
+ * empty_icon_frame_mini.png (img/battle/, 48x48); no tag ->
+ * img/faces/actor<id>_mini.png; missing mini = frame only.
  */
 (function() {
     'use strict';
@@ -34,6 +38,7 @@
     var PLUGIN_NAME    = 'PartyMenu_RelicGridSubView';
     var params         = PluginManager.parameters(PLUGIN_NAME);
     var IMG_DIR        = String(params['Image Directory'] || 'img/battle/');
+    var FACE_DIR       = 'img/faces/';
     var KEY_LEFT_TAB   = Number(params['Left Arrow Key'] != null ? params['Left Arrow Key'] : 81);  // Q
     var KEY_RIGHT_TAB  = Number(params['Right Arrow Key'] != null ? params['Right Arrow Key'] : 69); // E
     var KEY_ROTATE     = Number(params['Rotate Key'] != null ? params['Rotate Key'] : 82);         // R
@@ -187,8 +192,12 @@
         return DC.skin.load(IMG_DIR, clean);
     }
 
+    // Mini portrait: $portrait:<name> -> img/faces/<name>_mini.png;
+    // no tag -> img/faces/actor<id>_mini.png. Missing mini shows
+    // nothing (frame still renders); no fallback to the full
+    // portrait or to actor1.
     function resolveActorPortraitName(actor) {
-        if (!actor) return 'actor1';
+        if (!actor) return null;
         var dataActor = actor.actor ? actor.actor() : null;
         var note = dataActor && dataActor.note ? String(dataActor.note) : '';
         var match = note.match(/\$portrait\s*:\s*([^\s\r\n<>,]+)/i);
@@ -200,15 +209,9 @@
     }
 
     function loadPortraitBitmap(actor) {
-        var primary = resolveActorPortraitName(actor);
-        var candidates = [primary];
-        if (primary !== 'actor1') candidates.push('actor1');
-        for (var i = 0; i < candidates.length; i++) {
-            var bmp = DC.skin.load(IMG_DIR, candidates[i]);
-            if (!bmp.isReady()) return bmp;
-            if (bmp.width > 0 && bmp.height > 0) return bmp;
-        }
-        return null;
+        var name = resolveActorPortraitName(actor);
+        if (!name) return null;
+        return DC.skin.load(FACE_DIR, name + '_mini');
     }
 
     function getFallbackCellBitmap(kind) {
@@ -1039,7 +1042,7 @@
         var innerW = winW - PAGE_PAD_X * 2;
         var innerH = winH - PAGE_PAD_Y * 2;
 
-        this._frameBmp = loadGridBitmap('empty_icon_frame');
+        this._frameBmp = loadGridBitmap('empty_icon_frame_mini');
         this._frameSpr = new Sprite();
         this._frameSpr.x = innerX;
         this._frameSpr.y = innerY + 6;
