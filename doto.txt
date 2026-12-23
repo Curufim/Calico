@@ -19,3 +19,5 @@
 [DONE] BattleEnemyHealth: also adjust status effects icons here to show full size, and indent then left starting roman numerals gauge.
 [DONE] RelicGrid_SubView: Inside inventory window make the dotted shapes have their own column column width base on biggest dot relic all dot relics centered and a '#x' quantity column indented center, right now the'#x' are starting in diferent positions depending on the dot relics.
 RelicGrid_SubView: In inventory when relic item doesn't give any ability hide 'Ability:none' label
+Adjust helix_rise preset so the motes fall at varing speeds.
+Scene_PartyMenu & PartyMenu_ItemSubView: Normalize cells containg gold, make them hoverable with snake highlight and show description as 'Universal currency of the world', and exeption for gold cells to not be dimmed as other unusable items.
