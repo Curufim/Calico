@@ -35,6 +35,9 @@
  *   gauge_mini_empty.png   - 48x8 px
  *   hp_mini_full.png       - 48x8 px
  *   mp_mini_full.png       - 48x8 px
+ *   coin.png               - 224x32, seven 32x32 frames; gold cells
+ *                            after item stacks, frame 0 settled and
+ *                            one loop after every 9s
  */
 (function() {
     'use strict';
@@ -561,6 +564,10 @@
 
         this._hoverKey = '';
         this._hoverPayload = null;
+        this._coinBmp = loadUiSprite('coin');
+        this._coinAnimator = DC.coin.createAnimator();
+        this._coinIconSprites = [];
+        this._lastCoinReady = false;
 
         this._descW = Math.round(PANEL_WIDTH * DESC_WIDTH_RATIO);
         this._descWTarget = this._descW;
@@ -705,12 +712,16 @@
         this._hoverKey = '';
         this._hoverPayload = null;
         this._resetHoverTooltip();
+        DC.coin.resetAnimator(this._coinAnimator);
+        this._lastCoinReady = !!(this._coinBmp &&
+            this._coinBmp.isReady() && this._coinBmp.width > 0);
 
         if (this._scene._subPanelBanner) this._scene._subPanelBanner.visible = false;
         if (this._scene._snakeSprite) this._scene._snakeSprite.visible = false;
 
-        var items = this._items();
-        this._index = items.length > 0 ? 0 : -1;
+        var entries = this._entries();
+        this._selectedIndex = this._firstSelectableIndex(entries);
+        this._index = this._selectedIndex;
         this._computeTargetDimensions();
         this._curMainW = this._targetMainW;
         this._curMainH = this._targetMainH;
@@ -733,11 +744,97 @@
         if (this._scene._snakeSprite) this._scene._snakeSprite.visible = true;
     };
 
-    PartyMenu_ItemSubViewController.prototype._items = function() {
-        if (!$gameParty || !$gameParty.allItems) return [];
-        return $gameParty.allItems().filter(function(it) {
-            return it && it.name && $gameParty.numItems(it) > 0;
-        });
+    // Rendered cells: 99-capped item stacks (party inventory only,
+    // equipped excluded), then non-selectable gold stacks.
+    PartyMenu_ItemSubViewController.prototype._entries = function() {
+        // Layout/snake read entries every frame; cache by inventory
+        // signature so a large gold total does not rebuild every
+        // 99-stack each frame (S15). Signature covers item identity,
+        // carried count, and gold; equipped gear is not counted.
+        var party = (typeof $gameParty !== 'undefined') ? $gameParty : null;
+        var sig = '';
+        if (party && party.allItems && party.numItems) {
+            var items = party.allItems();
+            var parts = [String(party.gold ? party.gold() : 0)];
+            for (var i = 0; i < items.length; i++) {
+                var it = items[i];
+                if (!it) continue;
+                var kind = (window.DataManager &&
+                    DataManager.isWeapon && DataManager.isWeapon(it)) ?
+                    'w' : ((window.DataManager && DataManager.isArmor &&
+                    DataManager.isArmor(it)) ? 'a' : 'i');
+                parts.push(kind + it.id + ':' + party.numItems(it));
+            }
+            sig = parts.join('|');
+        }
+        if (sig && sig === this._entriesSig && this._entriesCache) {
+            return this._entriesCache;
+        }
+        this._entriesSig = sig;
+        this._entriesCache = DC.inventory.entries();
+        return this._entriesCache;
+    };
+
+    PartyMenu_ItemSubViewController.prototype._firstSelectableIndex =
+            function(entries) {
+        entries = entries || this._entries();
+        for (var i = 0; i < entries.length; i++) {
+            if (entries[i].selectable) return i;
+        }
+        return -1;
+    };
+
+    PartyMenu_ItemSubViewController.prototype._selectableCount =
+            function(entries) {
+        entries = entries || this._entries();
+        var count = 0;
+        for (var i = 0; i < entries.length; i++) {
+            if (entries[i].selectable) count++;
+        }
+        return count;
+    };
+
+    PartyMenu_ItemSubViewController.prototype._clampSelection =
+            function(entries) {
+        entries = entries || this._entries();
+        var first = this._firstSelectableIndex(entries);
+        if (first < 0) {
+            this._selectedIndex = -1;
+            return -1;
+        }
+        if (this._selectedIndex < first) {
+            this._selectedIndex = first;
+        } else if (this._selectedIndex >= entries.length ||
+                !entries[this._selectedIndex].selectable) {
+            // Entries shrank or selection landed on gold: settle on
+            // the nearest selectable stack at or before it.
+            var idx = Math.min(this._selectedIndex, entries.length - 1);
+            while (idx > first && !entries[idx].selectable) idx--;
+            this._selectedIndex = idx;
+        }
+        return this._selectedIndex;
+    };
+
+    PartyMenu_ItemSubViewController.prototype._selectedEntry =
+            function(entries) {
+        entries = entries || this._entries();
+        var idx = this._clampSelection(entries);
+        return idx >= 0 ? entries[idx] : null;
+    };
+
+    PartyMenu_ItemSubViewController.prototype._selectedItem =
+            function(entries) {
+        var entry = this._selectedEntry(entries);
+        return entry ? entry.item : null;
+    };
+
+    PartyMenu_ItemSubViewController.prototype._syncCoinSprites =
+            function() {
+        var frame = this._coinAnimator ? this._coinAnimator.frame : 0;
+        var icons = this._coinIconSprites || [];
+        for (var i = 0; i < icons.length; i++) {
+            DC.coin.setFrame(icons[i], frame);
+        }
     };
 
     PartyMenu_ItemSubViewController.prototype._isUsableInMenu = function(item) {
@@ -751,11 +848,11 @@
     };
 
     PartyMenu_ItemSubViewController.prototype._computeTargetDimensions = function() {
-        var items = this._items();
+        var entries = this._entries();
         var innerW = PANEL_WIDTH - MAIN_PAD_X * 2;
         var slotW = ICON_SIZE + CELL_GAP_X;
         var cols = Math.max(1, Math.floor((innerW + CELL_GAP_X) / slotW));
-        var count = Math.max(1, items.length);
+        var count = Math.max(1, entries.length);
         var totalRows = Math.ceil(count / cols);
         var visRows = Math.max(1, Math.min(MAX_VISIBLE_ROWS, totalRows));
         var rowPitch = ICON_SIZE + CELL_GAP_Y;
@@ -791,6 +888,7 @@
             this._cellContainer.removeChildAt(0);
         }
         this._cellSprites = [];
+        this._coinIconSprites = [];
     };
 
     PartyMenu_ItemSubViewController.prototype._syncCellGrid = function() {
@@ -814,22 +912,26 @@
         this._cellGrid.visible = true;
     };
 
-    PartyMenu_ItemSubViewController.prototype._refreshCells = function() {
+    PartyMenu_ItemSubViewController.prototype._refreshCells =
+            function(preserveScrollRow) {
         this._clearCells();
         this._syncCellGrid();
-        var items = this._items();
-        if (items.length <= 0) {
+        var entries = this._entries();
+        if (entries.length <= 0) {
+            this._selectedIndex = -1;
             this._scrollHintSprite.bitmap.clear();
             return;
         }
 
         var cols = this._activeCols || 1;
-        this._selectedIndex = Math.max(0, Math.min(items.length - 1, this._selectedIndex));
-        var selRow = Math.floor(this._selectedIndex / cols);
-        if (selRow < this._scrollRow) {
-            this._scrollRow = selRow;
-        } else if (selRow >= this._scrollRow + this._visibleRows) {
-            this._scrollRow = selRow - this._visibleRows + 1;
+        this._clampSelection(entries);
+        if (!preserveScrollRow && this._selectedIndex >= 0) {
+            var selRow = Math.floor(this._selectedIndex / cols);
+            if (selRow < this._scrollRow) {
+                this._scrollRow = selRow;
+            } else if (selRow >= this._scrollRow + this._visibleRows) {
+                this._scrollRow = selRow - this._visibleRows + 1;
+            }
         }
         this._scrollRow = Math.max(0, Math.min(Math.max(0, this._totalRows - this._visibleRows), this._scrollRow));
 
@@ -839,10 +941,11 @@
 
         for (var slot = 0; slot < capacity; slot++) {
             var idx = startIdx + slot;
-            if (idx >= items.length) break;
+            if (idx >= entries.length) break;
 
-            var item = items[idx];
-            var usable = this._isUsableInMenu(item);
+            var entry = entries[idx];
+            var item = entry.item;
+            var usable = !entry.gold && this._isUsableInMenu(item);
             var geom = this._cellGeometry(slot);
 
             var cellSpr = DC.iconCell.create({
@@ -851,24 +954,41 @@
                 plateStroke: 'rgba(190, 210, 240, 0)'
             });
             cellSpr._entryIndex = idx;
+            cellSpr._entry = entry;
             cellSpr._usable = usable;
             cellSpr._anchorX = geom.x;
             cellSpr._anchorY = geom.y;
             cellSpr._vibrateFrames = 0;
             cellSpr._wiggleFrames = 0;
-            cellSpr._targetOpacity = usable ? 255 : DISABLED_CELL_OPACITY;
+            // Gold is non-selectable presentation, not disabled:
+            // full opacity, no snake/description/use path.
+            cellSpr._targetOpacity = (entry.gold || usable) ?
+                255 : DISABLED_CELL_OPACITY;
             cellSpr.opacity = cellSpr._targetOpacity;
             cellSpr.x = geom.x + ICON_SIZE * 0.5;
             cellSpr.y = geom.y + ICON_SIZE * 0.5;
             cellSpr._baseY = cellSpr.y;
-            if (iconSet && iconSet.isReady() && item.iconIndex > 0) {
+            if (entry.gold) {
+                if (this._coinBmp) {
+                    cellSpr.setIcon(this._coinBmp, {
+                        x: (this._coinAnimator ?
+                            this._coinAnimator.frame : 0) *
+                            DC.coin.frameW,
+                        y: 0,
+                        width: DC.coin.frameW,
+                        height: DC.coin.frameH
+                    });
+                    this._coinIconSprites.push(cellSpr._icon);
+                }
+            } else if (iconSet && iconSet.isReady() &&
+                    item.iconIndex > 0) {
                 cellSpr.setIcon(iconSet, {
                     x: (item.iconIndex % 16) * 32,
                     y: Math.floor(item.iconIndex / 16) * 32,
                     width: 32, height: 32
                 });
             }
-            cellSpr.setQuantity($gameParty.numItems(item));
+            cellSpr.setQuantity(entry.count);
 
             this._cellContainer.addChild(cellSpr);
             this._cellSprites.push(cellSpr);
@@ -888,8 +1008,7 @@
     };
 
     PartyMenu_ItemSubViewController.prototype._refreshDescription = function() {
-        var items = this._items();
-        var item = items[this._selectedIndex] || null;
+        var item = this._selectedItem();
         var bmp = this._descTextSprite.bitmap;
         bmp.clear();
 
@@ -943,7 +1062,7 @@
     PartyMenu_ItemSubViewController.prototype._syncPopupPreview = function() {
         if (!this._dropdownOpen || !this._dropdownCards.length) return;
         var members = $gameParty ? $gameParty.battleMembers() : [];
-        var item = this._items()[this._selectedIndex] || null;
+        var item = this._selectedItem();
         var isPartyScope = item && (item.scope === 8 || item.scope === 10);
 
         for (var i = 0; i < this._dropdownCards.length; i++) {
@@ -1002,7 +1121,7 @@
         var p = DC.motion.clamp01(openProgress != null ? openProgress : 1);
         var eased = DC.motion.easeOutCubic(p);
 
-        var hasDesc = this._items().length > 0 && this._selectedIndex >= 0;
+        var hasDesc = !!this._selectedItem();
         var topH = hasDesc ? (DESC_HEIGHT + this._dividerZoneH) : 0;
         var totalH = topH + this._curMainH;
 
@@ -1090,8 +1209,16 @@
     };
 
     PartyMenu_ItemSubViewController.prototype._syncSnakeCursor = function(instant) {
-        var items = this._items();
-        if (items.length <= 0 || this._selectedIndex < 0) {
+        var entries = this._entries();
+        this._clampSelection(entries);
+        var cols = this._activeCols || 1;
+        var selRow = this._selectedIndex >= 0 ?
+            Math.floor(this._selectedIndex / cols) : -1;
+        // Wheel can park the view on gold-only rows while selection
+        // stays on an item above; snake hides until selection is
+        // back inside the visible row window.
+        if (this._selectedIndex < 0 || selRow < this._scrollRow ||
+                selRow >= this._scrollRow + (this._visibleRows || 1)) {
             this._snakeBorder.hide();
             return;
         }
@@ -1142,20 +1269,28 @@
             return null;
         }
 
-        var items = this._items();
         var localX = px - this._panelRoot.x;
         var localY = py - this._panelRoot.y;
         for (var c = 0; c < this._cellSprites.length; c++) {
             var sp = this._cellSprites[c];
             if (localX >= sp._anchorX - 2 && localX <= sp._anchorX + ICON_SIZE + 2 &&
                 localY >= sp._anchorY - 2 && localY <= sp._anchorY + ICON_SIZE + 2) {
-                var item = items[sp._entryIndex];
-                if (item) {
+                var entry = sp._entry;
+                if (entry && entry.gold) {
                     return {
-                        key: 'item_' + sp._entryIndex + '_' + item.id,
+                        key: 'gold_' + sp._entryIndex,
+                        kind: 'gold',
+                        entry: entry
+                    };
+                }
+                if (entry && entry.item) {
+                    return {
+                        key: 'item_' + sp._entryIndex + '_' +
+                            entry.item.id,
                         kind: 'item',
-                        item: item,
-                        usable: this._isUsableInMenu(item)
+                        item: entry.item,
+                        entry: entry,
+                        usable: this._isUsableInMenu(entry.item)
                     };
                 }
             }
@@ -1172,9 +1307,22 @@
             }
             return a.name() + ' · HP ' + a.hp + '/' + a.mhp + ' · MP ' + a.mp + '/' + a.mmp;
         }
+        if (payload.kind === 'gold' && payload.entry) {
+            var goldParts = ['Gold', 'x' + payload.entry.count];
+            if (payload.entry.stackCount > 1) {
+                goldParts.push('total x' + payload.entry.total);
+            }
+            return goldParts.join(' · ');
+        }
         if (payload.kind === 'item' && payload.item) {
-            var count = ($gameParty && $gameParty.numItems) ? $gameParty.numItems(payload.item) : 0;
+            var entry = payload.entry;
+            var count = entry ? entry.count :
+                (($gameParty && $gameParty.numItems) ?
+                    $gameParty.numItems(payload.item) : 0);
             var parts = [payload.item.name, 'x' + count];
+            if (entry && entry.stackCount > 1) {
+                parts.push('total x' + entry.total);
+            }
             if (!payload.usable) parts.push('Unavailable');
             return parts.join(' · ');
         }
@@ -1221,12 +1369,19 @@
             if (nextRow !== this._scrollRow) {
                 this._scrollRow = nextRow;
                 var cols = this._activeCols || 1;
-                this._selectedIndex = Math.max(0, Math.min(this._items().length - 1, this._scrollRow * cols));
+                var entries = this._entries();
+                var candidate = this._scrollRow * cols;
+                if (candidate < entries.length &&
+                        entries[candidate].selectable) {
+                    this._selectedIndex = candidate;
+                }
+                // Gold-only rows keep the prior item selection;
+                // preserveScrollRow stops refresh snapping back.
                 DC.audio.hover();
-                this._refreshCells();
+                this._refreshCells(true);
                 this._refreshDescription();
             }
-        } else if (this._items().length > 1) {
+        } else if (this._selectableCount() > 1) {
             this._moveSelection(0, dir);
         }
     };
@@ -1279,9 +1434,10 @@
     };
 
     PartyMenu_ItemSubViewController.prototype._moveSelection = function(dCol, dRow) {
-        var items = this._items();
-        var count = items.length;
-        if (count <= 1) return;
+        var entries = this._entries();
+        this._clampSelection(entries);
+        var count = this._selectableCount(entries);
+        if (count <= 1 || this._selectedIndex < 0) return;
 
         var cols = this._activeCols || 1;
         var row = Math.floor(this._selectedIndex / cols);
@@ -1300,6 +1456,7 @@
             if (cand2 >= count) cand2 = count - 1;
             this._selectedIndex = cand2;
         }
+        this._clampSelection(entries);
 
         DC.audio.hover();
         this._refreshCells();
@@ -1328,12 +1485,32 @@
         }
         if (used) {
             if (card) card.triggerPressVibration();
+            var usedEntry = this._selectedEntry();
+            var usedStackIndex = usedEntry ? usedEntry.stackIndex : 0;
+            var prevSelectedIndex = this._selectedIndex;
             $gameParty.consumeItem(item);
             if (window.RelicGridCore) window.RelicGridCore.refreshActorGrants(actor);
             SoundManager.playUseItem();
             this._dropdownOpen = false;
             this._dropdownContainer.visible = false;
             this._resetHoverTooltip();
+            // Stacks may shrink (100 -> 99): stay on the same item
+            // stack where possible instead of landing on gold/next.
+            var nextEntries = this._entries();
+            var sameItem = [];
+            for (var e = 0; e < nextEntries.length; e++) {
+                if (!nextEntries[e].gold &&
+                        nextEntries[e].item === item) {
+                    sameItem.push(e);
+                }
+            }
+            if (sameItem.length > 0) {
+                this._selectedIndex = sameItem[Math.min(
+                    usedStackIndex, sameItem.length - 1)];
+            } else {
+                this._selectedIndex = prevSelectedIndex;
+                this._clampSelection(nextEntries);
+            }
             this._computeTargetDimensions();
             this._refreshCells();
             this._refreshDescription();
@@ -1347,8 +1524,7 @@
     };
 
     PartyMenu_ItemSubViewController.prototype._activateFocus = function() {
-        var items = this._items();
-        var item = items[this._selectedIndex];
+        var item = this._selectedItem();
         var cellSpr = this._findCellSprite(this._selectedIndex);
         if (!item || !this._isUsableInMenu(item)) {
             if (cellSpr) cellSpr._wiggleFrames = WIGGLE_DURATION;
@@ -1400,7 +1576,11 @@
             var sp = this._cellSprites[c];
             if (localX >= sp._anchorX - 2 && localX <= sp._anchorX + ICON_SIZE + 2 &&
                 localY >= sp._anchorY - 2 && localY <= sp._anchorY + ICON_SIZE + 2) {
-                return { target: 'item_cell', index: sp._entryIndex };
+                return {
+                    target: (sp._entry && sp._entry.gold) ?
+                        'gold_cell' : 'item_cell',
+                    index: sp._entryIndex
+                };
             }
         }
         return null;
@@ -1436,7 +1616,7 @@
                 DC.audio.hover();
                 this._syncPopupPreview();
             } else if (Input.isTriggered('ok')) {
-                this._applyItemToActor(this._items()[this._selectedIndex], members[this._dropdownIndex], this._dropdownIndex);
+                this._applyItemToActor(this._selectedItem(), members[this._dropdownIndex], this._dropdownIndex);
             }
         } else {
             if (Input.isRepeated('left'))       { this._moveSelection(-1, 0); }
@@ -1478,7 +1658,7 @@
                     if (hit.target === 'popup_card') {
                         var dMembers = $gameParty ? $gameParty.battleMembers() : [];
                         this._dropdownIndex = hit.index;
-                        this._applyItemToActor(this._items()[this._selectedIndex], dMembers[hit.index], hit.index);
+                        this._applyItemToActor(this._selectedItem(), dMembers[hit.index], hit.index);
                     } else if (hit.target === 'popup_outside') {
                         this._dropdownOpen = false;
                         this._dropdownContainer.visible = false;
@@ -1495,6 +1675,21 @@
 
     PartyMenu_ItemSubViewController.prototype.update = function() {
         if (!this._visible) return;
+
+        var coinReady = !!(this._coinBmp && this._coinBmp.isReady() &&
+            this._coinBmp.width > 0);
+        if (coinReady !== this._lastCoinReady) {
+            this._lastCoinReady = coinReady;
+            this._refreshCells(true);
+        }
+        if (!this._coinAnimator) {
+            this._coinAnimator = DC.coin.createAnimator();
+        }
+        var prevCoinFrame = this._coinAnimator.frame;
+        DC.coin.updateAnimator(this._coinAnimator);
+        if (this._coinAnimator.frame !== prevCoinFrame) {
+            this._syncCoinSprites();
+        }
 
         if (this._openProgress < 1) {
             this._openProgress = Math.min(1, this._openProgress + PAGE_TRANS_SPEED);

@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.4.0 DoctrineCore Phase 2 Scene_PartyMenu: Dedicated sprite-driven party scene with 9-slice windows, tiled 3-slice buttons, breathing arrow.png tabs, 2px chasing snake focus, top-right coin HUD, and full mouse support.
+ * @plugindesc v1.4.0 DoctrineCore Phase 2 Scene_PartyMenu: Dedicated sprite-driven party scene with 9-slice windows, tiled 3-slice buttons, breathing arrow.png tabs, 2px chasing snake focus, gold inventory cells, and full mouse support.
  * @author
  *
  * @param Image Directory
@@ -24,10 +24,11 @@
  *   grid_window.png   - 144x144 px border (32x32 nine-slice corners)
  *   grid_window_in.png - 121x109 px solid inner, centered/stretched
  *   item_window.png   - 96x96 px (32x32 corners)
- *   button.png        - 42x22 px (12px left, 17px repeated middle, 12px right)
+ *   button.png        - 42x36 px (12px left, 17px repeated middle, 12px right)
  *   arrow.png         - 22x16 px (left-pointing; mirrored for right arrow)
  *   coin.png          - 224x32 animated gold coin sheet, seven 32x32
- *                       frames, shown top-right beside gold amount
+ *                       frames, gold inventory cells;
+ *                       frame 0 settled, one loop after every 9s
  *   party_menu_paper_bg.png - 960x540 light beige pixel-art paper texture
  *                             with gold border details; gradient fallback
  *                             remains if the image is absent
@@ -68,7 +69,7 @@
 
     // 3-way slice button: 12px left / 17px repeated middle / 12px right (42x22 source)
     var BTN_SRC_W       = 42;
-    var BTN_SRC_H       = 22;
+    var BTN_SRC_H       = 36;
     var BTN_LEFT_W      = 12;
     var BTN_MID_W       = 17;
     var BTN_RIGHT_W     = 12;
@@ -94,16 +95,11 @@
     var ITEM_PREVIEW_PAD_X     = 10;
     var ITEM_PREVIEW_PAD_Y     = 8;
 
-    // Top-right gold + coin HUD constants
-    var GOLD_HUD_RIGHT_MARGIN = 22;
-    var GOLD_HUD_TOP_MARGIN   = 12;
-    var GOLD_HUD_COIN_GAP     = 6;
-    // coin.png sheet: seven 32x32 frames (224x32). Normal loop
-    // 0..6 repeat at 8f/frame; layout uses one frame, never sheet width.
-    var COIN_FRAME_W     = 32;
-    var COIN_FRAME_H     = 32;
-    var COIN_FRAME_COUNT = 7;
-    var COIN_FRAME_DUR   = 8;
+    // coin.png sheet and timing single-sourced in DoctrineCore.coin:
+    // frame 0 settled, one 0..6 loop at 8f/frame after every 9s.
+    // This scene owns one animator for preview gold cells.
+    var COIN_FRAME_W     = DC.coin.frameW;
+    var COIN_FRAME_H     = DC.coin.frameH;
 
     // Panel sizing & tighter spacing (slightly taller/wider panels, compact gaps)
     var PANEL_GAP_X     = 10;
@@ -292,6 +288,8 @@
         this._pulseTick = 0;
         this._openProgress = 0;
         this._lastGold = null;
+        this._coinAnimator = DC.coin.createAnimator();
+        this._itemPreviewCoinSprites = [];
         this._lastMouseX = (typeof TouchInput !== 'undefined' && TouchInput) ? TouchInput.x : -1;
         this._lastMouseY = (typeof TouchInput !== 'undefined' && TouchInput) ? TouchInput.y : -1;
         this._prevLeftTabHeld = false;
@@ -372,7 +370,7 @@
         this._createMainPanels();
         this._createTabArrows();
         this._createBottomButtons();
-        this._createGoldHud();
+        this._loadCoinBitmap();
         this._createSnakeCursor();
         this._createSubPanelBanner();
         this._createTooltip();
@@ -510,6 +508,13 @@
         this._itemPreviewSpr.x = rowLeft + 12;
         this._itemPreviewSpr.y = itemY + 12;
         this._contentRoot.addChild(this._itemPreviewSpr);
+        // Gold preview cells are live iconCell sprites over the
+        // bitmap preview so the coin frame can advance without
+        // redrawing the whole preview; quantity stays above coin.
+        this._itemPreviewCoinContainer = new Sprite();
+        this._itemPreviewCoinContainer.x = this._itemPreviewSpr.x;
+        this._itemPreviewCoinContainer.y = this._itemPreviewSpr.y;
+        this._contentRoot.addChild(this._itemPreviewCoinContainer);
 
         this._panelBounds = {
             status: { x: rowLeft, y: TOP_Y, w: STATUS_W, h: STATUS_H },
@@ -585,62 +590,47 @@
         }
     };
 
-    Scene_PartyMenu.prototype._createGoldHud = function() {
+    Scene_PartyMenu.prototype._loadCoinBitmap = function() {
         this._coinBmp = loadUiBitmap('coin');
-        this._goldHudContainer = new Sprite();
-        this._goldTextBmp = new Bitmap(200, 28);
-        this._goldTextSpr = new Sprite(this._goldTextBmp);
-        this._goldCoinSpr = new Sprite();
-        this._coinFrame = 0;
-        this._coinTick = 0;
-
-        this._goldHudContainer.addChild(this._goldTextSpr);
-        this._goldHudContainer.addChild(this._goldCoinSpr);
-        this._contentRoot.addChild(this._goldHudContainer);
-        this._refreshGoldHud();
+        if (!this._coinAnimator) {
+            this._coinAnimator = DC.coin.createAnimator();
+        }
+        this._lastGold = ($gameParty && typeof $gameParty.gold === 'function') ?
+            $gameParty.gold() : 0;
+        this._lastCoinReady = !!(this._coinBmp && this._coinBmp.isReady() &&
+            this._coinBmp.width > 0);
     };
 
-    Scene_PartyMenu.prototype._refreshGoldHud = function() {
-        if (!this._goldHudContainer) return;
-
-        var gold = ($gameParty && typeof $gameParty.gold === 'function') ? $gameParty.gold() : 0;
-        var useCustomCoin = this._coinBmp && this._coinBmp.isReady() &&
-                            this._coinBmp.width > 0 && this._coinBmp.height > 0;
-        var coinBmp = useCustomCoin ? this._coinBmp : getFallbackCoinBitmap();
-        var coinW = useCustomCoin ? COIN_FRAME_W :
-            (coinBmp ? coinBmp.width : 18);
-        var coinH = useCustomCoin ? COIN_FRAME_H :
-            (coinBmp ? coinBmp.height : 18);
-
-        var label = String(gold);
-        var textW = Math.max(12, DC.text.width(label, 18));
-        var bmp = DC.text.bitmap(textW, 28, label, 18, '#f7b643', 'right', 3);
-        this._goldTextBmp = bmp;
-        this._goldTextSpr.bitmap = bmp;
-
-        this._goldCoinSpr.bitmap = coinBmp;
-        if (useCustomCoin) {
-            this._goldCoinSpr.setFrame(
-                (this._coinFrame || 0) * COIN_FRAME_W, 0,
-                COIN_FRAME_W, COIN_FRAME_H);
-        } else if (coinBmp) {
-            this._goldCoinSpr.setFrame(0, 0, coinBmp.width, coinBmp.height);
+    Scene_PartyMenu.prototype._syncCoinSprites = function() {
+        var frame = this._coinAnimator ? this._coinAnimator.frame : 0;
+        var coinReady = !!(this._coinBmp && this._coinBmp.isReady() &&
+            this._coinBmp.width > 0);
+        var cells = this._itemPreviewCoinSprites || [];
+        for (var i = 0; i < cells.length; i++) {
+            if (coinReady && cells[i]._icon) {
+                DC.coin.setFrame(cells[i]._icon, frame);
+            }
         }
+    };
 
-        var totalW = textW + GOLD_HUD_COIN_GAP + coinW;
-        var rowH = Math.max(bmp.height, coinH);
+    Scene_PartyMenu.prototype._syncItemPreviewCoinLayer = function() {
+        if (!this._itemPreviewCoinContainer || !this._itemPreviewSpr) return;
+        this._itemPreviewCoinContainer.x = this._itemPreviewSpr.x;
+        this._itemPreviewCoinContainer.y = this._itemPreviewSpr.y;
+        this._itemPreviewCoinContainer.opacity =
+            this._itemPreviewSpr.opacity;
+        this._itemPreviewCoinContainer.visible =
+            this._itemPreviewSpr.visible;
+    };
 
-        this._goldHudContainer.x = Math.round(SCREEN_W - GOLD_HUD_RIGHT_MARGIN - totalW);
-        this._goldHudContainer.y = Math.round(GOLD_HUD_TOP_MARGIN);
-
-        this._goldTextSpr.x = 0;
-        this._goldTextSpr.y = Math.round((rowH - bmp.height) * 0.5);
-
-        this._goldCoinSpr.x = Math.round(textW + GOLD_HUD_COIN_GAP);
-        this._goldCoinSpr.y = Math.round((rowH - coinH) * 0.5);
-
-        this._lastGold = gold;
-        this._lastCoinReady = !!useCustomCoin;
+    Scene_PartyMenu.prototype._setItemPreviewCoinTone = function(tone) {
+        var cells = this._itemPreviewCoinSprites || [];
+        for (var i = 0; i < cells.length; i++) {
+            DC.state.setTone(cells[i], tone);
+            if (cells[i]._plate) DC.state.setTone(cells[i]._plate, tone);
+            if (cells[i]._icon) DC.state.setTone(cells[i]._icon, tone);
+            if (cells[i]._qty) DC.state.setTone(cells[i]._qty, tone);
+        }
     };
 
     Scene_PartyMenu.prototype._createSnakeCursor = function() {
@@ -694,7 +684,7 @@
         }
 
         // S2 stagger / S4 hierarchy: panels first, then buttons, then
-        // arrows and gold. S7 focus lift and +5% tone on focused panel.
+        // arrows. S7 focus lift and +5% tone on focused panel.
         var panelDefs = [
             { key: 'status', group: 0, panel: this._statusPanel, content: this._statusContentSpr },
             { key: 'formation', group: 1, panel: this._formationPanel, content: this._formationContent },
@@ -738,6 +728,9 @@
             if (def.panel._lastDoctrineTone !== tone) {
                 def.panel._lastDoctrineTone = tone;
                 DC.state.setTone(def.content, tone);
+                if (def.key === 'item') {
+                    this._setItemPreviewCoinTone(tone);
+                }
                 var toneParts = def.panel._allParts || def.panel._parts;
                 if (toneParts) {
                     for (var pp = 0; pp < toneParts.length; pp++) {
@@ -746,6 +739,8 @@
                 }
             }
         }
+
+        this._syncItemPreviewCoinLayer();
 
         var btnState = this._openGroupState(4);
         if (this._buttons) {
@@ -766,11 +761,6 @@
             arrows[a].y += hudState.offsetY;
             arrows[a].opacity = Math.min(arrows[a].opacity, hudState.opacity);
             arrows[a].visible = hudState.opacity > 0;
-        }
-        if (this._goldHudContainer) {
-            this._goldHudContainer.y = Math.round(GOLD_HUD_TOP_MARGIN) + hudState.offsetY;
-            this._goldHudContainer.opacity = hudState.opacity;
-            this._goldHudContainer.visible = hudState.opacity > 0;
         }
 
         // Snake travels with its focus group (S18) and focus lift.
@@ -881,6 +871,7 @@
                 this._itemPreviewSpr.y = this._itemPreviewSpr._anchorY + outOffsetY;
                 this._itemPreviewSpr.opacity = finalOp;
                 this._itemPreviewSpr.visible = !isHidden;
+                this._syncItemPreviewCoinLayer();
             } else {
                 var btn = this._findButtonByKey(k);
                 if (btn) {
@@ -970,7 +961,6 @@
         this._refreshFormation();
         this._refreshGridPreview();
         this._refreshItemPreview();
-        this._refreshGoldHud();
         this._refreshSubPanelBanner();
     };
 
@@ -1594,15 +1584,12 @@
     Scene_PartyMenu.prototype._refreshItemPreview = function() {
         var bmp = this._itemPreviewBmp;
         bmp.clear();
-
-        var items = ($gameParty && $gameParty.allItems) ? $gameParty.allItems() : [];
-        var visibleItems = [];
-        for (var i = 0; i < items.length; i++) {
-            var candidate = items[i];
-            if (candidate && candidate.name && $gameParty.numItems(candidate) > 0) {
-                visibleItems.push(candidate);
+        if (this._itemPreviewCoinContainer) {
+            while (this._itemPreviewCoinContainer.children.length > 0) {
+                this._itemPreviewCoinContainer.removeChildAt(0);
             }
         }
+        this._itemPreviewCoinSprites = [];
 
         var iconSize = ITEM_PREVIEW_ICON_SIZE;
         var gap = ITEM_PREVIEW_GAP;
@@ -1612,6 +1599,16 @@
         var maxCols = Math.max(1, Math.floor((bmp.width - startX * 2 + gap) / pitch));
         var maxRows = Math.max(1, Math.floor((bmp.height - startY - ITEM_PREVIEW_PAD_Y + gap) / pitch));
         var iconSet = ImageManager.loadSystem('IconSet');
+
+        // 99-capped stacks, party inventory only, gold stacks after
+        // the last item stack (DoctrineCore.inventory). Preview has
+        // fixed capacity and no scroll; ItemSubView scrolls to any
+        // stacks beyond this block. Limit avoids building every
+        // stack of a huge gold total for a fixed-size preview.
+        var entries = DC.inventory.entries({
+            limit: maxCols * maxRows
+        });
+        this._itemPreviewEntries = entries;
 
         // Empty-slot grid under filled cells: every preview slot reads
         // as a cell even when empty (S10), same muted lavender as the
@@ -1625,12 +1622,47 @@
             gridSpr.bitmap.height, startX, startY);
 
         var shown = 0;
-        for (var j = 0; j < visibleItems.length && shown < maxCols * maxRows; j++) {
-            var it = visibleItems[j];
+        for (var j = 0; j < entries.length && shown < maxCols * maxRows; j++) {
+            var entry = entries[j];
+            var it = entry.item;
             var col = shown % maxCols;
             var row = Math.floor(shown / maxCols);
             var ix = startX + col * pitch;
             var iy = startY + row * pitch;
+
+            if (entry.gold && this._itemPreviewCoinContainer) {
+                var coinCell = DC.iconCell.create({
+                    size: iconSize,
+                    plateFill: 'rgba(244,244,244,0.08)',
+                    plateStroke: 'rgba(190, 210, 240, 0)'
+                });
+                coinCell._entryIndex = j;
+                coinCell._entry = entry;
+                coinCell.x = ix + iconSize * 0.5;
+                coinCell.y = iy + iconSize * 0.5;
+                coinCell._baseY = coinCell.y;
+                var coinReady = !!(this._coinBmp &&
+                    this._coinBmp.isReady() && this._coinBmp.width > 0);
+                if (coinReady) {
+                    coinCell.setIcon(this._coinBmp, {
+                        x: (this._coinAnimator ?
+                            this._coinAnimator.frame : 0) * COIN_FRAME_W,
+                        y: 0, width: COIN_FRAME_W, height: COIN_FRAME_H
+                    });
+                } else {
+                    var fallbackCoin = getFallbackCoinBitmap();
+                    coinCell.setIcon(fallbackCoin, {
+                        x: 0, y: 0,
+                        width: fallbackCoin.width,
+                        height: fallbackCoin.height
+                    });
+                }
+                coinCell.setQuantity(entry.count);
+                this._itemPreviewCoinContainer.addChild(coinCell);
+                this._itemPreviewCoinSprites.push(coinCell);
+                shown++;
+                continue;
+            }
 
             bmp.blt(DC.cache.bitmap('partyItemPreviewPlate', iconSize, iconSize,
                 function(plate) {
@@ -1642,11 +1674,20 @@
                 bmp.blt(iconSet, sx, sy, 32, 32, ix, iy, iconSize, iconSize);
             }
 
-            DC.text.draw(bmp, String($gameParty.numItems(it)), ix + 2, iy,
+            DC.text.draw(bmp, String(entry.count), ix + 2, iy,
                 iconSize - 4, 13, 11, '#f7b643', 'left');
             shown++;
         }
         bmp._setDirty();
+        this._syncItemPreviewCoinLayer();
+        this._setItemPreviewCoinTone(
+            (!this._activeSubPanel &&
+                this._currentFocusKey() === 'item') ? HOVER_TONE : 0);
+        // Canvas grayscale targets are collected by node identity;
+        // rebuilt coin cells must join the settled subview gray set.
+        if (this._subViewGrayAmount > 0 && this._contentRoot) {
+            this._contentRoot._doctrineDesatAmount = null;
+        }
     };
 
     Scene_PartyMenu.prototype._refreshSubPanelBanner = function() {
@@ -2306,18 +2347,17 @@
         var curGold = ($gameParty && typeof $gameParty.gold === 'function') ? $gameParty.gold() : 0;
         var coinReady = !!(this._coinBmp && this._coinBmp.isReady() && this._coinBmp.width > 0);
         if (curGold !== this._lastGold || coinReady !== this._lastCoinReady) {
-            this._refreshGoldHud();
+            this._lastGold = curGold;
+            this._lastCoinReady = coinReady;
+            this._refreshItemPreview();
         }
-        if (coinReady && this._goldCoinSpr) {
-            this._coinTick = (this._coinTick || 0) + 1;
-            if (this._coinTick >= COIN_FRAME_DUR) {
-                this._coinTick = 0;
-                this._coinFrame = ((this._coinFrame || 0) + 1) %
-                    COIN_FRAME_COUNT;
-                this._goldCoinSpr.setFrame(
-                    this._coinFrame * COIN_FRAME_W, 0,
-                    COIN_FRAME_W, COIN_FRAME_H);
-            }
+        if (!this._coinAnimator) {
+            this._coinAnimator = DC.coin.createAnimator();
+        }
+        var prevCoinFrame = this._coinAnimator.frame;
+        DC.coin.updateAnimator(this._coinAnimator);
+        if (this._coinAnimator.frame !== prevCoinFrame) {
+            this._syncCoinSprites();
         }
 
         if (this._openProgress < 1) {

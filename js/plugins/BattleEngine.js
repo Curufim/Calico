@@ -175,10 +175,21 @@
         return re.test(normalizeNoteText(note));
     }
 
-    function isMagicalSkillAction(action) {
-        if (!action || action.type !== 'skill' || !action.skillId) return false;
-        if (typeof $dataSkills === 'undefined' || !$dataSkills[action.skillId]) return false;
-        var note = normalizeNoteText($dataSkills[action.skillId].note);
+    // Basic attack actions carry no skillId; resolve the attack
+    // skill (default 1) so preset tags on Ataque fire in battle.
+    function actionSkillId(action, attacker) {
+        if (!action) return 0;
+        if (action.skillId) return action.skillId;
+        if (action.type === 'attack')
+            return (attacker && attacker.attackSkillId)
+                ? attacker.attackSkillId() : 1;
+        return 0;
+    }
+    function isMagicalSkillAction(action, attacker) {
+        var skillId = actionSkillId(action, attacker);
+        if (!skillId) return false;
+        if (typeof $dataSkills === 'undefined' || !$dataSkills[skillId]) return false;
+        var note = normalizeNoteText($dataSkills[skillId].note);
         return /\$magical\b/i.test(note);
     }
 
@@ -247,10 +258,11 @@
         });
     }
 
-    function isHelixRiseSkillAction(action) {
-        if (!action || action.type !== 'skill' || !action.skillId) return false;
-        if (typeof $dataSkills === 'undefined' || !$dataSkills[action.skillId]) return false;
-        var note = normalizeNoteText($dataSkills[action.skillId].note);
+    function isHelixRiseSkillAction(action, attacker) {
+        var skillId = actionSkillId(action, attacker);
+        if (!skillId) return false;
+        if (typeof $dataSkills === 'undefined' || !$dataSkills[skillId]) return false;
+        var note = normalizeNoteText($dataSkills[skillId].note);
         return /\$helix_rise\b/i.test(note);
     }
 
@@ -283,10 +295,11 @@
         }
     }
 
-    function isBeamSequenceSkillAction(action) {
-        if (!action || action.type !== 'skill' || !action.skillId) return false;
-        if (typeof $dataSkills === 'undefined' || !$dataSkills[action.skillId]) return false;
-        var note = normalizeNoteText($dataSkills[action.skillId].note);
+    function isBeamSequenceSkillAction(action, attacker) {
+        var skillId = actionSkillId(action, attacker);
+        if (!skillId) return false;
+        if (typeof $dataSkills === 'undefined' || !$dataSkills[skillId]) return false;
+        var note = normalizeNoteText($dataSkills[skillId].note);
         return /\$beam_sequence\b/i.test(note);
     }
 
@@ -316,10 +329,11 @@
         }
     }
 
-    function isTriSlashSkillAction(action) {
-        if (!action || action.type !== 'skill' || !action.skillId) return false;
-        if (typeof $dataSkills === 'undefined' || !$dataSkills[action.skillId]) return false;
-        var note = normalizeNoteText($dataSkills[action.skillId].note);
+    function isTriSlashSkillAction(action, attacker) {
+        var skillId = actionSkillId(action, attacker);
+        if (!skillId) return false;
+        if (typeof $dataSkills === 'undefined' || !$dataSkills[skillId]) return false;
+        var note = normalizeNoteText($dataSkills[skillId].note);
         return /\$tri_slash\b/i.test(note);
     }
 
@@ -3029,7 +3043,7 @@
     Scene_Battle.prototype._updateMagicalCastResolve = function() {
         var action = this._pendingAction;
         var attacker = (this._activeStep && this._activeStep.battler) || (action && action.attacker) || this._currentBattler;
-        if (!isMagicalSkillAction(action) || !attacker) {
+        if (!isMagicalSkillAction(action, attacker) || !attacker) {
             return false;
         }
 
@@ -3663,13 +3677,13 @@
             return;
         }
 
-        if (isHelixRiseSkillAction(action)) {
+        if (isHelixRiseSkillAction(action, attacker)) {
             spawnHelixRiseFx(this, action, targets);
         }
-        if (isBeamSequenceSkillAction(action)) {
+        if (isBeamSequenceSkillAction(action, attacker)) {
             spawnBeamSequenceFx(this, attacker, action, targets);
         }
-        if (isTriSlashSkillAction(action)) {
+        if (isTriSlashSkillAction(action, attacker)) {
             spawnTriSlashFx(this, action, targets);
         }
 

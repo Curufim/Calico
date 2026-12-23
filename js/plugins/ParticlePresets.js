@@ -32,9 +32,11 @@
  * sprite, in battle behind battler sprites via the ground layer.
  * opts.scale is a size multiplier, audio:false silences it.
  *
- * beam_sequence / continuous_laser are manual sequenced presets
- * (no skill hookup): live-tracked origin/target endpoints via
- * from/to points, characters, battlers or sprites, unique tag per
+ * beam_sequence is a sequenced preset (manual, plus BattleEngine
+ * skill hookup via the $beam_sequence skill note tag, spawning
+ * from caster to each target); continuous_laser is manual only.
+ * Both use live-tracked origin/target endpoints via from/to
+ * points, characters, battlers or sprites, unique tag per
  * instance, handle {active,stop(),getSplashCount(),getParticles()}.
  * See ParticlesTutorial.txt laser section for options and clamps.
  *
@@ -59,10 +61,12 @@
  * over 32f (216f total). The
  * bottom end of each line trails off snake-style, fading through
  * white (#f4f4f4) to transparent as the lines lengthen; the
- * touch explosion fades both lines out completely. Line
- * thickness tapers 9px at the base to 3px at the touch point.
- * x/y is the base center; the touch point is x, y-168. A soft
- * Bell2 chime marks the touch; audio:false silences it.
+ * touch explosion fades both lines out completely. Rendered
+ * line core tapers ~4.5px at the base to ~1.5px at the touch
+ * point (preferred thinner read; see helix_segment note in
+ * spawnHelixRise). x/y is the base center; the touch point is
+ * x, y-168. A soft Ice5 chime marks the touch (maxConcurrent
+ * 2); audio:false silences it.
  * See ParticlesTutorial.txt helix_rise section for options.
  *
  * tri_slash is a sequenced preset (manual, plus BattleEngine
@@ -74,6 +78,10 @@
  * $multihit:[3:0.34, 9:0.33, 15:0.33] lands damage on the hit
  * frames). When the next slash starts drawing the previous
  * begins fading; Slash1 SE per slash, pitch rising 100/112/125.
+ * Manual spawn may anchor once via opts.targetBattler/battler
+ * or targetSprite/sprite (sprite frame center, screen space)
+ * or targetCharacter/character (world space); a moving target
+ * is not tracked after spawn.
  * See ParticlesTutorial.txt tri_slash section for options.
  *
  * Presets: rain, snow, waterfall_mist, torch, chimney_smoke, pollen,
@@ -1745,6 +1753,17 @@
     // the midpoint so onMidpoint can relocate it invisibly.
     var _teleportSeq = 0;
     var _teleportHandles = [];
+    // N67: custom tags must be non-empty strings. A non-string tag
+    // (e.g. 123) is ignored in favor of a generated unique tag, so
+    // the kill guard and core exact-match kill always see a string.
+    function teleportTag(opts, fallbackPrefix) {
+        if (opts && typeof opts.tag === 'string' && opts.tag)
+            return opts.tag;
+        if (opts && opts.tag != null)
+            laserWarn('teleport non-string/empty tag ignored; ' +
+                'using a generated unique tag.');
+        return fallbackPrefix + (++_teleportSeq);
+    }
     // Restore-on-kill guard: external killByTag/clearSceneParticles
     // would remove conductors before sprite restore runs. Intercept
     // once per core instance; cancel matching handles (restoring
@@ -1755,11 +1774,15 @@
         var origKill = pc.killByTag;
         if (typeof origKill === 'function') {
             pc.killByTag = function(tag, force) {
-                for (var i = _teleportHandles.length - 1; i >= 0; i--) {
-                    var h = _teleportHandles[i];
-                    if (h.tag === tag ||
-                        (typeof tag === 'string' && tag &&
-                         h.tag.indexOf(tag) === 0)) h._cancel();
+                // N61: snapshot; _cancel splices the registry, and
+                // a shared-tag sibling cancel must not shift the
+                // iteration onto a missing handle. N62: exact tag
+                // match only, mirroring core killParticlesByTag;
+                // a prefix kill kills no particles, so it must not
+                // cancel handles or restore sprites either.
+                var snapshot = _teleportHandles.slice();
+                for (var i = snapshot.length - 1; i >= 0; i--) {
+                    if (snapshot[i].tag === tag) snapshot[i]._cancel();
                 }
                 return origKill.call(pc, tag, force);
             };
@@ -1767,8 +1790,9 @@
         var origClear = pc.clearSceneParticles;
         if (typeof origClear === 'function') {
             pc.clearSceneParticles = function() {
-                for (var i = _teleportHandles.length - 1; i >= 0; i--) {
-                    _teleportHandles[i]._cancel();
+                var snapshot = _teleportHandles.slice();
+                for (var i = snapshot.length - 1; i >= 0; i--) {
+                    snapshot[i]._cancel();
                 }
                 return origClear.apply(pc, arguments);
             };
@@ -1791,8 +1815,11 @@
         // Overlap guard: cancel any live phase on this sprite and
         // restore it BEFORE capturing the baseline, so the new
         // phase never inherits a mid-fade opacity/scale.
-        for (var oi = _teleportHandles.length - 1; oi >= 0; oi--) {
-            var oh = _teleportHandles[oi];
+        // N61: snapshot; oh.stop() force-kills by tag, whose guard
+        // cancels shared-tag siblings and splices the registry.
+        var overlapSnapshot = _teleportHandles.slice();
+        for (var oi = overlapSnapshot.length - 1; oi >= 0; oi--) {
+            var oh = overlapSnapshot[oi];
             if (oh._tpState && oh._tpState.sprite === spr) oh.stop();
         }
         var state = {
@@ -1852,7 +1879,7 @@
         var secondary = (opts.tint == null) ? 0x41a6f6 : brightenTint(tint, 0.25);
         var white = 0xf4f4f4;
         var space = opts.space || 'world';
-        var tag = opts.tag || ('particlepreset:teleport_' + dir + ':' + (++_teleportSeq));
+        var tag = teleportTag(opts, 'particlepreset:teleport_' + dir + ':');
         var feetY = y + Math.min(48, height / 2);
         var topY = feetY - height;
         var beamY = feetY - height / 2;
@@ -2127,7 +2154,7 @@
             : (isFinite(Number(opts.toX)) && isFinite(Number(opts.toY)))
                 ? {x: Number(opts.toX), y: Number(opts.toY)}
                 : {x: Number(x || 0) + 192, y: Number(y || 0)};
-        var tag = opts.tag || ('particlepreset:teleport:' + (++_teleportSeq));
+        var tag = teleportTag(opts, 'particlepreset:teleport:');
         var outOpts = merge(opts, {tag: tag, duration: duration,
             _tpCombined: true, _tpState: null, onComplete: null});
         var out = spawnTeleportPhase(Number(x || 0), Number(y || 0), outOpts, 'out');
@@ -2143,10 +2170,15 @@
                 return all;
             }
         };
+        // N64: midpoint conductor is critical + protected like the
+        // phase conductors; caller priority / adaptive quality /
+        // pool recycling must not drop the midpoint+arrival beat
+        // and strand the sprite hidden.
         var conductor = pc.spawn({
             image: 'mote', x: dest.x, y: dest.y, life: duration * 2 + 16,
             layer: 'overlay', space: opts.space || 'world', blend: 'add',
-            tag: tag, priority: opts.priority || 'high', fieldResponse: 0,
+            tag: tag, priority: 'critical', protected: true,
+            fieldResponse: 0,
             scaleStart: 0.01, scaleEnd: 0.01,
             opacityStart: 0, opacityEnd: 0,
             onUpdate: function(p) {
@@ -2196,7 +2228,8 @@
     // each target of a $helix_rise-tagged skill). Timeline at the
     // default 216f: 0-120 two lines draw upward as a narrowing
     // double helix (128px base diameter -> 0 at the top, 168px
-    // tall, 9px thick at the base tapering to 3px), the bottom
+    // tall, rendered core ~4.5px at the base tapering to ~1.5px
+    // at the touch; nominal thick calibration 9 -> 3 below), the bottom
     // end trailing off through white to transparent snake-style;
     // at 120 the lines touch at (x, y-168), a soft chime sounds,
     // 24 motes burst radially, and both lines fade out completely
@@ -2300,6 +2333,8 @@
                     var rot = Math.atan2(pb.y - pa.y, pb.x - pa.x);
                     var segLen = Math.sqrt(Math.pow(pb.x - pa.x, 2) +
                         Math.pow(pb.y - pa.y, 2)) / 0.02 / segCount;
+                    // Nominal calibration only: rendered core
+                    // reads ~thick/2 (4.5px base -> 1.5px touch).
                     var thick = 9 + (3 - 9) * s;
                     add({
                         image: 'helix_segment', blend: 'normal',
@@ -2321,9 +2356,17 @@
                             p.x = pt.x; p.y = pt.y; p.rotation = rot;
                             p.startScaleX = p.endScaleX =
                                 Math.max(0.05, segLen * 2.1 / 64);
-                            // helix_segment flat core is 6px of the
-                            // 16px sheet; scale so core reads thick px.
-                            // Flat alpha plateau: no pinch gaps.
+                            // helix_segment sheet is 64x8 (alpha
+                            // rows 31/131/241/255/255/241/131/31
+                            // at center; full-alpha core 2px,
+                            // near-full 4px), not 64x16 with a 6px
+                            // flat core. scaleY = thick/6 is the
+                            // retained calibration: rendered core
+                            // reads ~thick/2 = 4.5px base -> 1.5px
+                            // touch, the preferred thinner read.
+                            // Do not retune from the old 9->3px
+                            // claim; that lands 2x off. Segment
+                            // overlap leaves no pinch gaps.
                             p.startScaleY = p.endScaleY = thick / 6;
                             // Bottom end fades through white
                             // before fading out.
@@ -2474,14 +2517,160 @@
     // total 72f. Slash1 SE per slash, pitch 100/112/125.
     var _triSeq = 0;
     var _triHandles = [];
+    // N96: validate against the ParticleCore accepted priorities
+    // (priorityOf); invalid values warn and fall back to 'high',
+    // matching the laser presets. The conductor stays critical.
+    function triPriority(opts) {
+        if (!opts || opts.priority == null) return 'high';
+        var priority = String(opts.priority).toLowerCase();
+        if (['critical','high','normal','low','ambient','residue']
+                .indexOf(priority) < 0) {
+            laserWarn('tri_slash invalid priority "' +
+                opts.priority + '"; using high.');
+            return 'high';
+        }
+        return priority;
+    }
+    // N90: validate audio overrides; non-finite values fall back
+    // to the cue defaults instead of reaching ParticleCore as
+    // NaN. Base pitch scales 100/112/125 across the three slashes
+    // (also for a replacement SE name); the scaled pitch clamps
+    // to the core 50..150 audible range. spawn:false silences.
+    function triAudioCue(opts, n) {
+        var pitches = [100, 112, 125];
+        var cue = {spawn: 'Slash1', volume: 60, pitch: pitches[n],
+            cooldown: 0, maxConcurrent: 3};
+        var audio = (opts && opts.audio &&
+            typeof opts.audio === 'object' &&
+            Object.prototype.toString.call(opts.audio) !==
+                '[object Array]') ? opts.audio : null;
+        if (!audio) return cue;
+        if (typeof audio.spawn === 'string' && audio.spawn)
+            cue.spawn = audio.spawn;
+        else if (audio.spawn === false) cue.spawn = false;
+        if (audio.volume != null)
+            cue.volume = laserFinite(audio.volume)
+                ? Math.max(0, Math.min(100, Number(audio.volume)))
+                : 60;
+        if (audio.cooldown != null)
+            cue.cooldown = laserFinite(audio.cooldown)
+                ? Math.max(0, Number(audio.cooldown)) : 0;
+        if (audio.maxConcurrent != null)
+            cue.maxConcurrent = laserFinite(audio.maxConcurrent)
+                ? Math.max(1, Number(audio.maxConcurrent)) : 3;
+        if (audio.pitchVar != null && laserFinite(audio.pitchVar))
+            cue.pitchVar = Number(audio.pitchVar);
+        if (audio.distance != null && laserFinite(audio.distance) &&
+                Number(audio.distance) > 0)
+            cue.distance = Number(audio.distance);
+        var basePitch = laserFinite(audio.pitch)
+            ? Number(audio.pitch) : 100;
+        cue.pitch = Math.max(50, Math.min(150,
+            Math.round(basePitch * pitches[n] / 100)));
+        return cue;
+    }
+    // N88: one-time anchor resolution. Battler/sprite anchors use
+    // the sprite frame center (same resolution BattleEngine uses
+    // for the $tri_slash hookup), screen space; character anchors
+    // use the map character point, world space. Returns undefined
+    // when no anchor was supplied, null when a supplied anchor
+    // cannot resolve (spawn aborts). No tracking after spawn.
+    function triFrameCenter(spr) {
+        if (!spr || !laserFinite(spr.x) || !laserFinite(spr.y))
+            return null;
+        var fh = (spr._frame && laserFinite(spr._frame.height) &&
+                Number(spr._frame.height) > 0)
+            ? Number(spr._frame.height)
+            : (laserFinite(spr.height) && Number(spr.height) > 0
+                ? Number(spr.height) : 96);
+        var fw = (spr._frame && laserFinite(spr._frame.width) &&
+                Number(spr._frame.width) > 0)
+            ? Number(spr._frame.width)
+            : (laserFinite(spr.width) && Number(spr.width) > 0
+                ? Number(spr.width) : fh);
+        var dispH = fh * ((spr.scale && laserFinite(spr.scale.y))
+            ? Number(spr.scale.y) : 1);
+        var dispW = fw * ((spr.scale && laserFinite(spr.scale.x))
+            ? Number(spr.scale.x) : 1);
+        var anchorX = (spr.anchor && laserFinite(spr.anchor.x))
+            ? Number(spr.anchor.x) : 0.5;
+        var anchorY = (spr.anchor && laserFinite(spr.anchor.y))
+            ? Number(spr.anchor.y) : 1;
+        return {
+            x: Number(spr.x) + (0.5 - anchorX) * dispW,
+            y: Number(spr.y) + (0.5 - anchorY) * dispH
+        };
+    }
+    function triAnchor(opts) {
+        var bt = opts.targetBattler || opts.battler;
+        var spr = opts.targetSprite || opts.sprite;
+        if (bt != null || spr != null) {
+            var center = triFrameCenter(spr || laserSpriteFor(bt));
+            return center
+                ? {x: center.x, y: center.y, space: 'screen'} : null;
+        }
+        var ch = opts.targetCharacter || opts.character;
+        if (ch != null) {
+            if (!laserFinite(ch._realX) || !laserFinite(ch._realY))
+                return null;
+            var pt = laserCharacterPoint(ch);
+            return {x: pt.x, y: pt.y, space: 'world'};
+        }
+        return undefined;
+    }
+    // N87: external force-kill / scene clear removes the protected
+    // conductor; cancel matching handles first so the registry
+    // entry and handle.active do not leak. Exact tag match only
+    // (N62 rule); a non-force kill leaves the conductor running.
+    function triInstallKillGuard(pc) {
+        if (!pc || pc._triKillGuard) return;
+        pc._triKillGuard = true;
+        var origKill = pc.killByTag;
+        if (typeof origKill === 'function') {
+            pc.killByTag = function(tag, force) {
+                if (force) {
+                    var snapshot = _triHandles.slice();
+                    for (var i = snapshot.length - 1; i >= 0; i--) {
+                        if (snapshot[i].tag === tag)
+                            snapshot[i]._cancel();
+                    }
+                }
+                return origKill.call(pc, tag, force);
+            };
+        }
+        var origClear = pc.clearSceneParticles;
+        if (typeof origClear === 'function') {
+            pc.clearSceneParticles = function() {
+                var snapshot = _triHandles.slice();
+                for (var i = snapshot.length - 1; i >= 0; i--) {
+                    snapshot[i]._cancel();
+                }
+                return origClear.apply(pc, arguments);
+            };
+        }
+    }
     function spawnTriSlash(x, y, opts) {
         var pc = core(); if (!pc) return null;
         opts = opts || {};
+        triInstallKillGuard(pc);
+        // Prune conductor-lost handles left registered (inactive)
+        // so stop() could still kill their slash particles.
+        for (var pi = _triHandles.length - 1; pi >= 0; pi--) {
+            if (!_triHandles[pi].active) _triHandles.splice(pi, 1);
+        }
+        var anchor = triAnchor(opts);
+        if (anchor === null) {
+            laserWarn('tri_slash anchor unresolved in this scene; ' +
+                'spawn aborted.');
+            return null;
+        }
+        if (anchor) { x = anchor.x; y = anchor.y; }
         if (!laserFinite(x) || !laserFinite(y)) {
             laserWarn('tri_slash spawn coordinates non-finite; spawn aborted.');
             return null;
         }
         x = Number(x); y = Number(y);
+        var priority = triPriority(opts);
         var interval = Math.round(laserClamp(opts.interval, 8, 120, 24));
         var draw = Math.round(laserClamp(opts.draw, 4, interval, Math.min(12, interval)));
         var fade = Math.round(laserClamp(opts.fade, 4, 60, 12));
@@ -2491,7 +2680,7 @@
             laserWarn('tri_slash invalid space "' + space + '"; using world.');
             space = null;
         }
-        space = space || 'world';
+        space = space || (anchor ? anchor.space : 'world');
         var tint = parseTint(opts.tint != null ? opts.tint : opts.colorStart,
             0xf4f4f4) & 0xffffff;
         var baseAngle = laserFinite(opts.angle) ? Number(opts.angle) : 0;
@@ -2504,7 +2693,7 @@
             var p = pc.spawn(merge({
                 x: x, y: y, life: duration + 8, layer: 'overlay',
                 space: space, blend: 'normal', tag: tag,
-                priority: opts.priority || 'high', fieldResponse: 0,
+                priority: priority, fieldResponse: 0,
                 opacityStart: 0, opacityEnd: 0,
                 colorStart: tint, colorEnd: tint
             }, cfg));
@@ -2569,8 +2758,9 @@
         }
         var finished = false;
         var cancelled = false;
+        var conductorLost = false;
+        var lostParticlesKilled = false;
         var sounded = [false, false, false];
-        var pitches = [100, 112, 125];
         var conductor = add({
             image: 'mote', scaleStart: 0.01, scaleEnd: 0.01,
             protected: true, priority: 'critical',
@@ -2581,20 +2771,8 @@
                     if (!sounded[n] && p.age >= n * interval) {
                         sounded[n] = true;
                         if (opts.audio !== false && pc.playAudioCue) {
-                            var cue = merge({
-                                spawn: 'Slash1', volume: 60,
-                                pitch: pitches[n], cooldown: 0,
-                                maxConcurrent: 3
-                            }, (opts.audio &&
-                                typeof opts.audio === 'object')
-                                ? opts.audio : {});
-                            if (opts.audio && typeof opts.audio === 'object' &&
-                                    opts.audio.pitch != null) {
-                                cue.pitch = Math.round(opts.audio.pitch *
-                                    pitches[n] / 100);
-                            }
-                            pc.playAudioCue(cue, {x: x, y: y,
-                                space: space}, 'spawn');
+                            pc.playAudioCue(triAudioCue(opts, n),
+                                {x: x, y: y, space: space}, 'spawn');
                         }
                     }
                 }
@@ -2613,18 +2791,48 @@
             name: 'tri_slash', tag: tag, particles: particles,
             conductor: conductor, duration: duration,
             interval: interval, draw: draw, fade: fade, hits: hits,
+            center: {x: x, y: y}, space: space,
             getParticles: function() { return particles.slice(); },
-            stop: function() {
-                if (finished || cancelled) return false;
+            _cancel: function() {
+                if (finished || (cancelled && !conductorLost))
+                    return false;
                 cancelled = true;
                 var ti = _triHandles.indexOf(handle);
                 if (ti >= 0) _triHandles.splice(ti, 1);
+                return true;
+            },
+            stop: function() {
+                // Conductor lost at spawn: handle is already
+                // inactive, but stop() still kills the remaining
+                // slash particles once.
+                if (conductorLost) {
+                    if (lostParticlesKilled) return false;
+                    lostParticlesKilled = true;
+                    handle._cancel();
+                    pc.killByTag(tag, true);
+                    return true;
+                }
+                if (!handle._cancel()) return false;
                 pc.killByTag(tag, true);
                 return true;
             }
         };
         Object.defineProperty(handle, 'active', {enumerable: true,
             get: function() { return !finished && !cancelled; }});
+        if (!conductor) {
+            // N87: conductor spawn refused (budget/container).
+            // Mark inactive instead of leaking active===true
+            // forever; the handle stays registered (pruned on
+            // the next tri_slash spawn) so stop(name/tag/handle)
+            // still kills the slash particles. No SE sequence /
+            // onComplete in this failure path.
+            conductorLost = true;
+            cancelled = true;
+            laserWarn('tri_slash conductor dropped (pool ' +
+                'saturated); sequence inactive, no audio.');
+            _triHandles.push(handle);
+            return handle;
+        }
         _triHandles.push(handle);
         return handle;
     }
@@ -2712,8 +2920,12 @@
         var stopped = false;
         // Teleport instances: exact handle or unique tag stops one
         // (restoring its sprite); preset name stops every live one.
-        for (var ti = _teleportHandles.length - 1; ti >= 0; ti--) {
-            var th = _teleportHandles[ti];
+        // N61: snapshot every sequenced registry before iterating;
+        // stop() force-kills by tag and the kill guards cancel
+        // shared-tag siblings, splicing the live arrays.
+        var teleportSnapshot = _teleportHandles.slice();
+        for (var ti = teleportSnapshot.length - 1; ti >= 0; ti--) {
+            var th = teleportSnapshot[ti];
             if (th === handleOrTag || th.tag === handleOrTag ||
                     th.name === handleOrTag) {
                 if (th.stop()) stopped = true;
@@ -2721,8 +2933,9 @@
         }
         if (stopped) return true;
         // Helix instances: exact handle, unique tag, or preset name.
-        for (var hi = _helixHandles.length - 1; hi >= 0; hi--) {
-            var hh = _helixHandles[hi];
+        var helixSnapshot = _helixHandles.slice();
+        for (var hi = helixSnapshot.length - 1; hi >= 0; hi--) {
+            var hh = helixSnapshot[hi];
             if (hh === handleOrTag || hh.tag === handleOrTag ||
                     hh.name === handleOrTag) {
                 if (hh.stop()) stopped = true;
@@ -2730,8 +2943,9 @@
         }
         if (stopped) return true;
         // Tri-slash instances: exact handle, unique tag, or name.
-        for (var qi = _triHandles.length - 1; qi >= 0; qi--) {
-            var qh = _triHandles[qi];
+        var triSnapshot = _triHandles.slice();
+        for (var qi = triSnapshot.length - 1; qi >= 0; qi--) {
+            var qh = triSnapshot[qi];
             if (qh === handleOrTag || qh.tag === handleOrTag ||
                     qh.name === handleOrTag) {
                 if (qh.stop()) stopped = true;
@@ -2740,8 +2954,9 @@
         if (stopped) return true;
         // Laser instances: exact handle or unique tag stops one;
         // the preset name stops every live instance of that preset.
-        for (var li = _laserHandles.length - 1; li >= 0; li--) {
-            var lh = _laserHandles[li];
+        var laserSnapshot = _laserHandles.slice();
+        for (var li = laserSnapshot.length - 1; li >= 0; li--) {
+            var lh = laserSnapshot[li];
             if (lh === handleOrTag || lh.tag === handleOrTag ||
                     lh.name === handleOrTag) {
                 if (!lh.stop()) pc.killByTag(lh.tag, true);
@@ -2763,9 +2978,14 @@
             }
         }
         if (!stopped && typeof handleOrTag === 'string') {
-            pc.killByTag(handleOrTag, true);
-            pc.killByTag('particlepreset:' + normalize(handleOrTag), true);
-            stopped = true;
+            // N70: honest return. The generic tag kill reports
+            // success only when it actually killed particles;
+            // e.g. stop('teleport_in') during a departure (no
+            // live arrival, nothing killed) returns false.
+            var killed = pc.killByTag(handleOrTag, true) || 0;
+            killed += pc.killByTag(
+                'particlepreset:' + normalize(handleOrTag), true) || 0;
+            stopped = killed > 0;
         }
         return stopped;
     }

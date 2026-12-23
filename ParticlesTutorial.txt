@@ -217,7 +217,7 @@ values fall back to defaults):
 - duration 20..35960f firing time (default 120) for
   continuous_laser. The returned handle.duration adds a 40f
   splash tail; beam handle.duration likewise includes its tail.
-- width 4..160px (default 26), tint hex (default 0x9fd8ff;
+- width 4..160px (default 26), tint hex (default 0xa3d4fb;
   invalid tint falls back to the default).
 - priority: critical, high (default), normal, low, ambient or
   residue; invalid values warn and use high. Caller 'critical'
@@ -295,10 +295,16 @@ phase boundary (move the character there), then runs in (70f,
 140f total) at opts.to {x,y} or opts.toX + opts.toY (default
 destination x+192, y). Departure plays Absorb1 (pitch 112, volume 60), arrival plays
 Teleport (pitch 88, volume 60) at visible start; audio:false
-silences both. Each instance carries a unique default tag;
+silences both. Each instance carries a unique default tag
+(a custom opts.tag must be a non-empty string; a non-string
+tag is ignored and a generated unique tag is used instead);
 ParticlePresets.stop(handle) or handle.stop() cancels one
 instance and restores its sprite, stop('teleport_out') stops
-every live departure. Killing particles mid-phase also restores
+every live departure, stop('teleport_in') stops every live
+arrival, and stop('teleport') stops every live combined
+teleport. stop() returns false when nothing matched/killed
+(e.g. stop('teleport_in') during a departure). Killing
+particles mid-phase also restores
 the sprite. Starting a phase on a sprite already teleporting
 cancels and restores the earlier phase first.
 
@@ -343,17 +349,23 @@ at full opacity, then fade out over the final 32f while still
 sinking slowly. Each mote's fall distance jitters +-14px
 around 84px, so motes start fading at varied heights. x/y is
 the base center; the helix is 168px tall and 128px wide at the
-base by default, so the lines touch exactly at x, y-168. Line
-thickness tapers from 9px at the base to 3px at the touch
-point. The bottom end of each line trails off snake-style as
+base by default, so the lines touch exactly at x, y-168. The
+rendered line core tapers from ~4.5px at the base to ~1.5px
+at the touch point (helix_segment is a 64x8 graded-alpha
+ribbon; the nominal 9 -> 3 calibration in code reads at half
+that width, and the thinner read is the preferred one). The
+bottom end of each line trails off snake-style as
 the lines lengthen, fading through white (#f4f4f4) to
 transparent; the touch explosion fades both lines out
 completely over its first 16f while the motes burst radially,
-then fall their jittered ~84px before any fading starts. A soft Bell2
-chime (pitch 140, volume 38) marks the touch; audio:false silences it, an audio
+then fall their jittered ~84px before any fading starts. A soft Ice5
+chime (pitch 100, volume 40, maxConcurrent 2, so an all-target
+touch plays at most 2 simultaneous chimes) marks the touch;
+audio:false silences it, an audio
 object overrides name/volume/pitch. Each instance carries a
 unique default tag; ParticlePresets.stop(handle), handle.stop()
-or stop('helix_rise') cancels it.
+or stop(uniqueTag) cancels one instance, while
+stop('helix_rise') stops every live instance.
 
 Skill hookup: put $helix_rise in a skill's note. BattleEngine
 spawns helix_rise at each target's feet (screen space) when the
@@ -370,6 +382,25 @@ frame. Split hits the same way, e.g. $multihit:[30:0.5, 45:0.5]
 hits at the touch (120f) and 60f into the mote fall (180f).
 The action wait cap extends past the latest queued trigger, so
 long triggers are never cleared early.
+
+Authoring constraints (current behavior, not yet retuned):
+- Sync needs $multihit. Without it (or with an invalid token),
+  and on revive/buff/self/heal-on-undead paths, damage/healing
+  resolves at frame 0 while the touch/chime land 120f later.
+  $helix_rise on an item is inert.
+- Database effects/statuses and the database animation apply
+  at frame 0, before the touch; the animation cannot be
+  authored away (animationId <= 0 defaults to the attack
+  animation).
+- All-target cost: one helix spawns ~156 particles. Against
+  the 240/frame spawn cap (quality 0) a second simultaneous
+  helix is truncated and a third may spawn almost nothing
+  while its chime/damage still land; at quality 2 (cap 96)
+  even a single helix truncates. Prefer single-target use.
+- Resolve tail: the action wait extends past the latest
+  $multihit trigger, so $multihit:[30:1] holds the action
+  ~255f against the 216f preset; counter/victory/next action
+  wait out that tail.
 
 Options: duration 30..600f total (default 216; rise is 120/216
 and the mote burst 96/216 of it, motes falling ~84px (+-14px
@@ -404,12 +435,26 @@ slash begins fading (12f) the frame the next starts drawing,
 third fades after its draw; total 72f. A small impact_star
 flash marks each hit frame. Slash1 SE per slash start, pitch
 rising 100/112/125; audio:false silences, an audio object
-overrides name/volume/base pitch. x/y is the overlap center.
+overrides name/volume/base pitch (base pitch scales
+100/112/125, also for a replacement SE; non-finite
+volume/pitch/cooldown/maxConcurrent values fall back to the
+cue defaults, spawn:false silences). x/y is the overlap
+center, or anchor once with opts.targetBattler/battler or
+opts.targetSprite/sprite (sprite frame center, screen space
+inferred) or opts.targetCharacter/character (map character
+point, world space inferred); an unresolved anchor aborts
+the spawn, and a moving target is not tracked after spawn.
 Options: interval 8..120f (default 24), draw 4..interval
 (default 12), fade 4..60f (default 12), size 48..384px
 (default 168), angle base rotation radians, tint hex (default
-0xf4f4f4), space ('world' map / 'screen' battle), tag,
-priority, onComplete. Handle exposes hits [12,36,60] default.
+0xf4f4f4), space ('world' map / 'screen' battle; explicit
+space overrides anchor inference), tag, priority (critical,
+high default, normal, low, ambient or residue; invalid
+values warn and use high), onComplete. Handle exposes hits
+[12,36,60] default and center {x,y}. ParticlePresets.stop
+(handle), handle.stop() or stop(uniqueTag) cancels one
+instance; stop('tri_slash') stops every live instance.
+Force-killing the tag externally also cancels the handle.
 Skill hookup: put $tri_slash in a skill's note. BattleEngine
 spawns tri_slash at each target's frame center (screen space)
 when the action begins executing: one per target on all-target
@@ -425,7 +470,8 @@ Hit frames 12/36/60f = $multihit:[3:0.34, 9:0.33, 15:0.33], so
 a skill noted $tri_slash plus that $multihit lands its three
 damage splits exactly on the slash hit frames.
 New tintable textures: slash_straight 128x32, helix_segment
-64x16 (helix_rise line ribbon, flat alpha, no pinch gaps),
+64x8 (helix_rise line ribbon, graded alpha, rendered core
+~4.5px -> ~1.5px over the rise, no pinch gaps),
 claw_rake 128x128, pierce_lance 128x32, impact_star 128x128.
 Assets are git-ignored; install into img/particles/.
 

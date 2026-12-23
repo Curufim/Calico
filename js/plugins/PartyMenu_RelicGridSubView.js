@@ -63,7 +63,7 @@
     var NINE_CORNER_SIZE   = 32;
 
     var BTN_SRC_W          = 42;
-    var BTN_SRC_H          = 22;
+    var BTN_SRC_H          = 36;
     var BTN_LEFT_W         = 12;
     var BTN_MID_W          = 17;
     var BTN_RIGHT_W        = 12;
@@ -100,6 +100,8 @@
     // Inventory dot-shape & cell-count badge constants
     var INV_DOT_SIZE           = 3;
     var INV_DOT_GAP            = 1;
+    var INV_QTY_SHAPE_GAP      = 8;
+    var INV_NAME_QTY_GAP       = 6;
     var INV_STAR_COLOR         = '#f7b643';
     var INV_COUNT_COLOR        = '#a3d4fb';
     var INV_CELLS_COLOR        = '#fad18a';
@@ -2140,28 +2142,40 @@
             pos.x - this._pageRoot.x, pos.y - this._pageRoot.y);
     };
 
-    PartyMenu_RelicGridSubViewController.prototype._drawShapeDots = function(bmp, entry, rightEdgeX, rowTopY, rowH, dotColor) {
+    // Drawn dot-shape size under the existing fit caps (28px wide,
+    // rowH - 6 tall). Single-sourced so the inventory column width
+    // and each row's centering use identical geometry.
+    PartyMenu_RelicGridSubViewController.prototype._shapeDotsSize = function(entry, rowH) {
         var pitch = INV_DOT_SIZE + INV_DOT_GAP;
         var shapeW = Math.max(INV_DOT_SIZE, entry.spanCols * pitch - INV_DOT_GAP);
         var shapeH = Math.max(INV_DOT_SIZE, entry.spanRows * pitch - INV_DOT_GAP);
         var maxFitH = Math.max(INV_DOT_SIZE, rowH - 6);
         var maxFitW = Math.max(INV_DOT_SIZE, 28);
         var scale = Math.min(1, maxFitW / shapeW, maxFitH / shapeH);
+        return {
+            drawW: Math.max(INV_DOT_SIZE, Math.round(shapeW * scale)),
+            drawH: Math.max(INV_DOT_SIZE, Math.round(shapeH * scale)),
+            step: pitch * scale,
+            dotPx: Math.max(2, Math.round(INV_DOT_SIZE * scale))
+        };
+    };
 
-        var drawW = Math.max(INV_DOT_SIZE, Math.round(shapeW * scale));
-        var drawH = Math.max(INV_DOT_SIZE, Math.round(shapeH * scale));
-        var startX = Math.round(rightEdgeX - drawW);
-        var startY = Math.round(rowTopY + (rowH - drawH) * 0.5);
-        var step = pitch * scale;
-        var dotPx = Math.max(2, Math.round(INV_DOT_SIZE * scale));
+    // Dotted shapes own a fixed column (columnX/columnW, sized by
+    // the biggest drawn shape in the full grouped inventory);
+    // every shape is centered in it instead of right-aligned, so
+    // the quantity column left of it never shifts with shape width.
+    PartyMenu_RelicGridSubViewController.prototype._drawShapeDots = function(bmp, entry, columnX, columnW, rowTopY, rowH, dotColor) {
+        var size = this._shapeDotsSize(entry, rowH);
+        var startX = Math.round(columnX + (columnW - size.drawW) * 0.5);
+        var startY = Math.round(rowTopY + (rowH - size.drawH) * 0.5);
 
         for (var i = 0; i < entry.offsets.length; i++) {
             var off = entry.offsets[i];
-            var dx = Math.round(startX + off.dc * step);
-            var dy = Math.round(startY + off.dr * step);
-            bmp.fillRect(dx, dy, dotPx, dotPx, dotColor);
+            var dx = Math.round(startX + off.dc * size.step);
+            var dy = Math.round(startY + off.dr * size.step);
+            bmp.fillRect(dx, dy, size.dotPx, size.dotPx, dotColor);
         }
-        return drawW;
+        return size.drawW;
     };
 
     PartyMenu_RelicGridSubViewController.prototype._drawCellCountWithStar = function(bmp, cellCount, rightEdgeX, textY, rowH, textColor) {
@@ -2242,19 +2256,37 @@
             var maxRows = metrics.maxRows;
             var startRow = metrics.startRow;
             var visibleCount = Math.min(grouped.length - startRow, maxRows);
+            var rowDrawH = rowH - 2;
+
+            // Fixed right-side columns, sized over the full grouped
+            // inventory (not only visible rows) so neither column
+            // shifts while scrolling: the dotted-shape column takes
+            // the biggest drawn shape width and stays flush with
+            // the previous right edge; the quantity column left of
+            // it takes the widest '#x' text (plus the previous 4px
+            // slack) and centers every quantity in it.
+            var rightEdge = bmp.width - 18 + Math.round(INV_META_OFFSET_X);
+            var shapeColW = INV_DOT_SIZE;
+            var qtyColW = 0;
+            for (var g = 0; g < grouped.length; g++) {
+                shapeColW = Math.max(shapeColW,
+                    this._shapeDotsSize(grouped[g], rowDrawH).drawW);
+                qtyColW = Math.max(qtyColW,
+                    DC.text.width(grouped[g].count + 'x', INV_ROW_FONT_SIZE) + 4);
+            }
+            var shapeColX = rightEdge - shapeColW;
+            var qtyColX = shapeColX - INV_QTY_SHAPE_GAP - qtyColW;
 
             for (var i = 0; i < visibleCount; i++) {
                 var idx = startRow + i;
                 var entry = grouped[idx];
                 var ry = Math.round(listTop + 4 + i * rowH);
-                var rowDrawH = rowH - 2;
                 var sel = (idx === this._invIndex);
 
                 if (sel) {
                     bmp.fillRect(14, ry, bmp.width - 28, rowDrawH, 'rgba(247,182,67,0.18)');
                 }
 
-                var rightEdge = bmp.width - 18 + Math.round(INV_META_OFFSET_X);
                 var textY = Math.round(ry + INV_ROW_TEXT_OFFSET_Y);
 
                 // Row order: star + cell count (leftmost), relic name,
@@ -2271,10 +2303,11 @@
                 bmp.drawText(cellsStr, cellsX, textY + Math.round(INV_META_OFFSET_Y),
                     DC.text.width(cellsStr, INV_ROW_FONT_SIZE) + 2, rowDrawH, 'left');
 
-                var shapeW = this._drawShapeDots(
+                this._drawShapeDots(
                     bmp,
                     entry,
-                    rightEdge,
+                    shapeColX,
+                    shapeColW,
                     ry + Math.round(INV_META_OFFSET_Y),
                     rowDrawH,
                     sel ? '#f7b643' : '#b3bfe4'
@@ -2283,20 +2316,18 @@
                 bmp.fontSize = INV_ROW_FONT_SIZE;
                 bmp.outlineWidth = SMALL_OUTLINE_WIDTH;
                 var qtyStr = entry.count + 'x';
-                var qtyW = DC.text.width(qtyStr, INV_ROW_FONT_SIZE) + 4;
-                var qtyX = Math.round(rightEdge - shapeW - 8 - qtyW);
                 bmp.textColor = sel ? '#a3d4fb' : INV_COUNT_COLOR;
                 bmp.drawText(
                     qtyStr,
-                    qtyX,
+                    qtyColX,
                     textY + Math.round(INV_META_OFFSET_Y),
-                    qtyW,
+                    qtyColW,
                     rowDrawH,
-                    'right'
+                    'center'
                 );
 
                 var nameX = Math.round(cellsX + DC.text.width(cellsStr, INV_ROW_FONT_SIZE) + 8);
-                var nameW = Math.max(24, qtyX - nameX - 6);
+                var nameW = Math.max(24, qtyColX - nameX - INV_NAME_QTY_GAP);
                 bmp.fontSize = INV_ROW_FONT_SIZE;
                 bmp.outlineWidth = SMALL_OUTLINE_WIDTH;
                 drawAttrText(bmp, entry.name, nameX, textY, INV_ROW_FONT_SIZE,

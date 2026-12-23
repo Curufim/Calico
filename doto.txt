@@ -17,5 +17,5 @@
 [DONE] BattleEnemyHealth: when enemies die diamond appears and float up, remove that entirely, particle preset is present now. Tint on Heart sprites is too strong? idk its suppresing sprite texture entirely I can't see sprites coloring only its contour.
 [DONE] In BattleUI status effects icon should show in the sprite 32x32 full size, adjust position to accomodate this change.
 [DONE] BattleEnemyHealth: also adjust status effects icons here to show full size, and indent then left starting roman numerals gauge.
-RelicGrid_SubView: Inside inventory window make the dotted shapes have their own column column width base on biggest dot relic all dot relics centered and a '#x' quantity column indented center, right now the'#x' are starting in diferent positions depending on the dot relics.
+[DONE] RelicGrid_SubView: Inside inventory window make the dotted shapes have their own column column width base on biggest dot relic all dot relics centered and a '#x' quantity column indented center, right now the'#x' are starting in diferent positions depending on the dot relics.
 RelicGrid_SubView: In inventory when relic item doesn't give any ability hide 'Ability:none' label

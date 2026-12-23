@@ -278,8 +278,13 @@
     var CONFIRM_ANIM_FRAMES = 6;
     var CONFIRM_KICK_DIST   = 6;
     var CONFIRM_FLASH_COLOR = 'rgba(253,233,197,0.85)';
-    var HOVER_HIT_HALF_W    = 64;
-    var HOVER_HIT_HALF_H    = 22;
+    // N43: node hit area is the visual node bounds
+    // (getFocusBounds, current x/y/scale) plus this pad. Pad 4
+    // keeps node hit boxes disjoint at shipped geometry and
+    // clear of the Escape hint (Items bottom 509 + 4 = 513,
+    // hint top 515).
+    var NODE_HIT_PAD_X      = 4;
+    var NODE_HIT_PAD_Y      = 4;
 
     // K3: flee key. F is unmapped in stock MV and unused by battle
     // plugins; diamond shows an Escape hint while escape is allowed.
@@ -890,6 +895,20 @@
     // ================================================================
     var BOSS_HP_EMPTY_BMP = DoctrineCore.skin.load(BATTLE_SPRITE_DIR, 'bosshp');
     var BOSS_HP_FULL_BMP = DoctrineCore.skin.load(BATTLE_SPRITE_DIR, 'bosshp_full');
+    // N42: boss name (15px tall) sits below the boss sprite and
+    // must clear the enemy action gauge, whose top is BattleEngine
+    // 'Gauge Offset Y' below the feet (plugins.js 18 at head; the
+    // audit geometry had 11, where feet+3 struck through the name).
+    // Cap the name top so its bottom never passes the gauge top:
+    // offset 18 keeps the shipped feet+3 exactly, offset 11 moves
+    // the name to feet-4 (hearts are hidden for bosses). Fallback
+    // 11 mirrors BattleEngine's own parameter fallback.
+    var _bossGaugeOffsetRaw = (typeof PluginManager !== 'undefined')
+        ? PluginManager.parameters('BattleEngine')['Gauge Offset Y'] : null;
+    var BOSS_GAUGE_OFFSET_Y = _bossGaugeOffsetRaw
+        ? Number(_bossGaugeOffsetRaw) : 11;
+    if (isNaN(BOSS_GAUGE_OFFSET_Y)) BOSS_GAUGE_OFFSET_Y = 11;
+    var BOSS_NAME_Y_OFFSET = Math.min(3, BOSS_GAUGE_OFFSET_Y - 15);
 
     function Sprite_BossHpGauge() { this.initialize.apply(this, arguments); }
     Sprite_BossHpGauge.prototype = Object.create(Sprite.prototype);
@@ -1110,8 +1129,11 @@
             this._nameSprite.visible = nameEase > 0;
             this._nameSprite.opacity = Math.round(255 * nameEase);
             this._nameSprite.x = Math.round(bossSprite.x - this.x - 110);
-            this._nameSprite.y = Math.round(bossSprite.y + 3 - this.y +
-                (1 - nameEase) * 6);
+            // Entrance slide comes from above (-6) so the name
+            // never dips into the action gauge while fading in
+            // (N42); it settles down into BOSS_NAME_Y_OFFSET.
+            this._nameSprite.y = Math.round(bossSprite.y +
+                BOSS_NAME_Y_OFFSET - this.y - (1 - nameEase) * 6);
         } else this._nameSprite.visible = false;
         this._drawEntranceFx(ef, clipLeft, clipRight, sweepW);
     };
@@ -1191,8 +1213,8 @@
         this.opacity = 0;
         this.visible = false;
 
-        this._lastTimer = -1;
         this._lastAction = '';
+        this._lastAnnounceReady = false;
         this._bobPhase = 0;
         this._currentY = ANN_TOP_Y - 5;
 
@@ -1305,9 +1327,17 @@
             ? ANN_CHOOSE_TARGET_TEXT
             : (shouldShow ? String(ann.action) : '');
 
-        if (nextAction !== this._lastAction || (ann && ann.timer !== this._lastTimer && ANNOUNCE_BMP && ANNOUNCE_BMP.isReady())) {
+        // N46: refresh only when the displayed text changes or
+        // the announce sheet readiness flips. The timer
+        // decrements every frame for the whole announcement and
+        // must not key the rebuild (new mid slices + text Bitmap
+        // per frame). A repeated identical action after a gap
+        // still refreshes via the intervening '' text.
+        var announceReady = !!(ANNOUNCE_BMP && ANNOUNCE_BMP.isReady());
+        if (nextAction !== this._lastAction ||
+                announceReady !== this._lastAnnounceReady) {
             this._lastAction = nextAction;
-            this._lastTimer = ann ? ann.timer : -1;
+            this._lastAnnounceReady = announceReady;
             this._refreshText(nextAction);
         }
 
@@ -1512,7 +1542,7 @@
 
         this._previewSprite = new Sprite(DoctrineCore.gauge.solid('#a7f5c2'));
         this._previewSprite.visible = false;
-        this.addChild(this._previewSprite);
+        // Added after trail/fill below (N44).
 
         this._trailSprite = new Sprite(BAR_ASSETS[kind].full);
         this._trailSprite.opacity = BAR_TRAIL_OPACITY;
@@ -1521,6 +1551,15 @@
 
         this._fillSprite = new Sprite(BAR_ASSETS[kind].full);
         this.addChild(this._fillSprite);
+
+        // N44: preview above trail and fill (a damage/cost
+        // preview segment lies exactly over current fill and was
+        // hidden under it), below impact/gain/ghost, the ready
+        // diamond and FX. HP order: bg, trail, fill, preview,
+        // impact, gain, ghost, fx. Action re-adds below keep
+        // preview above fill and below ghost/ready/fx (impact
+        // and gain never show on the action gauge).
+        this.addChild(this._previewSprite);
 
         this._impactSprite = new Sprite(DoctrineCore.gauge.solid('#f4f4f4'));
         this._impactSprite.visible = false;
@@ -1535,8 +1574,11 @@
         this.addChild(this._ghostSprite);
 
         if (kind === 'action') {
+            // Re-adding moves a child to the top; keep the N44
+            // order (preview above fill, below ghost/ready).
             this.addChild(this._trailSprite);
             this.addChild(this._fillSprite);
+            this.addChild(this._previewSprite);
             this.addChild(this._ghostSprite);
             // ready_diamond.png 12x12 at right tip, desaturated
             // file tinted by speed state.
@@ -1757,7 +1799,16 @@
         }
 
         if (this._kind === 'action') {
-            var isFull = targetRatio >= 1.0;
+            // N53: ready diamond, full-charge burst and ambient
+            // motes require a living actor, not charge alone. A
+            // full-charge actor killed during resolution drops the
+            // marker at once and spawns no further particles;
+            // already-spawned motes finish their fade. _wasFull
+            // tracks this gated state, so a revive at full charge
+            // replays the burst (paired with the ready SE, S9).
+            var dead = !!(this._actor && this._actor.isDead &&
+                this._actor.isDead());
+            var isFull = !dead && targetRatio >= 1.0;
             if (this._readyDiamond) {
                 this._readyDiamond.visible = isFull;
                 var diamondScale = isFull && this._wasFull ? 1 :
@@ -2097,6 +2148,7 @@
         this._stateKey = '';
         this._hudActive = false;
         this._hudTargeted = false;
+        this._hudQueueRank = 0;
 
         this._frameSprite = new Sprite(EMPTY_ICON_FRAME_BMP);
         this.addChild(this._frameSprite);
@@ -2225,9 +2277,10 @@
         bmp._setDirty();
     };
 
-    Sprite_AllyPortrait.prototype.setHudState = function(active, targeted) {
+    Sprite_AllyPortrait.prototype.setHudState = function(active, targeted, queueRank) {
         this._hudActive = !!active;
         this._hudTargeted = !!targeted;
+        this._hudQueueRank = Number(queueRank) || 0;
     };
 
     Sprite_AllyPortrait.prototype.update = function() {
@@ -2297,8 +2350,17 @@
             this._faceSprite.opacity = 255;
         }
 
-        this._readyDiamond.visible = ready;
-        if (ready) {
+        // N48: the 24x24 queue numeral at container (-10,-10)
+        // entirely covers this 12x12 diamond at portrait (0,0)
+        // (container (2,2)) whenever a rank I-III shows, so the
+        // diamond contributes nothing then; suppress it. Ready
+        // state stays legible via the numeral and the action
+        // gauge diamond (S10). The ready reaction hop above
+        // still keys on `ready` itself.
+        var showReadyDiamond = ready &&
+            !(this._hudQueueRank >= 1 && this._hudQueueRank <= 3);
+        this._readyDiamond.visible = showReadyDiamond;
+        if (showReadyDiamond) {
             var scale = 1 + Math.sin(Graphics.frameCount * 0.3) * 0.1;
             this._readyDiamond.scale.x = scale;
             this._readyDiamond.scale.y = scale;
@@ -2581,8 +2643,9 @@
             row.slideX += (targetSlide - row.slideX) * 0.35;
             if (Math.abs(targetSlide - row.slideX) < 0.1) row.slideX = targetSlide;
             row.container.x = Math.round(row.baseX + row.slideX);
-            row.portrait.setHudState(active, targeted);
-            self._drawQueuePip(row, hudQueueRank(row.actor));
+            var queueRank = hudQueueRank(row.actor);
+            row.portrait.setHudState(active, targeted, queueRank);
+            self._drawQueuePip(row, queueRank);
             self._drawStatusIcons(row);
 
             if (!row._satCache) row._satCache = { lastSat: null, filter: null };
@@ -2600,7 +2663,11 @@
 
         for (var j = 0; j < members.length; j++) {
             var a = members[j];
-            var isFull = (a._charge || 0) >= 1.0;
+            // N53: ready SE keys on the same living-and-full
+            // state as the gauge marker/particles (S9 pairing);
+            // a revive at full charge replays it with the burst.
+            var isFull = !(a.isDead && a.isDead()) &&
+                (a._charge || 0) >= 1.0;
             var wasFull = !!this._lastFull[a._actorId];
             if (isFull && !wasFull) {
                 AudioManager.playSe({
@@ -2759,9 +2826,29 @@
         this.y = this._baseY;
     };
 
+    // N45: the built key must be composed in exactly one place.
+    // setEnabled compared label:flag while _rebuildBar stored
+    // label:flag:repeatCount, so the guard never matched and
+    // every per-frame _refreshNodeStates rebuilt all four nodes
+    // (new label Bitmap each). The key also carries sheet
+    // readiness: a node first built on the fallback rect before
+    // actionmenu.png loads rebuilds once when the sheet arrives,
+    // instead of latching the fallback (or rebuilding forever
+    // if the sheet is missing).
+    Sprite_DiamondActionNode.prototype._sheetReady = function() {
+        return !!(ACTION_MENU_SHEET_BMP && ACTION_MENU_SHEET_BMP.isReady());
+    };
+
+    Sprite_DiamondActionNode.prototype._expectedBuiltKey = function(enabled, repeatCount) {
+        return this._label + ':' + !!enabled + ':' + repeatCount +
+            ':' + (this._sheetReady() ? 'sheet' : 'fallback');
+    };
+
     Sprite_DiamondActionNode.prototype.setEnabled = function(enabled) {
         var flag = !!enabled;
-        if (this._enabled === flag && this._builtKey === this._label + ':' + flag) return;
+        var repeatCount = this._repeatCount || this._computeRepeatCount();
+        if (this._enabled === flag &&
+                this._builtKey === this._expectedBuiltKey(flag, repeatCount)) return;
         this._enabled = flag;
         this._rebuildBar();
     };
@@ -2778,7 +2865,8 @@
 
     Sprite_DiamondActionNode.prototype.setRepeatCount = function(count) {
         var safeCount = Math.max(1, count || 1);
-        if (this._repeatCount === safeCount && this._builtKey === this._label + ':' + this._enabled + ':' + safeCount) {
+        if (this._repeatCount === safeCount &&
+                this._builtKey === this._expectedBuiltKey(this._enabled, safeCount)) {
             return;
         }
         this._repeatCount = safeCount;
@@ -2813,11 +2901,12 @@
     Sprite_DiamondActionNode.prototype._rebuildBar = function() {
         this._clearParts();
         var repeatCount = this._repeatCount || this._computeRepeatCount();
-        this._builtKey = this._label + ':' + this._enabled + ':' + repeatCount;
+        this._repeatCount = repeatCount;
+        this._builtKey = this._expectedBuiltKey(this._enabled, repeatCount);
 
         var totalBodyW = repeatCount * ACTION_BODY_W;
         var halfIcon = ACTION_SPRITE_H * 0.5;
-        var sheetBmp = (ACTION_MENU_SHEET_BMP && ACTION_MENU_SHEET_BMP.isReady())
+        var sheetBmp = this._sheetReady()
             ? ACTION_MENU_SHEET_BMP
             : DoctrineCore.skin.fallbackRect(ACTION_BODY_W + ACTION_BORDER_W, ACTION_SPRITE_H, 'rgba(40,51,98,0.9)', '#acb9e2');
 
@@ -3310,9 +3399,16 @@
         for (var n = 0; n < this._nodes.length; n++) {
             var nd = this._nodes[n];
             if (!nd || !nd.visible) continue;
-            var nx = nd._baseX + ox;
-            var ny = nd._baseY + oy;
-            if (Math.abs(px - nx) <= HOVER_HIT_HALF_W && Math.abs(py - ny) <= HOVER_HIT_HALF_H) {
+            // N43: test the visual node (icon + label body,
+            // extending left for Attack/Magic, right for
+            // Special/Items) at its current x/y/scale, so the
+            // selected offset, wiggle and scale are honoured,
+            // instead of a fixed 128x44 box on the anchor.
+            var b = nd.getFocusBounds();
+            var left = b.x + ox - NODE_HIT_PAD_X;
+            var top = b.y + oy - NODE_HIT_PAD_Y;
+            if (px >= left && px <= left + b.w + NODE_HIT_PAD_X * 2 &&
+                    py >= top && py <= top + b.h + NODE_HIT_PAD_Y * 2) {
                 return { index: n, node: nd };
             }
         }

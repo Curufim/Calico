@@ -85,17 +85,12 @@
     var EXP_GAUGE_H = 12;
     var HP_GAUGE_H = 11;
     var MP_GAUGE_H = 10;
-    // coin.png sheet: seven 32x32 frames (224x32). Normal loop
-    // 0..6 repeat at 8f/frame, matching Scene_PartyMenu gold HUD.
-    var COIN_FRAME_W = 32;
-    var COIN_FRAME_H = 32;
-    var COIN_FRAME_COUNT = 7;
-    var COIN_FRAME_DUR = 8;
+    // coin.png sheet/timing single-sourced in DoctrineCore.coin:
+    // frame 0 settled, one 0..6 loop at 8f/frame after every 9s.
+    // Each EndScreen owns an independent animator.
+    var COIN_FRAME_W = DC.coin.frameW;
+    var COIN_FRAME_H = DC.coin.frameH;
     var COIN_DISPLAY_SIZE = 30;
-    function coinFrameAt(frameCount) {
-        return Math.floor((frameCount || 0) / COIN_FRAME_DUR) %
-            COIN_FRAME_COUNT;
-    }
 
     // Retained only for the direct result_frame Bitmap.load below
     // (ImageManager cache would stall on a missing asset).
@@ -177,6 +172,8 @@
         this.levelSePlayed = {};
         this.hoverKey = null;
         this.idleFrame = 0;
+        this._coinAnimator = DC.coin.createAnimator();
+        this._coinIcons = [];
         this.build();
     }
 
@@ -475,24 +472,14 @@
             cell._iconCell = iconCell;
             if (entry.gold) {
                 iconCell.setIcon(loadBmp('coin'), {
-                    x: 0, y: 0,
+                    x: (this._coinAnimator ?
+                        this._coinAnimator.frame : 0) * COIN_FRAME_W,
+                    y: 0,
                     width: COIN_FRAME_W, height: COIN_FRAME_H
                 });
-                var coinIcon = iconCell._icon;
-                var syncCoin = function(spr) {
-                    if (spr.bitmap && spr.bitmap.isReady() &&
-                            spr.bitmap.width > 0) {
-                        spr.setFrame(
-                            coinFrameAt(Graphics.frameCount) *
-                                COIN_FRAME_W,
-                            0, COIN_FRAME_W, COIN_FRAME_H);
-                        var sc = COIN_DISPLAY_SIZE / COIN_FRAME_W;
-                        spr.scale.x = sc; spr.scale.y = sc;
-                    }
-                };
-                syncCoin(coinIcon);
-                if (!this._coinSyncs) this._coinSyncs = [];
-                this._coinSyncs.push(function() { syncCoin(coinIcon); });
+                if (!this._coinIcons) this._coinIcons = [];
+                this._coinIcons.push(iconCell._icon);
+                this._syncCoinIcons();
             } else {
                 var idx = entry.item.iconIndex || 0;
                 iconCell.setIcon(iconSet, {
@@ -520,6 +507,14 @@
             more.x = startX; more.y = lootH / 2 - 24;
             setText(more, '+' + (entries.length - maxCells) + ' more');
             this.lootCont.addChild(more);
+        }
+    };
+
+    EndScreen.prototype._syncCoinIcons = function() {
+        var frame = this._coinAnimator ? this._coinAnimator.frame : 0;
+        var icons = this._coinIcons || [];
+        for (var i = 0; i < icons.length; i++) {
+            DC.coin.setFrame(icons[i], frame, COIN_DISPLAY_SIZE);
         }
     };
 
@@ -578,9 +573,13 @@
             !($gameMessage.scrollMode && $gameMessage.scrollMode())))) {
             Scene_Base.prototype.update.call(this.scene);
         }
-        if (this._coinSyncs) {
-            for (var i = 0; i < this._coinSyncs.length; i++) this._coinSyncs[i]();
+        if (!this._coinAnimator) {
+            this._coinAnimator = DC.coin.createAnimator();
         }
+        DC.coin.updateAnimator(this._coinAnimator);
+        // Sync every frame: covers late coin bitmap load as well
+        // as frame changes; one loot coin, negligible cost (S15).
+        this._syncCoinIcons();
         var input = this.frame > 6 &&
             (TouchInput.isTriggered() || Input.isTriggered('ok') ||
              Input.isTriggered('cancel') || Input.isTriggered('escape'));

@@ -115,7 +115,8 @@
  * DoctrineCore is a hard requirement: visual consumers throw a clear
  * error at load when window.DoctrineCore is absent. No fallbacks.
  * API: window.DoctrineCore.{snake,tooltip,gauge,skin,text,motion,
- * pointer,cache,diamond,state,button,iconCell,dim,sparkle,audio}.
+ * pointer,cache,diamond,state,button,iconCell,inventory,coin,dim,
+ * sparkle,audio}.
  * Frame pacing lives in FramePacing.js, not DoctrineCore.
  * Snake exemplar: DoctrineCore.snake.createRect({color:'green',
  * thickness:3,length:140,speed:3}) or {color:'red'} etc. Default
@@ -1436,7 +1437,7 @@
     // ---- button (S6/S7/S9/S22 canonical) ----
     var BTN_SHEET = 'button', BTN_DIR = 'img/battle/';
     var BTN_LEFT_W = 12, BTN_MID_W = 17, BTN_RIGHT_W = 12;
-    var BTN_SRC_H = 22, BTN_RENDER_H = 36, BTN_FONT_SIZE = 15;
+    var BTN_SRC_H = 36, BTN_RENDER_H = 36, BTN_FONT_SIZE = 15;
     var BTN_MIN_INNER = 24, BTN_PAD_X = 2;
     // S22 canonical width: repeated-middle three-slice at uniform
     // scaleY. Single source; consumers must not copy this formula.
@@ -1662,6 +1663,132 @@
         gridFill: GRID_FILL_COLOR
     };
 
+    // ---- inventory cells (99 cap) ----
+    // One entry per rendered cell. Party inventory only: MV
+    // allItems()/numItems() count carried stock, equipped weapons
+    // and armor are not in those counts. Item stacks come first in
+    // allItems() order, then gold stacks after the last item cell.
+    // Gold is presentation-only (selectable:false). Zero gold still
+    // yields one 0 cell so the amount reads as zero, not missing.
+    var INVENTORY_CELL_MAX = 99;
+    function splitStackCount(count, includeZero) {
+        var total = Math.max(0, Math.floor(Number(count) || 0));
+        if (total <= 0) return includeZero ? [0] : [];
+        var stacks = [];
+        while (total > INVENTORY_CELL_MAX) {
+            stacks.push(INVENTORY_CELL_MAX);
+            total -= INVENTORY_CELL_MAX;
+        }
+        stacks.push(total);
+        return stacks;
+    }
+    function inventoryEntries(opts) {
+        opts = opts || {};
+        var limit = (opts.limit != null) ?
+            Math.max(0, Math.floor(Number(opts.limit) || 0)) : Infinity;
+        var entries = [];
+        var party = (typeof $gameParty !== 'undefined') ? $gameParty : null;
+        var items = (party && party.allItems) ? party.allItems() : [];
+        for (var i = 0; i < items.length && entries.length < limit; i++) {
+            var item = items[i];
+            if (!item || !item.name || !party.numItems) continue;
+            var total = Math.max(0, Math.floor(Number(
+                party.numItems(item)) || 0));
+            if (total <= 0) continue;
+            var stacks = splitStackCount(total, false);
+            for (var s = 0; s < stacks.length &&
+                    entries.length < limit; s++) {
+                entries.push({
+                    item: item, count: stacks[s], total: total,
+                    stackIndex: s, stackCount: stacks.length,
+                    gold: false, selectable: true
+                });
+            }
+        }
+        if (opts.includeGold !== false) {
+            var goldTotal = (party && typeof party.gold === 'function') ?
+                Math.max(0, Math.floor(Number(party.gold()) || 0)) : 0;
+            var goldStacks = splitStackCount(goldTotal,
+                opts.includeZeroGold !== false);
+            for (var g = 0; g < goldStacks.length &&
+                    entries.length < limit; g++) {
+                entries.push({
+                    item: { name: 'Gold', iconIndex: -1 },
+                    count: goldStacks[g], total: goldTotal,
+                    stackIndex: g, stackCount: goldStacks.length,
+                    gold: true, selectable: false
+                });
+            }
+        }
+        return entries;
+    }
+    var inventory = {
+        cellMax: INVENTORY_CELL_MAX,
+        splitCount: splitStackCount,
+        entries: inventoryEntries
+    };
+
+    // ---- coin sheet animation ----
+    // coin.png: seven 32x32 frames. Settled state is frame 0. Each
+    // surface owns an independent animator: frame 1 first appears
+    // after 540 updates (9s at 60fps), frames advance every 8f
+    // through frame 6, then frame 0 returns. The 56f play window
+    // includes the frame-0 segment immediately before frame 1, so
+    // the cycle is 532f frozen lead-in + 56f loop = 588f and the
+    // frame-1 beat repeats every 540f.
+    var COIN_FRAME_W = 32;
+    var COIN_FRAME_H = 32;
+    var COIN_FRAME_COUNT = 7;
+    var COIN_FRAME_DUR = 8;
+    var COIN_WAIT_FRAMES = 540;
+    var COIN_PLAY_FRAMES = COIN_FRAME_COUNT * COIN_FRAME_DUR;
+    var COIN_CYCLE_FRAMES = COIN_WAIT_FRAMES - COIN_FRAME_DUR +
+        COIN_PLAY_FRAMES;
+    function coinFrameAtTick(tick) {
+        var t = Math.floor(Number(tick) || 0) % COIN_CYCLE_FRAMES;
+        if (t < 0) t += COIN_CYCLE_FRAMES;
+        var playStart = COIN_WAIT_FRAMES - COIN_FRAME_DUR;
+        if (t < playStart) return 0;
+        return Math.min(COIN_FRAME_COUNT - 1,
+            Math.floor((t - playStart) / COIN_FRAME_DUR));
+    }
+    var coin = {
+        frameW: COIN_FRAME_W,
+        frameH: COIN_FRAME_H,
+        frameCount: COIN_FRAME_COUNT,
+        frameDur: COIN_FRAME_DUR,
+        waitFrames: COIN_WAIT_FRAMES,
+        playFrames: COIN_PLAY_FRAMES,
+        cycleFrames: COIN_CYCLE_FRAMES,
+        frameAtTick: coinFrameAtTick,
+        createAnimator: function() { return { tick: 0, frame: 0 }; },
+        resetAnimator: function(animator) {
+            if (animator) { animator.tick = 0; animator.frame = 0; }
+            return 0;
+        },
+        updateAnimator: function(animator) {
+            if (!animator) return 0;
+            animator.tick = ((Math.floor(Number(animator.tick) || 0) + 1) %
+                COIN_CYCLE_FRAMES);
+            animator.frame = coinFrameAtTick(animator.tick);
+            return animator.frame;
+        },
+        setFrame: function(sprite, frame, displaySize) {
+            if (!sprite || !sprite.bitmap || !sprite.bitmap.isReady() ||
+                    sprite.bitmap.width <= 0) return false;
+            var f = Math.max(0, Math.min(COIN_FRAME_COUNT - 1,
+                Math.floor(Number(frame) || 0)));
+            sprite.setFrame(f * COIN_FRAME_W, 0,
+                COIN_FRAME_W, COIN_FRAME_H);
+            if (displaySize) {
+                var sc = displaySize / COIN_FRAME_W;
+                sprite.scale.x = sc;
+                sprite.scale.y = sc;
+            }
+            return true;
+        }
+    };
+
     window.DoctrineCore = {
         version: '1.0',
         config: CFG,
@@ -1674,7 +1801,8 @@
         text: text, motion: motion, pointer: pointer,
         cache: { make: makeCache, shared: sharedCache, bitmap: cachedBitmap },
         diamond: diamond, state: state, button: button,
-        iconCell: iconCell, dim: dim, sparkle: sparkle, audio: audio
+        iconCell: iconCell, inventory: inventory, coin: coin,
+        dim: dim, sparkle: sparkle, audio: audio
     };
     // Compatibility export for contour consumers during migration.
     window.Sprite_BattlerEdgeSnake = Sprite_BattlerEdgeSnake;
