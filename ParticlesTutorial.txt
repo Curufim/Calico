@@ -427,12 +427,16 @@ Battle test (screen pixels, first enemy feet):
       { space: 'screen' });
 
 tri_slash is a sequenced preset: 3
-straight slashes (slash_straight), same size (168px default),
+straight slashes (slash_straight), same size (128px default),
 different angles, loosely overlapping the spawn center, drawn
-in sequence at equal interval. Default interval 24f, draw 12f:
-slashes start at 0/24/48f, hit frames 12/36/60f, each previous
-slash begins fading (12f) the frame the next starts drawing,
-third fades after its draw; total 72f. A small impact_star
+in sequence at equal interval. Default interval 24f, draw 12f, fade 20f:
+slashes start at 0/24/48f, hit frames 12/36/60f. Each slash
+is 16 cropped texture segments revealed by a fast stroke head
+travelling start-to-finish; the moment drawing completes, a
+soft fade front travels the same direction over 20f, thinning
+the line as it passes. Slices are independent: fading is not
+triggered by the next slash, and each slice overlaps the next
+by 8f; total 80f. A small impact_star
 flash marks each hit frame. Slash1 SE per slash start, pitch
 rising 100/112/125; audio:false silences, an audio object
 overrides name/volume/base pitch (base pitch scales
@@ -445,8 +449,8 @@ inferred) or opts.targetCharacter/character (map character
 point, world space inferred); an unresolved anchor aborts
 the spawn, and a moving target is not tracked after spawn.
 Options: interval 8..120f (default 24), draw 4..interval
-(default 12), fade 4..60f (default 12), size 48..384px
-(default 168), angle base rotation radians, tint hex (default
+(default 12), fade 4..60f (default 20), size 48..384px
+(default 128), angle base rotation radians, tint hex (default
 0xf4f4f4), space ('world' map / 'screen' battle; explicit
 space overrides anchor inference), tag, priority (critical,
 high default, normal, low, ambient or residue; invalid
@@ -461,7 +465,7 @@ when the action begins executing: one per target on all-target
 skills, ally and enemy targets alike. Combined with $magical,
 the slashes fire after the cast resolves. Untagged skills spawn
 nothing. The spawn center is resolved once at execution; a
-moving battler is not tracked during the 72f sequence.
+moving battler is not tracked during the 80f sequence.
 
 Damage timing (shared clock): the tri_slash spawn and the
 $multihit elapsed counter share frame zero (both start in

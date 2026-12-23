@@ -1,0 +1,11 @@
+IDEAS
+
+[01] Shield / overhealth mechanic
+Shield pool per battler, damage absorption before HP, HUD gauge segment, expiry/decay rules, save persistence.
+Integration: damage pipeline, multihit, DoT/status ticks, healing interaction, death check, enemy AI targeting, battle log/popups, PartyMenu status display, save/load.
+Decisions required: cap relative max HP, stack/refresh, duration, decay, heal overflow conversion, shield-only damage types, piercing, dispel, display color/position.
+
+[02] Snake highlight follows sprite visible areas in menus instead of window boundaries
+Alpha mask extraction per sprite, contour trace cached, snake path resampled per frame.
+Implementation: marching-squares contour, path simplification, corner smoothing, dash travel along arbitrary perimeter, holes/disconnected regions, scaling/rotation, tint/opacity.
+Risk: noisy contours on detailed sprites, legibility loss, performance spikes on large windows.

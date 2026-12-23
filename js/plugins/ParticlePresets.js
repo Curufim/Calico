@@ -76,8 +76,11 @@
  * overlapping the spawn center, drawn in sequence at equal
  * interval (default starts 0/24/48f, draw 12f, hits 12/36/60f;
  * $multihit:[3:0.34, 9:0.33, 15:0.33] lands damage on the hit
- * frames). When the next slash starts drawing the previous
- * begins fading; Slash1 SE per slash, pitch rising 100/112/125.
+ * frames). Each slash is 16 texture segments: a fast stroke
+ * head reveals it start-to-finish, then immediately on draw
+ * completion a soft fade front travels the same direction
+ * over 20f, independent of the next slash (total 80f).
+ * Slash1 SE per slash, pitch rising 100/112/125.
  * Manual spawn may anchor once via opts.targetBattler/battler
  * or targetSprite/sprite (sprite frame center, screen space)
  * or targetCharacter/character (world space); a moving target
@@ -2510,11 +2513,18 @@
     // tri_slash (sequenced preset; BattleEngine $tri_slash hookup): 3 straight
     // slashes, same size, different angles, loosely overlapping
     // the spawn center. Sequence at equal interval: slash n
-    // starts at n*interval, draws over `draw` frames (hit frame
-    // = start+draw), and begins fading the frame the next slash
-    // starts drawing. Third slash fades after its draw. Default
-    // interval 24 / draw 12: starts 0/24/48, hits 12/36/60,
-    // total 72f. Slash1 SE per slash, pitch 100/112/125.
+    // starts at n*interval and draws over `draw` frames (hit
+    // frame = start+draw). Each slash is built from 16 cropped
+    // texture segments (frameCols 16 over the 128px sheet, exact
+    // 8px slices). A stroke head reveals the segments in order;
+    // the frame drawing completes, a soft directional fade
+    // front starts at the stroke origin and travels to the tip
+    // over `fade` frames, thinning as it passes. Slices are
+    // independent: fading is never triggered by, or synced to,
+    // the next slash. Default interval 24 / draw 12 / fade 20:
+    // starts 0/24/48, hits 12/36/60, each slice lives 32f and
+    // overlaps the next by 8f, total 80f. Slash1 SE per slash,
+    // pitch 100/112/125.
     var _triSeq = 0;
     var _triHandles = [];
     // N96: validate against the ParticleCore accepted priorities
@@ -2673,8 +2683,8 @@
         var priority = triPriority(opts);
         var interval = Math.round(laserClamp(opts.interval, 8, 120, 24));
         var draw = Math.round(laserClamp(opts.draw, 4, interval, Math.min(12, interval)));
-        var fade = Math.round(laserClamp(opts.fade, 4, 60, 12));
-        var size = laserClamp(opts.size, 48, 384, 168);
+        var fade = Math.round(laserClamp(opts.fade, 4, 60, 20));
+        var size = laserClamp(opts.size, 48, 384, 128);
         var space = opts.space;
         if (space != null && space !== 'world' && space !== 'screen') {
             laserWarn('tri_slash invalid space "' + space + '"; using world.');
@@ -2707,37 +2717,72 @@
             (function(n) {
                 var ang = baseAngle + angles[n];
                 var start = n * interval;
-                var fadeStart = (n < 2) ? (n + 1) * interval : start + draw;
+                var fadeStart = start + draw;
                 var cx = x + Math.cos(ang) * offAxis[n] - Math.sin(ang) * offPerp[n];
                 var cy = y + Math.sin(ang) * offAxis[n] + Math.cos(ang) * offPerp[n];
                 var sc = size / 128;
-                add({
-                    image: 'slash_straight',
-                    scaleStart: sc, scaleEnd: sc,
-                    onUpdate: function(p) {
-                        var age = p.age - start;
-                        if (age < 0 || age > fadeStart - start + fade) {
-                            p.opacity = 0; return;
-                        }
-                        var dt = clamp01(age / draw);
-                        var ease = 1 - Math.pow(1 - dt, 2.2);
-                        var ft = clamp01((p.age - fadeStart) / fade);
-                        // Tip sweeps: center travels along the slash
-                        // axis while length grows to full size.
-                        var shift = (ease - 1) * size * 0.32;
-                        p.x = cx + Math.cos(ang) * shift;
-                        p.y = cy + Math.sin(ang) * shift;
-                        p.rotation = ang;
-                        p.startScaleX = p.endScaleX =
-                            sc * (0.18 + 0.82 * ease);
-                        p.startScaleY = p.endScaleY =
-                            sc * (1 - 0.45 * ft * ft);
-                        p.tint = tint;
-                        p.opacity = Math.round(255 *
-                            Math.min(1, age / Math.max(1, draw * 0.45)) *
-                            Math.pow(1 - ft, 1.4));
-                    }
-                });
+                var cosA = Math.cos(ang), sinA = Math.sin(ang);
+                var segments = 16;
+                function smooth(v) {
+                    v = clamp01(v);
+                    return v * v * (3 - 2 * v);
+                }
+                for (var seg = 0; seg < segments; seg++) {
+                    (function(seg) {
+                        // Segment center along the stroke, 0 at the
+                        // origin end and 1 at the tip end.
+                        var u = (seg + 0.5) / segments;
+                        var along = (u - 0.5) * size;
+                        var sx0 = cx + cosA * along;
+                        var sy0 = cy + sinA * along;
+                        add({
+                            image: 'slash_straight',
+                            frameCols: segments, frameRows: 1,
+                            frameIndex: seg,
+                            scaleStart: sc, scaleEnd: sc,
+                            onUpdate: function(p) {
+                                var age = p.age - start;
+                                if (age < 0 ||
+                                        age > draw + fade) {
+                                    p.opacity = 0; return;
+                                }
+                                // Stroke head: fast ease-out travel
+                                // origin -> tip over `draw` frames.
+                                // Segments reveal as the head passes,
+                                // with a one-segment soft edge, so
+                                // the line reads as drawn, not grown.
+                                var dt = clamp01(age / draw);
+                                var head = 1 - Math.pow(1 - dt, 2.2);
+                                var reveal = smooth(
+                                    (head - u) * segments + 0.5);
+                                // Directional fade: starts the frame
+                                // drawing completes, front travels
+                                // origin -> tip over `fade` frames
+                                // with a soft 22%-of-length edge.
+                                // Independent of the next slash.
+                                var ft = clamp01(
+                                    (p.age - fadeStart) / fade);
+                                var front = -0.11 + 1.22 *
+                                    smooth(ft);
+                                var remain = (ft <= 0) ? 1 :
+                                    smooth((u - front) / 0.22 + 0.5);
+                                p.x = sx0; p.y = sy0;
+                                p.rotation = ang;
+                                // Slight overlap hides segment seams
+                                // under rotation; thickness settles
+                                // as the head passes and thins as
+                                // the fade front passes.
+                                p.startScaleX = p.endScaleX = sc * 1.12;
+                                p.startScaleY = p.endScaleY = sc *
+                                    (0.72 + 0.28 * reveal) *
+                                    (0.62 + 0.38 * remain);
+                                p.tint = tint;
+                                p.opacity = Math.round(255 *
+                                    reveal * remain);
+                            }
+                        });
+                    })(seg);
+                }
                 // Small impact star flash at the hit frame.
                 add({
                     image: 'impact_star', blend: 'add',
