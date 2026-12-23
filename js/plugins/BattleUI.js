@@ -2780,14 +2780,14 @@
         this._iconSprite.y = 0;
         this.addChild(this._iconSprite);
 
-        // Resolved attack skill icon above the diamond icon
-        // (diamond below, database attack above), native IconSet
-        // cell. Shown always, default skill 1 included.
+        // Resolved attack skill icon right on top of the diamond
+        // icon, fully overlapping at the same center, native
+        // IconSet cell. Shown always, default skill 1 included.
         this._skillIconSprite = new Sprite(ImageManager.loadSystem('IconSet'));
         this._skillIconSprite.anchor.x = 0.5;
         this._skillIconSprite.anchor.y = 0.5;
         this._skillIconSprite.x = 0;
-        this._skillIconSprite.y = -26;
+        this._skillIconSprite.y = 0;
         this._skillIconSprite.visible = false;
         this.addChild(this._skillIconSprite);
 
@@ -2894,10 +2894,10 @@
     };
 
     Sprite_DiamondActionNode.prototype.setAttackSkill = function(skill) {
-        // Label and icon always come from the resolved attack
-        // skill in the database, including default skill 1 when
-        // no $attack tag overrides it.
-        var label = (skill && skill.name) ? skill.name : 'Attack';
+        // Label always reads 'Attack', never the override skill
+        // name; only the database icon swaps with the resolved
+        // attack skill, default skill 1 included.
+        var label = 'Attack';
         var iconIndex = skill ? (skill.iconIndex || 0) : 0;
         var showIcon = !!skill;
         if (this._attackSkillId === (skill ? skill.id : 0) &&

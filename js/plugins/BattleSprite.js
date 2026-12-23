@@ -37,8 +37,9 @@
  *   $svframes:<state>=<count>  Override frame count
  *   $melee / $ranged / $magical Action tag mode for dash & cast animations
  *
- * Enemy troop sprites use 'casting' for $magical skills and 'dashing'
- * once in place for $melee skills; troop sprites do not move or return.
+ * Enemy troop sprites use 'casting' for $magical and $ranged skills
+ * and 'dashing' once in place for $melee skills; troop sprites do
+ * not move or return. Party sprites cast only for $magical.
  * Dashing duration is split: durationParty for game party sprites and
  * durationTroop for game troop sprites.
  *
@@ -447,7 +448,7 @@
         if (hasMagical) return 'magical';
         if (hasMelee && !hasRanged) return 'melee';
         if (hasRanged) return 'ranged';
-        return 'ranged';
+        return 'none';
     }
 
     function _resolveActionAttacker(scene, action) {
@@ -479,6 +480,11 @@
                 if (!attackerSpr._dashPhase) {
                     attackerSpr.playState('dashing');
                 }
+            } else if (mode === 'ranged' && attacker &&
+                    attacker.isEnemy && attacker.isEnemy()) {
+                // Enemy $ranged actions play the casting row;
+                // party ranged behavior unchanged.
+                attackerSpr.playState('casting');
             } else if (mode === 'magical') {
                 // Party and enemy troop sprites both cast for $magical.
                 // N4: BattleEngine's magical cast hold already played 'casting'
