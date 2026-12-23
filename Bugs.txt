@@ -1690,6 +1690,103 @@ N85. Adaptive-quality bolt drops, damage without bolt [Minor, audit MINOR-05]
              dropped bolt no audio/splash, queued damage lands invisible.
              Designed S15 degradation; bolt is core read. Low-end exposure.
 
+----------------------------------------------------------------------------------------------------
+TRI_SLASH + HELIX_SEGMENT RESIZE AUDIT 2026-12-22 (head 02bf52d; source
+workspace/proactivity/2026-12-22-tri-slash-audit/tri-slash-audit.txt;
+logged at OP order, no fixes applied except the $tri_slash skill hookup
+in the same batch, which partially addresses N88 coordinate resolution;
+anchor/tracking remains. Native test pending)
+----------------------------------------------------------------------------------------------------
+
+N86. Stale helix_segment thickness calibration/documentation [Major, audit M1]
+  STATUS: OPEN.
+  Mechanism: code comment and ParticlesTutorial.txt still state
+             helix_segment 64x16, flat core 6px; scaleY = thick/6.
+             Measured 64x8 sheet: alpha rows 31/131/241/255/255/241/131/31
+             at center, full-alpha core 2px, near-full 4px. Rendered core
+             reads thick/2 = 4.5px base to 1.5px touch, half the
+             documented 9->3px. OP confirmed thinner read preferred:
+             documentation debt, not visual defect; future thickness
+             retune computed from the comment lands 2x off.
+
+N87. Conductor loss leaks tri_slash handle [Major, audit M2]
+  STATUS: OPEN.
+  Mechanism: audio, completion, and _triHandles cleanup live only in the
+             protected conductor particle onUpdate. If pc.spawn returns
+             null for the conductor (budget refusal) or the tag is
+             force-killed externally, no SE sequence, onComplete never
+             fires, handle.active stays true forever, entry never leaves
+             _triHandles. Slash particles still animate to life end.
+             Same class as helix N71/N72. stop() still works via killByTag.
+
+N88. No battler/character anchor or tracking for tri_slash [Major, audit M3]
+  STATUS: OPEN. Partially addressed by the $tri_slash hookup in this
+          batch: BattleEngine resolves each target's frame center
+          (anchor-derived, screen space) at _beginAction, so skill use
+          needs no caller-computed pixels. Anchor option and tracking
+          remain unaddressed.
+  Mechanism: tri_slash takes raw x/y only, space defaults world. Unlike
+             beam_sequence/helix_rise there is no battler, targetBattler,
+             or anchor option, and a moving battler is not tracked during
+             the 72f sequence. Manual battle use still requires
+             caller-computed screen pixels plus space:'screen'.
+
+N89. Custom tag collision kills shared-tag presets [Minor, audit m1]
+  STATUS: OPEN.
+  Mechanism: stop() calls killByTag(tag, true), force included. A
+             caller-supplied tag shared with another preset kills that
+             preset too, protected conductors included.
+
+N90. Audio object overrides unvalidated [Minor, audit m2]
+  STATUS: OPEN.
+  Mechanism: opts.audio merges over the cue after defaults: spawn name,
+             volume, cooldown, maxConcurrent all replaceable; non-numeric
+             opts.audio.pitch yields NaN pitch. Pitch scaling 100/112/125
+             applies to any replacement SE name as well.
+
+N91. Definition block static vs custom timing [Minor, audit m3]
+  STATUS: OPEN.
+  Mechanism: definition duration 72, life 72, maxParticles 16, while
+             custom interval/draw/fade reach duration 420f (interval 120,
+             draw 120, fade 60). Actual particles use duration+8 life, so
+             visuals are correct; validation/list consumers reading the
+             definition see defaults only. Actual particle count is 7,
+             not 16.
+
+N92. Fade longer than interval overlaps sequences [Minor, audit m4]
+  STATUS: OPEN.
+  Mechanism: fade clamps 4..60 independent of interval 8..120.
+             fade > interval leaves slash 1 still fading while slash 3
+             draws; total duration formula still bounds the end correctly.
+             Spec behavior (previous fade starts when next starts) holds
+             at defaults.
+
+N93. Draw sweep moves both slash ends [Minor, audit m5]
+  STATUS: OPEN.
+  Mechanism: center shift (ease-1)*size*0.32 with length 0.18->1.0 size
+             means the tail travels from -0.41 size to -0.50 size while
+             the tip travels -0.23 to +0.50. Read is a sweep, not an
+             anchored draw from a fixed tail. Visual judgment pending
+             native test.
+
+N94. impact_star flash centered on slash offset center [Minor, audit m6]
+  STATUS: OPEN.
+  Mechanism: flash centers on the slash offset center, not a hit point,
+             and rotates with slash angle. At size 384 the flash scale
+             reaches 0.64 of a 128px sheet. Cosmetic.
+
+N95. claw_rake / pierce_lance registered, preloaded, unused [Minor, audit m7]
+  STATUS: OPEN.
+  Mechanism: both textures registered and preloaded but unused by any
+             preset. Expected: punch/pierce presets not yet ordered.
+             Preload cost only.
+
+N96. opts.priority unvalidated [Minor, audit m8]
+  STATUS: OPEN.
+  Mechanism: opts.priority passes through unvalidated to every particle,
+             conductor included; an invalid priority string reaches
+             ParticleCore unchecked.
+
 TEST CHECKLIST (check off during at-home testing)
 ----------------------------------------------------------------------------------------------------
 
@@ -1741,7 +1838,7 @@ TEST CHECKLIST (check off during at-home testing)
 [ ] 44. (M30) W/Q/E in actor menu -- pass: W moves Up; Q previous tab; E next tab
 [ ] 45. (m1) Idle battle/menu frame profile -- pass: No per-frame rebuilds
 
-End of file. 63 audit findings: K1-K4, C1-C11, M1-M30, m1-m18; plus N1-N9 reported by OP 2026-12-18, N10-N11 reported by OP 2026-12-19, N12 reported by OP 2026-12-20, N13-N15 audit-confirmed 2026-12-20 logged at OP order, N16-N35 laser preset audit 2026-12-21 logged at OP order (4 live, 9 minor, 7 conditional; no fixes applied), N36-N41 FramePacing audit 2026-12-21 logged at OP order (1 major, 3 minor, 2 conditional; no fixes applied), and N42-N58 BattleUI audit 2026-12-21 logged at OP order (5 major, 8 minor, 4 conditional; no fixes applied), plus N59 diamond cap clipping reported by OP 2026-12-21, FIXED-IN-CODE locally unpushed pending OP native test, plus N60 HP/action gauge flicker during another party member's turn reported by OP 2026-12-21, FIXED-IN-CODE locally unpushed pending OP native test, plus N61-N70 teleport fix audit 2026-12-22 logged at OP order (4 major, 6 minor; no fixes applied), plus N71-N77 helix/multihit audit 2026-12-22 logged at OP order (2 major, 5 minor; no fixes applied), plus N78-N85 beam_sequence/multihit audit 2026-12-22 logged at OP order (3 major, 5 minor; no fixes applied).
+End of file. 63 audit findings: K1-K4, C1-C11, M1-M30, m1-m18; plus N1-N9 reported by OP 2026-12-18, N10-N11 reported by OP 2026-12-19, N12 reported by OP 2026-12-20, N13-N15 audit-confirmed 2026-12-20 logged at OP order, N16-N35 laser preset audit 2026-12-21 logged at OP order (4 live, 9 minor, 7 conditional; no fixes applied), N36-N41 FramePacing audit 2026-12-21 logged at OP order (1 major, 3 minor, 2 conditional; no fixes applied), and N42-N58 BattleUI audit 2026-12-21 logged at OP order (5 major, 8 minor, 4 conditional; no fixes applied), plus N59 diamond cap clipping reported by OP 2026-12-21, FIXED-IN-CODE locally unpushed pending OP native test, plus N60 HP/action gauge flicker during another party member's turn reported by OP 2026-12-21, FIXED-IN-CODE locally unpushed pending OP native test, plus N61-N70 teleport fix audit 2026-12-22 logged at OP order (4 major, 6 minor; no fixes applied), plus N71-N77 helix/multihit audit 2026-12-22 logged at OP order (2 major, 5 minor; no fixes applied), plus N78-N85 beam_sequence/multihit audit 2026-12-22 logged at OP order (3 major, 5 minor; no fixes applied), plus N86-N96 tri_slash/helix_segment audit 2026-12-22 logged at OP order (3 major, 8 minor; no fixes applied except $tri_slash hookup partially addressing N88 coordinate resolution, anchor/tracking remains).
 
 ----------------------------------------------------------------------------------------------------
 CORRECTION SUMMARY 2026-12-21 (BattleUI rearrangement batch)

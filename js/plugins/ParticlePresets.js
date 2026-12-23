@@ -65,12 +65,15 @@
  * Bell2 chime marks the touch; audio:false silences it.
  * See ParticlesTutorial.txt helix_rise section for options.
  *
- * tri_slash is a manual sequenced preset: 3 straight slashes
- * (slash_straight) same size, different angles, loosely
+ * tri_slash is a sequenced preset (manual, plus BattleEngine
+ * skill hookup via the $tri_slash skill note tag, spawning at
+ * each target's frame center in screen space): 3 straight
+ * slashes (slash_straight) same size, different angles, loosely
  * overlapping the spawn center, drawn in sequence at equal
- * interval (default starts 0/24/48f, draw 12f, hits 12/36/60f).
- * When the next slash starts drawing the previous begins
- * fading; Slash1 SE per slash, pitch rising 100/112/125.
+ * interval (default starts 0/24/48f, draw 12f, hits 12/36/60f;
+ * $multihit:[3:0.34, 9:0.33, 15:0.33] lands damage on the hit
+ * frames). When the next slash starts drawing the previous
+ * begins fading; Slash1 SE per slash, pitch rising 100/112/125.
  * See ParticlesTutorial.txt tri_slash section for options.
  *
  * Presets: rain, snow, waterfall_mist, torch, chimney_smoke, pollen,
@@ -2461,7 +2464,7 @@
     }
 
 
-    // tri_slash (manual preset, no skill hookup): 3 straight
+    // tri_slash (sequenced preset; BattleEngine $tri_slash hookup): 3 straight
     // slashes, same size, different angles, loosely overlapping
     // the spawn center. Sequence at equal interval: slash n
     // starts at n*interval, draws over `draw` frames (hit frame

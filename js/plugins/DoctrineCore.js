@@ -784,14 +784,30 @@
         this._fallbackKind = opts.fallbackKind || 'item';
         this._corner = opts.corner || 32;
         this._srcBmp = loadSkin(this._dir, sheetName);
+        // Optional split window: solid inner piece stretched over the
+        // interior, border sheet nine-sliced above it. Insets are the
+        // source composition offsets (grid_window 144x144 border,
+        // grid_window_in 121x109 centered: x 11.5, y 17.5).
+        this._innerName = opts.innerName || null;
+        this._innerBmp = this._innerName ?
+            loadSkin(this._dir, this._innerName) : null;
+        this._innerInsetX = opts.innerInsetX != null ? opts.innerInsetX : 12;
+        this._innerInsetY = opts.innerInsetY != null ? opts.innerInsetY : 18;
         this._winW = opts.width || 128;
         this._winH = opts.height || 96;
+        this._innerPart = null;
+        if (this._innerName) {
+            this._innerPart = new Sprite();
+            this.addChild(this._innerPart);
+        }
         this._parts = [];
         for (var i = 0; i < 9; i++) {
             var sp = new Sprite();
             this._parts.push(sp);
             this.addChild(sp);
         }
+        this._allParts = this._innerPart ?
+            [this._innerPart].concat(this._parts) : this._parts;
         this._dirty = true;
         this._layout();
     };
@@ -805,7 +821,29 @@
         if (bmp && bmp.isReady && bmp.isReady() && bmp.width > 0) return bmp;
         return fallbackSkin(this._fallbackKind, this._corner * 3);
     };
+    Sprite_DoctrineNineSlice.prototype.innerRect = function() {
+        return {
+            x: this._innerInsetX, y: this._innerInsetY,
+            w: Math.max(1, this._winW - this._innerInsetX * 2),
+            h: Math.max(1, this._winH - this._innerInsetY * 2)
+        };
+    };
     Sprite_DoctrineNineSlice.prototype._layout = function() {
+        if (this._innerPart) {
+            var rect = this.innerRect();
+            var inner = (this._innerBmp && this._innerBmp.isReady &&
+                    this._innerBmp.isReady() && this._innerBmp.width > 0) ?
+                this._innerBmp :
+                cachedBitmap('skinInnerFallback', 121, 109, function(bmp) {
+                    bmp.fillRect(0, 0, 121, 109, '#ffcd75');
+                });
+            this._innerPart.bitmap = inner;
+            this._innerPart.setFrame(0, 0, inner.width, inner.height);
+            this._innerPart.x = rect.x;
+            this._innerPart.y = rect.y;
+            this._innerPart.scale.x = rect.w / inner.width;
+            this._innerPart.scale.y = rect.h / inner.height;
+        }
         var src = this._source();
         var c = this._corner;
         var sw = src.width, sh = src.height;
@@ -830,9 +868,14 @@
     };
     Sprite_DoctrineNineSlice.prototype.update = function() {
         Sprite.prototype.update.call(this);
-        if (this._dirty || (this._srcBmp && this._srcBmp.isReady &&
-                this._srcBmp.isReady() && !this._srcReady)) {
-            this._srcReady = true;
+        var srcReady = this._srcBmp && this._srcBmp.isReady &&
+            this._srcBmp.isReady();
+        var innerReady = !this._innerBmp || (this._innerBmp.isReady &&
+            this._innerBmp.isReady());
+        if (this._dirty || (srcReady && !this._srcReady) ||
+                (innerReady && !this._innerReady)) {
+            if (srcReady) this._srcReady = true;
+            if (innerReady) this._innerReady = true;
             this._layout();
         }
     };

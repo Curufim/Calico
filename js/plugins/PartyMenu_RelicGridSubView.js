@@ -250,7 +250,7 @@
     }
 
     // Unlock-mode window tint: desaturation with green cast on the
-    // window skin parts only; grid cells, pieces and text keep
+    // inner piece only (border untinted); cells, pieces and text keep
     // their own colors. WebGL: green is composed into the
     // ColorMatrixFilter matrix (luminance scaled per channel
     // toward #a7f070), because blend color renders before the
@@ -971,11 +971,9 @@
     };
 
     PartyMenu_RelicGridSubViewController.prototype._applyUnlockTint = function() {
-        if (!this._bgWindow || !this._bgWindow._parts) return;
-        for (var i = 0; i < this._bgWindow._parts.length; i++) {
-            applyProgressiveUnlockTintToSprite(
-                this._bgWindow._parts[i], this._unlockTintCurrent);
-        }
+        if (!this._bgWindow || !this._bgWindow._innerPart) return;
+        applyProgressiveUnlockTintToSprite(
+            this._bgWindow._innerPart, this._unlockTintCurrent);
     };
 
     PartyMenu_RelicGridSubViewController.prototype._updateUnlockTint = function() {
@@ -1028,7 +1026,7 @@
         var winY = Math.floor((SCREEN_H - winH) * 0.5);
         this._winRect = { x: winX, y: winY, w: winW, h: winH };
 
-        this._bgWindow = DC.skin.createNineSlice(IMG_DIR, 'grid_window', { fallbackKind: 'grid', corner: NINE_CORNER_SIZE, width: winW, height: winH });
+        this._bgWindow = DC.skin.createNineSlice(IMG_DIR, 'grid_window', { fallbackKind: 'grid', corner: NINE_CORNER_SIZE, width: winW, height: winH, innerName: 'grid_window_in', innerInsetX: 12, innerInsetY: 18 });
         this._bgWindow.x = winX;
         this._bgWindow.y = winY;
         this._bgWindow.setSize(winW, winH);
@@ -1042,27 +1040,27 @@
         this._frameBmp = loadGridBitmap('empty_icon_frame');
         this._frameSpr = new Sprite();
         this._frameSpr.x = innerX;
-        this._frameSpr.y = innerY;
+        this._frameSpr.y = innerY + 6;
         this._pageRoot.addChild(this._frameSpr);
 
         this._portraitSpr = new Sprite();
         this._portraitSpr.x = innerX;
-        this._portraitSpr.y = innerY;
+        this._portraitSpr.y = innerY + 6;
         this._pageRoot.addChild(this._portraitSpr);
 
         var ptsX = innerX + PORTRAIT_BOX_SIZE + PORTRAIT_GAP_X;
         this._pointsBmp = new Bitmap(420, 32);
         this._pointsSpr = new Sprite(this._pointsBmp);
         this._pointsSpr.x = ptsX;
-        this._pointsSpr.y = innerY + Math.round((PORTRAIT_BOX_SIZE - 32) * 0.5);
+        this._pointsSpr.y = innerY + 6 + Math.round((PORTRAIT_BOX_SIZE - 32) * 0.5);
         this._pageRoot.addChild(this._pointsSpr);
 
         var modeW = 190;
         var modeH = 30;
         this._modeBadgeBmp = new Bitmap(modeW, modeH);
         this._modeBadgeSpr = new Sprite(this._modeBadgeBmp);
-        this._modeBadgeSpr.x = innerX + innerW - modeW;
-        this._modeBadgeSpr.y = innerY + Math.round((PORTRAIT_BOX_SIZE - modeH) * 0.5);
+        this._modeBadgeSpr.x = innerX + innerW - modeW - 8;
+        this._modeBadgeSpr.y = innerY + 6 + Math.round((PORTRAIT_BOX_SIZE - modeH) * 0.5);
         this._pageRoot.addChild(this._modeBadgeSpr);
 
         var bodyY = innerY + TOP_ROW_H + TOP_TO_BODY_GAP;

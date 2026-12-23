@@ -21,7 +21,8 @@
  *
  * SPRITES (in img/battle/ by default, with automatic fallbacks if missing):
  *   status_window.png - 96x96 px (32x32 corners)
- *   grid_window.png   - 96x96 px (32x32 corners)
+ *   grid_window.png   - 144x144 px border (32x32 nine-slice corners)
+ *   grid_window_in.png - 121x109 px solid inner, centered/stretched
  *   item_window.png   - 96x96 px (32x32 corners)
  *   button.png        - 42x22 px (12px left, 17px repeated middle, 12px right)
  *   arrow.png         - 22x16 px (left-pointing; mirrored for right arrow)
@@ -475,7 +476,7 @@
 
         // Grid Window (top-right, square 1:1, uses grid_window.png)
         var gridLeft = formationLeft + FORMATION_W + PANEL_GAP_X;
-        this._gridPanel = DC.skin.createNineSlice(IMG_DIR, 'grid_window', { fallbackKind: 'grid', corner: NINE_CORNER_SIZE, width: GRID_W, height: GRID_H });
+        this._gridPanel = DC.skin.createNineSlice(IMG_DIR, 'grid_window', { fallbackKind: 'grid', corner: NINE_CORNER_SIZE, width: GRID_W, height: GRID_H, innerName: 'grid_window_in', innerInsetX: 12, innerInsetY: 18 });
         this._gridPanel._anchorX = gridLeft;
         this._gridPanel._anchorY = TOP_Y;
         this._gridPanel.x = gridLeft;
@@ -483,12 +484,13 @@
         this._gridPanel.setSize(GRID_W, GRID_H);
         this._contentRoot.addChild(this._gridPanel);
 
-        this._gridPreviewBmp = new Bitmap(GRID_W - 16, GRID_H - 16);
+        // HUD fits the inner piece rect: inset 12/18, 224x212.
+        this._gridPreviewBmp = new Bitmap(GRID_W - 24, GRID_H - 36);
         this._gridPreviewSpr = new Sprite(this._gridPreviewBmp);
-        this._gridPreviewSpr._anchorX = gridLeft + 8;
-        this._gridPreviewSpr._anchorY = TOP_Y + 8;
-        this._gridPreviewSpr.x = gridLeft + 8;
-        this._gridPreviewSpr.y = TOP_Y + 8;
+        this._gridPreviewSpr._anchorX = gridLeft + 12;
+        this._gridPreviewSpr._anchorY = TOP_Y + 18;
+        this._gridPreviewSpr.x = gridLeft + 12;
+        this._gridPreviewSpr.y = TOP_Y + 18;
         this._contentRoot.addChild(this._gridPreviewSpr);
 
         // Item Window (middle full-width, uses item_window.png)
@@ -736,9 +738,10 @@
             if (def.panel._lastDoctrineTone !== tone) {
                 def.panel._lastDoctrineTone = tone;
                 DC.state.setTone(def.content, tone);
-                if (def.panel._parts) {
-                    for (var pp = 0; pp < def.panel._parts.length; pp++) {
-                        DC.state.setTone(def.panel._parts[pp], tone);
+                var toneParts = def.panel._allParts || def.panel._parts;
+                if (toneParts) {
+                    for (var pp = 0; pp < toneParts.length; pp++) {
+                        DC.state.setTone(toneParts[pp], tone);
                     }
                 }
             }
@@ -1537,12 +1540,11 @@
         var size = state ? state.size : 20;
         var pts = state ? state.unlockPoints : 0;
 
-        // Normalized label; preview sprite sits at +8/+8, so draw
-        // offset lands on the shared indent/top. Points in yellow.
+        // Label inside the inner piece, 8px pad. Points in yellow.
         bmp.fontSize = LABEL_FONT_SIZE;
         var labelColor = focusKey === 'grid' ? '#f7b643' : '#dde3f6';
-        var lx = LABEL_INDENT_X - 8;
-        var ly = LABEL_TOP_Y - 8;
+        var lx = 8;
+        var ly = 6;
         bmp.textColor = labelColor;
         bmp.drawText('Relic Grid (', lx, ly, bmp.width, LABEL_H, 'left');
         var prefixW = DC.text.width('Relic Grid (', LABEL_FONT_SIZE);
@@ -1554,8 +1556,8 @@
         bmp.drawText(')', lx + prefixW + ptsW, ly, bmp.width,
             LABEL_H, 'left');
 
-        // Board fills the square block below the label row: largest
-        // integer cell that fits (20x20 at 10px = 200px board).
+        // Board below the label row inside the inner rect: largest
+        // integer cell that fits (20x20 at 9px = 180px board).
         var boardTop = ly + LABEL_H + 4;
         var cellPx = Math.max(4, Math.floor(Math.min(bmp.width,
             bmp.height - boardTop) / size));

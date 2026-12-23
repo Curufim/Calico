@@ -67,6 +67,13 @@
  *                              executing; all-target skills spawn one sequence
  *                              per target. Default hits land at frames
  *                              10/24/38/52/66 from spawn.
+ *   $tri_slash               - Skill tag: spawns the tri_slash preset at each
+ *                              target's frame center (screen space) when the
+ *                              action begins executing; all-target skills
+ *                              spawn one sequence per target. Default hits
+ *                              land at frames 12/36/60 from spawn; pair with
+ *                              $multihit:[3:0.34, 9:0.33, 15:0.33] (x4
+ *                              scaling) to land damage on the hit frames.
  *   $counter:full,<skillId>  - State tag: counters direct damage (single & AoE); skillId optional.
  *   $counter:partial,<skillId>- State tag: counters single-target direct damage only; skillId optional.
  *   $fx:preset_name          - Skill/item tag: spawns ParticleCore preset during DB animation.
@@ -199,30 +206,39 @@
         return '';
     }
 
+    // Battler frame center in screen space, derived from the
+    // sprite anchor: battler anchor is (0.5, 1) feet-based, so
+    // center sits half a frame above sprite y; deriving from the
+    // anchor makes either side (party scale 1, troop
+    // svScale/mirror) center identically.
+    function battlerFrameCenter(spr) {
+        var fh = (spr._frame && spr._frame.height)
+            ? spr._frame.height : (spr.height || 96);
+        var fw = (spr._frame && spr._frame.width)
+            ? spr._frame.width : (spr.width || fh);
+        var dispH = fh * ((spr.scale && spr.scale.y) || 1);
+        var dispW = fw * ((spr.scale && spr.scale.x) || 1);
+        var anchorX = (spr.anchor && isFinite(spr.anchor.x))
+            ? spr.anchor.x : 0.5;
+        var anchorY = (spr.anchor && isFinite(spr.anchor.y))
+            ? spr.anchor.y : 1;
+        return {
+            x: spr.x + (0.5 - anchorX) * dispW,
+            y: spr.y + (0.5 - anchorY) * dispH
+        };
+    }
+
     // magical_cast alongside the 'casting' row: hexagram behind the
     // caster sprite, MP motes above it, element on the shard ring. This
-    // and $helix_rise/$beam_sequence below are the only automatic skill particle
+    // and $helix_rise/$beam_sequence/$tri_slash below are the only automatic skill particle
     // hookups (OP order); the general skill/status detachment
     // otherwise stands.
     function spawnMagicalCastFx(scene, attacker, attackerSpr, action) {
         if (!attacker || !attackerSpr) return;
         if (!window.ParticlePresets || !window.ParticlePresets.spawn) return;
-        var fh = (attackerSpr._frame && attackerSpr._frame.height)
-            ? attackerSpr._frame.height : (attackerSpr.height || 96);
-        var fw = (attackerSpr._frame && attackerSpr._frame.width)
-            ? attackerSpr._frame.width : (attackerSpr.width || fh);
-        var dispH = fh * ((attackerSpr.scale && attackerSpr.scale.y) || 1);
-        var dispW = fw * ((attackerSpr.scale && attackerSpr.scale.x) || 1);
-        // Circle center = battler frame center. Battler anchor is
-        // (0.5, 1) feet-based, so center sits half a frame above
-        // sprite y; derive from the anchor so either side (party
-        // scale 1, troop svScale/mirror) centers identically.
-        var anchorX = (attackerSpr.anchor && isFinite(attackerSpr.anchor.x))
-            ? attackerSpr.anchor.x : 0.5;
-        var anchorY = (attackerSpr.anchor && isFinite(attackerSpr.anchor.y))
-            ? attackerSpr.anchor.y : 1;
-        var cx = attackerSpr.x + (0.5 - anchorX) * dispW;
-        var cy = attackerSpr.y + (0.5 - anchorY) * dispH;
+        var center = battlerFrameCenter(attackerSpr);
+        var cx = center.x;
+        var cy = center.y;
         var element = magicalCastElement(action);
         window.ParticlePresets.spawn('magical_cast', cx, cy, {
             battler: attacker,
@@ -295,6 +311,43 @@
             window.ParticlePresets.spawn('beam_sequence', 0, 0, {
                 battler: attacker,
                 targetBattler: target,
+                space: 'screen'
+            });
+        }
+    }
+
+    function isTriSlashSkillAction(action) {
+        if (!action || action.type !== 'skill' || !action.skillId) return false;
+        if (typeof $dataSkills === 'undefined' || !$dataSkills[action.skillId]) return false;
+        var note = normalizeNoteText($dataSkills[action.skillId].note);
+        return /\$tri_slash\b/i.test(note);
+    }
+
+    // tri_slash at each target of a $tri_slash skill: spawn center
+    // is the target sprite's frame center (anchor-derived, same
+    // resolution as magical_cast), screen space. Called from
+    // _beginAction once targets are normalized, so all-target
+    // skills spawn one sequence per target (deduped, fled targets
+    // skipped) and a $magical+$tri_slash skill fires the slashes
+    // after the cast resolves, at execution. Shared clock with
+    // $multihit (Model 1): default hits land at frames 12/36/60
+    // from spawn, so $multihit:[3:0.34, 9:0.33, 15:0.33] (x4
+    // scaling) lands damage on the hit frames. The preset takes
+    // raw coordinates only: a moving battler is not tracked
+    // during the 72f sequence (Bugs.txt N88).
+    function spawnTriSlashFx(scene, action, targets) {
+        if (!scene || !targets || !targets.length) return;
+        if (!window.ParticlePresets || !window.ParticlePresets.spawn) return;
+        var seen = [];
+        for (var i = 0; i < targets.length; i++) {
+            var target = targets[i];
+            if (!target || seen.indexOf(target) >= 0) continue;
+            seen.push(target);
+            if (target.hasFled && target.hasFled()) continue;
+            var spr = scene._spriteFor ? scene._spriteFor(target) : null;
+            if (!spr) continue;
+            var center = battlerFrameCenter(spr);
+            window.ParticlePresets.spawn('tri_slash', center.x, center.y, {
                 space: 'screen'
             });
         }
@@ -3615,6 +3668,9 @@
         }
         if (isBeamSequenceSkillAction(action)) {
             spawnBeamSequenceFx(this, attacker, action, targets);
+        }
+        if (isTriSlashSkillAction(action)) {
+            spawnTriSlashFx(this, action, targets);
         }
 
         var dbObj = getActionDatabaseObject(action, attacker);

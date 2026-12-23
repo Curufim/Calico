@@ -395,7 +395,7 @@ Battle test (screen pixels, first enemy feet):
   ParticlePresets.spawn('helix_rise', spr.x, spr.y,
       { space: 'screen' });
 
-tri_slash is a manual sequenced preset (no skill hookup): 3
+tri_slash is a sequenced preset: 3
 straight slashes (slash_straight), same size (168px default),
 different angles, loosely overlapping the spawn center, drawn
 in sequence at equal interval. Default interval 24f, draw 12f:
@@ -410,8 +410,20 @@ Options: interval 8..120f (default 24), draw 4..interval
 (default 168), angle base rotation radians, tint hex (default
 0xf4f4f4), space ('world' map / 'screen' battle), tag,
 priority, onComplete. Handle exposes hits [12,36,60] default.
-Multihit timing (shared clock, x4 scaling): hits 12/36/60f =
-$multihit:[3:0.34, 9:0.33, 15:0.33] if a hookup is added later.
+Skill hookup: put $tri_slash in a skill's note. BattleEngine
+spawns tri_slash at each target's frame center (screen space)
+when the action begins executing: one per target on all-target
+skills, ally and enemy targets alike. Combined with $magical,
+the slashes fire after the cast resolves. Untagged skills spawn
+nothing. The spawn center is resolved once at execution; a
+moving battler is not tracked during the 72f sequence.
+
+Damage timing (shared clock): the tri_slash spawn and the
+$multihit elapsed counter share frame zero (both start in
+_beginAction), and $multihit frames scale x4 into game frames.
+Hit frames 12/36/60f = $multihit:[3:0.34, 9:0.33, 15:0.33], so
+a skill noted $tri_slash plus that $multihit lands its three
+damage splits exactly on the slash hit frames.
 New tintable textures: slash_straight 128x32, helix_segment
 64x16 (helix_rise line ribbon, flat alpha, no pinch gaps),
 claw_rake 128x128, pierce_lance 128x32, impact_star 128x128.
