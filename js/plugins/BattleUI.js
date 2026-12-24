@@ -47,6 +47,9 @@
  * ===================================
  * Home to HUD elements, diamond command UI,
  * active-ally edge-glow snake, and dim/desaturation on unselected allies.
+ * Actor note $portrait:<name> loads img/faces/<name>.png; at low HP
+ * (30% or below, alive) it crossfades to img/faces/<name>_hurt.png
+ * when present, otherwise the normal portrait remains.
  * The announcement banner shows "choose target" for the full duration of
  * party target selection. Pairs with BattleSubMenu.js and requires
  * BattleEngine.js. Requires DoctrineCore.js loaded before it;
@@ -203,9 +206,10 @@
     var BAR_TRAIL_LERP_SPEED  = 0.06;
     var BAR_TRAIL_HOLD_FRAMES = 14;
     var BAR_TRAIL_OPACITY     = 130;
-    var LOW_HP_THRESHOLD      = 0.25;
+    var LOW_HP_THRESHOLD      = 0.30;
     var LOW_HP_PULSE_SPEED    = 0.10;
     var LOW_HP_OPACITY_DELTA  = 35;
+    var HURT_PORTRAIT_FADE_FRAMES = 12; // 200ms standard transition
 
     // Action gauge edge gleam, ready burst & ambient full motes
     var ACTION_TIP_COLOR      = '#fbdca5';
@@ -385,8 +389,29 @@
         if (!actor || !actor._actorId) return '';
         var dataActor = $dataActors[actor._actorId];
         if (!dataActor || !dataActor.note) return '';
-        var m = dataActor.note.match(/\$portrait:([^\s]+)/i);
-        return m ? m[1] : '';
+        var m = dataActor.note.match(/\$portrait\s*:\s*([^\s\r\n<>,]+)/i);
+        return m ? m[1].replace(/\.png$/i, '') : '';
+    }
+
+    // Optional hurt art deliberately bypasses ImageManager's cache:
+    // a missing _hurt file in that cache makes ImageManager.isReady()
+    // throw and stalls transition readiness. Direct Bitmap.load
+    // keeps the failure local to this portrait (normal-face fallback).
+    var _hurtPortraitCache = {};
+    function loadHurtPortrait(name) {
+        if (!name) return null;
+        if (!_hurtPortraitCache[name]) {
+            var bmp = Bitmap.load('img/faces/' + encodeURIComponent(name + '_hurt') + '.png');
+            bmp.smooth = true;
+            _hurtPortraitCache[name] = bmp;
+        }
+        return _hurtPortraitCache[name];
+    }
+
+    function portraitBitmapReady(bmp) {
+        return !!(bmp && bmp.isReady && bmp.isReady() &&
+            !(bmp.isError && bmp.isError()) &&
+            bmp.width > 0 && bmp.height > 0);
     }
 
     // Filter-area bounds for empty container sprites. Shipped PIXI
@@ -2260,6 +2285,14 @@
         this._actor = actor;
         this._portraitName = getActorPortraitName(actor);
         this._portraitBmp = this._portraitName ? DoctrineCore.skin.load('img/faces/', this._portraitName) : null;
+        // Preload the hurt variant so crossing the low-HP threshold
+        // can crossfade immediately. A missing file stays not-ready/
+        // errored and update() falls back to the normal portrait.
+        this._hurtPortraitBmp = loadHurtPortrait(this._portraitName);
+        var initialRatio = actor && actor.mhp > 0 ? actor.hp / actor.mhp : 0;
+        var initialLowHp = !!(actor && !(actor.isDead && actor.isDead()) &&
+            initialRatio > 0 && initialRatio <= LOW_HP_THRESHOLD);
+        this._hurtBlend = initialLowHp && portraitBitmapReady(this._hurtPortraitBmp) ? 1 : 0;
         this._lastHp = actor ? actor.hp : 0;
         this._lastCharge = actor ? (actor._charge || 0) : 0;
         this._reactionTimer = 0;
@@ -2274,6 +2307,11 @@
         this._faceSprite = new Sprite(this._portraitBmp);
         this._faceSprite.visible = false;
         this.addChild(this._faceSprite);
+
+        this._hurtFaceSprite = new Sprite(this._hurtPortraitBmp);
+        this._hurtFaceSprite.visible = false;
+        this._hurtFaceSprite.opacity = 0;
+        this.addChild(this._hurtFaceSprite);
 
         this._frameSprite = new Sprite(EMPTY_ICON_FRAME_BMP);
         this.addChild(this._frameSprite);
@@ -2387,7 +2425,8 @@
         Sprite.prototype.update.call(this);
         var actor = this._actor;
         if (!actor) return;
-        if (this._portraitBmp && this._portraitBmp.isReady()) {
+        var portraitReady = portraitBitmapReady(this._portraitBmp);
+        if (portraitReady) {
             this._faceSprite.bitmap = this._portraitBmp;
             this._faceSprite.setFrame(0, 0, this._portraitBmp.width, this._portraitBmp.height);
             this._faceSprite.visible = true;
@@ -2397,6 +2436,28 @@
         var dead = actor.isDead && actor.isDead();
         var lowHp = !dead && hpRatio > 0 && hpRatio <= LOW_HP_THRESHOLD;
         var ready = !dead && (actor._charge || 0) >= 1;
+
+        // Hurt portrait: $portrait:adam -> img/faces/adam_hurt.png.
+        // Missing/errored/still-loading art leaves the normal face
+        // fully visible. Blend reverses cleanly if HP crosses the
+        // threshold again mid-fade (heal, damage, revive, death).
+        var hurtReady = portraitBitmapReady(this._hurtPortraitBmp);
+        var hurtTarget = lowHp && hurtReady ? 1 : 0;
+        if (this._hurtBlend < hurtTarget) {
+            this._hurtBlend = Math.min(hurtTarget,
+                this._hurtBlend + 1 / HURT_PORTRAIT_FADE_FRAMES);
+        } else if (this._hurtBlend > hurtTarget) {
+            this._hurtBlend = Math.max(hurtTarget,
+                this._hurtBlend - 1 / HURT_PORTRAIT_FADE_FRAMES);
+        }
+        if (hurtReady && this._hurtBlend > 0) {
+            this._hurtFaceSprite.bitmap = this._hurtPortraitBmp;
+            this._hurtFaceSprite.setFrame(0, 0,
+                this._hurtPortraitBmp.width, this._hurtPortraitBmp.height);
+            this._hurtFaceSprite.visible = true;
+        } else {
+            this._hurtFaceSprite.visible = false;
+        }
 
         if (actor.hp < this._lastHp) {
             this._reactionKind = 'damage';
@@ -2428,6 +2489,8 @@
             PORTRAIT_OFFSET_X + Math.round(offsetX);
         this._faceSprite.y = Math.round((FRAME_H - PORTRAIT_H) / 2) +
             PORTRAIT_OFFSET_Y + Math.round(offsetY);
+        this._hurtFaceSprite.x = this._faceSprite.x;
+        this._hurtFaceSprite.y = this._faceSprite.y;
         this._readyDiamond.x = FRAME_W / 2 + Math.round(offsetX);
         this._readyDiamond.y = FRAME_H - 12 + Math.round(offsetY);
 
@@ -2442,20 +2505,25 @@
             this._turnSnake.hide();
         }
 
+        var faceTint = 0xffffff;
+        var faceOpacity = 255;
         if (dead) {
-            this._faceSprite.tint = 0x777777;
-            this._faceSprite.opacity = 150;
+            faceTint = 0x777777;
+            faceOpacity = 150;
         } else if (lowHp) {
-            // Low-HP marker: portrait icon pulses red (frame keeps
-            // authored colors; no red outline, no heart badge).
+            // Low-HP marker retained with the hurt portrait: icon
+            // pulses red (frame keeps authored colors; no red
+            // outline, no heart badge).
             var pulse = (Math.sin(Graphics.frameCount * 0.18) + 1) * 0.5;
             var channel = Math.round(105 + 95 * pulse);
-            this._faceSprite.tint = (255 << 16) | (channel << 8) | channel;
-            this._faceSprite.opacity = 255;
-        } else {
-            this._faceSprite.tint = 0xffffff;
-            this._faceSprite.opacity = 255;
+            faceTint = (255 << 16) | (channel << 8) | channel;
         }
+        this._faceSprite.tint = faceTint;
+        this._faceSprite.opacity = faceOpacity;
+        this._hurtFaceSprite.tint = faceTint;
+        var hurtEase = this._hurtBlend * this._hurtBlend *
+            (3 - 2 * this._hurtBlend); // smoothstep, shared easing feel
+        this._hurtFaceSprite.opacity = Math.round(faceOpacity * hurtEase);
 
         // N48: the 24x24 queue numeral at container (-10,-10)
         // entirely covers this 12x12 diamond at portrait (0,0)
