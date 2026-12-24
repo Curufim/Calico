@@ -144,7 +144,7 @@
     var LABEL_TOP_Y     = 10;
     var FORMATION_LABEL_H = 36; // label row + breathing room
     var FORMATION_ROW_H   = 56;
-    var FORMATION_ROW_W   = 96; // diamond + framed icon, no name
+    var FORMATION_ROW_W   = 132; // diamond + framed icon + mini gauge
     var FORMATION_STAGGER_X = 22; // depth stagger per slot (3 members)
     var ITEM_H          = 150;
     var BOTTOM_BUTTON_LIFT_Y = 8;
@@ -1113,6 +1113,8 @@
         row.addChild(row._frameSpr);
         row._portraitSpr = new Sprite();
         row.addChild(row._portraitSpr);
+        row._miniGaugeSpr = DC.gauge.createMini(actor);
+        row.addChild(row._miniGaugeSpr);
         row._diamondSpr = new Sprite();
         row._diamondSpr.anchor.x = 0.5;
         row._diamondSpr.anchor.y = 0.5;
@@ -1233,6 +1235,10 @@
             row._diamondSpr.setFrame(0, 0, dSize, dSize);
             row._diamondSpr.x = 20;
             row._diamondSpr.y = Math.floor(rowH / 2) + depth * 2;
+            row._miniGaugeSpr._miniActor = actor;
+            row._miniGaugeSpr.x = 20;
+            row._miniGaugeSpr.y = iconY + pSize - 4;
+            row._miniGaugeSpr.refreshMini();
             row.opacity = 255 - depth * 18;
             this._applyFormationRowTone(row);
         }
@@ -1571,11 +1577,7 @@
             bmp.textColor = isSelected ? '#f7b643' : '#718aa0';
             bmp.drawText('Lv.' + act.level, 196, ry + 4, 56, 20, 'left');
 
-            bmp.textColor = isSelected ? '#faa285' : '#5c728b';
-            bmp.drawText('HP ' + act.hp + '/' + act.mhp, 10, ry + 26, 144, 18, 'left');
-
-            bmp.textColor = isSelected ? '#87c7fa' : '#586e88';
-            bmp.drawText('MP ' + act.mp + '/' + act.mmp, 196, ry + 26, 160, 18, 'left');
+            DC.gauge.drawMini(bmp, 10, ry + 26, act);
         }
         bmp._setDirty();
     };

@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.2 DoctrineCore Phase 3 (Part 3) Party Menu Status Sub-View: single status_window.png panel showing all party actors with Name, Lv, tighter faint-tinted ATK/AGI/DEF/LCK stats, and full-width uncompressed HP/MP gauges overlapping the portrait by 1px.
+ * @plugindesc v1.2 DoctrineCore Phase 3 (Part 3) Party Menu Status Sub-View: single status_window.png panel showing all party actors with Name, Lv, tighter faint-tinted ATK/AGI/DEF/LCK stats, and mini HP gauge with mana stars above overlapping the portrait by 1px.
  * @author
  *
  * @param Image Directory
@@ -30,10 +30,9 @@
  * SPRITES (in img/battle/ by default, with automatic fallbacks):
  *   status_window.png    - 96x96 px (32x32 corners) - single status panel
  *   empty_icon_frame_mini.png - 48x48 px portrait frame
- *   health_bar_empty.png - 144x17 px HP gauge background (native size)
- *   health_bar_full.png  - 144x17 px HP gauge fill (native, clipped)
- *   MP gauge is procedural (DoctrineCore palette plate); no
- *   MP gauge asset is loaded or required.
+ *   gauge_mini_empty.png - 90x10 px HP gauge background (native)
+ *   hp_mini_full.png     - 90x10 px HP gauge fill (native, clipped)
+ *   mana_star_mini.png   - 24x8 px empty/half/full stars above HP
  *
  * NOTE TAGS:
  *   Actor note: $portrait:actor1  (loads img/faces/actor1_mini.png;
@@ -182,8 +181,6 @@
         this.addChild(this._bgSpr);
 
         this._frameBmp = loadStatusBitmap('empty_icon_frame_mini');
-        this._hpEmptyBmp = loadStatusBitmap('health_bar_empty');
-        this._hpFullBmp = loadStatusBitmap('health_bar_full');
 
         this._headerBmp = new Bitmap(this._colW, 24);
         this._headerSpr = new Sprite(this._headerBmp);
@@ -214,37 +211,10 @@
         var gaugeX = PORTRAIT_SIZE - GAUGE_OVERLAP_X;
         var hpY = bottomY + 3;
 
-        this._hpBgSpr = new Sprite();
-        this._hpBgSpr.x = gaugeX;
-        this._hpBgSpr.y = hpY;
-        this.addChild(this._hpBgSpr);
-
-        this._hpFillSpr = new Sprite();
-        this._hpFillSpr.x = gaugeX;
-        this._hpFillSpr.y = hpY;
-        this.addChild(this._hpFillSpr);
-
-        this._hpTextBmp = new Bitmap(1, 1);
-        this._hpTextSpr = new Sprite(this._hpTextBmp);
-        this._hpTextSpr.x = gaugeX;
-        this._hpTextSpr.y = hpY;
-        this.addChild(this._hpTextSpr);
-
-        this._mpBgSpr = new Sprite();
-        this._mpBgSpr.x = gaugeX;
-        this._mpBgSpr.y = hpY;
-        this.addChild(this._mpBgSpr);
-
-        this._mpFillSpr = new Sprite();
-        this._mpFillSpr.x = gaugeX;
-        this._mpFillSpr.y = hpY;
-        this.addChild(this._mpFillSpr);
-
-        this._mpTextBmp = new Bitmap(1, 1);
-        this._mpTextSpr = new Sprite(this._mpTextBmp);
-        this._mpTextSpr.x = gaugeX;
-        this._mpTextSpr.y = hpY;
-        this.addChild(this._mpTextSpr);
+        this._miniGaugeSpr = DC.gauge.createMini(actor);
+        this._miniGaugeSpr.x = gaugeX;
+        this._miniGaugeSpr.y = hpY;
+        this.addChild(this._miniGaugeSpr);
 
         this._skillsY = bottomY + PORTRAIT_SIZE + 8;
         this._skillsBmp = new Bitmap(this._colW, 18 + 9 * 16);
@@ -279,58 +249,6 @@
         return this._totalH || (this._bottomY + PORTRAIT_SIZE);
     };
 
-    Sprite_ActorStatusColumn.prototype._applyFullWidthGauge = function(bgSpr, fillSpr, textSpr, textBmp, emptyBmp, fullBmp, curVal, maxVal, yPos, gaugeKind) {
-        var eBmp = (emptyBmp && emptyBmp.isReady() && emptyBmp.width > 0 && emptyBmp.height > 0)
-            ? emptyBmp
-            : DC.gauge.plate(gaugeKind, 128, 12, false);
-        var fBmp = (fullBmp && fullBmp.isReady() && fullBmp.width > 0 && fullBmp.height > 0)
-            ? fullBmp
-            : DC.gauge.plate(gaugeKind, eBmp.width, eBmp.height, true);
-
-        var barW = Math.round(eBmp.width);
-        var barH = Math.round(eBmp.height);
-        var roundedY = Math.round(yPos);
-
-        bgSpr.bitmap = eBmp;
-        bgSpr.setFrame(0, 0, barW, barH);
-        bgSpr.scale.x = 1;
-        bgSpr.scale.y = 1;
-        bgSpr.y = roundedY;
-
-        var rate = maxVal > 0 ? DC.motion.clamp01(curVal / maxVal) : 0;
-        var fillW = Math.max(0, Math.min(fBmp.width, Math.floor(fBmp.width * rate)));
-        var fillH = Math.min(barH, fBmp.height);
-
-        fillSpr.bitmap = fBmp;
-        fillSpr.setFrame(0, 0, fillW, fillH);
-        fillSpr.scale.x = 1;
-        fillSpr.scale.y = 1;
-        fillSpr.y = roundedY;
-        fillSpr.visible = fillW > 0;
-
-        if (!textSpr.bitmap || textSpr.bitmap.width !== barW || textSpr.bitmap.height !== barH) {
-            textSpr.bitmap = new Bitmap(barW, barH);
-        }
-        textBmp = textSpr.bitmap;
-        textBmp.clear();
-        var label = String(Math.max(0, Math.floor(curVal || 0))) + '/' + String(Math.max(0, Math.floor(maxVal || 0)));
-        var gTextX = Math.round(GAUGE_TEXT_PAD_L + GAUGE_TEXT_OFFSET_X);
-        var gTextY = Math.round(GAUGE_TEXT_OFFSET_Y);
-        var gaugeFontSize = Math.max(FONT_SIZE_GAUGE_MIN, Math.min(FONT_SIZE_GAUGE_MAX, barH - 2));
-        while (gaugeFontSize > 8 && DC.text.width(label, gaugeFontSize) > barW - gTextX - 2) {
-            gaugeFontSize--;
-        }
-        textBmp.fontSize = gaugeFontSize;
-        textBmp.textColor = '#f4f4f4';
-        textBmp.outlineColor = 'rgba(38,43,68,0.92)';
-        textBmp.outlineWidth = GAUGE_OUTLINE_WIDTH;
-        textBmp.drawText(label, gTextX, gTextY,
-            Math.max(12, barW - gTextX - 2, DC.text.width(label, gaugeFontSize)), barH, 'left');
-        textBmp._setDirty();
-
-        textSpr.y = roundedY;
-        return barH;
-    };
 
     Sprite_ActorStatusColumn.prototype.refresh = function() {
         var actor = this._actor;
@@ -346,7 +264,8 @@
         if (ptBmp0 && ptBmp0.isReady() && ptBmp0.width > 0) ptReady = true;
         var frameReady = !!(this._frameBmp && this._frameBmp.isReady() &&
                             this._frameBmp.width > 0);
-        var gaugeReady = [this._hpEmptyBmp, this._hpFullBmp].map(function(b) {
+        var gaugeReady = ['gauge_mini_empty', 'hp_mini_full', 'mana_star_mini'].map(function(n) {
+            var b = loadStatusBitmap(n);
             return (b && b.isReady() && b.width > 0) ? '1' : '0';
         }).join('');
         var skillIds = '';
@@ -449,35 +368,9 @@
             this._portraitSpr.visible = false;
         }
 
-        var hpY = this._bottomY + 3;
-        var hpH = this._applyFullWidthGauge(
-            this._hpBgSpr,
-            this._hpFillSpr,
-            this._hpTextSpr,
-            this._hpTextBmp,
-            this._hpEmptyBmp,
-            this._hpFullBmp,
-            actor.hp,
-            actor.mhp,
-            hpY,
-            'hp'
-        );
-
-        var mpY = hpY + hpH + GAUGE_GAP_Y;
-        var mpH = this._applyFullWidthGauge(
-            this._mpBgSpr,
-            this._mpFillSpr,
-            this._mpTextSpr,
-            this._mpTextBmp,
-            null,
-            null,
-            actor.mp,
-            actor.mmp,
-            mpY,
-            'mp'
-        );
-
-        var blockBottom = Math.max(this._bottomY + PORTRAIT_SIZE, mpY + mpH);
+        this._miniGaugeSpr.refreshMini();
+        var blockBottom = Math.max(this._bottomY + PORTRAIT_SIZE,
+            this._bottomY + 3 + DC.gauge.miniH);
 
         var skillList = [];
         var seenSkill = {};
@@ -701,7 +594,7 @@
         }
 
         var gaugeX = PORTRAIT_SIZE - GAUGE_OVERLAP_X;
-        var hpBmp = loadStatusBitmap('health_bar_empty');
+        var hpBmp = loadStatusBitmap('gauge_mini_empty');
         var barW = (hpBmp && hpBmp.width > 0) ? hpBmp.width : 128;
         var minNeededColW = gaugeX + barW;
 

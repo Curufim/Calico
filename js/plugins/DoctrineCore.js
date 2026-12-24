@@ -664,7 +664,134 @@
         bmp._setDirty();
         return bmp;
     }
+
+    // ---- mini HP gauge + mana stars (90x10 / 8x8 cells) ----
+    var MINI_GAUGE_W = 90, MINI_GAUGE_H = 10, MINI_STAR = 8;
+    function miniBitmap(name) {
+        var bmp = loadSkin('img/battle/', name);
+        return (bmp && bmp.isReady && bmp.isReady() && bmp.width > 0) ? bmp : null;
+    }
+    function drawMiniStar(ctx, x, y, state, desaturated, alpha) {
+        var sheet = miniBitmap('mana_star_mini');
+        ctx.save();
+        ctx.globalAlpha = alpha != null ? alpha : 1;
+        if (desaturated && 'filter' in ctx) ctx.filter = 'grayscale(1)';
+        if (sheet) {
+            ctx.drawImage(sheet._canvas || sheet._image, state * MINI_STAR, 0,
+                MINI_STAR, MINI_STAR, Math.round(x), Math.round(y), MINI_STAR, MINI_STAR);
+        } else {
+            diamondPath(ctx, x + 4, y + 4, 3.5, 3.5);
+            ctx.fillStyle = desaturated ? '#566c86' :
+                (state === 2 ? '#41a6f6' : (state === 1 ? '#3b5dc9' : '#29366f'));
+            ctx.fill();
+        }
+        ctx.restore();
+    }
+    function drawMiniGauge(bmp, x, y, actor, opts) {
+        opts = opts || {};
+        if (!bmp || !actor) return;
+        var ctx = bmp._context;
+        var hp = opts.hp != null ? opts.hp : actor.hp;
+        var mhp = Math.max(1, opts.mhp != null ? opts.mhp : actor.mhp);
+        var mp = opts.mp != null ? opts.mp : actor.mp;
+        var mmp = Math.max(0, opts.mmp != null ? opts.mmp : actor.mmp);
+        var previewHp = Math.max(0, opts.previewHp || 0);
+        var previewMp = Math.max(0, opts.previewMp || 0);
+        var pulse = opts.pulseAlpha != null ? opts.pulseAlpha / 255 : 0.75;
+        // Mana stars above HP, right-indented to gauge right edge.
+        var slots = Math.max(0, Math.ceil(mmp / 2));
+        if (slots > 0) {
+            var pitch = slots <= 11 ? MINI_STAR :
+                Math.max(4, Math.floor((MINI_GAUGE_W - MINI_STAR) / (slots - 1)));
+            var startX = x + MINI_GAUGE_W - MINI_STAR - (slots - 1) * pitch;
+            for (var i = 0; i < slots; i++) {
+                var have = mp - i * 2;
+                var state = have >= 2 ? 2 : (have >= 1 ? 1 : 0);
+                drawMiniStar(ctx, startX + i * pitch, y, state, false, 1);
+                var projHave = Math.min(mmp, mp + previewMp) - i * 2;
+                var projState = projHave >= 2 ? 2 : (projHave >= 1 ? 1 : 0);
+                if (previewMp > 0 && projState > state) {
+                    drawMiniStar(ctx, startX + i * pitch, y, projState, false, pulse);
+                }
+            }
+        }
+        var gy = y + MINI_STAR + 1;
+        var empty = miniBitmap('gauge_mini_empty');
+        var full = miniBitmap('hp_mini_full');
+        ctx.save();
+        if (empty) {
+            ctx.drawImage(empty._canvas || empty._image, Math.round(x), Math.round(gy));
+        } else {
+            ctx.fillStyle = '#29366f'; ctx.fillRect(x, gy, MINI_GAUGE_W, MINI_GAUGE_H);
+        }
+        var fillW = Math.round(MINI_GAUGE_W * clamp01(hp / mhp));
+        var projW = Math.round(MINI_GAUGE_W * clamp01(Math.min(mhp, hp + previewHp) / mhp));
+        if (full && fillW > 0) {
+            ctx.drawImage(full._canvas || full._image, 0, 0, fillW, MINI_GAUGE_H,
+                Math.round(x), Math.round(gy), fillW, MINI_GAUGE_H);
+        } else if (fillW > 0) {
+            ctx.fillStyle = '#38b764'; ctx.fillRect(x, gy, fillW, MINI_GAUGE_H);
+        }
+        if (previewHp > 0 && projW > fillW) {
+            ctx.globalAlpha = pulse;
+            if (full) {
+                ctx.drawImage(full._canvas || full._image, fillW, 0, projW - fillW,
+                    MINI_GAUGE_H, Math.round(x + fillW), Math.round(gy),
+                    projW - fillW, MINI_GAUGE_H);
+            } else {
+                ctx.fillStyle = '#a7f070';
+                ctx.fillRect(x + fillW, gy, projW - fillW, MINI_GAUGE_H);
+            }
+            ctx.globalAlpha = 1;
+        }
+        ctx.restore();
+        if (opts.showHpText !== false) {
+            var label = Math.max(0, Math.floor(hp)) + '/' + Math.floor(mhp);
+            bmp.fontSize = 11;
+            bmp.textColor = '#f4f4f4';
+            bmp.outlineColor = 'rgba(38,43,68,0.92)';
+            bmp.outlineWidth = 2;
+            bmp.drawText(label, x + 3, gy - 1, MINI_GAUGE_W - 6, 12, 'right');
+        }
+        bmp._setDirty();
+    }
+    function drawManaCost(bmp, rightX, y, cost, enabled) {
+        cost = Math.max(0, Math.floor(Number(cost) || 0));
+        if (!bmp || cost <= 0) return 0;
+        var stars = Math.ceil(cost / 2);
+        var label = '#' + cost;
+        var labelW = dogicaTextWidth(label, 14);
+        var groupW = labelW + 3 + stars * MINI_STAR;
+        var x = Math.round(rightX - groupW);
+        bmp.fontSize = 14;
+        bmp.textColor = '#41a6f6'; // blue always, regardless of element
+        bmp.outlineColor = 'rgba(38,43,68,0.92)';
+        bmp.outlineWidth = 2;
+        bmp.drawText(label, x, y, labelW + 2, 18, 'left');
+        var ctx = bmp._context;
+        for (var i = 0; i < stars; i++) {
+            var state = (cost - i * 2 >= 2) ? 2 : 1;
+            drawMiniStar(ctx, x + labelW + 3 + i * MINI_STAR, y + 5,
+                state, !enabled, enabled ? 1 : 0.72);
+        }
+        bmp._setDirty();
+        return groupW;
+    }
+    function createMiniGaugeSprite(actor) {
+        var spr = new Sprite(new Bitmap(MINI_GAUGE_W, MINI_STAR + 1 + MINI_GAUGE_H));
+        spr._miniActor = actor;
+        spr.refreshMini = function(opts) {
+            this.bitmap.clear();
+            drawMiniGauge(this.bitmap, 0, 0, this._miniActor, opts || {});
+        };
+        spr.refreshMini();
+        return spr;
+    }
     var gauge = {
+        miniW: MINI_GAUGE_W, miniH: MINI_STAR + 1 + MINI_GAUGE_H,
+        drawMini: drawMiniGauge,
+        drawManaCost: drawManaCost,
+        createMini: createMiniGaugeSprite,
         palettes: GAUGE_PALETTES,
         polygon: gaugePolygon,
         draw: drawGaugeInto,

@@ -1062,6 +1062,11 @@
         this._pointsSpr.y = innerY + 6 + Math.round((PORTRAIT_BOX_SIZE - 32) * 0.5);
         this._pageRoot.addChild(this._pointsSpr);
 
+        this._miniGaugeSpr = DC.gauge.createMini(null);
+        this._miniGaugeSpr.x = ptsX + 300;
+        this._miniGaugeSpr.y = innerY + 6 + Math.round((PORTRAIT_BOX_SIZE - DC.gauge.miniH) * 0.5);
+        this._pageRoot.addChild(this._miniGaugeSpr);
+
         var modeW = 190;
         var modeH = 30;
         this._modeBadgeBmp = new Bitmap(modeW, modeH);
@@ -1810,6 +1815,9 @@
             this._portraitSpr.visible = false;
         }
 
+        this._miniGaugeSpr._miniActor = actor;
+        this._miniGaugeSpr.visible = !!actor;
+        if (actor) this._miniGaugeSpr.refreshMini();
         var pBmp = this._pointsBmp;
         pBmp.clear();
         pBmp.fontSize = POINTS_FONT_SIZE;

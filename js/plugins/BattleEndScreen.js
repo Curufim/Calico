@@ -88,8 +88,8 @@
     var GAUGE_W = 184;
     var EXP_GAUGE_W = 200;
     var EXP_GAUGE_H = 12;
-    var HP_GAUGE_H = 11;
-    var MP_GAUGE_H = 10;
+    var HP_GAUGE_H = 10;
+    var MP_GAUGE_H = 8;
     // coin.png sheet/timing single-sourced in DoctrineCore.coin:
     // frame 0 settled, one 0..6 loop at 8f/frame after every 9s.
     // Each EndScreen owns an independent animator.
@@ -417,23 +417,20 @@
         cont.addChild(portrait);
         row.portrait = portrait;
         var gx = px + PORTRAIT_SIZE + 2;
-        row.hpBmp = new Bitmap(GAUGE_W, HP_GAUGE_H);
-        row.hpSpr = new Sprite(row.hpBmp);
-        row.hpSpr.x = gx; row.hpSpr.y = 20;
-        cont.addChild(row.hpSpr);
-        row.mpBmp = new Bitmap(GAUGE_W, MP_GAUGE_H);
-        row.mpSpr = new Sprite(row.mpBmp);
-        row.mpSpr.x = gx; row.mpSpr.y = 20 + HP_GAUGE_H + 2;
-        cont.addChild(row.mpSpr);
+        row.miniGaugeSpr = DC.gauge.createMini(a.actor);
+        row.miniGaugeSpr.x = gx; row.miniGaugeSpr.y = 18;
+        cont.addChild(row.miniGaugeSpr);
+        row.hpSpr = row.miniGaugeSpr;
+        row.mpSpr = row.miniGaugeSpr;
         row.expBmp = new Bitmap(EXP_GAUGE_W, EXP_GAUGE_H);
         row.expSpr = new Sprite(row.expBmp);
-        row.expSpr.x = gx; row.expSpr.y = 20 + HP_GAUGE_H + 2 + MP_GAUGE_H + 3;
+        row.expSpr.x = gx; row.expSpr.y = 18 + DC.gauge.miniH + 3;
         cont.addChild(row.expSpr);
         // '+123 EXP' beside the EXP gauge, tight digits, no background.
         row.digits = textSprite(150, 24, 16, a.dead ? '#88a3b6' : '#f4f4f4', 2);
         row.digits.x = gx + EXP_GAUGE_W + 12;
         // Aligned to the MP gauge row: middle of the actor panel.
-        row.digits.y = row.mpSpr.y - 4;
+        row.digits.y = row.miniGaugeSpr.y - 4;
         cont.addChild(row.digits);
         row.slotStart = [0, 0, 0]; row.slotSteps = [0, 0, 0]; row.slotDir = [1, -1, 1];
         var target = a.gained;
@@ -451,8 +448,7 @@
         this.rowSprites.push(row);
         DC.gauge.draw(row.expBmp, { kind: 'exp', rainbow: true, hue: 0,
             ratio: expRatio(a.actor, a.preLevel, a.preExp) });
-        DC.gauge.draw(row.hpBmp, { kind: 'hp', ratio: 0 });
-        DC.gauge.draw(row.mpBmp, { kind: 'mp', ratio: 0 });
+        row.miniGaugeSpr.refreshMini({ hp: 0, mp: 0 });
         setText(row.lv, 'Lv. ' + a.preLevel);
         setText(row.digits, '+' + row.slotStart.join('') + ' EXP');
     };
@@ -743,14 +739,12 @@
         var fillT = easeOutCubic(clamp(expT / 0.22, 0, 1));
         var hpRatio = a.hpRate * fillT, mpRatio = a.mpRate * fillT;
         var shine = expT < 0.3 ? (expT / 0.3) * GAUGE_W : -1;
-        var hpKey = Math.round(hpRatio * 200) + '|' + Math.round(shine);
-        if (row._hpDrawn !== hpKey) { row._hpDrawn = hpKey;
-            DC.gauge.draw(row.hpBmp, { kind: 'hp', ratio: hpRatio,
-                shineX: shine >= 0 ? shine : null }); }
-        var mpKey = Math.round(mpRatio * 200) + '|' + Math.round(shine);
-        if (row._mpDrawn !== mpKey) { row._mpDrawn = mpKey;
-            DC.gauge.draw(row.mpBmp, { kind: 'mp', ratio: mpRatio,
-                shineX: shine >= 0 ? shine : null }); }
+        var miniKey = Math.round(hpRatio * 200) + '|' + Math.round(mpRatio * 200);
+        if (row._hpDrawn !== miniKey) { row._hpDrawn = miniKey; row._mpDrawn = miniKey;
+            row.miniGaugeSpr.refreshMini({
+                hp: Math.round(a.actor.mhp * hpRatio),
+                mp: Math.round(a.actor.mmp * mpRatio)
+            }); }
 
         var preProg = a.preLevel + expRatio(a.actor, a.preLevel, a.preExp);
         var postProg = a.postLevel + expRatio(a.actor, a.postLevel, a.postExp);

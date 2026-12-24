@@ -397,12 +397,24 @@
         bmp.fontSize = FONT_SIZE_ENTRY_NAME;
         bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
         bmp.textColor = this._entry.enabled ? '#f4f4f4' : '#819bb0';
-        var costSpace = this._entry.costText ? 68 : 14;
+        var costSpace = this._entry.mpCost > 0 ? Math.max(68, 34 + Math.ceil(this._entry.mpCost / 2) * 8 + (this._entry.tpCost > 0 ? 34 : 0)) : (this._entry.costText ? 68 : 14);
         var nameX = Math.round(ENTRY_NAME_OFFSET_X);
         var nameY = Math.round(ENTRY_NAME_OFFSET_Y);
         bmp.drawText(this._entry.name, nameX, nameY, Math.max(20, bw - costSpace - nameX), bh, 'left');
 
-        if (this._entry.costText) {
+        if (this._entry.mpCost > 0) {
+            var manaW = DC.gauge.drawManaCost(bmp, bw + COST_TEXT_OFFSET_X,
+                Math.round((bh - 18) * 0.5) + COST_TEXT_OFFSET_Y,
+                this._entry.mpCost, this._entry.enabled);
+            if (this._entry.tpCost > 0 && this._entry.costText) {
+                bmp.fontSize = FONT_SIZE_COST;
+                bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
+                bmp.textColor = this._entry.enabled ? st.costColor : '#637b93';
+                bmp.drawText(this._entry.costText,
+                    bw + COST_TEXT_OFFSET_X - manaW - 36,
+                    Math.round(COST_TEXT_OFFSET_Y), 32, bh, 'right');
+            }
+        } else if (this._entry.costText) {
             bmp.fontSize = FONT_SIZE_COST;
             bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
             bmp.textColor = this._entry.enabled ? st.costColor : '#637b93';
@@ -830,11 +842,11 @@
 
             var costLabel = '';
             if (tpCost > 0 && mpCost > 0) {
-                costLabel = Math.max(1, Math.round(tpCost / 333)) + '◆ ' + mpCost + 'MP';
+                costLabel = Math.max(1, Math.round(tpCost / 333)) + '◆';
             } else if (tpCost > 0) {
                 costLabel = Math.max(1, Math.round(tpCost / 333)) + '◆';
             } else if (mpCost > 0) {
-                costLabel = mpCost + ' MP';
+                costLabel = '#' + mpCost;
             }
 
             list.push({
@@ -844,6 +856,8 @@
                 name: sk.name,
                 description: sk.description || '',
                 costText: costLabel,
+                mpCost: mpCost,
+                tpCost: tpCost,
                 enabled: !!(canUse && !(mode === 'magic' && actor.hasSvStatus && actor.hasSvStatus('silence'))),
                 category: resolveEntryCategory(sk, mode)
             });

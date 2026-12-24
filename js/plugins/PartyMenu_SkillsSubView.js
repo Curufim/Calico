@@ -59,9 +59,9 @@
  *   element_physical.png   - 32x32 px
  *   element_special.png    - 32x32 px
  *   empty_icon_frame_mini.png - 48x48 px
- *   gauge_mini_empty.png   - 48x8 px
- *   hp_mini_full.png       - 48x8 px
- *   mp_mini_full.png       - 48x8 px
+ *   gauge_mini_empty.png   - 90x10 px
+ *   hp_mini_full.png       - 90x10 px
+ *   mana_star_mini.png     - 24x8 px (empty/half/full 8x8)
  *
  * NOTE TAGS:
  *   Actor note: $portrait:actor1  (loads img/faces/actor1_mini.png;
@@ -145,10 +145,10 @@
     var ELEMENT_ICON_OFFSET_Y = -1;
 
     var POPUP_PORTRAIT_SIZE   = 48;
-    var POPUP_GAUGE_W         = 48;
-    var POPUP_GAUGE_H         = 8;
-    var POPUP_CARD_W          = 48;
-    var POPUP_CARD_H          = POPUP_PORTRAIT_SIZE + POPUP_GAUGE_H * 2;
+    var POPUP_GAUGE_W         = 90;
+    var POPUP_GAUGE_H         = 19; // stars 8 + gap 1 + HP 10
+    var POPUP_CARD_W          = 90;
+    var POPUP_CARD_H          = POPUP_PORTRAIT_SIZE + POPUP_GAUGE_H;
     var POPUP_CARD_GAP_X      = 14;
     var POPUP_PAD_X           = 20;
     var POPUP_PAD_Y           = 18;
@@ -398,52 +398,20 @@
         this._wiggleFrames = 0;
 
         this._frameBmp = loadSubmenuBitmap('empty_icon_frame_mini');
-        this._hpEmptyBmp = loadSubmenuBitmap('gauge_mini_empty');
-        this._hpFullBmp = loadSubmenuBitmap('hp_mini_full');
-        this._mpEmptyBmp = loadSubmenuBitmap('gauge_mini_empty');
-        this._mpFullBmp = loadSubmenuBitmap('mp_mini_full');
 
         this._frameSpr = new Sprite();
-        this._frameSpr.x = 0;
+        this._frameSpr.x = 21;
         this._frameSpr.y = 0;
         this.addChild(this._frameSpr);
 
         this._portraitSpr = new Sprite();
-        this._portraitSpr.x = 0;
+        this._portraitSpr.x = 21;
         this._portraitSpr.y = 0;
         this.addChild(this._portraitSpr);
-
-        this._hpBgSpr = new Sprite();
-        this._hpBgSpr.x = 0;
-        this._hpBgSpr.y = POPUP_PORTRAIT_SIZE;
-        this.addChild(this._hpBgSpr);
-
-        this._hpPreviewSpr = new Sprite();
-        this._hpPreviewSpr.x = 0;
-        this._hpPreviewSpr.y = POPUP_PORTRAIT_SIZE;
-        this._hpPreviewSpr.tint = 0xa6f4c1;
-        this.addChild(this._hpPreviewSpr);
-
-        this._hpFillSpr = new Sprite();
-        this._hpFillSpr.x = 0;
-        this._hpFillSpr.y = POPUP_PORTRAIT_SIZE;
-        this.addChild(this._hpFillSpr);
-
-        this._mpBgSpr = new Sprite();
-        this._mpBgSpr.x = 0;
-        this._mpBgSpr.y = POPUP_PORTRAIT_SIZE + POPUP_GAUGE_H;
-        this.addChild(this._mpBgSpr);
-
-        this._mpPreviewSpr = new Sprite();
-        this._mpPreviewSpr.x = 0;
-        this._mpPreviewSpr.y = POPUP_PORTRAIT_SIZE + POPUP_GAUGE_H;
-        this._mpPreviewSpr.tint = 0x9dd1fb;
-        this.addChild(this._mpPreviewSpr);
-
-        this._mpFillSpr = new Sprite();
-        this._mpFillSpr.x = 0;
-        this._mpFillSpr.y = POPUP_PORTRAIT_SIZE + POPUP_GAUGE_H;
-        this.addChild(this._mpFillSpr);
+        this._miniGaugeSpr = DC.gauge.createMini(actor);
+        this._miniGaugeSpr.x = 0;
+        this._miniGaugeSpr.y = POPUP_PORTRAIT_SIZE;
+        this.addChild(this._miniGaugeSpr);
 
         this.refresh();
     };
@@ -495,7 +463,7 @@
             var drawH = ptBmp.height * fitScale;
             this._portraitSpr.scale.x = fitScale;
             this._portraitSpr.scale.y = fitScale;
-            this._portraitSpr.x = Math.round((POPUP_PORTRAIT_SIZE - drawW) * 0.5);
+            this._portraitSpr.x = 21 + Math.round((POPUP_PORTRAIT_SIZE - drawW) * 0.5);
             this._portraitSpr.y = Math.round((POPUP_PORTRAIT_SIZE - drawH) * 0.5);
             DC.state.setDesaturation(this._portraitSpr, isDead ? 1 : 0);
             this._portraitSpr.opacity = isDead ? 105 : 255;
@@ -504,97 +472,14 @@
             this._portraitSpr.visible = false;
         }
 
-        if (isDead) {
-            this._hpBgSpr.visible = false;
-            this._hpPreviewSpr.visible = false;
-            this._hpFillSpr.visible = false;
-            this._mpBgSpr.visible = false;
-            this._mpPreviewSpr.visible = false;
-            this._mpFillSpr.visible = false;
-            return;
-        }
-
-        this._hpBgSpr.visible = true;
-        this._mpBgSpr.visible = true;
-
+        this._miniGaugeSpr.visible = !isDead;
+        if (isDead) return;
         this._pulsePhase = (this._pulsePhase + 0.14) % (Math.PI * 2);
-        var pulseAlpha = Math.round(135 + 85 * Math.sin(this._pulsePhase));
-
-        var hpEmpty = (this._hpEmptyBmp && this._hpEmptyBmp.isReady() && this._hpEmptyBmp.width > 0)
-            ? this._hpEmptyBmp
-            : DC.gauge.plate('hp', POPUP_GAUGE_W, POPUP_GAUGE_H, false);
-        var hpFull = (this._hpFullBmp && this._hpFullBmp.isReady() && this._hpFullBmp.width > 0)
-            ? this._hpFullBmp
-            : DC.gauge.plate('hp', POPUP_GAUGE_W, POPUP_GAUGE_H, true);
-
-        this._hpBgSpr.bitmap = hpEmpty;
-        this._hpBgSpr.setFrame(0, 0, hpEmpty.width, hpEmpty.height);
-        this._hpBgSpr.scale.x = POPUP_GAUGE_W / hpEmpty.width;
-        this._hpBgSpr.scale.y = POPUP_GAUGE_H / hpEmpty.height;
-
-        var hpScaleX = POPUP_GAUGE_W / Math.max(1, hpFull.width);
-        var hpScaleY = POPUP_GAUGE_H / Math.max(1, hpFull.height);
-        var hpRate = actor.mhp > 0 ? DC.motion.clamp01(actor.hp / actor.mhp) : 0;
-        var hpSrcW = Math.max(0, Math.floor(hpFull.width * hpRate));
-
-        this._hpFillSpr.bitmap = hpFull;
-        this._hpFillSpr.setFrame(0, 0, hpSrcW, hpFull.height);
-        this._hpFillSpr.scale.x = hpScaleX;
-        this._hpFillSpr.scale.y = hpScaleY;
-        this._hpFillSpr.visible = hpSrcW > 0;
-
-        var projHp = actor.mhp > 0 ? Math.min(actor.mhp, actor.hp + this._previewHpGain) : actor.hp;
-        var projHpRate = actor.mhp > 0 ? DC.motion.clamp01(projHp / actor.mhp) : 0;
-        var projHpSrcW = Math.max(0, Math.floor(hpFull.width * projHpRate));
-        if (this._previewHpGain > 0 && projHpSrcW > hpSrcW) {
-            this._hpPreviewSpr.bitmap = hpFull;
-            this._hpPreviewSpr.setFrame(hpSrcW, 0, projHpSrcW - hpSrcW, hpFull.height);
-            this._hpPreviewSpr.x = Math.round(hpSrcW * hpScaleX);
-            this._hpPreviewSpr.scale.x = hpScaleX;
-            this._hpPreviewSpr.scale.y = hpScaleY;
-            this._hpPreviewSpr.opacity = pulseAlpha;
-            this._hpPreviewSpr.visible = true;
-        } else {
-            this._hpPreviewSpr.visible = false;
-        }
-
-        var mpEmpty = (this._mpEmptyBmp && this._mpEmptyBmp.isReady() && this._mpEmptyBmp.width > 0)
-            ? this._mpEmptyBmp
-            : DC.gauge.plate('mp', POPUP_GAUGE_W, POPUP_GAUGE_H, false);
-        var mpFull = (this._mpFullBmp && this._mpFullBmp.isReady() && this._mpFullBmp.width > 0)
-            ? this._mpFullBmp
-            : DC.gauge.plate('mp', POPUP_GAUGE_W, POPUP_GAUGE_H, true);
-
-        this._mpBgSpr.bitmap = mpEmpty;
-        this._mpBgSpr.setFrame(0, 0, mpEmpty.width, mpEmpty.height);
-        this._mpBgSpr.scale.x = POPUP_GAUGE_W / mpEmpty.width;
-        this._mpBgSpr.scale.y = POPUP_GAUGE_H / mpEmpty.height;
-
-        var mpScaleX = POPUP_GAUGE_W / Math.max(1, mpFull.width);
-        var mpScaleY = POPUP_GAUGE_H / Math.max(1, mpFull.height);
-        var mpRate = actor.mmp > 0 ? DC.motion.clamp01(actor.mp / actor.mmp) : 0;
-        var mpSrcW = Math.max(0, Math.floor(mpFull.width * mpRate));
-
-        this._mpFillSpr.bitmap = mpFull;
-        this._mpFillSpr.setFrame(0, 0, mpSrcW, mpFull.height);
-        this._mpFillSpr.scale.x = mpScaleX;
-        this._mpFillSpr.scale.y = mpScaleY;
-        this._mpFillSpr.visible = mpSrcW > 0;
-
-        var projMp = actor.mmp > 0 ? Math.min(actor.mmp, actor.mp + this._previewMpGain) : actor.mp;
-        var projMpRate = actor.mmp > 0 ? DC.motion.clamp01(projMp / actor.mmp) : 0;
-        var projMpSrcW = Math.max(0, Math.floor(mpFull.width * projMpRate));
-        if (this._previewMpGain > 0 && projMpSrcW > mpSrcW) {
-            this._mpPreviewSpr.bitmap = mpFull;
-            this._mpPreviewSpr.setFrame(mpSrcW, 0, projMpSrcW - mpSrcW, mpFull.height);
-            this._mpPreviewSpr.x = Math.round(mpSrcW * mpScaleX);
-            this._mpPreviewSpr.scale.x = mpScaleX;
-            this._mpPreviewSpr.scale.y = mpScaleY;
-            this._mpPreviewSpr.opacity = pulseAlpha;
-            this._mpPreviewSpr.visible = true;
-        } else {
-            this._mpPreviewSpr.visible = false;
-        }
+        this._miniGaugeSpr.refreshMini({
+            previewHp: this._previewHpGain,
+            previewMp: this._previewMpGain,
+            pulseAlpha: Math.round(135 + 85 * Math.sin(this._pulsePhase))
+        });
     };
 
     Sprite_PartySkillActorCard.prototype.update = function() {
@@ -905,7 +790,7 @@
             if (tpCost > 0) {
                 costLabel = Math.max(1, Math.round(tpCost / 333)) + '★';
             } else if (mpCost > 0) {
-                costLabel = mpCost + ' MP';
+                costLabel = '#' + mpCost;
             }
 
             list.push({
@@ -915,6 +800,8 @@
                 name: sk.name,
                 description: sk.description || '',
                 costText: costLabel,
+                mpCost: mpCost,
+                tpCost: tpCost,
                 enabled: this._canCastOutsideBattle(actor, sk),
                 category: resolveSkillCategory(sk)
             });
@@ -987,12 +874,23 @@
         bmp.fontSize = FONT_SIZE_ENTRY_NAME;
         bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
         bmp.textColor = entry.enabled ? '#f4f4f4' : '#819bb0';
-        var costSpace = entry.costText ? 68 : 14;
+        var costSpace = entry.mpCost > 0 ? Math.max(68, 34 + Math.ceil(entry.mpCost / 2) * 8 + (entry.tpCost > 0 ? 34 : 0)) : (entry.costText ? 68 : 14);
         var nameX = Math.round(ENTRY_NAME_OFFSET_X);
         var nameY = Math.round(ENTRY_NAME_OFFSET_Y);
         bmp.drawText(entry.name, nameX, nameY, Math.max(20, bw - costSpace - nameX), bh, 'left');
 
-        if (entry.costText) {
+        if (entry.mpCost > 0) {
+            var manaW = DC.gauge.drawManaCost(bmp, bw + COST_TEXT_OFFSET_X,
+                Math.round((bh - 18) * 0.5) + COST_TEXT_OFFSET_Y,
+                entry.mpCost, entry.enabled);
+            if (entry.tpCost > 0 && entry.costText) {
+                bmp.fontSize = FONT_SIZE_COST;
+                bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
+                bmp.textColor = entry.enabled ? st.costColor : '#637b93';
+                bmp.drawText(entry.costText, bw + COST_TEXT_OFFSET_X - manaW - 36,
+                    Math.round(COST_TEXT_OFFSET_Y), 32, bh, 'right');
+            }
+        } else if (entry.costText) {
             bmp.fontSize = FONT_SIZE_COST;
             bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
             bmp.textColor = entry.enabled ? st.costColor : '#637b93';
@@ -1309,7 +1207,7 @@
             if (a.isDead && a.isDead()) {
                 return a.name() + ' · KO';
             }
-            return a.name() + ' · HP ' + a.hp + '/' + a.mhp + ' · MP ' + a.mp + '/' + a.mmp;
+            return a.name() + ' · HP ' + a.hp + '/' + a.mhp;
         }
         if (payload.kind === 'skill' && payload.entry) {
             var e = payload.entry;
