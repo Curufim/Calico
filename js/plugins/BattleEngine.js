@@ -133,11 +133,10 @@
     var BASE_CRIT_RATE      = Math.max(0, Math.min(1, Number(params['Base Critical Rate'] || 10) / 100));
 
     var ENEMY_ACTION_DIR            = 'img/battle/';
-    var ENEMY_ACTION_EMPTY_FILE     = 'action_bar_empty';
-    var ENEMY_ACTION_FULL_FILE      = 'action_bar_full';
-    var ENEMY_ACTION_NATIVE_W       = Math.round(97 * 0.8);
-    var ENEMY_ACTION_NATIVE_H       = Math.max(4, Math.round(8 * 0.8));
-    var ENEMY_ACTION_SCALE          = 0.8;
+    var ENEMY_ACTION_EMPTY_FILE     = 'enemy_action_empty';
+    var ENEMY_ACTION_FULL_FILE      = 'enemy_action_full';
+    var ENEMY_ACTION_NATIVE_W       = 110;
+    var ENEMY_ACTION_NATIVE_H       = 13;
     var ENEMY_ACTION_OFFSET_Y       = GAUGE_OFFSET_Y;
     var ENEMY_ACTION_LERP_SPEED     = 0.22;
     var ENEMY_ACTION_EPSILON        = 0.001;
@@ -1648,13 +1647,16 @@
         return idx >= 0 && idx < 3 && (battler._charge || 0) >= 0.5 ? idx + 1 : 0;
     }
 
-    // Enemy action gauge: sprite 110x9 (enemy_action_empty/full,
-    // desaturated files tinted by speed state), aligned to the
-    // eight-heart span. Fill revealed by horizontal clipping.
-    var ENEMY_ACTION_W = 110;
-    var ENEMY_ACTION_H = 9;
-    var ENEMY_ACTION_EMPTY_BMP = ImageManager.loadBitmap('img/battle/', 'enemy_action_empty');
-    var ENEMY_ACTION_FULL_BMP = ImageManager.loadBitmap('img/battle/', 'enemy_action_full');
+    // Enemy action gauge: native sprite 110x13
+    // (enemy_action_empty/full), aligned to the eight-heart span.
+    // Empty frame retains authored colors; only full fill is
+    // tinted by speed state. Fill revealed by horizontal clipping.
+    var ENEMY_ACTION_W = ENEMY_ACTION_NATIVE_W;
+    var ENEMY_ACTION_H = ENEMY_ACTION_NATIVE_H;
+    var ENEMY_ACTION_EMPTY_BMP = ImageManager.loadBitmap(
+        ENEMY_ACTION_DIR, ENEMY_ACTION_EMPTY_FILE);
+    var ENEMY_ACTION_FULL_BMP = ImageManager.loadBitmap(
+        ENEMY_ACTION_DIR, ENEMY_ACTION_FULL_FILE);
     var ENEMY_READY_BMP = ImageManager.loadBitmap('img/battle/', 'ready_diamond');
     var ENEMY_NUMERALS_BMP = ImageManager.loadBitmap('img/battle/', 'numerals');
     function enemyHexTint(hex) {
@@ -1984,7 +1986,7 @@
             this._fillSprite.opacity = 255;
         }
         var tint = enemyHexTint(enemyActionPalette(this._speedState)[1]);
-        this._bgSprite.tint = tint;
+        this._bgSprite.tint = 0xffffff;
         this._fillSprite.tint = tint;
         this._prevFillSprite.tint = enemyHexTint(
             enemyActionPalette(this._prevSpeedState)[1]);

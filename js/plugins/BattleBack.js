@@ -85,15 +85,15 @@
             // narrow the wave so motes stay in the shallow band.
             fireflies: [
                 { x: 480, y: 42,  width: 920, height: 36,
-                  maxParticles: 18, interval: 8,  layer: 'world',
-                  initialBurst: 8, waveAmp: 8,
+                  maxParticles: 9, interval: 16, layer: 'world',
+                  initialBurst: 4, waveAmp: 8,
                   opacityStart: 150, opacityEnd: 150,
                   opacityPulseAmp: 70,
                   scaleStart: 0.42, scaleEnd: 0.55,
                   colorStart: 0xffcd75, colorEnd: 0xa7f070,
                   seed: 20261224 },
                 { x: 480, y: 486, width: 920, height: 72,
-                  maxParticles: 12, interval: 12, layer: 'world',
+                  maxParticles: 6, interval: 24, layer: 'world',
                   seed: 20261225 }
             ]
         }
