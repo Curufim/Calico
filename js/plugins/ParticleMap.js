@@ -22,15 +22,15 @@
  *
  *   <ParticleAmbient: preset=fireflies region=12 density=0.7 seed=123 id=flies>
  *   <ParticleAmbient: preset=pollen terrain=3 density=1.5 id=pollenField>
- *   <ParticleAmbient: preset=rain weather=rain id=rainFx>
+ *   <ParticleAmbient: preset=snow weather=snow id=snowFx>
  *   <ParticleAmbient: preset=torch follow=event id=torch1>
- *   <ParticleAmbient: preset=magic_ambience follow=player switch=5 id=aura>
- *   <ParticleAmbient: preset=frost_mist x=10 y=8 switchOff=6 variable=7>=2>
+ *   <ParticleAmbient: preset=pollen follow=player switch=5 id=aura>
+ *   <ParticleAmbient: preset=waterfall_mist x=10 y=8 switchOff=6 variable=7>=2>
  *   <ParticleAmbientStop:flies>
  *
  * Keys:
- *   preset=<name>     Required. Any ParticlePresets name (fireflies, rain,
- *                     snow, pollen, torch, ember_rise, ...).
+ *   preset=<name>     Required. Any ParticlePresets name (fireflies,
+ *                     snow, pollen, torch, leaf_drift, ...).
  *   id=<name>         Stable id for stop/list/dedupe. Auto-generated if absent.
  *   region=<id>       Spawner mode: periodically spawns the preset at a
  *                     random tile of this region (world coordinates).
@@ -62,7 +62,7 @@
  *   tag=<tag>         ParticleCore tag override (default particlemap:<id>).
  *
  * A map-note tag with no region/terrain/follow/x/y anchors at the player
- * (world space) or screen center-top for weather presets (rain/snow).
+ * (world space) or screen center-top for weather presets (snow).
  * An event-note tag with no anchor sits on its event.
  * <ParticleAmbientStop:id> in a map/event note suppresses that id on
  * that map. Identical definitions are de-duplicated.
@@ -370,7 +370,7 @@
                 if (ex != null && ey != null) return { x: ex * tw + tw * 0.5, y: ey * th + th };
             }
         }
-        if (def.preset === 'rain' || def.preset === 'snow' || def.weather) {
+        if (def.preset === 'snow' || def.weather) {
             var gw = (typeof Graphics !== 'undefined' && Graphics.width) ? Graphics.width : 816;
             return { x: gw * 0.5, y: 10 };
         }

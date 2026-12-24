@@ -112,17 +112,21 @@
         var dist = Math.sqrt(dx * dx + dy * dy);
         if (dist <= 0.001) return;
         var dirX = dx / dist, dirY = dy / dist;
-        var frameH = actorSpr._frame && actorSpr._frame.height ?
-            actorSpr._frame.height : (actorSpr.height || 96);
-        var spriteH = Math.abs(frameH * (actorSpr.scale ?
-            actorSpr.scale.y : 1)) || 96;
-        var bandH = Math.max(36, Math.min(64, spriteH * 0.45));
+        // Visible body inside the commonly 128x128 frame sets
+        // dust width/height/origin; frame size alone overstates it.
+        var b = window.DoctrineCore && DoctrineCore.anchor ?
+            DoctrineCore.anchor.battlerBounds(actorSpr) : null;
+        var bodyW = b ? b.width : 72;
+        var bodyH = b ? b.height : 96;
+        var bandH = Math.max(28, Math.min(54, bodyH * 0.38));
         var vxA = -dirX * 0.35, vxB = -dirX * 1.25;
         var vyBase = -dirY * 0.22;
-        ParticlePresets.spawn('dust_puff', actorSpr._targetX,
-            actorSpr._targetY - spriteH * 0.24, {
+        ParticlePresets.spawn('dust_puff',
+            b ? b.centerX : actorSpr._targetX,
+            (b ? b.feetY : actorSpr._targetY) - bodyH * 0.20, {
                 space:'screen', audio:false,
-                width:56, height:bandH,
+                width:Math.max(34, Math.min(62, bodyW * 0.72)),
+                height:bandH,
                 vxMin:Math.min(vxA, vxB), vxMax:Math.max(vxA, vxB),
                 vyMin:vyBase + 0.04, vyMax:vyBase + 0.30
             });

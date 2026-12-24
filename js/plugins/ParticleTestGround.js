@@ -755,10 +755,6 @@
                 });
             })(i);
         }
-        if(window.ParticlePresets){
-            var h=window.ParticlePresets.start('residue_poison',p.x,p.y+42,{tag:tag('residue'),duration:360});
-            if(h)_presetHandles.push(h);
-        }
         notify('Lingering residue: nine elements at dummy, fading over seconds.');
         playSe('Poison',28,96);
     }
@@ -911,7 +907,7 @@
         entries = window.ParticlePresets && hasFn(window.ParticlePresets, 'list')
             ? listEntries(safeCall(window.ParticlePresets, 'list', []).value) : [];
         name = choosePresetName(entries,
-            ['holy_motes', 'magic_ambience', 'pollen', 'fireflies', 'leaf_drift']);
+            ['pollen', 'fireflies', 'leaf_drift', 'torch']);
         opts = {
             id: 'testground-map-ambience', tag: tag('map-ambience'),
             region: 253, density: 1.2, interval: 30, duration: 240,
@@ -976,7 +972,7 @@
             entries = window.ParticlePresets && hasFn(window.ParticlePresets, 'list')
                 ? listEntries(safeCall(window.ParticlePresets, 'list', []).value) : [];
             name = choosePresetName(entries,
-                ['magic_ambience', 'pollen', 'fireflies', 'holy_motes', 'torch']);
+                ['pollen', 'fireflies', 'leaf_drift', 'torch']);
             result = pp.open.length >= 1
                 ? safeCall(pp, 'open', [name]) : safeCall(pp, 'open', []);
             if (!result.ok || result.value === false) {

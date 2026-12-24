@@ -483,12 +483,22 @@
                         getBattlerNote(deathBattler))) {
                     this._residueTag = 'death_residue:death:' +
                         _soulTagCounter;
+                    var rb = DC.anchor && this._targetSprite ?
+                        DC.anchor.battlerBounds(this._targetSprite) :
+                        null;
                     window.ParticlePresets.spawn('death_residue',
-                        this._originX, this._floorY - 4, {
+                        rb ? rb.centerX + this._originX -
+                            this._targetSprite.x : this._originX,
+                        (rb ? rb.feetY + this._floorY -
+                            this._targetSprite.y : this._floorY) - 4, {
                             space:'screen', tag:this._residueTag,
                             delay:Math.max(90,
                                 soulDepartureFrames() - 75),
-                            scale:this._isBoss ? 1.45 : 1,
+                            scale:(rb ? rb.contentScale : 1) *
+                                (this._isBoss ? 1.45 : 1),
+                            bodyWidth:rb ? rb.width *
+                                (this._isBoss ? 1.2 : 1) : 72,
+                            bodyHeight:rb ? rb.height : 96,
                             audio:false
                         });
                 }

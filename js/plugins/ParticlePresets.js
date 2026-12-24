@@ -13,7 +13,7 @@
  * opts may include seed, priority, tag, density-independent overrides and
  * audio:{spawn,travel,collision,impact,residue,expire,...}. Selected
  * presets carry opt-in audio defaults; pass audio:false to silence a call.
- * Rain and snow are screen weather: they always anchor at the top edge,
+ * Snow is screen weather: it always anchors at the top edge,
  * regardless of the supplied x/y, unless opts.screenAnchor is false.
  * magical_cast is a sequenced cast hexagram (hexagram frames 0-18
  * flipbook, frame 18 frozen while frame 19 fades in behind it, frame
@@ -91,22 +91,6 @@
  * pins it); a vanished anchor freezes the last delta.
  * See ParticlesTutorial.txt tri_slash section for options.
  *
- * tidal_surge is a sequenced preset (manual, plus BattleEngine
- * skill hookup via the $tidal_surge skill note tag, spawning
- * at each target's feet in screen space): 180f total. A ground
- * ring contracts and mist gathers while the wave_b body rises
- * (0-30f); two wave_a crests travel in from opposite sides and
- * collide at the center (hit 70f); a splash column and droplet
- * arcs peak (hit 110f); the sheets collapse into an expanding
- * puddle ring (110-150f) and residual foam motes drift up and
- * fade (150-180f). $multihit:[17.5:0.5, 27.5:0.5] lands damage
- * on the hit frames. Water2/Splash/Water4/Water1 cues mark the
- * swell, collision, splash peak and recede; audio:false
- * silences. x/y is the base center (feet); opts.battler /
- * opts.sprite anchor at sprite feet (screen space), opts.character
- * at map feet (world space), tracked unless opts.track is false.
- * See ParticlesTutorial.txt tidal_surge section for options.
- *
  * holy_wings is a sequenced preset (manual, plus BattleEngine
  * $holy_wings hookup at each target's feet): 150f total at
  * 60% of the original size. Golden wings fade in partially
@@ -117,14 +101,11 @@
  * damage/healing on the hit frames. Saint1/Bell2/Heal2 cues;
  * audio:false silences. See ParticlesTutorial.txt holy_wings.
  *
- * Presets: rain, snow, waterfall_mist, torch, chimney_smoke, pollen,
- * fireflies, dust_shaft, dust_puff, magic_ambience, magical_cast, leaf_drift, ember_rise,
- * frost_mist, poison_bubbles, holy_motes, shadow_smoke, heal_sparkle,
- * buff_rise, debuff_sink, ground_splash, impact_sparks,
- * impact_spark, heal_motes, guard_spark, death_residue, residue_fire,
- * residue_water, residue_earth, residue_air, residue_holy,
- * residue_shadow, residue_poison, residue_heal, residue_physical,
- * soul_departure.
+ * Presets: snow, waterfall_mist, torch, chimney_smoke, pollen,
+ * fireflies, dust_shaft, dust_puff, magical_cast, leaf_drift,
+ * poison_bubbles, shadow_smoke, ground_splash, impact_sparks,
+ * impact_spark, heal_motes, guard_spark, death_residue,
+ * residue_heal, soul_departure.
  * soul_departure is a sequenced soul-release burst for defeated
  * enemies: all three mote variations spawn inside a central 16x16px
  * area around one bright core light, normal blend, each mote keeping
@@ -183,12 +164,6 @@
 
     function definitions() {
         return {
-            rain: {images:['droplet_a','droplet_b'],layer:'overlay',space:'screen',blend:'screen',
-                interval:1,burstCount:5,duration:-1,maxParticles:180,shape:'rect',width:1000,height:20,
-                lifeMin:46,lifeMax:60,vxMin:1.2,vxMax:2.2,vyMin:11,vyMax:15,scaleStart:0.32,scaleEnd:0.32,
-                opacityStart:150,opacityEnd:120,colorStart:0xc3d0f9,colorEnd:0x6f88d8,
-                collide:{screenBounds:true,response:'splash',cooldown:4},audio:{collision:'Splash',volume:18,pitch:110,pitchVar:12,cooldown:24,maxConcurrent:1},
-                subEmitters:[{trigger:'collision',count:1,config:{images:['splash_a','splash_b'],life:16,scaleStart:0.25,scaleEnd:0.55,opacityStart:120,opacityEnd:0,blend:'screen'}}]},
             snow: {images:['snow_a','snow_b'],layer:'overlay',space:'screen',interval:3,burstCount:2,
                 duration:-1,maxParticles:130,shape:'rect',width:1000,height:20,lifeMin:480,lifeMax:760,
                 vxMin:-0.25,vxMax:0.45,vyMin:0.55,vyMax:1.15,waveAmp:14,waveFreq:0.018,
@@ -237,12 +212,6 @@
                 opacityStart:120,opacityEnd:0,
                 colorStart:0x94b0c2,colorEnd:0x566c86,
                 priority:'low',fieldResponse:0},
-            magic_ambience: {images:['mote','rune_a','rune_b','star_a','orb_b'],layer:'world',space:'world',blend:'add',
-                interval:8,burstCount:2,duration:-1,maxParticles:65,shape:'ring',radius:120,innerRadius:25,
-                lifeMin:130,lifeMax:260,orbitSpeed:0.45,orbitRadiusRate:-0.03,
-                scaleStart:0.35,scaleEnd:0.7,opacityStart:150,opacityEnd:0,
-                colorStart:0xf4f4f4,colorMid:0xa3d4fb,colorEnd:0x4d73ec,
-                fields:[{type:'vortex',radius:170,strength:0.028}]},
             leaf_drift: {images:['leaf','leaf_a','leaf_b','leaf_c'],layer:'world',space:'world',
                 interval:12,burstCount:2,duration:-1,maxParticles:48,shape:'rect',width:480,height:68,
                 lifeMin:220,lifeMax:380,vxMin:0.45,vxMax:1.05,vyMin:0.18,vyMax:0.55,waveAmp:16,waveFreq:0.03,
@@ -250,47 +219,17 @@
                 scaleStart:0.44,scaleEnd:0.52,opacityStart:210,opacityEnd:170,
                 colorStart:0xb2ec86,colorMid:0x72c533,colorEnd:0x44781d,depthSort:true,
                 shadow:{image:'glow',offsetY:21,scaleX:0.64,scaleY:0.20,opacity:65}},
-            ember_rise: {images:['ember_a','ember_b','spark_a'],layer:'world',space:'world',blend:'add',
-                interval:4,burstCount:2,duration:-1,maxParticles:64,shape:'rect',width:180,height:24,
-                lifeMin:90,lifeMax:190,vxMin:-0.3,vxMax:0.3,vyMin:-1.15,vyMax:-0.55,waveAmp:10,waveFreq:0.04,
-                scaleStart:0.4,scaleEnd:0.12,opacityStart:220,opacityEnd:0,
-                colorStart:0xfbdca4,colorMid:0xf65c29,colorEnd:0x4c1d0e},
-            frost_mist: {images:['smoke_a','frost_a','frost_b','snow_a'],layer:'world',space:'world',blend:'screen',
-                interval:6,burstCount:2,duration:-1,maxParticles:70,shape:'rect',width:300,height:90,
-                lifeMin:150,lifeMax:280,vxMin:-0.22,vxMax:0.22,vyMin:-0.08,vyMax:0.18,
-                scaleStart:0.7,scaleEnd:1.7,opacityStart:105,opacityEnd:0,
-                colorStart:0xf4f4f4,colorMid:0xc2e2fc,colorEnd:0x5c77cc,depthSort:true},
             poison_bubbles: {images:['bubble_a','bubble_b','orb_a'],layer:'world',space:'world',blend:'screen',
                 interval:7,burstCount:2,duration:-1,maxParticles:48,shape:'rect',width:180,height:30,
                 lifeMin:70,lifeMax:150,vxMin:-0.2,vxMax:0.2,vyMin:-0.75,vyMax:-0.3,
                 scaleStart:0.35,scaleEnd:0.75,opacityStart:165,opacityEnd:0,
                 colorStart:0xc6fb9e,colorMid:0x76d72c,colorEnd:0x18582e,
                 subEmitters:[{trigger:'death',count:3,probability:0.55,config:{images:['splash_a','splash_b'],life:20,scaleStart:0.3,scaleEnd:0.65,opacityStart:130,opacityEnd:0}}]},
-            holy_motes: {images:['mote','star_a','star_b'],layer:'world',space:'world',blend:'add',
-                interval:8,burstCount:2,duration:-1,maxParticles:45,shape:'circle',radius:90,
-                lifeMin:120,lifeMax:240,vxMin:-0.18,vxMax:0.18,vyMin:-0.65,vyMax:-0.25,
-                scaleStart:0.35,scaleEnd:0.65,opacityStart:180,opacityEnd:0,
-                colorStart:0xf4f4f4,colorMid:0xfbdca4,colorEnd:0xe99f1c},
             shadow_smoke: {images:['smoke_a','smoke_b','smoke_c','mote_b'],layer:'world',space:'world',blend:'multiply',
                 interval:6,burstCount:2,duration:-1,maxParticles:65,shape:'circle',radius:95,
                 lifeMin:140,lifeMax:260,vxMin:-0.28,vxMax:0.28,vyMin:-0.35,vyMax:0.05,
                 scaleStart:0.8,scaleEnd:1.9,opacityStart:120,opacityEnd:0,
                 colorStart:0x556b85,colorMid:0x2b376a,colorEnd:0x0c0d17,depthSort:true},
-            heal_sparkle: {images:['star_a','star_b','petal_a','petal_b','mote'],layer:'world',space:'world',blend:'add',
-                interval:4,burstCount:3,duration:150,maxParticles:70,shape:'circle',radius:55,
-                lifeMin:55,lifeMax:110,vxMin:-0.35,vxMax:0.35,vyMin:-0.95,vyMax:-0.4,
-                scaleStart:0.45,scaleEnd:0.85,opacityStart:210,opacityEnd:0,
-                colorStart:0xf4f4f4,colorMid:0xb2eec7,colorEnd:0x2e9a54,audio:{spawn:'Heal1',expire:'Heal2',volume:42,pitch:104,pitchVar:6,cooldown:45,maxConcurrent:1}},
-            buff_rise: {images:['diamond_a','diamond_b','spark_b','mote'],layer:'world',space:'world',blend:'add',
-                interval:5,burstCount:2,duration:180,maxParticles:55,shape:'rect',width:90,height:18,
-                lifeMin:70,lifeMax:130,vxMin:-0.2,vxMax:0.2,vyMin:-1.05,vyMax:-0.55,
-                scaleStart:0.42,scaleEnd:0.7,opacityStart:200,opacityEnd:0,
-                colorStart:0xf4f4f4,colorMid:0xf9c770,colorEnd:0xb83b12,audio:{spawn:'Powerup',volume:40,pitch:102,pitchVar:5,cooldown:45,maxConcurrent:1}},
-            debuff_sink: {images:['diamond_a','smoke_b','mote_b'],layer:'world',space:'world',blend:'screen',
-                interval:6,burstCount:2,duration:180,maxParticles:55,shape:'rect',width:90,height:18,
-                lifeMin:80,lifeMax:150,vxMin:-0.2,vxMax:0.2,vyMin:0.35,vyMax:0.8,
-                scaleStart:0.45,scaleEnd:0.8,opacityStart:180,opacityEnd:0,
-                colorStart:0xcfd2f8,colorMid:0x5254c1,colorEnd:0x191936,audio:{spawn:'Darkness1',volume:38,pitch:94,pitchVar:5,cooldown:45,maxConcurrent:1}},
             ground_splash: {images:['droplet_a','droplet_b','splash_a','splash_b'],layer:'world',space:'world',blend:'screen',
                 interval:999,burstCount:26,duration:2,maxParticles:40,lifeMin:24,lifeMax:48,
                 speedMin:1.2,speedMax:3.4,angleMin:-155,angleMax:-25,gravityY:0.14,
@@ -304,8 +243,9 @@
                 scaleStart:0.5,scaleEnd:0.12,opacityStart:255,opacityEnd:0,
                 colorStart:0xf4f4f4,colorMid:0xf8bb51,colorEnd:0xb4360c,
                 trail:{interval:2,life:12,opacityStart:130,opacityEnd:0,scaleStart:0.35,scaleEnd:0.05},audio:{spawn:'Crash',impact:'Explosion1',volume:52,pitch:104,pitchVar:8,cooldown:30,maxConcurrent:2}},
-            // Sequenced secondary battle feedback (spawnSecondaryFx),
-            // sized for 128x128 battlers; entries register names/list.
+            // Sequenced secondary battle feedback (spawnSecondaryFx);
+            // body spread derives from visible alpha bounds inside
+            // commonly 128x128 frames; entries register names/list.
             impact_spark: {images:['spark_a','spark_b','spark_c','shard_a','mote_a','impact_star'],
                 layer:'overlay',space:'screen',blend:'add',interval:999,burstCount:1,
                 duration:32,maxParticles:14,life:32,scaleStart:0.4,scaleEnd:0.1,
@@ -407,16 +347,6 @@
                 scaleStart:1,scaleEnd:1,opacityStart:255,opacityEnd:0,
                 colorStart:0xf4f4f4,colorEnd:0x73eff7,fieldResponse:0,
                 audio:{spawn:'Slash1',volume:60,pitch:100,cooldown:0,maxConcurrent:3}},
-            // Sequenced in spawnTidalSurge; 180f total, hits
-            // 70/110, 69 particles incl. conductor.
-            tidal_surge: {images:['wave_a','wave_b','ring_a','mote',
-                'bubble_a','droplet_a','droplet_b','splash_a','glow',
-                'smoke_a'],
-                layer:'overlay',space:'world',blend:'normal',interval:999,
-                burstCount:1,duration:180,maxParticles:69,life:188,
-                scaleStart:1,scaleEnd:1,opacityStart:200,opacityEnd:0,
-                colorStart:0x3b5dc9,colorEnd:0x73eff7,fieldResponse:0,
-                audio:{spawn:'Water2',volume:45,pitch:82,cooldown:0,maxConcurrent:2}},
             // Sequenced in spawnHolyWings; 150f total, hits
             // 54/96, 36 particles incl. conductor.
             holy_wings: {images:['wing_left','wing_right',
@@ -429,16 +359,7 @@
                 fieldResponse:0,
                 audio:{spawn:'Saint1',volume:45,pitch:100,
                     cooldown:0,maxConcurrent:2}},
-            residue_fire: residue(['ember_a','ember_b','flame_a','smoke_b'],[0xf9c770,0xf65823,0x311309],{blend:'add'}),
-            residue_water: residue(['droplet_a','bubble_a','splash_a','ring_a'],[0xe2f1fe,0x4fa8ee,0x104f81],{blend:'screen'}),
-            residue_earth: residue(['dust_a','dust_b','shard_b','smoke_c'],[0xf2d196,0xbc5330,0x402117],{blend:'normal',gravityY:0.025}),
-            residue_air: residue(['leaf_a','wave_a','mote_a','spark_c'],[0xf4f4f4,0xbee9cd,0x3f8d95],{blend:'screen',
-                fields:[{type:'vortex',radius:110,strength:0.035,life:300}]}),
-            residue_holy: residue(['star_a','halo_a','mote','petal_b'],[0xf4f4f4,0xfbdca4,0xb67a10],{blend:'add'}),
-            residue_shadow: residue(['smoke_a','smoke_b','mote_b','shard_c'],[0x7993a8,0x23234f,0x0c0d17],{blend:'multiply'}),
-            residue_poison: residue(['bubble_a','bubble_b','droplet_b','splash_b'],[0xc6fb9e,0x76d72c,0x173822],{blend:'screen'}),
-            residue_heal: residue(['petal_a','petal_b','star_b','mote'],[0xf4f4f4,0xb2eec7,0x247941],{blend:'add'}),
-            residue_physical: residue(['dust_a','dust_b','shard_a','spark_c'],[0xf4f4f4,0xe1c490,0x6e3826],{blend:'normal',gravityY:0.035})
+            residue_heal: residue(['petal_a','petal_b','star_b','mote'],[0xf4f4f4,0xb2eec7,0x247941],{blend:'add'})
         };
     }
 
@@ -2901,7 +2822,7 @@
         if (typeof origKill === 'function') {
             pc.killByTag = function(tag, force) {
                 if (force) {
-                    var snapshot = _triHandles.concat(_tidalHandles);
+                    var snapshot = _triHandles.concat(_holyHandles);
                     for (var i = snapshot.length - 1; i >= 0; i--) {
                         if (snapshot[i].tag === tag)
                             snapshot[i]._cancel();
@@ -2913,7 +2834,7 @@
         var origClear = pc.clearSceneParticles;
         if (typeof origClear === 'function') {
             pc.clearSceneParticles = function() {
-                var snapshot = _triHandles.concat(_tidalHandles);
+                var snapshot = _triHandles.concat(_holyHandles);
                 for (var i = snapshot.length - 1; i >= 0; i--) {
                     snapshot[i]._cancel();
                 }
@@ -3220,25 +3141,8 @@
         return handle;
     }
 
-    // tidal_surge (sequenced preset; BattleEngine $tidal_surge
-    // hookup): 180f wave collision at the target's feet.
-    //   0-30    ground ring contracts, mist gathers, wave_b
-    //           body sheets rise behind the target
-    //   30-70   two wave_a crests travel in from opposite
-    //           sides (right crest delayed 12f, mirrored),
-    //           foam trail behind them; hit at 70 (collision)
-    //   70-110  splash column + droplet arcs rise ~96px;
-    //           hit at 110 (splash peak)
-    //   110-150 sheets collapse, droplets rain down, puddle
-    //           ring expands and thins
-    //   150-180 residual foam motes drift up, final ring
-    //           pulse, everything fades
-    // Palette: body #3b5dc9, crests #41a6f6 / #73eff7, foam
-    // #f4f4f4. 69 particles incl. conductor, so an all-target
-    // triple spawn (207) stays under the 240/frame spawn cap.
-    var _tidalSeq = 0;
-    var _tidalHandles = [];
-    function tidalAnchor(opts) {
+    // Feet anchor shared by sequenced target presets.
+    function feetAnchor(opts) {
         var bt = opts.targetBattler || opts.battler;
         var spr = opts.targetSprite || opts.sprite;
         if (bt != null || spr != null) {
@@ -3261,7 +3165,7 @@
         }
         return undefined;
     }
-    function tidalAnchorPoint(anchor) {
+    function feetAnchorPoint(anchor) {
         if (!anchor) return null;
         if (anchor.kind === 'character') {
             if (!laserFinite(anchor.ref._realX) ||
@@ -3276,438 +3180,6 @@
         if (anchor.hadParent && !spr.parent) return null;
         return {x: Number(spr.x), y: Number(spr.y)};
     }
-    function spawnTidalSurge(x, y, opts) {
-        var pc = core(); if (!pc) return null;
-        opts = opts || {};
-        triInstallKillGuard(pc);
-        for (var pi = _tidalHandles.length - 1; pi >= 0; pi--) {
-            if (!_tidalHandles[pi].active)
-                _tidalHandles.splice(pi, 1);
-        }
-        var anchor = tidalAnchor(opts);
-        if (anchor === null) {
-            laserWarn('tidal_surge anchor unresolved in this ' +
-                'scene; spawn aborted.');
-            return null;
-        }
-        if (anchor) { x = anchor.x; y = anchor.y; }
-        if (!laserFinite(x) || !laserFinite(y)) {
-            laserWarn('tidal_surge spawn coordinates non-finite; ' +
-                'spawn aborted.');
-            return null;
-        }
-        x = Number(x); y = Number(y);
-        var priority = 'high';
-        if (opts.priority != null) {
-            var pr = String(opts.priority).toLowerCase();
-            if (['critical','high','normal','low','ambient',
-                    'residue'].indexOf(pr) < 0) {
-                laserWarn('tidal_surge invalid priority "' +
-                    opts.priority + '"; using high.');
-            } else priority = pr;
-        }
-        var duration = Math.round(laserClamp(opts.duration, 120, 360, 180));
-        var timeScale = duration / 180;
-        var hits = [Math.round(70 * timeScale),
-                    Math.round(110 * timeScale)];
-        var scale = laserClamp(opts.scale, 0.5, 2, 1);
-        var space = opts.space;
-        if (space != null && space !== 'world' && space !== 'screen') {
-            laserWarn('tidal_surge invalid space "' + space +
-                '"; using world.');
-            space = null;
-        }
-        space = space || (anchor ? anchor.space : 'world');
-        var tint = parseTint(opts.tint != null ? opts.tint :
-            opts.colorStart, 0x3b5dc9) & 0xffffff;
-        var userTag = (typeof opts.tag === 'string' && opts.tag)
-            ? opts.tag : null;
-        if (opts.tag != null && !userTag)
-            laserWarn('tidal_surge non-string/empty tag ignored.');
-        var tag = 'particlepreset:tidal_surge:' + (++_tidalSeq) +
-            ':' + Math.floor(Math.random() * 1000000000);
-        // Deterministic offsets when opts.seed is given.
-        var seedState = laserFinite(opts.seed)
-            ? (Math.floor(Math.abs(Number(opts.seed))) % 2147483646) + 1
-            : Math.floor(Math.random() * 2147483646) + 1;
-        function rnd() {
-            seedState = (seedState * 48271) % 2147483647;
-            return seedState / 2147483647;
-        }
-        var particles = [];
-        function clamp01(v) { return Math.max(0, Math.min(1, v)); }
-        function smooth(v) {
-            v = clamp01(v); return v * v * (3 - 2 * v);
-        }
-        function easeOut(v) { v = clamp01(v); return 1 - Math.pow(1 - v, 3); }
-        function easeIn(v) { v = clamp01(v); return v * v * v; }
-        function lerp(a, b, t) { return a + (b - a) * t; }
-        function phase(age, from, to) {
-            return clamp01((age - from) / (to - from));
-        }
-        function add(cfg) {
-            var p = pc.spawn(merge({
-                x: x, y: y, life: duration + 8, layer: 'overlay',
-                space: space, blend: 'normal', tag: tag,
-                priority: priority, fieldResponse: 0,
-                opacityStart: 0, opacityEnd: 0,
-                colorStart: tint, colorEnd: tint
-            }, cfg));
-            if (p) particles.push(p);
-            return p;
-        }
-        var tracking = !!anchor && opts.track !== false;
-        var trackDx = 0, trackDy = 0, trackAge = null;
-        function refreshTrack(age) {
-            if (!tracking) return;
-            if (age != null && age === trackAge) return;
-            trackAge = age;
-            var pt = tidalAnchorPoint(anchor);
-            if (pt) { trackDx = pt.x - x; trackDy = pt.y - y; }
-        }
-        // Ground ring: contracts 0-30, pulses at collision,
-        // then becomes the expanding puddle ring 110-180.
-        add({image: 'ring_a', blend: 'screen', protected: true,
-            priority: 'critical', onUpdate: function(p) {
-            refreshTrack(p.age);
-            var a = p.age / timeScale;
-            p.x = x + trackDx; p.y = y + 2 * scale + trackDy;
-            p.rotation = 0; p.tint = 0x73eff7;
-            var sx, op;
-            if (a < 30) {
-                var t = easeOut(phase(a, 0, 30));
-                sx = lerp(2.6, 1.5, t) * scale;
-                op = 170 * smooth(phase(a, 0, 8));
-            } else if (a < 110) {
-                sx = lerp(1.5, 1.9, phase(a, 30, 110)) * scale;
-                op = 120 - 50 * phase(a, 30, 110);
-                if (a >= 66 && a < 78)
-                    op += 90 * (1 - Math.abs(a - 70) / 8);
-            } else {
-                var t2 = easeOut(phase(a, 110, 180));
-                sx = lerp(1.9, 3.1, t2) * scale;
-                op = 150 * (1 - smooth(phase(a, 140, 180)));
-            }
-            p.startScaleX = p.endScaleX = sx;
-            p.startScaleY = p.endScaleY = sx * 0.26;
-            p.opacity = Math.round(Math.max(0, Math.min(255, op)));
-        }});
-        // Mist motes gather inward 0-30, disperse by 80.
-        for (var mi = 0; mi < 10; mi++) {
-            (function(mi) {
-                var ang = (mi / 10) * Math.PI * 2 + rnd() * 0.5;
-                var r0 = (62 + rnd() * 30) * scale;
-                var r1 = (18 + rnd() * 16) * scale;
-                var h0 = (4 + rnd() * 26) * scale;
-                add({image: mi % 2 ? 'bubble_a' : 'mote',
-                    blend: 'screen', onUpdate: function(p) {
-                    refreshTrack(p.age);
-                    var a = p.age / timeScale;
-                    if (a > 84) { p.opacity = 0; return; }
-                    var gather = easeOut(phase(a, 0, 30));
-                    var disperse = easeIn(phase(a, 42, 84));
-                    var r = lerp(r0, r1, gather) * (1 + disperse * 0.9);
-                    p.x = x + Math.cos(ang) * r + trackDx;
-                    p.y = y - h0 * (0.5 + gather * 0.5) -
-                        disperse * 18 * scale + trackDy;
-                    var s = (0.30 + gather * 0.22) * scale;
-                    p.startScaleX = p.endScaleX = s;
-                    p.startScaleY = p.endScaleY = s;
-                    p.tint = mi % 2 ? 0x73eff7 : 0xf4f4f4;
-                    p.opacity = Math.round(130 *
-                        smooth(phase(a, 0, 12)) *
-                        (1 - smooth(phase(a, 48, 84))));
-                }});
-            })(mi);
-        }
-        // wave_b body sheets: rise 0-30, hold with bob,
-        // collapse 110-150.
-        for (var bi = 0; bi < 2; bi++) {
-            (function(bi) {
-                var dir = bi === 0 ? -1 : 1;
-                add({image: 'wave_b', protected: true, priority: 'critical',
-                    onUpdate: function(p) {
-                    refreshTrack(p.age);
-                    var a = p.age / timeScale;
-                    if (a > 152) { p.opacity = 0; return; }
-                    var rise = easeOut(phase(a, 0, 30));
-                    var collapse = easeIn(phase(a, 110, 150));
-                    var sy = lerp(0.2, 1, rise) * (1 - collapse * 0.85);
-                    p.x = x + dir * 34 * scale *
-                        (1 + collapse * 0.35) + trackDx;
-                    p.y = y - 40 * scale * sy -
-                        Math.sin(a * 0.11 + bi * 2.1) * 2.5 * scale +
-                        trackDy;
-                    p.rotation = dir * 0.03 * Math.sin(a * 0.07);
-                    p.startScaleX = p.endScaleX =
-                        dir * 1.18 * scale * (1 + collapse * 0.18);
-                    p.startScaleY = p.endScaleY = Math.max(0.03, sy) * 1.55 * scale;
-                    p.tint = tint;
-                    p.opacity = Math.round(185 * smooth(phase(a, 0, 14)) *
-                        (1 - smooth(phase(a, 118, 152))));
-                }});
-            })(bi);
-        }
-        // wave_a crests: travel in 30-70 (right delayed 12f),
-        // collide at center, recoil and slide out 110-150.
-        for (var ci = 0; ci < 2; ci++) {
-            (function(ci) {
-                var dir = ci === 0 ? -1 : 1;
-                var startF = ci === 0 ? 30 : 42;
-                add({image: 'wave_a', protected: true, priority: 'critical',
-                    onUpdate: function(p) {
-                    refreshTrack(p.age);
-                    var a = p.age / timeScale;
-                    if (a < startF || a > 152) { p.opacity = 0; return; }
-                    var travel = easeOut(phase(a, startF, 70));
-                    var recoil = smooth(phase(a, 70, 110));
-                    var slide = easeIn(phase(a, 110, 150));
-                    var dist = lerp(118, 10, travel) +
-                        recoil * 16 + slide * 58;
-                    p.x = x + dir * dist * scale + trackDx;
-                    p.y = y - (40 + Math.sin((a - startF) * 0.22) * 5 -
-                        recoil * 12 + slide * 22) * scale + trackDy;
-                    p.rotation = dir * (-0.10 + travel * 0.16 -
-                        slide * 0.10);
-                    var sx = 1.28 * scale * (1 - slide * 0.25);
-                    p.startScaleX = p.endScaleX = dir < 0 ? sx : -sx;
-                    p.startScaleY = p.endScaleY =
-                        (1.1 + travel * 0.35 - slide * 0.55) * scale;
-                    p.tint = ci === 0 ? 0x41a6f6 : 0x73eff7;
-                    p.opacity = Math.round(235 *
-                        smooth(phase(a, startF, startF + 8)) *
-                        (1 - smooth(phase(a, 116, 152))));
-                }});
-            })(ci);
-        }
-        // Foam trail left behind the travelling crests.
-        for (var fi = 0; fi < 14; fi++) {
-            (function(fi) {
-                var dir = fi % 2 === 0 ? -1 : 1;
-                var u = (Math.floor(fi / 2) + 0.5) / 7;
-                var startF = dir < 0 ? 30 : 42;
-                var appear = startF + u * (70 - startF);
-                var fx = dir * lerp(118, 10, easeOut(u));
-                var fy = -(34 + rnd() * 16);
-                add({image: fi % 3 === 0 ? 'bubble_a' : 'mote',
-                    blend: 'screen', onUpdate: function(p) {
-                    refreshTrack(p.age);
-                    var a = p.age / timeScale;
-                    var age = a - appear;
-                    if (age < 0 || age > 34) { p.opacity = 0; return; }
-                    p.x = x + fx * scale + trackDx;
-                    p.y = y + (fy + age * 0.55) * scale + trackDy;
-                    var s = (0.22 + age * 0.008) * scale;
-                    p.startScaleX = p.endScaleX = s;
-                    p.startScaleY = p.endScaleY = s;
-                    p.tint = 0xf4f4f4;
-                    p.opacity = Math.round(190 *
-                        smooth(phase(age, 0, 4)) *
-                        (1 - smooth(phase(age, 16, 34))));
-                }});
-            })(fi);
-        }
-        // Splash column at collision, peaking at 110.
-        add({image: 'splash_a', blend: 'screen', protected: true,
-            priority: 'critical', onUpdate: function(p) {
-            refreshTrack(p.age);
-            var a = p.age / timeScale;
-            if (a < 66 || a > 140) { p.opacity = 0; return; }
-            var rise = easeOut(phase(a, 66, 110));
-            var fall = easeIn(phase(a, 110, 140));
-            p.x = x + trackDx;
-            p.y = y - (18 + rise * 34 - fall * 26) * scale + trackDy;
-            p.startScaleX = p.endScaleX =
-                (0.9 + rise * 0.7 + fall * 0.5) * scale;
-            p.startScaleY = p.endScaleY =
-                (0.5 + rise * 1.15 - fall * 0.9) * scale;
-            p.tint = 0x73eff7;
-            p.opacity = Math.round(220 * smooth(phase(a, 66, 76)) *
-                (1 - smooth(phase(a, 112, 140))));
-        }});
-        // Impact flashes at both hit frames.
-        for (var gi = 0; gi < 2; gi++) {
-            (function(gi) {
-                var hitF = gi === 0 ? 70 : 110;
-                add({image: 'glow', blend: 'add', onUpdate: function(p) {
-                    refreshTrack(p.age);
-                    var a = p.age / timeScale;
-                    var age = a - hitF;
-                    if (age < 0 || age > 16) { p.opacity = 0; return; }
-                    var t = age / 16;
-                    p.x = x + trackDx;
-                    p.y = y - (gi === 0 ? 42 : 62) * scale + trackDy;
-                    var s = (1.1 + t * 1.5) * scale;
-                    p.startScaleX = p.endScaleX = s;
-                    p.startScaleY = p.endScaleY = s * 0.72;
-                    p.tint = gi === 0 ? 0xf4f4f4 : 0x73eff7;
-                    p.opacity = Math.round(200 * Math.pow(1 - t, 1.4));
-                }});
-            })(gi);
-        }
-        // Droplet arcs from the collision, raining to 150.
-        for (var di = 0; di < 22; di++) {
-            (function(di) {
-                var spread = (di / 21 - 0.5) * 2;
-                var vx = spread * (1.1 + rnd() * 1.5);
-                var vy = -(3.4 + rnd() * 1.9) * (1 - Math.abs(spread) * 0.25);
-                var delay = rnd() * 8;
-                add({image: di % 2 ? 'droplet_b' : 'droplet_a',
-                    blend: 'screen', onUpdate: function(p) {
-                    refreshTrack(p.age);
-                    var a = p.age / timeScale;
-                    var age = a - 70 - delay;
-                    if (age < 0 || a > 152) { p.opacity = 0; return; }
-                    var px = vx * age;
-                    var py = -44 + vy * age + 0.085 * age * age;
-                    if (py > 2) py = 2;
-                    p.x = x + px * scale + trackDx;
-                    p.y = y + py * scale + trackDy;
-                    p.rotation = Math.atan2(vy + 0.17 * age, vx) +
-                        Math.PI / 2;
-                    p.startScaleX = p.endScaleX = 0.34 * scale;
-                    p.startScaleY = p.endScaleY = 0.42 * scale;
-                    p.tint = di % 3 === 0 ? 0xf4f4f4 : 0x41a6f6;
-                    p.opacity = Math.round(230 *
-                        smooth(phase(age, 0, 4)) *
-                        (1 - smooth(phase(a, 122, 152))));
-                }});
-            })(di);
-        }
-        // Residual foam motes drift up 140-180.
-        for (var ri = 0; ri < 14; ri++) {
-            (function(ri) {
-                var rx = (rnd() * 2 - 1) * 78;
-                var startF = 138 + rnd() * 18;
-                var drift = (rnd() * 2 - 1) * 12;
-                add({image: ri % 2 ? 'mote' : 'bubble_a',
-                    blend: 'screen', onUpdate: function(p) {
-                    refreshTrack(p.age);
-                    var a = p.age / timeScale;
-                    var age = a - startF;
-                    if (age < 0 || a > 180) { p.opacity = 0; return; }
-                    p.x = x + (rx + drift * phase(a, startF, 180)) *
-                        scale + trackDx;
-                    p.y = y - (4 + age * 0.55) * scale + trackDy;
-                    var s = 0.24 * scale;
-                    p.startScaleX = p.endScaleX = s;
-                    p.startScaleY = p.endScaleY = s;
-                    p.tint = ri % 2 ? 0x73eff7 : 0xf4f4f4;
-                    p.opacity = Math.round(165 *
-                        smooth(phase(age, 0, 8)) *
-                        (1 - smooth(phase(a, 158, 180))));
-                }});
-            })(ri);
-        }
-        var finished = false;
-        var cancelled = false;
-        var conductorLost = false;
-        var lostParticlesKilled = false;
-        var cues = [
-            {frame: 0, spawn: 'Water2', volume: 45, pitch: 82},
-            {frame: hits[0], spawn: 'Splash', volume: 58, pitch: 96},
-            {frame: hits[1], spawn: 'Water4', volume: 50, pitch: 112},
-            {frame: Math.round(150 * timeScale), spawn: 'Water1',
-                volume: 30, pitch: 76}
-        ];
-        var audioOpt = (opts.audio && typeof opts.audio === 'object' &&
-            Object.prototype.toString.call(opts.audio) !==
-                '[object Array]') ? opts.audio : null;
-        if (audioOpt) {
-            if (typeof audioOpt.spawn === 'string' && audioOpt.spawn)
-                cues[0].spawn = audioOpt.spawn;
-            else if (audioOpt.spawn === false) cues[0].spawn = false;
-            var volScale = laserFinite(audioOpt.volume)
-                ? Math.max(0, Math.min(100, Number(audioOpt.volume))) / 45
-                : 1;
-            var pitchScale = laserFinite(audioOpt.pitch)
-                ? Number(audioOpt.pitch) / 82 : 1;
-            for (var qi = 0; qi < cues.length; qi++) {
-                cues[qi].volume = Math.round(
-                    Math.max(0, Math.min(100, cues[qi].volume * volScale)));
-                cues[qi].pitch = Math.max(50, Math.min(150,
-                    Math.round(cues[qi].pitch * pitchScale)));
-            }
-        }
-        var sounded = [false, false, false, false];
-        var conductor = add({
-            image: 'mote', scaleStart: 0.01, scaleEnd: 0.01,
-            protected: true, priority: 'critical',
-            onUpdate: function(p) {
-                refreshTrack(p.age);
-                p.opacity = 0;
-                p.x = x + trackDx; p.y = y + trackDy;
-                if (finished || cancelled) return;
-                for (var n = 0; n < cues.length; n++) {
-                    if (!sounded[n] && p.age >= cues[n].frame) {
-                        sounded[n] = true;
-                        if (opts.audio !== false &&
-                                cues[n].spawn !== false &&
-                                pc.playAudioCue) {
-                            pc.playAudioCue({
-                                spawn: cues[n].spawn,
-                                volume: cues[n].volume,
-                                pitch: cues[n].pitch,
-                                cooldown: 0, maxConcurrent: 2
-                            }, {x: x + trackDx, y: y + trackDy,
-                                space: space}, 'spawn');
-                        }
-                    }
-                }
-                if (p.age >= duration && !finished) {
-                    finished = true;
-                    var ti = _tidalHandles.indexOf(handle);
-                    if (ti >= 0) _tidalHandles.splice(ti, 1);
-                    if (typeof opts.onComplete === 'function') {
-                        try { opts.onComplete(); }
-                        catch (e) {
-                            laserWarn('tidal_surge onComplete threw: ' + e);
-                        }
-                    }
-                }
-            }
-        });
-        var handle = {
-            name: 'tidal_surge', tag: tag, userTag: userTag,
-            particles: particles, conductor: conductor,
-            duration: duration, hits: hits,
-            center: {x: x, y: y}, space: space, tracking: tracking,
-            getParticles: function() { return particles.slice(); },
-            _cancel: function() {
-                if (finished || cancelled) return false;
-                cancelled = true;
-                var ti = _tidalHandles.indexOf(handle);
-                if (ti >= 0) _tidalHandles.splice(ti, 1);
-                return true;
-            },
-            stop: function() {
-                if (conductorLost) {
-                    if (lostParticlesKilled) return false;
-                    lostParticlesKilled = true;
-                    handle._cancel();
-                    pc.killByTag(tag, true);
-                    return true;
-                }
-                if (!handle._cancel()) return false;
-                pc.killByTag(tag, true);
-                return true;
-            }
-        };
-        Object.defineProperty(handle, 'active', {enumerable: true,
-            get: function() { return !finished && !cancelled; }});
-        if (!conductor) {
-            conductorLost = true;
-            cancelled = true;
-            lostParticlesKilled = true;
-            laserWarn('tidal_surge conductor dropped (pool ' +
-                'saturated); sequence aborted, no audio.');
-            pc.killByTag(tag, true);
-            return handle;
-        }
-        _tidalHandles.push(handle);
-        return handle;
-    }
-
     // holy_wings (sequenced preset; BattleEngine $holy_wings
     // hookup): 150f, 60% of the original size, no aura ring.
     //   0-54    wings fade in partially closed, root-pinned
@@ -3731,7 +3203,7 @@
             if (!_holyHandles[pi].active)
                 _holyHandles.splice(pi, 1);
         }
-        var anchor = tidalAnchor(opts);
+        var anchor = feetAnchor(opts);
         if (anchor === null) {
             laserWarn('holy_wings anchor unresolved in this ' +
                 'scene; spawn aborted.');
@@ -3812,7 +3284,7 @@
             if (!tracking) return;
             if (age != null && age === trackAge) return;
             trackAge = age;
-            var pt = tidalAnchorPoint(anchor);
+            var pt = feetAnchorPoint(anchor);
             if (pt) { trackDx = pt.x - x; trackDy = pt.y - y; }
         }
         // Wing root height above feet/base, before the 60%
@@ -4098,9 +3570,13 @@
         return handle;
     }
 
-    // Secondary battle feedback, sized for 128x128 battlers.
+    // Secondary battle feedback. Battler frames are commonly
+    // 128x128, but visible bodies usually occupy only part of the
+    // frame; callers pass alpha-bound bodyWidth/bodyHeight and
+    // spread/offset values derive from those, not frame size.
     // x/y anchors: impact/guard chest, heal lower-center, death feet.
-    // opts: tint, crit, intensity (multihit damping), direction
+    // opts: tint, crit, intensity (multihit damping), direction,
+    // bodyWidth, bodyHeight
     // (-1/+1 away from attacker), delay, scale, tag, space.
     // Silent by design: paired with existing hit/heal/death SE.
     var _secondarySeq = 0;
@@ -4113,6 +3589,10 @@
             Number(opts.intensity) || 1));
         var dir = Number(opts.direction) < 0 ? -1 : 1;
         var delay = Math.max(0, Math.round(Number(opts.delay) || 0));
+        var bodyW = Math.max(24, Math.min(128,
+            Number(opts.bodyWidth) || 72 * scale));
+        var bodyH = Math.max(32, Math.min(128,
+            Number(opts.bodyHeight) || 96 * scale));
         var tag = opts.tag || ('particlepreset:' + kind + ':' +
             (++_secondarySeq));
         var space = opts.space || 'screen';
@@ -4164,13 +3644,13 @@
                     var vy = Math.sin(a) * 0.72 - 0.12;
                     var norm = Math.max(0.001,
                         Math.sqrt(vx * vx + vy * vy));
-                    dist = (24 + Math.random() * 22) *
-                        (crit ? 1.25 : 1) * scale;
+                    dist = (bodyW * 0.30 + Math.random() * bodyW * 0.28) *
+                        (crit ? 1.25 : 1);
                     life = Math.round(18 + Math.random() * 12);
                     var rot = Math.atan2(vy, vx) * 180 / Math.PI;
                     add(['spark_a','spark_b','spark_c'][i % 3],
-                        (Math.random() - 0.5) * 14 * scale,
-                        (Math.random() - 0.5) * 18 * scale,
+                        (Math.random() - 0.5) * bodyW * 0.18,
+                        (Math.random() - 0.5) * bodyH * 0.18,
                         life, crit ? 245 : 215,
                         (0.34 + Math.random() * 0.16) * scale,
                         function(t, e) {
@@ -4185,8 +3665,8 @@
             var motes = crit ? 4 : 2;
             for (i = 0; i < motes; i++) {
                 (function(i) {
-                    ox = (Math.random() - 0.5) * 34 * scale;
-                    oy = (Math.random() - 0.5) * 30 * scale;
+                    ox = (Math.random() - 0.5) * bodyW * 0.44;
+                    oy = (Math.random() - 0.5) * bodyH * 0.30;
                     life = Math.round(24 + Math.random() * 10);
                     add(i % 2 ? 'mote_a' : 'shard_a', ox, oy, life,
                         125, 0.28 * scale, function(t, e) {
@@ -4208,12 +3688,12 @@
             for (i = 0; i < 7; i++) {
                 (function(i) {
                     var side = i % 2 ? 1 : -1;
-                    oy = (i - 3) * 11 * scale +
+                    oy = (i - 3) * bodyH * 0.105 +
                         (Math.random() - 0.5) * 5;
                     life = Math.round(16 + Math.random() * 8);
                     var vy2 = side * (10 + Math.random() * 14) * scale;
                     add(['spark_a','spark_b','spark_c','shard_c'][i % 4],
-                        -dir * 30 * scale, oy, life, 230,
+                        -dir * (bodyW * 0.5 + 4), oy, life, 230,
                         0.32 * scale, function(t, e) {
                             return {x:-dir * (8 + 10 * e) * scale,
                                 y:vy2 * e, scale:1 - 0.75 * t,
@@ -4222,7 +3702,7 @@
                         });
                 })(i);
             }
-            add('ring_a', -dir * 30 * scale, 0, 22, 105,
+            add('ring_a', -dir * (bodyW * 0.5 + 4), 0, 22, 105,
                 0.52 * scale, function(t, e) {
                     return {x:-dir * 5 * scale * e, y:0,
                         scale:0.65 + 0.55 * e};
@@ -4231,10 +3711,10 @@
             var count = Math.max(5, Math.round(9 * intensity));
             for (i = 0; i < count; i++) {
                 (function(i) {
-                    ox = (Math.random() - 0.5) * 76 * scale;
-                    oy = (Math.random() - 0.5) * 22 * scale;
+                    ox = (Math.random() - 0.5) * bodyW * 0.82;
+                    oy = (Math.random() - 0.5) * bodyH * 0.20;
                     life = Math.round(48 + Math.random() * 26);
-                    var rise = (46 + Math.random() * 30) * scale;
+                    var rise = bodyH * (0.48 + Math.random() * 0.30);
                     var sway = (5 + Math.random() * 7) * scale;
                     var phase = Math.random() * Math.PI * 2;
                     var stagger = i * 3;
@@ -4256,11 +3736,11 @@
         } else if (kind === 'death_residue') {
             for (i = 0; i < 13; i++) {
                 (function(i) {
-                    ox = (Math.random() - 0.5) * 96 * scale;
+                    ox = (Math.random() - 0.5) * bodyW * 1.08;
                     oy = (Math.random() - 0.5) * 12 * scale;
                     life = Math.round(95 + Math.random() * 55);
                     var rise2 = (14 + Math.random() * 24) * scale;
-                    var drift = (Math.random() - 0.5) * 30 * scale;
+                    var drift = (Math.random() - 0.5) * bodyW * 0.34;
                     var phase2 = Math.random() * Math.PI * 2;
                     add(['mote','mote_a','mote_b','dust_a'][i % 4],
                         ox, oy, life, 88,
@@ -4333,9 +3813,6 @@
         if (key === 'tri_slash') {
             return spawnTriSlash(x == null ? 0 : x, y == null ? 0 : y, opts || {});
         }
-        if (key === 'tidal_surge') {
-            return spawnTidalSurge(x == null ? 0 : x, y == null ? 0 : y, opts || {});
-        }
         if (key === 'holy_wings') {
             return spawnHolyWings(x == null ? 0 : x, y == null ? 0 : y, opts || {});
         }
@@ -4349,7 +3826,7 @@
                 merge({tag:'particlepreset:magical_cast'}, opts || {}));
         }
         var cfg = merge({x:Number(x || 0), y:Number(y || 0), tag:'particlepreset:' + key}, opts || {});
-        if ((key === 'rain' || key === 'snow') && cfg.screenAnchor !== false) {
+        if (key === 'snow' && cfg.screenAnchor !== false) {
             cfg.x = ((typeof Graphics !== 'undefined' && Graphics.width) ? Graphics.width : 960) * 0.5;
             cfg.y = -8;
         }
@@ -4409,17 +3886,6 @@
                     (handleOrTag != null && qh.userTag === handleOrTag) ||
                     qh.name === handleOrTag) {
                 if (qh.stop()) stopped = true;
-            }
-        }
-        if (stopped) return true;
-        // Tidal-surge instances: exact handle, unique tag, or name.
-        var tidalSnapshot = _tidalHandles.slice();
-        for (var wi = tidalSnapshot.length - 1; wi >= 0; wi--) {
-            var wh = tidalSnapshot[wi];
-            if (wh === handleOrTag || wh.tag === handleOrTag ||
-                    (handleOrTag != null && wh.userTag === handleOrTag) ||
-                    wh.name === handleOrTag) {
-                if (wh.stop()) stopped = true;
             }
         }
         if (stopped) return true;

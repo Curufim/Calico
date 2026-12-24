@@ -114,7 +114,7 @@
  * @help
  * DoctrineCore is a hard requirement: visual consumers throw a clear
  * error at load when window.DoctrineCore is absent. No fallbacks.
- * API: window.DoctrineCore.{snake,tooltip,gauge,skin,text,motion,
+ * API: window.DoctrineCore.{snake,tooltip,gauge,skin,text,motion,anchor,
  * pointer,cache,diamond,state,button,iconCell,inventory,coin,dim,
  * sparkle,audio}.
  * Frame pacing lives in FramePacing.js, not DoctrineCore.
@@ -1922,6 +1922,111 @@
         }
     };
 
+    // ---- battler content anchors ----
+    // Battle frames are commonly 128x128 while visible body content
+    // occupies only part of that frame. Particle anchors therefore
+    // resolve from cached alpha bounds, never frame size alone.
+    // A 0.2% alpha-mass trim on each side rejects isolated weapon
+    // tips/stray pixels without materially moving feet or head.
+    var _battlerBoundsCache = {};
+    function battlerContentLocal(sprite, frame) {
+        var bmp = sprite && sprite.bitmap;
+        if (!bmp || !bmp.isReady || !bmp.isReady() || !bmp._context) {
+            return null;
+        }
+        var fw = Math.floor(frame.width), fh = Math.floor(frame.height);
+        if (fw < 2 || fh < 2) return null;
+        var url = bmp._url || bmp.url || '';
+        var key = url + '|' + frame.x + ',' + frame.y + ',' + fw + ',' + fh;
+        if (_battlerBoundsCache.hasOwnProperty(key)) {
+            return _battlerBoundsCache[key];
+        }
+        var data;
+        try {
+            data = bmp._context.getImageData(Math.floor(frame.x),
+                Math.floor(frame.y), fw, fh).data;
+        } catch (e) { return null; }
+        var cols = [], rows = [], x, y, i;
+        for (x = 0; x < fw; x++) cols.push(0);
+        for (y = 0; y < fh; y++) rows.push(0);
+        var total = 0;
+        for (y = 0; y < fh; y++) {
+            for (x = 0; x < fw; x++) {
+                if (data[(y * fw + x) * 4 + 3] > 16) {
+                    cols[x]++; rows[y]++; total++;
+                }
+            }
+        }
+        if (!total) return null;
+        var trim = total * 0.002;
+        function edge(counts, reverse) {
+            var acc = 0;
+            for (var n = 0; n < counts.length; n++) {
+                i = reverse ? counts.length - 1 - n : n;
+                acc += counts[i];
+                if (acc > trim) return i;
+            }
+            return reverse ? 0 : counts.length - 1;
+        }
+        var left = edge(cols, false), right = edge(cols, true);
+        var top = edge(rows, false), bottom = edge(rows, true);
+        var out = {left:left, right:right + 1, top:top,
+            bottom:bottom + 1, width:right - left + 1,
+            height:bottom - top + 1, alphaPixels:total,
+            occupancy:total / (fw * fh)};
+        _battlerBoundsCache[key] = out;
+        return out;
+    }
+    function battlerBounds(sprite) {
+        if (!sprite) return null;
+        var frame = (sprite._frame && sprite._frame.width > 0 &&
+                sprite._frame.height > 0) ? sprite._frame :
+            {x:0, y:0, width:sprite.width || 128,
+             height:sprite.height || 128};
+        var local = battlerContentLocal(sprite, frame) ||
+            {left:0, right:frame.width, top:0, bottom:frame.height,
+             width:frame.width, height:frame.height,
+             alphaPixels:frame.width * frame.height, occupancy:1};
+        var sx = (sprite.scale && isFinite(sprite.scale.x)) ?
+            sprite.scale.x : 1;
+        var sy = (sprite.scale && isFinite(sprite.scale.y)) ?
+            sprite.scale.y : 1;
+        var ax = (sprite.anchor && isFinite(sprite.anchor.x)) ?
+            sprite.anchor.x : 0.5;
+        var ay = (sprite.anchor && isFinite(sprite.anchor.y)) ?
+            sprite.anchor.y : 1;
+        function tx(px) {
+            return sprite.x + (px - ax * frame.width) * sx;
+        }
+        function ty(py) {
+            return sprite.y + (py - ay * frame.height) * sy;
+        }
+        var x1 = tx(local.left), x2 = tx(local.right);
+        var y1 = ty(local.top), y2 = ty(local.bottom);
+        var left = Math.min(x1, x2), right = Math.max(x1, x2);
+        var top = Math.min(y1, y2), bottom = Math.max(y1, y2);
+        var width = Math.max(1, right - left);
+        var height = Math.max(1, bottom - top);
+        return {
+            left:left, right:right, top:top, bottom:bottom,
+            width:width, height:height,
+            centerX:(left + right) * 0.5,
+            centerY:(top + bottom) * 0.5,
+            headY:top + height * 0.14,
+            chestY:top + height * 0.42,
+            waistY:top + height * 0.68,
+            feetY:bottom,
+            frameWidth:frame.width, frameHeight:frame.height,
+            frameDisplayWidth:Math.abs(frame.width * sx),
+            frameDisplayHeight:Math.abs(frame.height * sy),
+            occupancy:local.occupancy,
+            contentScale:Math.max(0.5, Math.min(1.35,
+                Math.sqrt(width * height) / 96))
+        };
+    }
+    var anchor = { battlerBounds:battlerBounds };
+
+
     window.DoctrineCore = {
         version: '1.0',
         config: CFG,
@@ -1934,7 +2039,7 @@
         text: text, motion: motion, pointer: pointer,
         cache: { make: makeCache, shared: sharedCache, bitmap: cachedBitmap },
         diamond: diamond, state: state, button: button,
-        iconCell: iconCell, inventory: inventory, coin: coin,
+        iconCell: iconCell, inventory: inventory, coin: coin, anchor: anchor,
         dim: dim, sparkle: sparkle, audio: audio
     };
     // Compatibility export for contour consumers during migration.

@@ -19,7 +19,6 @@ Automatic battle behavior currently retained:
 - $helix_rise skills/items spawn helix_rise at each target's feet.
 - $beam_sequence skills/items spawn beam_sequence caster to target.
 - $tri_slash skills/items spawn tri_slash at each target's center.
-- $tidal_surge skills/items spawn tidal_surge at each target's feet.
 - $holy_wings skills/items spawn holy_wings at each target's feet.
 - Manual ParticleBattle effects are cleaned up at battle end.
 
@@ -41,8 +40,8 @@ ParticleCore.js
   statistics, and debug overlay.
 
 ParticlePresets.js
-  Ready-made general effects: rain, snow, fireflies, torch, pollen,
-  residue, and others.
+  Ready-made general effects: snow, fireflies, torch, pollen,
+  residue_heal, and others.
 
 ParticleMap.js
   Starts ambient presets from map/event note tags. Supports region,
@@ -97,16 +96,14 @@ List every general preset:
   ParticlePresets.list();
 
 General presets:
-  rain, snow, waterfall_mist, torch, chimney_smoke, pollen, fireflies,
-  dust_shaft, magic_ambience, magical_cast, leaf_drift, ember_rise, frost_mist,
-  poison_bubbles, holy_motes, shadow_smoke, heal_sparkle, buff_rise,
-  debuff_sink, ground_splash, impact_sparks,
-  residue_fire, residue_water, residue_earth, residue_air,
-  residue_holy, residue_shadow, residue_poison, residue_heal,
-  residue_physical, soul_departure, beam_sequence, continuous_laser, teleport_out, teleport_in,
-  teleport, helix_rise, tri_slash, tidal_surge, holy_wings.
+  snow, waterfall_mist, torch, chimney_smoke, pollen, fireflies,
+  dust_shaft, dust_puff, magical_cast, leaf_drift, poison_bubbles,
+  shadow_smoke, ground_splash, impact_sparks, impact_spark,
+  heal_motes, guard_spark, death_residue, residue_heal,
+  soul_departure, beam_sequence, continuous_laser, teleport_out, teleport_in,
+  teleport, helix_rise, tri_slash, holy_wings.
 
-Rain and snow are screen weather. They always spawn from the top edge,
+Snow is screen weather. It always spawns from the top edge,
 regardless of the x/y supplied to start/spawn. Pass
 { screenAnchor: false } only when a custom anchor is required.
 
@@ -195,15 +192,14 @@ using the magical_cast shard palette tints. The same
 synthesis, item support and timing rules apply to
 $helix_rise (default $multihit:[30:1], touch at 120f) and
 $tri_slash (default $multihit:[3:0.34, 9:0.33, 15:0.33],
-hits 12/36/60f) and $tidal_surge (default
-$multihit:[17.5:0.5, 27.5:0.5], hits 70/110f) and $holy_wings (default
+hits 12/36/60f) and $holy_wings (default
 $multihit:[13.5:0.5, 24:0.5], hits 54/96f). Preset tags spawn on damage/heal
 actions; $holy_wings also spawns on revive actions, queueing
 the revive/heal split on its hit frames. Other presets on
 revive, and every preset on buff/scope-0 actions, are
 suppressed with one console warning and resolution stays
 frame-0 with the database animation. Multiple preset tags
-spawn one preset only (beam > tri > tidal > holy > helix;
+spawn one preset only (beam > tri > holy > helix;
 $helix_rise+$beam_sequence spawns beam only, warned once),
 because one $multihit split cannot align with two presets.
 A spawned preset is the animation: the database animation
@@ -553,60 +549,6 @@ Battle test (screen pixels, first enemy center):
   ParticlePresets.spawn('tri_slash', spr.x, spr.y - 48,
       { space: 'screen' });
 
-tidal_surge is a sequenced preset, 180 frames total, using
-wave_a (128x64 crest) and wave_b (128x64 body), both tintable:
-0-30f a ground ring contracts and mist gathers while two
-wave_b body sheets (#3b5dc9) rise behind the target; 30-70f
-two wave_a crests (#41a6f6 left, #73eff7 right, right delayed
-12f and mirrored) travel in from opposite sides leaving a
-foam trail and collide at the center (hit frame 70); 70-110f
-a splash column and 22 droplet arcs rise ~96px to the splash
-peak (hit frame 110); 110-150f the sheets collapse, droplets
-rain down and a puddle ring expands and thins; 150-180f
-residual foam motes drift up and everything fades. Audio:
-Water2 swell at 0, Splash at the 70f collision, Water4 at
-the 110f peak, Water1 recede at 150f; audio:false silences,
-an audio object scales volume/pitch (spawn replaces the
-swell SE). x/y is the base center at the target's feet, or
-anchor with opts.targetBattler/battler or
-opts.targetSprite/sprite (sprite feet, screen space inferred)
-or opts.targetCharacter/character (map feet, world space
-inferred); an unresolved anchor aborts the spawn, and the
-sequence tracks a moving anchor unless opts.track is false.
-Options: duration 120..360f (default 180; phases and hit
-frames scale proportionally), scale 0.5..2 (default 1), tint
-hex for the wave_b body (default 0x3b5dc9), space, tag, seed,
-priority, onComplete. Handle exposes hits [70,110] default
-and duration. ParticlePresets.stop(handle), handle.stop(),
-stop(handle.tag) or stop(opts.tag) cancels one instance;
-stop('tidal_surge') stops every live instance. 69 particles
-per instance, so all-target triple spawns stay under the
-240/frame spawn cap; battle audio plays on the first spawned
-sequence only.
-Skill/item hookup: put $tidal_surge in a skill's or item's
-note. BattleEngine spawns tidal_surge at each target's feet
-(screen space) when the action begins executing: one per
-target on all-target actions, ally and enemy alike. Combined
-with $magical, the surge fires after the cast resolves.
-Damage timing (shared clock): hit frames 70/110f =
-$multihit:[17.5:0.5, 27.5:0.5], synthesized automatically
-when no valid $multihit exists. Revive actions spawn the
-preset and revive on the first hit frame, healing on later
-hit frames; buff/scope-0 suppress the preset.
-
-Map event Script test (surge at the player feet):
-
-  var px = $gamePlayer._realX * 48 + 24;
-  var py = $gamePlayer._realY * 48 + 48;
-  ParticlePresets.spawn('tidal_surge', px, py);
-
-Battle test (screen pixels, first enemy feet):
-
-  var e = $gameTroop.members()[0];
-  var spr = SceneManager._scene._spriteFor(e);
-  ParticlePresets.spawn('tidal_surge', spr.x, spr.y,
-      { space: 'screen', battler: e });
-
 holy_wings is a sequenced preset, 150 frames total at 60%
 of its original size, using wing_left/wing_right (160x96
 feathered wings), feather_ray (32x128 single feather) and
@@ -693,21 +635,21 @@ Pollen on terrain tag 3:
 
   <ParticleAmbient: preset=pollen terrain=3 density=1.5 id=pollenField>
 
-Rain only while weather is rain:
+Snow only while weather is snow:
 
-  <ParticleAmbient: preset=rain weather=rain id=rainFx>
+  <ParticleAmbient: preset=snow weather=snow id=snowFx>
 
 Torch attached to the event carrying the note:
 
   <ParticleAmbient: preset=torch follow=event id=torch1>
 
-Magic ambience following the player while Switch 5 is ON:
+Pollen following the player while Switch 5 is ON:
 
-  <ParticleAmbient: preset=magic_ambience follow=player switch=5 id=aura>
+  <ParticleAmbient: preset=pollen follow=player switch=5 id=aura>
 
-Frost at tile x=10, y=8, while Switch 6 is OFF and Variable 7 >= 2:
+Waterfall mist at tile x=10, y=8, while Switch 6 is OFF and Variable 7 >= 2:
 
-  <ParticleAmbient: preset=frost_mist x=10 y=8 switchOff=6 variable=7>=2>
+  <ParticleAmbient: preset=waterfall_mist x=10 y=8 switchOff=6 variable=7>=2>
 
 Suppress an ambient id on a map:
 
@@ -788,7 +730,7 @@ layer: 'world'
   Normal character-depth layer. Use for most map particles.
 
 layer: 'overlay'
-  Above the scene. Use for god rays, rain, leaves, vignette, flashes.
+  Above the scene. Use for god rays, snow, leaves, vignette, flashes.
 
 blend:
   'normal'   Standard alpha.
@@ -1660,7 +1602,6 @@ Automatic:
 - $helix_rise skills/items: helix_rise at each target's feet.
 - $beam_sequence skills/items: beam_sequence caster to target.
 - $tri_slash skills/items: tri_slash at each target's center.
-- $tidal_surge skills/items: tidal_surge at each target's feet.
 - $holy_wings skills/items: holy_wings at each target's feet.
 
 Detached:
@@ -1775,11 +1716,11 @@ D. Waterfall mist
 Map note:
   <ParticleAmbient: preset=waterfall_mist x=18 y=7 density=1.2 id=falls>
 
-E. One-time magic burst from an event
+E. One-time pollen burst from an event
 
 Script:
-  ParticlePresets.spawn('magic_ambience', 480, 270, {
-      tag: 'event_magic',
+  ParticlePresets.spawn('pollen', 480, 270, {
+      tag: 'event_pollen',
       seed: 99,
       priority: 'high',
       audio: { spawn: 'Magic1', volume: 70, pitchVar: 6 }
@@ -1788,13 +1729,13 @@ Script:
 F. Ground residue after an authored impact
 
 Script:
-  ParticlePresets.start('residue_fire', 480, 360, {
-      tag: 'authored_fire_residue',
+  ParticlePresets.start('residue_heal', 480, 360, {
+      tag: 'authored_heal_residue',
       priority: 'residue'
   });
 
 Stop later:
-  ParticlePresets.stop('authored_fire_residue');
+  ParticlePresets.stop('authored_heal_residue');
 
 G. Slow motion for authored target selection
 
@@ -1855,7 +1796,7 @@ Audio repeats too much:
 
 Skill/status effect does not appear:
 - Expected under the current detached model.
-- Skill/item $tags other than $magical/$helix_rise/$beam_sequence/$tri_slash/$tidal_surge/$holy_wings
+- Skill/item $tags other than $magical/$helix_rise/$beam_sequence/$tri_slash/$holy_wings
   and status effects are not automatic particle triggers.
 - Use presets/manual APIs only when authoring that system later.
 - Boss aura remains automatic for $boss.
