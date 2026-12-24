@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.1 Layered parallax battle background (far/back/mid/near).
+ * @plugindesc v1.2 Layered parallax battle background (far/back/mid/near foreground).
  * Optional battle fog uses a separate note tag. Requires BattleEngine;
  * ParticleAtmosphere optional.
  * @author
@@ -37,11 +37,12 @@
  * Defaults: direction=left, opacity=46, interval=110, speed=0.22.
  * Fog uses ParticleAtmosphere.StartMist in front of battlers.
  *
- * Layers (back to front), images in img/battlebacks/:
+ * Layers, images in img/battlebacks/:
  *   far  - sky/clouds, full screen, drifts (configurable direction)
  *   back - optional distant layer between far and mid
  *   mid  - ground, STATIC (parallax anchor)
- *   near - foreground band (water), flows (configurable direction)
+ *   near - foreground band (water), flows (configurable direction);
+ *          rendered above party/troop battler sprites, below gauges/HUD
  * Far/back/near are TilingSprites: horizontal wrap, no edge gaps.
  *
  * Presets are defined in the PRESETS table in this file. Per preset:
@@ -172,12 +173,43 @@
         return ImageManager.loadBitmap('img/battlebacks/', name, 0, true);
     }
 
+    // Near is a foreground layer: keep it immediately above the highest
+    // party/troop battler sprite in _battleField. Gauges, hearts, particle
+    // world layer and scene HUD added after battlers therefore stay above it.
+    // Reasserted from update so a battler sprite added later (summon/re-add)
+    // cannot end up covering the foreground band.
+    function placeNearAboveBattlers(scene) {
+        var near = scene ? scene._bbNearLayer : null;
+        var field = scene ? scene._battleField : null;
+        if (!near || !field || !field.children) return;
+        var sprites = scene._battlerSprites || [];
+        var topBattlerIndex = -1;
+        for (var i = 0; i < sprites.length; i++) {
+            var index = field.children.indexOf(sprites[i]);
+            if (index > topBattlerIndex) topBattlerIndex = index;
+        }
+        if (topBattlerIndex < 0) {
+            if (near.parent !== field) field.addChild(near);
+            return;
+        }
+        if (field.children.indexOf(near) === topBattlerIndex + 1) return;
+        if (near.parent) near.parent.removeChild(near);
+        // Removal above the battlers shifts their indices; recompute.
+        topBattlerIndex = -1;
+        for (var j = 0; j < sprites.length; j++) {
+            var battlerIndex = field.children.indexOf(sprites[j]);
+            if (battlerIndex > topBattlerIndex) topBattlerIndex = battlerIndex;
+        }
+        field.addChildAt(near, Math.min(topBattlerIndex + 1, field.children.length));
+    }
+
     var _BB_createBattleField = Scene_Battle.prototype.createBattleField;
     Scene_Battle.prototype.createBattleField = function() {
         var name = presetNameForBattle();
         var preset = name ? PRESETS[name] : null;
         this._battleBackPresetName = preset ? name : '';
         this._bbLayers = null;
+        this._bbNearLayer = null;
         this._bbFogStarted = false;
         if (!preset) {
             if (_BB_createBattleField) _BB_createBattleField.call(this);
@@ -201,18 +233,32 @@
             }
             spr._bbCfg = cfg;
             spr._bbKey = order[i];
-            this._battleField.addChild(spr);
+            if (order[i] === 'near') {
+                // Deferred: inserted above battler sprites once they exist
+                // (createBattlerSprites wrapper / update reassert below).
+                this._bbNearLayer = spr;
+            } else {
+                this._battleField.addChild(spr);
+            }
             this._bbLayers.push(spr);
         }
         this._bbFocusX = 0;
         this._bbFocusTargetX = 0;
+        placeNearAboveBattlers(this);
         startBattleFog(this);
+    };
+
+    var _BB_createBattlerSprites = Scene_Battle.prototype.createBattlerSprites;
+    Scene_Battle.prototype.createBattlerSprites = function() {
+        if (_BB_createBattlerSprites) _BB_createBattlerSprites.call(this);
+        placeNearAboveBattlers(this);
     };
 
     var _BB_update = Scene_Battle.prototype.update;
     Scene_Battle.prototype.update = function() {
         if (_BB_update) _BB_update.call(this);
         if (!this._bbLayers) return;
+        placeNearAboveBattlers(this);
         // Focus target: acting battler, else selected target, else center.
         var focusBattler = this._currentBattler || this._targetEnemy || null;
         var spr = (focusBattler && this._spriteFor) ? this._spriteFor(focusBattler) : null;
@@ -240,6 +286,7 @@
         }
         this._battleFog = null;
         this._bbLayers = null;
+        this._bbNearLayer = null;
         if (_BB_terminate) _BB_terminate.call(this);
     };
 
