@@ -24,3 +24,9 @@
 [DONE] BattleUI: Show actor panel(icon\frame\gauge etc) in order of formation: 123, first in formation on top, third at the bottom. Also increase the gap between Icon/frame and gauges/status by pushing gauges/status to the left 2 px
 BattleEndScreen: show actor panel(icon\frame\gauge etc) in order of formation: 123, first in formation on top, third at the bottom.
 RelicGrid_SubView: When relic gives an swaps add that info inside RelicGrid_SubView inventory window as 'New basic attack: #database-attack-name#' in the same spot as 'ability'. Edge case Relic gives ability and swaps attack. put ability first coma and swap attack ddescription. also put swap attack desc inside tooltip.
+When enemies use action:attack/skills a diamond is rendered right below middle of the sprite, remove that feature entirely.
+BattleUI: Displayed enemy HP number should work on mouse hover. For bosses instead of showing nothing show '??/??' as HP number.
+PartyMenu_SkillSubView & BattleSubMenu: Skill cost should be shown in terms of star cost 1 MP cost = half star is shown, 2 MP cost = '1 Star', 3 MP = '1 Star' + half star shown.
+Some abilities in database do no damage only apply status effects but in game they do 1 damage + apply status effects, correct that, remove the damage.
+Counter state: Only trigger on damaging abilities, even full counter only trigger when damage is dealt abilities that only apply status effects dont trigger counter.
+BattleUI: When deceased character portraits get a red line diagonally, make it two to form an X. same position just mirror the existing one and overlap.

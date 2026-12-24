@@ -70,8 +70,14 @@
         cliffstream: {
             far:  { image: 'cliffstream_far_sky',     depth: 0.25, drift:  0.12 },
             back: { image: '',                        depth: 0.45, drift:  0.05 },
-            mid:  { image: 'cliffstream_mid_night',   depth: 0,    drift:  0 },
+            mid:  { image: 'cliffstream_mid_day',   depth: 0,    drift:  0 },
             near: { image: 'cliffstream_near_clouds', depth: 1.0,  drift: -0.15 },
+        },
+        cliffstream_night: {
+            far:  { image: '',     depth: 0.25, drift:  0.12 },
+            back: { image: '',                        depth: 0.45, drift:  0.05 },
+            mid:  { image: 'cliffstream_mid_night',   depth: 0,    drift:  0 },
+            near: { image: '', depth: 1.0,  drift: -0.15 },
             // Sparse ambient fireflies, mostly across the top sky
             // strip and slightly fewer along the bottom cloud strip.
             // Spawn rects are centered on x/y. Top strip height is
@@ -85,15 +91,15 @@
             // narrow the wave so motes stay in the shallow band.
             fireflies: [
                 { x: 480, y: 42,  width: 920, height: 36,
-                  maxParticles: 9, interval: 16, layer: 'world',
-                  initialBurst: 4, waveAmp: 8,
+                  maxParticles: 18, interval: 8,  layer: 'world',
+                  initialBurst: 8, waveAmp: 8,
                   opacityStart: 150, opacityEnd: 150,
                   opacityPulseAmp: 70,
                   scaleStart: 0.42, scaleEnd: 0.55,
                   colorStart: 0xffcd75, colorEnd: 0xa7f070,
                   seed: 20261224 },
                 { x: 480, y: 486, width: 920, height: 72,
-                  maxParticles: 6, interval: 24, layer: 'world',
+                  maxParticles: 12, interval: 12, layer: 'world',
                   seed: 20261225 }
             ]
         }

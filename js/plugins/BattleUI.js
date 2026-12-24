@@ -143,7 +143,7 @@
     var DIAMOND_CENTER_Y = Number(params['Diamond Center Y'] || (BOT_Y + Math.floor(BOT_H / 2)));
     var DIAMOND_RADIUS_X = Number(params['Diamond Radius X'] || 64);
     var DIAMOND_RADIUS_Y = Number(params['Diamond Radius Y'] || 48) + 8;
-    var DIAMOND_OFFSET_X = 220;
+    var DIAMOND_OFFSET_X = 240;
     var DIAMOND_OFFSET_Y = -13;
 
     var ACTION_MENU_FILE     = 'actionmenu';
