@@ -177,8 +177,11 @@
     };
 
 
-    // FFXII-style target lines: shallow arc, 2px core + faint glow,
-    // 4px endpoint dot (6px self dot, no line). Pulse travels
+    // FFXII-style target lines: shallow arc, 4px core + faint glow
+    // decaying perpendicular from the centerline,
+    // 4px endpoint dot (6px self dot, no line), white center with
+    // color-coded border, always visible while targeting (including
+    // pulse delay). Pulse travels
     // caster -> target over 48f, then 32f delay; party selection
     // repeats, enemy thinking plays once. Hostile relation red
     // #b13e53, allied relation blue #41a6f6. Single-target endpoint
@@ -189,6 +192,7 @@
     var TARGET_LINE_CYCLE = TARGET_LINE_PULSE_FRAMES + TARGET_LINE_DELAY_FRAMES;
     var TARGET_LINE_RED = 0xb13e53;
     var TARGET_LINE_BLUE = 0x41a6f6;
+    var TARGET_DOT_CENTER = 0xf4f4f4;
 
     function Sprite_TargetLines() {
         this.initialize.apply(this, arguments);
@@ -273,6 +277,16 @@
         this._draw();
     };
 
+    Sprite_TargetLines.prototype._drawTargetDot = function(x, y, radius, color) {
+        var gfx = this._gfx;
+        var borderWidth = radius > 2 ? 1.5 : 1.25;
+        gfx.lineStyle(borderWidth, color, 1);
+        gfx.beginFill(TARGET_DOT_CENTER, 1);
+        gfx.drawCircle(x, y, Math.max(0.5, radius - borderWidth * 0.5));
+        gfx.endFill();
+        gfx.lineStyle(0);
+    };
+
     Sprite_TargetLines.prototype._draw = function() {
         var gfx = this._gfx;
         gfx.clear();
@@ -303,10 +317,8 @@
                 this._caster.isEnemy() !== target.isEnemy());
             var color = hostile ? TARGET_LINE_RED : TARGET_LINE_BLUE;
             if (target === this._caster) {
-                // Self target: 6px dot, no line.
-                gfx.beginFill(color, 0.25 + 0.65 * envelope);
-                gfx.drawCircle(dest.x, dest.y, 3);
-                gfx.endFill();
+                // Self target: 6px dot, no line. Dot ignores pulse alpha.
+                this._drawTargetDot(dest.x, dest.y, 3, color);
                 continue;
             }
             var dx = ep.x - origin.x, dy = ep.y - origin.y;
@@ -315,6 +327,7 @@
             var cx = (origin.x + ep.x) / 2;
             var cy = Math.min(origin.y, ep.y) - lift;
             var segments = 40;
+            var lineSegments = [];
             var prev = null;
             for (var j = 0; j <= segments; j++) {
                 var u = j / segments;
@@ -331,22 +344,39 @@
                     var alpha = (0.10 + 0.75 * band + 0.35 * trail) *
                         envelope * originFade;
                     if (alpha > 0.01) {
-                        gfx.lineStyle(5, color, alpha * 0.22);
-                        gfx.moveTo(prev.x, prev.y);
-                        gfx.lineTo(px, py);
-                        gfx.lineStyle(2, color, Math.min(0.9, alpha));
-                        gfx.moveTo(prev.x, prev.y);
-                        gfx.lineTo(px, py);
+                        lineSegments.push({
+                            x1: prev.x, y1: prev.y, x2: px, y2: py,
+                            alpha: alpha
+                        });
                     }
                 }
                 prev = { x: px, y: py };
             }
-            var dotAlpha = inPulse
-                ? 0.35 + 0.65 * Math.exp(-Math.pow((1 - front) / 0.18, 2))
-                : envelope;
-            gfx.beginFill(color, Math.min(0.95, dotAlpha * (0.35 + 0.65 * envelope)));
-            gfx.drawCircle(ep.x, ep.y, 2);
-            gfx.endFill();
+            // Perpendicular glow falloff: broad faint outer passes
+            // decay toward the 4px core. Pulse alpha remains the
+            // longitudinal caster-to-target envelope for every pass.
+            var glowPasses = [
+                { width: 14, alphaScale: 0.045 },
+                { width: 10, alphaScale: 0.085 },
+                { width: 7, alphaScale: 0.16 }
+            ];
+            for (var p = 0; p < glowPasses.length; p++) {
+                for (var s = 0; s < lineSegments.length; s++) {
+                    var glowSeg = lineSegments[s];
+                    gfx.lineStyle(glowPasses[p].width, color,
+                        glowSeg.alpha * glowPasses[p].alphaScale);
+                    gfx.moveTo(glowSeg.x1, glowSeg.y1);
+                    gfx.lineTo(glowSeg.x2, glowSeg.y2);
+                }
+            }
+            for (var c = 0; c < lineSegments.length; c++) {
+                var coreSeg = lineSegments[c];
+                gfx.lineStyle(4, color, Math.min(0.9, coreSeg.alpha));
+                gfx.moveTo(coreSeg.x1, coreSeg.y1);
+                gfx.lineTo(coreSeg.x2, coreSeg.y2);
+            }
+            // Endpoint dot ignores pulse/delay alpha.
+            this._drawTargetDot(ep.x, ep.y, 2, color);
         }
     };
 
