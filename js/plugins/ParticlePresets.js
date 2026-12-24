@@ -120,7 +120,8 @@
  * Presets: rain, snow, waterfall_mist, torch, chimney_smoke, pollen,
  * fireflies, dust_shaft, dust_puff, magic_ambience, magical_cast, leaf_drift, ember_rise,
  * frost_mist, poison_bubbles, holy_motes, shadow_smoke, heal_sparkle,
- * buff_rise, debuff_sink, ground_splash, impact_sparks, residue_fire,
+ * buff_rise, debuff_sink, ground_splash, impact_sparks,
+ * impact_spark, heal_motes, guard_spark, death_residue, residue_fire,
  * residue_water, residue_earth, residue_air, residue_holy,
  * residue_shadow, residue_poison, residue_heal, residue_physical,
  * soul_departure.
@@ -233,7 +234,7 @@
                 damping:0.94,gravityY:0.004,rotation:0,
                 rotMin:-35,rotMax:35,vRotMin:-0.45,vRotMax:0.45,
                 scaleStart:0.34,scaleEnd:0.92,
-                opacityStart:95,opacityEnd:0,
+                opacityStart:120,opacityEnd:0,
                 colorStart:0x94b0c2,colorEnd:0x566c86,
                 priority:'low',fieldResponse:0},
             magic_ambience: {images:['mote','rune_a','rune_b','star_a','orb_b'],layer:'world',space:'world',blend:'add',
@@ -303,6 +304,28 @@
                 scaleStart:0.5,scaleEnd:0.12,opacityStart:255,opacityEnd:0,
                 colorStart:0xf4f4f4,colorMid:0xf8bb51,colorEnd:0xb4360c,
                 trail:{interval:2,life:12,opacityStart:130,opacityEnd:0,scaleStart:0.35,scaleEnd:0.05},audio:{spawn:'Crash',impact:'Explosion1',volume:52,pitch:104,pitchVar:8,cooldown:30,maxConcurrent:2}},
+            // Sequenced secondary battle feedback (spawnSecondaryFx),
+            // sized for 128x128 battlers; entries register names/list.
+            impact_spark: {images:['spark_a','spark_b','spark_c','shard_a','mote_a','impact_star'],
+                layer:'overlay',space:'screen',blend:'add',interval:999,burstCount:1,
+                duration:32,maxParticles:14,life:32,scaleStart:0.4,scaleEnd:0.1,
+                opacityStart:220,opacityEnd:0,colorStart:0xffcd75,colorEnd:0xef7d57,
+                priority:'low',fieldResponse:0},
+            heal_motes: {images:['mote','mote_a','mote_b','star_b'],
+                layer:'overlay',space:'screen',blend:'add',interval:999,burstCount:1,
+                duration:84,maxParticles:12,life:84,scaleStart:0.3,scaleEnd:0.5,
+                opacityStart:190,opacityEnd:0,colorStart:0xa7f070,colorEnd:0x38b764,
+                priority:'low',fieldResponse:0},
+            guard_spark: {images:['spark_a','spark_b','spark_c','shard_c'],
+                layer:'overlay',space:'screen',blend:'add',interval:999,burstCount:1,
+                duration:26,maxParticles:10,life:26,scaleStart:0.35,scaleEnd:0.08,
+                opacityStart:235,opacityEnd:0,colorStart:0x73eff7,colorEnd:0x41a6f6,
+                priority:'low',fieldResponse:0},
+            death_residue: {images:['mote','mote_a','mote_b','dust_a'],
+                layer:'ground',space:'screen',blend:'normal',interval:999,burstCount:1,
+                duration:300,maxParticles:18,life:300,scaleStart:0.35,scaleEnd:0.7,
+                opacityStart:95,opacityEnd:0,colorStart:0x94b0c2,colorEnd:0x566c86,
+                priority:'residue',fieldResponse:0},
             // Sequenced in spawnMagicalCast; this entry registers the name,
             // list() membership and phase-A config for validation.
             magical_cast: {image:'hexagram',frameCols:20,frameRows:1,frameStart:0,frameEnd:18,
@@ -1049,16 +1072,26 @@
                 if (delay + life > total) life = Math.max(30, total - delay);
                 var ox = (rnd() * 16 - 8) * mult;
                 var oy = (rnd() * 16 - 8) * mult;
-                var rise = (48 + rnd() * 44) * mult;
+                // Per-mote travel-distance noise: one shared factor
+                // scales the whole path (rise, lateral wave, drift),
+                // so some motes travel distinctly farther than others
+                // without changing count or the 240f timeline. Small
+                // independent component jitter keeps paths from reading
+                // as uniformly scaled copies of one another.
+                var travelNoise = 0.85 + rnd() * 0.33;
+                var rise = (46 + rnd() * 48) * mult * travelNoise *
+                    (0.94 + rnd() * 0.12);
                 // x*sin(x)-like trajectory, unique per mote: lateral
                 // offset = dir * amp * t * sin(omega*t + phase), so
                 // the wave amplitude widens as the mote rises, plus
                 // a small net drift toward its side.
                 var dir = ox >= 0 ? 1 : -1;
-                var waveAmp = (14 + rnd() * 16) * mult;
-                var omega = Math.PI * 2 * (0.6 + rnd() * 0.7);
+                var waveAmp = (13 + rnd() * 18) * mult * travelNoise *
+                    (0.92 + rnd() * 0.16);
+                var omega = Math.PI * 2 * (0.55 + rnd() * 0.8);
                 var phase = rnd() * Math.PI * 2;
-                var drift = dir * (6 + rnd() * 12) * mult;
+                var drift = dir * (5 + rnd() * 14) * mult *
+                    travelNoise * (0.90 + rnd() * 0.20);
                 var size = (0.34 + rnd() * 0.28) * mult;
                 var peak = 125 + Math.round(rnd() * 55);
                 // Palette cycle across the burst: pastel P5 tints
@@ -4065,6 +4098,192 @@
         return handle;
     }
 
+    // Secondary battle feedback, sized for 128x128 battlers.
+    // x/y anchors: impact/guard chest, heal lower-center, death feet.
+    // opts: tint, crit, intensity (multihit damping), direction
+    // (-1/+1 away from attacker), delay, scale, tag, space.
+    // Silent by design: paired with existing hit/heal/death SE.
+    var _secondarySeq = 0;
+    function spawnSecondaryFx(kind, x, y, opts) {
+        var pc = core(); if (!pc) return null;
+        opts = opts || {};
+        var scale = Math.max(0.5, Math.min(2,
+            Number(opts.scale) || 1));
+        var intensity = Math.max(0.35, Math.min(1.5,
+            Number(opts.intensity) || 1));
+        var dir = Number(opts.direction) < 0 ? -1 : 1;
+        var delay = Math.max(0, Math.round(Number(opts.delay) || 0));
+        var tag = opts.tag || ('particlepreset:' + kind + ':' +
+            (++_secondarySeq));
+        var space = opts.space || 'screen';
+        var tint = (opts.tint != null) ? parseTint(opts.tint, 0xffcd75)
+            : (kind === 'heal_motes' ? 0xa7f070
+            : kind === 'guard_spark' ? 0x73eff7
+            : kind === 'death_residue' ? 0x94b0c2 : 0xffcd75);
+        var particles = [];
+        function add(image, ox, oy, life, peak, size, move, blend, layer) {
+            var p = pc.spawn({
+                image:image, x:x + ox, y:y + oy, life:delay + life,
+                layer:layer || 'overlay', space:space,
+                blend:blend || 'add', tag:tag,
+                priority:kind === 'death_residue' ? 'residue' : 'low',
+                fieldResponse:0,
+                scaleStart:size, scaleEnd:size,
+                opacityStart:0, opacityEnd:0,
+                colorStart:tint, colorEnd:tint,
+                onUpdate:function(pp) {
+                    var age = pp.age - delay;
+                    if (age < 0) { pp.opacity = 0; return; }
+                    var t = Math.min(1, age / life);
+                    var e = 1 - Math.pow(1 - t, 3);
+                    var pos = move(t, e);
+                    pp.x = x + ox + pos.x;
+                    pp.y = y + oy + pos.y;
+                    var fadeIn = Math.min(1, age / 4);
+                    var fadeOut = Math.pow(1 - t, 1.6);
+                    pp.opacity = Math.round(peak * fadeIn * fadeOut);
+                    var sc = size * pos.scale;
+                    pp.scaleX = sc; pp.scaleY = sc;
+                    if (pos.rotation != null) pp.rotation = pos.rotation;
+                    pp.tint = pos.tint != null ? pos.tint : tint;
+                }
+            });
+            if (p) particles.push(p);
+            return p;
+        }
+        var i, a, dist, life, ox, oy;
+        if (kind === 'impact_spark') {
+            var crit = !!opts.crit;
+            var sparks = Math.round((crit ? 9 : 6) * intensity);
+            for (i = 0; i < sparks; i++) {
+                (function(i) {
+                    // Bias streaks away from attacker, full fan retained.
+                    a = (i / Math.max(1, sparks)) * Math.PI * 2 +
+                        (Math.random() - 0.5) * 0.55;
+                    var vx = Math.cos(a) * 0.72 + dir * 0.55;
+                    var vy = Math.sin(a) * 0.72 - 0.12;
+                    var norm = Math.max(0.001,
+                        Math.sqrt(vx * vx + vy * vy));
+                    dist = (24 + Math.random() * 22) *
+                        (crit ? 1.25 : 1) * scale;
+                    life = Math.round(18 + Math.random() * 12);
+                    var rot = Math.atan2(vy, vx) * 180 / Math.PI;
+                    add(['spark_a','spark_b','spark_c'][i % 3],
+                        (Math.random() - 0.5) * 14 * scale,
+                        (Math.random() - 0.5) * 18 * scale,
+                        life, crit ? 245 : 215,
+                        (0.34 + Math.random() * 0.16) * scale,
+                        function(t, e) {
+                            return {x:vx / norm * dist * e,
+                                y:vy / norm * dist * e +
+                                    7 * scale * t * t,
+                                scale:1 - 0.72 * t, rotation:rot,
+                                tint:t < 0.25 ? 0xf4f4f4 : tint};
+                        });
+                })(i);
+            }
+            var motes = crit ? 4 : 2;
+            for (i = 0; i < motes; i++) {
+                (function(i) {
+                    ox = (Math.random() - 0.5) * 34 * scale;
+                    oy = (Math.random() - 0.5) * 30 * scale;
+                    life = Math.round(24 + Math.random() * 10);
+                    add(i % 2 ? 'mote_a' : 'shard_a', ox, oy, life,
+                        125, 0.28 * scale, function(t, e) {
+                            return {x:dir * 12 * scale * e,
+                                y:-8 * scale * e + 10 * scale * t * t,
+                                scale:1 - 0.45 * t};
+                        });
+                })(i);
+            }
+            if (crit) {
+                add('impact_star', 0, 0, 20, 235, 0.62 * scale,
+                    function(t, e) {
+                        return {x:0, y:0, scale:0.55 + 0.75 * e,
+                            rotation:18 * e, tint:0xf4f4f4};
+                    });
+            }
+        } else if (kind === 'guard_spark') {
+            // Front-edge arc: sparks rake vertically along guard side.
+            for (i = 0; i < 7; i++) {
+                (function(i) {
+                    var side = i % 2 ? 1 : -1;
+                    oy = (i - 3) * 11 * scale +
+                        (Math.random() - 0.5) * 5;
+                    life = Math.round(16 + Math.random() * 8);
+                    var vy2 = side * (10 + Math.random() * 14) * scale;
+                    add(['spark_a','spark_b','spark_c','shard_c'][i % 4],
+                        -dir * 30 * scale, oy, life, 230,
+                        0.32 * scale, function(t, e) {
+                            return {x:-dir * (8 + 10 * e) * scale,
+                                y:vy2 * e, scale:1 - 0.75 * t,
+                                rotation:side * 72,
+                                tint:t < 0.3 ? 0xf4f4f4 : tint};
+                        });
+                })(i);
+            }
+            add('ring_a', -dir * 30 * scale, 0, 22, 105,
+                0.52 * scale, function(t, e) {
+                    return {x:-dir * 5 * scale * e, y:0,
+                        scale:0.65 + 0.55 * e};
+                });
+        } else if (kind === 'heal_motes') {
+            var count = Math.max(5, Math.round(9 * intensity));
+            for (i = 0; i < count; i++) {
+                (function(i) {
+                    ox = (Math.random() - 0.5) * 76 * scale;
+                    oy = (Math.random() - 0.5) * 22 * scale;
+                    life = Math.round(48 + Math.random() * 26);
+                    var rise = (46 + Math.random() * 30) * scale;
+                    var sway = (5 + Math.random() * 7) * scale;
+                    var phase = Math.random() * Math.PI * 2;
+                    var stagger = i * 3;
+                    add(['mote','mote_a','mote_b','star_b'][i % 4],
+                        ox, oy, life + stagger, 185,
+                        (0.26 + Math.random() * 0.18) * scale,
+                        function(t, e) {
+                            var local = Math.max(0,
+                                (t * (life + stagger) - stagger) / life);
+                            var le = 1 - Math.pow(1 - local, 2);
+                            return {x:Math.sin(phase +
+                                    local * Math.PI * 1.6) * sway * local,
+                                y:-rise * le,
+                                scale:0.75 + 0.55 * local,
+                                tint:i % 3 === 0 ? 0xf4f4f4 : tint};
+                        });
+                })(i);
+            }
+        } else if (kind === 'death_residue') {
+            for (i = 0; i < 13; i++) {
+                (function(i) {
+                    ox = (Math.random() - 0.5) * 96 * scale;
+                    oy = (Math.random() - 0.5) * 12 * scale;
+                    life = Math.round(95 + Math.random() * 55);
+                    var rise2 = (14 + Math.random() * 24) * scale;
+                    var drift = (Math.random() - 0.5) * 30 * scale;
+                    var phase2 = Math.random() * Math.PI * 2;
+                    add(['mote','mote_a','mote_b','dust_a'][i % 4],
+                        ox, oy, life, 88,
+                        (0.34 + Math.random() * 0.30) * scale,
+                        function(t, e) {
+                            return {x:drift * e + Math.sin(phase2 +
+                                    t * Math.PI * 1.4) * 6 * scale * t,
+                                y:-rise2 * e,
+                                scale:0.8 + 0.75 * t,
+                                tint:i % 4 === 0 ? 0xf4f4f4 : tint};
+                        }, 'normal', 'ground');
+                })(i);
+            }
+        } else {
+            return null;
+        }
+        return {name:kind, tag:tag, particles:particles,
+            duration:delay + (kind === 'death_residue' ? 150 :
+                kind === 'heal_motes' ? 84 :
+                kind === 'impact_spark' ? 34 : 26),
+            active:true};
+    }
+
     function registerAll(force) {
         var pc = core();
         if (!pc || (_registered && !force)) return false;
@@ -4119,6 +4338,11 @@
         }
         if (key === 'holy_wings') {
             return spawnHolyWings(x == null ? 0 : x, y == null ? 0 : y, opts || {});
+        }
+        if (key === 'impact_spark' || key === 'heal_motes' ||
+                key === 'guard_spark' || key === 'death_residue') {
+            return spawnSecondaryFx(key, Number(x || 0),
+                Number(y || 0), opts || {});
         }
         if (key === 'magical_cast') {
             return spawnMagicalCast(Number(x || 0), Number(y || 0),

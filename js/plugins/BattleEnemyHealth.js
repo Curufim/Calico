@@ -945,6 +945,11 @@
         var selectionDimmed = !!(dimCtx && dimCtx.active &&
             !(window.BattleTargetDimParticipant &&
               window.BattleTargetDimParticipant(dimCtx, this._battler)));
+        if (dimCtx && dimCtx.active &&
+                window.BattleTargetDimParticipant &&
+                window.BattleTargetDimParticipant(dimCtx, this._battler)) {
+            targeted = true;
+        }
         var dimmed = selectionDimmed || !!(current && current !== this._battler && !targeted);
         var targetOpacity = Math.round(this._introHudAlpha *
             (selectionDimmed ? 0.42 : dimmed ? 0.62 : 1));

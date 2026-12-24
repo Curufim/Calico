@@ -283,3 +283,9 @@ N99 [OPEN] BattleDashFX return movement drifts BattleBack near layer.
 -----------------------------------------------------------------------------------------------------
 When BattleDashFX is active, during return-to-position half, BattleBack
 'near' layer drifts according to battler movement. Reported OP 2026-12-24.
+
+N100 [OPEN] Counter-triggered BattleDashFX leaves actor invisible, no return.
+-----------------------------------------------------------------------------------------------------
+When BattleDashFX is triggered by counter, there is no return and actor
+becomes invisible. Visibility returns only after executing dash from manual
+attack. Reported OP 2026-12-24.

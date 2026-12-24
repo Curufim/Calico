@@ -65,6 +65,7 @@
  *   $deathanim:style      (flash, sink, dissolve, glitch, shatter, implode, vaporize)
  *   $deathduration:N      (override duration in frames)
  *   $nodeathanim          (skip custom death animation)
+ *   $nodeathresidue       (skip ground residue after soul departure)
  */
 (function() {
     'use strict';
@@ -290,6 +291,7 @@
         this._sePlayed = false;
         this._soulsStarted = false;
         this._soulTag = null;
+        this._residueTag = null;
 
         var battler = battlerSprite && battlerSprite._battler;
         this._isEnemy = !!(battlerSprite && battlerSprite._isEnemy);
@@ -475,6 +477,21 @@
                         battler: this._targetSprite &&
                             this._targetSprite._battler
                     });
+                var deathBattler = this._targetSprite &&
+                    this._targetSprite._battler;
+                if (!/\$nodeathresidue\b/i.test(
+                        getBattlerNote(deathBattler))) {
+                    this._residueTag = 'death_residue:death:' +
+                        _soulTagCounter;
+                    window.ParticlePresets.spawn('death_residue',
+                        this._originX, this._floorY - 4, {
+                            space:'screen', tag:this._residueTag,
+                            delay:Math.max(90,
+                                soulDepartureFrames() - 75),
+                            scale:this._isBoss ? 1.45 : 1,
+                            audio:false
+                        });
+                }
             }
         }
 
@@ -992,6 +1009,10 @@
                             window.ParticleCore.killByTag) {
                             window.ParticleCore.killByTag(
                                 sp._deathEffect._soulTag);
+                            if (sp._deathEffect._residueTag) {
+                                window.ParticleCore.killByTag(
+                                    sp._deathEffect._residueTag);
+                            }
                         }
                         if (sp._deathEffect.parent) {
                             sp._deathEffect.parent.removeChild(sp._deathEffect);

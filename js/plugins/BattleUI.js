@@ -338,7 +338,78 @@
     var TARGET_DIM_DESAT    = 0.72;
     var TARGET_DIM_TINT     = 0x8a8a8a;
 
+    function isEnemyBattler(battler) {
+        return !!(battler && battler.isEnemy && battler.isEnemy());
+    }
+
+    function actionDimContext(scene) {
+        if (!scene || scene._phase !== 'turn_queue') return null;
+        var step = scene._activeStep;
+        var queued = (!step && Array.isArray(scene._turnQueue) &&
+            scene._turnQueue.length > 0) ? scene._turnQueue[0] : null;
+        // Bridge the one-frame handoffs think -> execute and
+        // execute -> counter -> execute so dimming does not pulse
+        // back toward full opacity between participant sets.
+        if (queued && (queued.kind === 'action_execute' ||
+                queued.kind === 'counter_attack')) {
+            step = queued;
+        }
+        if (!step) return null;
+
+        if (step.kind === 'counter_attack') {
+            if (!step.counterer || !step.originalAttacker) return null;
+            return {
+                active: true,
+                caster: step.counterer,
+                targets: [step.originalAttacker]
+            };
+        }
+
+        if (step.kind === 'action_select_target') {
+            var thinkCaster = step.battler || scene._currentBattler;
+            if (step._forcedTarget) {
+                return {
+                    active: true,
+                    caster: thinkCaster,
+                    targets: [step._forcedTarget]
+                };
+            }
+            var chosen = step._chosenAction;
+            if (isEnemyBattler(thinkCaster) && chosen &&
+                    chosen.type !== 'flee' && chosen.type !== 'escape') {
+                return {
+                    active: true,
+                    caster: thinkCaster,
+                    targets: Array.isArray(chosen.targets) ?
+                        chosen.targets.slice() : []
+                };
+            }
+            return null;
+        }
+
+        if (step.kind !== 'action_execute') return null;
+        var action = step.action || scene._pendingAction;
+        if (!action || action.type === 'flee' ||
+                action.type === 'escape') return null;
+        var caster = step.battler || action.attacker ||
+            scene._currentBattler;
+        // Enemy actions dim from think through execution. Counter
+        // and forced actions carry the same participant rule even
+        // when the acting battler is an actor; ordinary actor
+        // execution retains its existing post-selection restore.
+        if (!isEnemyBattler(caster) && action.source !== 'counter' &&
+                !action._dimParticipants) return null;
+        return {
+            active: true,
+            caster: caster,
+            targets: Array.isArray(action.targets) ?
+                action.targets.slice() : []
+        };
+    }
+
     function targetDimContext(scene) {
+        var actionCtx = actionDimContext(scene);
+        if (actionCtx) return actionCtx;
         var pool = (scene && scene._targetPool) || [];
         var active = !!(scene && pool.length > 0 &&
             (scene._phase === 'target_select' ||

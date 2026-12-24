@@ -434,6 +434,80 @@
                    : BEAM_ELEMENT_TINTS.arcane;
     }
 
+    // Secondary feedback (128x128 battler anchors): impact sparks
+    // + recoil on damaging hits, guard spark on guarded hits, heal
+    // motes on HP heal/revive. Element tint from beam palette;
+    // physical reads white/yellow. Silent: existing SE pairing.
+    function secondaryOptOut(action, attacker, tag) {
+        var dbObj = actionNoteDbObj(action, attacker);
+        var note = dbObj ? normalizeNoteText(dbObj.note) : '';
+        return noteTagFlag(note, 'nosecondaryfx') ||
+            noteTagFlag(note, tag);
+    }
+    function battlerChestPoint(scene, battler) {
+        var spr = scene && scene._spriteFor ?
+            scene._spriteFor(battler) : null;
+        if (!spr) return null;
+        var c = battlerFrameCenter(spr);
+        var fh = (spr._frame && spr._frame.height) ?
+            spr._frame.height : (spr.height || 128);
+        var dispH = Math.abs(fh * ((spr.scale && spr.scale.y) || 1));
+        return {sprite:spr, x:c.x + (spr._recoilOffsetX || 0),
+            y:c.y - dispH * 0.08 + (spr._recoilOffsetY || 0),
+            scale:Math.max(0.65, Math.min(1.6, dispH / 128))};
+    }
+    function spawnImpactSecondary(scene, attacker, target, style,
+            hitIndex, totalHits, action) {
+        if (!target || !window.ParticlePresets) return;
+        var pt = battlerChestPoint(scene, target);
+        if (!pt) return;
+        var atkSpr = attacker && scene._spriteFor ?
+            scene._spriteFor(attacker) : null;
+        var dir = atkSpr && atkSpr.x > pt.x ? -1 : 1;
+        if (attacker === target) dir = target.isActor && target.isActor() ? -1 : 1;
+        var hits = Math.max(1, Number(totalHits) || 1);
+        var idx = Math.max(0, Number(hitIndex) || 0);
+        var damp = hits > 1 ?
+            Math.max(0.45, Math.pow(0.82, Math.min(idx, 6))) : 1;
+        var crit = style === 'crit';
+        var guarded = !!((target.isGuard && target.isGuard()) ||
+            target._guarding);
+        if (guarded) {
+            if (!secondaryOptOut(action, attacker, 'noguardspark')) {
+                window.ParticlePresets.spawn('guard_spark',
+                    pt.x, pt.y, {space:'screen', direction:dir,
+                        scale:pt.scale, intensity:damp,
+                        tint:0x73eff7, audio:false});
+            }
+        } else if (!secondaryOptOut(action, attacker, 'noimpactfx')) {
+            var tint = beamElementTint(action, attacker);
+            if (tint === BEAM_ELEMENT_TINTS.physical) tint = 0xffcd75;
+            window.ParticlePresets.spawn('impact_spark',
+                pt.x, pt.y, {space:'screen', direction:dir,
+                    scale:pt.scale, intensity:damp, crit:crit,
+                    tint:tint, audio:false});
+        }
+        if (!secondaryOptOut(action, attacker, 'norecoil') &&
+                pt.sprite.recoilDamage) {
+            var amp = (crit ? 9 : guarded ? 3.5 : 6) * damp;
+            if (hits > 1 && idx >= hits - 1) amp *= 1.18;
+            pt.sprite.recoilDamage(dir, amp, crit ? 22 : 18);
+        }
+    }
+    function spawnHealSecondary(scene, target, hitIndex, totalHits, action, attacker) {
+        if (!target || !window.ParticlePresets) return;
+        if (secondaryOptOut(action, attacker, 'nohealmotes')) return;
+        var pt = battlerChestPoint(scene, target);
+        if (!pt) return;
+        var hits = Math.max(1, Number(totalHits) || 1);
+        var idx = Math.max(0, Number(hitIndex) || 0);
+        var damp = hits > 1 ?
+            Math.max(0.55, Math.pow(0.85, Math.min(idx, 6))) : 1;
+        window.ParticlePresets.spawn('heal_motes', pt.x,
+            pt.y + 34 * pt.scale, {space:'screen',
+                scale:pt.scale, intensity:damp, audio:false});
+    }
+
     // helix_rise on each target of a $helix_rise action: base
     // center at the target sprite's feet (anchor 0.5,1, so
     // sprite x/y is the feet point on both sides), screen space.
@@ -1433,6 +1507,12 @@
         this._shakeOffsetY = 0;
         this._dashOffsetX = 0;
         this._dashOffsetY = 0;
+        this._recoilTimer = 0;
+        this._recoilDuration = 18;
+        this._recoilAmp = 0;
+        this._recoilDir = 1;
+        this._recoilOffsetX = 0;
+        this._recoilOffsetY = 0;
         this._cachedFrameSize = null;
         this._lastFrameKey = '';
         this.anchor.x = 0.5;
@@ -1524,6 +1604,14 @@
         this._shakeTimer = this._shakeDuration;
     };
 
+    Sprite_BattlerSV.prototype.recoilDamage = function(dir, amp, duration) {
+        this._recoilDir = Number(dir) < 0 ? -1 : 1;
+        this._recoilAmp = Math.max(0, Number(amp) || 0);
+        this._recoilDuration = Math.max(8,
+            Math.round(Number(duration) || 18));
+        this._recoilTimer = this._recoilDuration;
+    };
+
     Sprite_BattlerSV.prototype.hideForFlee = function() {
         this.visible = false;
         this.opacity = 0;
@@ -1568,8 +1656,30 @@
             this._shakeOffsetY = 0;
         }
 
-        this.x = basePosX + this._shakeOffsetX;
-        this.y = basePosY + this._shakeOffsetY;
+        if (this._recoilTimer > 0) {
+            this._recoilTimer--;
+            var recoilT = 1 - this._recoilTimer /
+                Math.max(1, this._recoilDuration);
+            // Fast ease-out knock, smooth ease-in-out settle.
+            var recoilCurve = recoilT < 0.28 ?
+                1 - Math.pow(1 - recoilT / 0.28, 3) :
+                Math.pow(Math.cos((recoilT - 0.28) / 0.72 *
+                    Math.PI * 0.5), 1.35);
+            this._recoilOffsetX = this._recoilDir *
+                this._recoilAmp * recoilCurve;
+            this._recoilOffsetY = -1.6 * recoilCurve;
+            if (this._recoilTimer <= 0) {
+                this._recoilOffsetX = 0;
+                this._recoilOffsetY = 0;
+                this._recoilAmp = 0;
+            }
+        } else {
+            this._recoilOffsetX = 0;
+            this._recoilOffsetY = 0;
+        }
+
+        this.x = basePosX + this._shakeOffsetX + this._recoilOffsetX;
+        this.y = basePosY + this._shakeOffsetY + this._recoilOffsetY;
 
         if (this._updateDashEchoes) {
             this._updateDashEchoes(this.x, this.y);
@@ -1619,6 +1729,9 @@
         this._shakeOffsetY = 0;
         this._dashOffsetX = 0;
         this._dashOffsetY = 0;
+        this._recoilTimer = 0;
+        this._recoilOffsetX = 0;
+        this._recoilOffsetY = 0;
         if (this._baseScaleX != null) {
             this.scale.x = this._baseScaleX;
             this.scale.y = this._baseScaleY;
@@ -1966,11 +2079,17 @@
             var targets = scene._targetAllMode ? scene._targetPool :
                 [scene._targetPool[scene._targetIndex]].filter(Boolean);
             targeted = targets.indexOf(this._battler) >= 0;
+        }
+        if (scene) {
             var dimCtx = window.BattleTargetDimContext ?
                 window.BattleTargetDimContext(scene) : null;
             selectionDimmed = !!(dimCtx && dimCtx.active &&
                 !(window.BattleTargetDimParticipant &&
                   window.BattleTargetDimParticipant(dimCtx, this._battler)));
+            if (dimCtx && dimCtx.active &&
+                    dimCtx.targets.indexOf(this._battler) >= 0) {
+                targeted = true;
+            }
         }
         this._targetTicks.visible = false;
 
@@ -2447,7 +2566,8 @@
                     type: 'attack',
                     source: 'action',
                     attacker: battler,
-                    targets: [forcedTarget]
+                    targets: [forcedTarget],
+                    _dimParticipants: true
                 }
             });
             return;
@@ -2697,7 +2817,8 @@
             source: 'counter',
             attacker: counterer,
             label: 'Counter',
-            targets: [originalAttacker]
+            targets: [originalAttacker],
+            _dimParticipants: true
         };
 
         this._activeStep = null;
@@ -3732,6 +3853,8 @@
                 BattleDamage.spawnStatusPopup(target, healAmount, true, 'heal');
             }
         }
+        spawnHealSecondary(this, target, 0, 1,
+            this._pendingAction, this._currentBattler);
         this._playBattlerAnimation(target, animId);
     };
 
@@ -3839,7 +3962,9 @@
                     healAmount: hAmt,
                     isMpHeal: isMpHeal,
                     hitIndex: entry.hitIndex,
-                    totalHits: totalHits
+                    totalHits: totalHits,
+                    action: action,
+                    attacker: attacker
                 });
             }
             return;
@@ -3852,6 +3977,7 @@
             }
         } else {
             target.gainHp(amount);
+            spawnHealSecondary(this, target, 0, 1, action, attacker);
             if (amount > 0 && window.BattleDamage && BattleDamage.spawnPopup) {
                 BattleDamage.spawnPopup(target, amount, 'hit', true, 0, 0, 1);
             }
@@ -4238,6 +4364,8 @@
                 }
             } else {
                 hit.target.gainHp(hit.healAmount);
+                spawnHealSecondary(this, hit.target, hit.hitIndex,
+                    hit.totalHits, hit.action, hit.attacker);
                 if (hit.healAmount > 0 && window.BattleDamage && BattleDamage.spawnPopup) {
                     BattleDamage.spawnPopup(hit.target, hit.healAmount, 'hit', true, 0, hit.hitIndex, hit.totalHits);
                 }
@@ -4450,6 +4578,8 @@
                 attacker.gainMp(drained);
             }
             this._applyDamageVisuals(target, hitIndex);
+            spawnImpactSecondary(this, attacker, target, style,
+                hitIndex, totalHits, act);
             this._applyScreenShakeForDamage(attacker, target, damage,
                 style, hitIndex, totalHits, act);
             this._applyHitStopForDamage(attacker, target, damage, style, hitIndex, totalHits);
@@ -4467,6 +4597,8 @@
         }
 
         this._applyDamageVisuals(target, hitIndex);
+        spawnImpactSecondary(this, attacker, target, style,
+            hitIndex, totalHits, act);
 
         if ((attacker && attacker.isActor && attacker.isActor()) ||
             (target && target.isActor && target.isActor())) {
