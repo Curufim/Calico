@@ -62,8 +62,8 @@
         cliffstream: {
             far:  { image: 'cliffstream_far_sky',    depth: 0.25, drift:  0.12 },
             back: { image: '',                       depth: 0.45, drift:  0.05 },
-            mid:  { image: 'cliffstream_mid_dirt',   depth: 0,    drift:  0 },
-            near: { image: 'cliffstream_near_water', depth: 1.0,  drift: -0.55 }
+            mid:  { image: 'cliffstream_mid_night',   depth: 0,    drift:  0 },
+            near: { image: 'cliffstream_near_clouds', depth: 1.0,  drift: -0.15 }
         }
     };
 
