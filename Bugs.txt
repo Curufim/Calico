@@ -1911,3 +1911,22 @@ N78 skill26 multihit retimed exact via fractional frames; N80 beam audio once;
 desync/quality/visual residuals fixed: N73 N74 N82 N83 N85 N87 N88 N92 N93 N94.
 Gauge gap verified rightwards away from frame: GAUGE_X=FRAME_W+2=63.
 Still held: N72/N79 resolve tail (no decision given this pass).
+
+-----------------------------------------------------------------------------------------------------
+N97 [OPEN] BattleUI turn panel right drift also pushes BattleBack near layer right.
+-----------------------------------------------------------------------------------------------------
+When the BattleUI character panel for the actor taking a turn drifts right,
+the BattleBack 'near' foreground layer is also pushed right. Near layer must
+remain independent of panel drift. Reported OP 2026-12-24.
+
+-----------------------------------------------------------------------------------------------------
+N98 [OPEN] BattleBack near layer fast movement at battle start before settling.
+-----------------------------------------------------------------------------------------------------
+During battle start, BattleBack 'near' layer moves fast for a split second
+before settling to actual drift speed. Reported OP 2026-12-24.
+
+-----------------------------------------------------------------------------------------------------
+N99 [OPEN] BattleDashFX return movement drifts BattleBack near layer.
+-----------------------------------------------------------------------------------------------------
+When BattleDashFX is active, during return-to-position half, BattleBack
+'near' layer drifts according to battler movement. Reported OP 2026-12-24.

@@ -1,7 +1,7 @@
 /*:
- * @plugindesc v1.2 Layered parallax battle background (far/back/mid/near foreground).
+ * @plugindesc v1.3 Layered parallax battle background (far/back/mid/near foreground).
  * Optional battle fog uses a separate note tag. Requires BattleEngine;
- * ParticleAtmosphere optional.
+ * ParticleAtmosphere and ParticlePresets optional.
  * @author
  *
  * @param Default Preset
@@ -40,14 +40,21 @@
  * Layers, images in img/battlebacks/:
  *   far  - sky/clouds, full screen, drifts (configurable direction)
  *   back - optional distant layer between far and mid
- *   mid  - ground, STATIC (parallax anchor)
- *   near - foreground band (water), flows (configurable direction);
+ *   mid  - night ground, STATIC (parallax anchor)
+ *   near - foreground cloud band, flows (configurable direction);
  *          rendered above party/troop battler sprites, below gauges/HUD
  * Far/back/near are TilingSprites: horizontal wrap, no edge gaps.
  *
+ * Cliffstream also starts the ParticlePresets fireflies preset in two
+ * sparse screen-space strips: a larger top strip over the sky and a
+ * slightly smaller bottom strip over the near clouds. The emitters stop
+ * when the battle end screen takes over (it runs its own fireflies) and
+ * on scene terminate.
+ *
  * Presets are defined in the PRESETS table in this file. Per preset:
- *   far/back/mid/near image names, depth factors, and drift speeds
- *   (px/frame, sign = direction). Presets do not control fog.
+ *   far/back/mid/near image names, depth factors, drift speeds
+ *   (px/frame, sign = direction), and optional fireflies strips.
+ *   Presets do not control fog.
  * Runtime API: window.BattleBack = { presets, currentPresetName, currentFog }
  */
 
@@ -60,10 +67,24 @@
 
     var PRESETS = {
         cliffstream: {
-            far:  { image: 'cliffstream_far_sky',    depth: 0.25, drift:  0.12 },
-            back: { image: '',                       depth: 0.45, drift:  0.05 },
+            far:  { image: 'cliffstream_far_sky',     depth: 0.25, drift:  0.12 },
+            back: { image: '',                        depth: 0.45, drift:  0.05 },
             mid:  { image: 'cliffstream_mid_night',   depth: 0,    drift:  0 },
-            near: { image: 'cliffstream_near_clouds', depth: 1.0,  drift: -0.15 }
+            near: { image: 'cliffstream_near_clouds', depth: 1.0,  drift: -0.15 },
+            // Sparse ambient fireflies, mostly across the top sky
+            // strip and slightly fewer along the bottom cloud strip.
+            // Spawn rects are centered on x/y; the preset wave motion
+            // (±18px) stays inside the strip bands. Top renders on
+            // the particle ground layer (above far sky, below mid),
+            // bottom on the world layer (above the near clouds).
+            fireflies: [
+                { x: 480, y: 84,  width: 920, height: 120,
+                  maxParticles: 18, interval: 8,  layer: 'ground',
+                  seed: 20261224 },
+                { x: 480, y: 486, width: 920, height: 72,
+                  maxParticles: 12, interval: 12, layer: 'world',
+                  seed: 20261225 }
+            ]
         }
     };
 
@@ -173,6 +194,51 @@
         return ImageManager.loadBitmap('img/battlebacks/', name, 0, true);
     }
 
+    // Ambient fireflies belong to the battleback preset, not the
+    // battle: started once battler sprites exist (so the particle
+    // world layer stacks above the near foreground), stopped when
+    // the end screen takes over or the scene terminates. Ambient
+    // priority degrades before gameplay particles under pool load.
+    function stopBattleBackFireflies(scene) {
+        var handles = scene ? scene._bbFireflies : null;
+        if (!handles) return;
+        scene._bbFireflies = null;
+        for (var i = 0; i < handles.length; i++) {
+            if (handles[i] && handles[i].stop) handles[i].stop();
+        }
+    }
+
+    function startBattleBackFireflies(scene, preset) {
+        stopBattleBackFireflies(scene);
+        scene._bbFireflies = null;
+        var strips = preset ? preset.fireflies : null;
+        if (!strips || !strips.length || !window.ParticlePresets ||
+            typeof window.ParticlePresets.start !== 'function') {
+            return;
+        }
+        var handles = [];
+        for (var i = 0; i < strips.length; i++) {
+            var strip = strips[i];
+            var handle = window.ParticlePresets.start(
+                'fireflies', strip.x, strip.y, {
+                    tag: 'battleback:fireflies:' + i,
+                    priority: 'ambient',
+                    layer: strip.layer || 'world',
+                    space: 'screen',
+                    depthSort: false,
+                    width: strip.width,
+                    height: strip.height,
+                    interval: strip.interval,
+                    burstCount: 1,
+                    maxParticles: strip.maxParticles,
+                    seed: strip.seed,
+                    audio: false
+                });
+            if (handle) handles.push(handle);
+        }
+        scene._bbFireflies = handles.length ? handles : null;
+    }
+
     // Near is a foreground layer: keep it immediately above the highest
     // party/troop battler sprite in _battleField. Gauges, hearts, particle
     // world layer and scene HUD added after battlers therefore stay above it.
@@ -208,6 +274,7 @@
         var name = presetNameForBattle();
         var preset = name ? PRESETS[name] : null;
         this._battleBackPresetName = preset ? name : '';
+        stopBattleBackFireflies(this);
         this._bbLayers = null;
         this._bbNearLayer = null;
         this._bbFogStarted = false;
@@ -252,11 +319,17 @@
     Scene_Battle.prototype.createBattlerSprites = function() {
         if (_BB_createBattlerSprites) _BB_createBattlerSprites.call(this);
         placeNearAboveBattlers(this);
+        var preset = this._battleBackPresetName
+            ? PRESETS[this._battleBackPresetName] : null;
+        if (preset) startBattleBackFireflies(this, preset);
     };
 
     var _BB_update = Scene_Battle.prototype.update;
     Scene_Battle.prototype.update = function() {
         if (_BB_update) _BB_update.call(this);
+        // BattleEndScreen runs its own whole-screen fireflies;
+        // the battleback strips stop instead of doubling density.
+        if (this._battleEndScreen) stopBattleBackFireflies(this);
         if (!this._bbLayers) return;
         placeNearAboveBattlers(this);
         // Focus target: acting battler, else selected target, else center.
@@ -279,6 +352,7 @@
 
     var _BB_terminate = Scene_Battle.prototype.terminate;
     Scene_Battle.prototype.terminate = function() {
+        stopBattleBackFireflies(this);
         if (this._bbFogStarted && window.ParticleAtmosphere &&
             typeof window.ParticleAtmosphere.stopCloudLayers === 'function') {
             window.ParticleAtmosphere.stopCloudLayers();
