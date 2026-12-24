@@ -118,7 +118,7 @@
  * audio:false silences. See ParticlesTutorial.txt holy_wings.
  *
  * Presets: rain, snow, waterfall_mist, torch, chimney_smoke, pollen,
- * fireflies, dust_shaft, magic_ambience, magical_cast, leaf_drift, ember_rise,
+ * fireflies, dust_shaft, dust_puff, magic_ambience, magical_cast, leaf_drift, ember_rise,
  * frost_mist, poison_bubbles, holy_motes, shadow_smoke, heal_sparkle,
  * buff_rise, debuff_sink, ground_splash, impact_sparks, residue_fire,
  * residue_water, residue_earth, residue_air, residue_holy,
@@ -223,6 +223,19 @@
                 interval:5,burstCount:2,duration:-1,maxParticles:80,shape:'rect',width:260,height:420,
                 lifeMin:200,lifeMax:380,vxMin:0.05,vxMax:0.28,vyMin:0.08,vyMax:0.3,
                 scaleStart:0.25,scaleEnd:0.5,opacityStart:95,opacityEnd:45,colorStart:0xfce7c3,colorEnd:0xd9a242},
+            // One short initial burst (BattleDashFX dash start);
+            // fixed origin, backward drift supplied by caller.
+            dust_puff: {images:['dust_a','dust_b'],imageMode:'random',
+                layer:'world',space:'screen',blend:'normal',
+                interval:2,burstCount:5,duration:7,maxParticles:20,
+                shape:'rect',width:56,height:54,lifeMin:30,lifeMax:44,
+                vxMin:-1.25,vxMax:-0.35,vyMin:0.04,vyMax:0.30,
+                damping:0.94,gravityY:0.004,rotation:0,
+                rotMin:-35,rotMax:35,vRotMin:-0.45,vRotMax:0.45,
+                scaleStart:0.34,scaleEnd:0.92,
+                opacityStart:95,opacityEnd:0,
+                colorStart:0x94b0c2,colorEnd:0x566c86,
+                priority:'low',fieldResponse:0},
             magic_ambience: {images:['mote','rune_a','rune_b','star_a','orb_b'],layer:'world',space:'world',blend:'add',
                 interval:8,burstCount:2,duration:-1,maxParticles:65,shape:'ring',radius:120,innerRadius:25,
                 lifeMin:130,lifeMax:260,orbitSpeed:0.45,orbitRadiusRate:-0.03,

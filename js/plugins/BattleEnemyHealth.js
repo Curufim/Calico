@@ -898,7 +898,9 @@
             return;
         }
         this._introHudAlpha = Math.min(255, (this._introHudAlpha || 0) + 12);
-        this.opacity = Math.round(255 * (this._introHudAlpha / 255));
+        if (this._introHudAlpha < 255) {
+            this.opacity = Math.round(255 * (this._introHudAlpha / 255));
+        }
         Sprite.prototype.update.call(this);
 
         var introComplete = this._introHudAlpha >= 255;
@@ -938,9 +940,11 @@
         var targeted = this._isTargetedOrHovered(scene);
         var current = scene ? scene._currentBattler : null;
         var isBoss = window.BattleHUDIsBoss && window.BattleHUDIsBoss(this._battler);
-        var selectingEnemy = !!(scene && scene._targetPool && scene._targetPool.length > 0 &&
-            scene._targetPool.some(function(t) { return t && t.isEnemy && t.isEnemy(); }));
-        var selectionDimmed = selectingEnemy && !targeted;
+        var dimCtx = window.BattleTargetDimContext ?
+            window.BattleTargetDimContext(scene) : null;
+        var selectionDimmed = !!(dimCtx && dimCtx.active &&
+            !(window.BattleTargetDimParticipant &&
+              window.BattleTargetDimParticipant(dimCtx, this._battler)));
         var dimmed = selectionDimmed || !!(current && current !== this._battler && !targeted);
         var targetOpacity = Math.round(this._introHudAlpha *
             (selectionDimmed ? 0.42 : dimmed ? 0.62 : 1));

@@ -2047,12 +2047,19 @@
             }
         }
 
+        var detailParts = [];
+        if (skillParts.length > 0) {
+            detailParts.push('Abilities: ' + skillParts.join(', '));
+        }
+        var attackSkill = meta.attackSkillId && window.$dataSkills ?
+            $dataSkills[meta.attackSkillId] : null;
+        if (attackSkill && attackSkill.name) {
+            detailParts.push('New basic attack: ' + attackSkill.name);
+        }
         return {
             statsLine: 'Stats: ' + (statParts.length > 0 ? statParts.join(', ') : 'None'),
-            // No ability granted: hide the label entirely instead
-            // of printing 'Abilities: None'.
-            skillsLine: skillParts.length > 0 ?
-                'Abilities: ' + skillParts.join(', ') : ''
+            // No ability or attack swap: hide the label entirely.
+            skillsLine: detailParts.join(', ')
         };
     };
 
@@ -2088,6 +2095,11 @@
                     parts.push(sk.name);
                 }
             }
+        }
+        var attackSkill = meta.attackSkillId && window.$dataSkills ?
+            $dataSkills[meta.attackSkillId] : null;
+        if (attackSkill && attackSkill.name) {
+            parts.push('New basic attack: ' + attackSkill.name);
         }
         if (parts.length === 0) {
             return 'No Bonus';

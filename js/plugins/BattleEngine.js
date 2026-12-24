@@ -1625,6 +1625,7 @@
         }
         if (this._allyDimState) {
             this._allyDimState.wasDimmed = false;
+            this._allyDimState.factor = 1;
         }
         this.tint = 0xFFFFFF;
     };
@@ -1717,7 +1718,6 @@
         this._ghostTimer = 0;
         this._flashTimer = 0;
         this._lastQueueRank = -1;
-        this._lastCastKey = '';
         this._speedState = enemyActionSpeedState(battler);
         this._prevSpeedState = this._speedState;
         this._speedTransition = 0;
@@ -1773,13 +1773,6 @@
         this._queueSprite.y = -8;
         this.addChild(this._queueSprite);
 
-        this._castSprite = new Sprite(new Bitmap(20, 20));
-        this._castSprite.anchor.x = 0.5;
-        this._castSprite.anchor.y = 1;
-        this._castSprite.x = 0;
-        this._castSprite.y = -18;
-        this._castSprite.visible = false;
-        this.addChild(this._castSprite);
 
         this._fxContainer = new Sprite();
         this._fxContainer.x = -ENEMY_ACTION_W / 2;
@@ -1863,77 +1856,6 @@
         } else {
             this._queueSprite.visible = false;
         }
-    };
-
-    Sprite_ChargeGauge.prototype._castCategory = function(scene) {
-        if (!scene || scene._currentBattler !== this._battler) return '';
-        var action = scene._pendingAction;
-        if (!action) return '';
-        var obj = getActionDatabaseObject(action, this._battler);
-        var note = obj && obj.note ? String(obj.note) : '';
-        if (/\$magical\b/i.test(note) || /\$(fire|water|air|earth)\b/i.test(note)) return 'magic';
-        if (/\$guard\b/i.test(note) || /guard/i.test(obj ? obj.name : '')) return 'guard';
-        var category = getActionCategory(action, this._battler);
-        if (category === 'heal' || category === 'revive') return 'heal';
-        if (category === 'buff') return 'buff';
-        if (category === 'damage') return 'physical';
-        return 'unknown';
-    };
-
-    Sprite_ChargeGauge.prototype._drawCastIcon = function(category) {
-        if (category === this._lastCastKey) return;
-        this._lastCastKey = category;
-        var bmp = this._castSprite.bitmap;
-        var ctx = bmp._context;
-        bmp.clear();
-        this._castSprite.visible = !!category;
-        if (!category) {
-            bmp._setDirty();
-            return;
-        }
-        var colors = {
-            physical: '#f98b66', magic: '#66b8f9', heal: '#74dc98',
-            guard: '#c9d5dd', buff: '#f7b643', unknown: '#f4f4f4'
-        };
-        ctx.save();
-        ctx.beginPath();
-        ctx.moveTo(10, 1);
-        ctx.lineTo(19, 10);
-        ctx.lineTo(10, 19);
-        ctx.lineTo(1, 10);
-        ctx.closePath();
-        ctx.fillStyle = '#262b44';
-        ctx.fill();
-        ctx.strokeStyle = colors[category] || '#f4f4f4';
-        ctx.lineWidth = 2;
-        ctx.stroke();
-        ctx.strokeStyle = colors[category] || '#f4f4f4';
-        ctx.fillStyle = colors[category] || '#f4f4f4';
-        ctx.lineWidth = 2;
-        if (category === 'physical') {
-            ctx.beginPath(); ctx.moveTo(6, 14); ctx.lineTo(14, 6); ctx.stroke();
-            ctx.beginPath(); ctx.moveTo(11, 5); ctx.lineTo(15, 5); ctx.lineTo(15, 9); ctx.stroke();
-        } else if (category === 'magic') {
-            ctx.beginPath();
-            ctx.moveTo(10, 4); ctx.lineTo(12, 8); ctx.lineTo(16, 10);
-            ctx.lineTo(12, 12); ctx.lineTo(10, 16); ctx.lineTo(8, 12);
-            ctx.lineTo(4, 10); ctx.lineTo(8, 8); ctx.closePath(); ctx.fill();
-        } else if (category === 'heal') {
-            ctx.fillRect(8, 5, 4, 10);
-            ctx.fillRect(5, 8, 10, 4);
-        } else if (category === 'guard') {
-            ctx.beginPath();
-            ctx.moveTo(10, 4); ctx.lineTo(15, 6); ctx.lineTo(14, 12);
-            ctx.lineTo(10, 16); ctx.lineTo(6, 12); ctx.lineTo(5, 6);
-            ctx.closePath(); ctx.fill();
-        } else {
-            bmp.fontSize = 13;
-            bmp.textColor = colors[category] || '#f4f4f4';
-            bmp.outlineWidth = 0;
-            bmp.drawText(category === 'buff' ? '+' : '!', 0, 2, 20, 16, 'center');
-        }
-        ctx.restore();
-        bmp._setDirty();
     };
 
     Sprite_ChargeGauge.prototype.update = function() {
@@ -2039,20 +1961,21 @@
 
         var scene = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
         var targeted = false;
-        var selectingEnemy = false;
+        var selectionDimmed = false;
         if (scene && scene._targetPool && scene._targetPool.length > 0) {
             var targets = scene._targetAllMode ? scene._targetPool :
                 [scene._targetPool[scene._targetIndex]].filter(Boolean);
             targeted = targets.indexOf(this._battler) >= 0;
-            selectingEnemy = scene._targetPool.some(function(t) {
-                return t && t.isEnemy && t.isEnemy();
-            });
+            var dimCtx = window.BattleTargetDimContext ?
+                window.BattleTargetDimContext(scene) : null;
+            selectionDimmed = !!(dimCtx && dimCtx.active &&
+                !(window.BattleTargetDimParticipant &&
+                  window.BattleTargetDimParticipant(dimCtx, this._battler)));
         }
         this._targetTicks.visible = false;
-        this._drawCastIcon(this._castCategory(scene));
 
         var current = scene ? scene._currentBattler : null;
-        var targetOpacity = selectingEnemy && !targeted ? 105 :
+        var targetOpacity = selectionDimmed ? 105 :
             ((!current || current === this._battler || targeted) ? 255 : 150);
         this.opacity += (targetOpacity - this.opacity) * 0.25;
         if (Math.abs(targetOpacity - this.opacity) < 1) this.opacity = targetOpacity;
@@ -3797,6 +3720,7 @@
             }
             if (revSprite && revSprite._allyDimState) {
                 revSprite._allyDimState.wasDimmed = false;
+                revSprite._allyDimState.factor = 1;
             }
             if (window.BattleDamage && BattleDamage.spawnStatusPopup) {
                 BattleDamage.spawnStatusPopup(target, healAmount, true, 'revive');
@@ -3994,7 +3918,7 @@
             var totalHits = multiHitEntries.length;
             for (var hIdx = 0; hIdx < totalHits; hIdx++) {
                 var entry = multiHitEntries[hIdx];
-                var hitDmg = Math.max(1, Math.floor(baseDamage * styleMultiplier(style) * entry.multiplier));
+                var hitDmg = baseDamage > 0 ? Math.max(1, Math.floor(baseDamage * styleMultiplier(style) * entry.multiplier)) : 0;
                 var triggerGameFrame = multihitTriggerFrame(entry, frameStep);
                 if (triggerGameFrame > maxTriggerRef.value) maxTriggerRef.value = triggerGameFrame;
                 this._hitQueue.push({
@@ -4009,8 +3933,10 @@
                 });
             }
         } else {
-            var singleDamage = Math.max(1, Math.floor(baseDamage * styleMultiplier(style)));
-            this.applyDamage(attacker, target, singleDamage, style, 0, 1, action);
+            var singleDamage = baseDamage > 0 ? Math.max(1, Math.floor(baseDamage * styleMultiplier(style))) : 0;
+            if (singleDamage > 0) {
+                this.applyDamage(attacker, target, singleDamage, style, 0, 1, action);
+            }
         }
     };
 
@@ -4318,6 +4244,7 @@
             }
             return;
         }
+        if (!hit.damage || Number(hit.damage) <= 0) return;
         var attacker = (this._activeStep && this._activeStep.battler) || (hit.action && hit.action.attacker) || this._currentBattler;
         this.applyDamage(attacker, hit.target, hit.damage, hit.style, hit.hitIndex, hit.totalHits, hit.action || this._pendingAction);
     };
@@ -4508,6 +4435,7 @@
     };
 
     Scene_Battle.prototype.applyDamage = function(attacker, target, damage, style, hitIndex, totalHits, action) {
+        if (!damage || Number(damage) <= 0) return;
         var act = action || this._pendingAction;
         var dmgSource = (act && act.source) ? act.source : 'action';
         var dmgTypeObj = act ? getActionDatabaseObject(act, attacker) : null;

@@ -787,7 +787,8 @@
                 return;
             }
             this._deathFadeTimer = 0;
-            this.opacity = 255;
+            // Opacity owned by base update (target-selection dimming
+            // lerps it); resetting here capped dim at one lerp step.
             this.visible = true;
             this.scale.x = 1;
             if (this._gaugeBaseY != null) this.y = this._gaugeBaseY;

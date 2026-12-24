@@ -179,7 +179,7 @@
 
     // FFXII-style target lines: shallow arc, 4px core + faint glow
     // decaying perpendicular from the centerline,
-    // 4px endpoint dot (6px self dot, no line), white center with
+    // 8px endpoint dot (10px self dot, no line), white center with
     // color-coded border, always visible while targeting (including
     // pulse delay). Pulse travels
     // caster -> target over 48f, then 32f delay; party selection
@@ -279,7 +279,7 @@
 
     Sprite_TargetLines.prototype._drawTargetDot = function(x, y, radius, color) {
         var gfx = this._gfx;
-        var borderWidth = radius > 2 ? 1.5 : 1.25;
+        var borderWidth = radius >= 5 ? 2.5 : 2;
         gfx.lineStyle(borderWidth, color, 1);
         gfx.beginFill(TARGET_DOT_CENTER, 1);
         gfx.drawCircle(x, y, Math.max(0.5, radius - borderWidth * 0.5));
@@ -317,8 +317,8 @@
                 this._caster.isEnemy() !== target.isEnemy());
             var color = hostile ? TARGET_LINE_RED : TARGET_LINE_BLUE;
             if (target === this._caster) {
-                // Self target: 6px dot, no line. Dot ignores pulse alpha.
-                this._drawTargetDot(dest.x, dest.y, 3, color);
+                // Self target: 10px dot, no line. Dot ignores pulse alpha.
+                this._drawTargetDot(dest.x, dest.y, 5, color);
                 continue;
             }
             var dx = ep.x - origin.x, dy = ep.y - origin.y;
@@ -376,7 +376,7 @@
                 gfx.lineTo(coreSeg.x2, coreSeg.y2);
             }
             // Endpoint dot ignores pulse/delay alpha.
-            this._drawTargetDot(ep.x, ep.y, 2, color);
+            this._drawTargetDot(ep.x, ep.y, 4, color);
         }
     };
 

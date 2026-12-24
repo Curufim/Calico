@@ -13,7 +13,8 @@
  * BattleDashFX movement; BattleSprite plays their dashing row once in
  * place. Ranged skills/attacks default to ranged (no dash FX). Items use
  * their own animation.
- * Hit-stop stays in BattleEngine.js.
+ * Hit-stop stays in BattleEngine.js. A faint dust_puff burst marks
+ * outbound dash start only; $nodust in the skill/item note opts out.
  */
 (function() {
     'use strict';
@@ -91,6 +92,40 @@
             return $dataSkills[atkSkillId] || null;
         }
         return null;
+    }
+
+    function _actionNote(action, attacker) {
+        var obj = _getActionSkillObject(action, attacker);
+        if (!obj && action && action.type === 'item' &&
+                typeof $dataItems !== 'undefined') {
+            obj = $dataItems[action.itemId] || null;
+        }
+        return (obj && obj.note) ? String(obj.note) : '';
+    }
+
+    function _spawnDashStartDust(action, attacker, actorSpr, goal) {
+        if (!window.ParticlePresets ||
+                typeof ParticlePresets.spawn !== 'function') return;
+        if (/\$nodust\b/i.test(_actionNote(action, attacker))) return;
+        var dx = goal.x - actorSpr._targetX;
+        var dy = goal.y - actorSpr._targetY;
+        var dist = Math.sqrt(dx * dx + dy * dy);
+        if (dist <= 0.001) return;
+        var dirX = dx / dist, dirY = dy / dist;
+        var frameH = actorSpr._frame && actorSpr._frame.height ?
+            actorSpr._frame.height : (actorSpr.height || 96);
+        var spriteH = Math.abs(frameH * (actorSpr.scale ?
+            actorSpr.scale.y : 1)) || 96;
+        var bandH = Math.max(36, Math.min(64, spriteH * 0.45));
+        var vxA = -dirX * 0.35, vxB = -dirX * 1.25;
+        var vyBase = -dirY * 0.22;
+        ParticlePresets.spawn('dust_puff', actorSpr._targetX,
+            actorSpr._targetY - spriteH * 0.24, {
+                space:'screen', audio:false,
+                width:56, height:bandH,
+                vxMin:Math.min(vxA, vxB), vxMax:Math.max(vxA, vxB),
+                vyMin:vyBase + 0.04, vyMax:vyBase + 0.30
+            });
     }
 
     // Defaults to ranged ($ranged) when neither tag is present.
@@ -473,6 +508,7 @@
             this._actionStarted = true;
             this._multiHitElapsedFrames = 0;
             this._hitQueue = [];
+            _spawnDashStartDust(action, attacker, actorSpr, goal);
             actorSpr.startBasicAttackDashOut(goal.x, goal.y, DASH_OUT_FRAMES);
             return true;
         }

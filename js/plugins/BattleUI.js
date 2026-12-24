@@ -330,6 +330,41 @@
     var ALLY_DIM_DESAT      = 0.35;
     var ALLY_DIM_TINT       = 0xdfe5e9;
     var ALLY_DIM_LERP_SPEED = 0.25;
+    // Target selection: caster + preselected/hovered target(s) stay
+    // full; every other battler on both sides takes the strong dim
+    // formerly applied only to non-selected enemies.
+    var TARGET_DIM_FACTOR   = 0.55;
+    var TARGET_DIM_OPACITY  = Math.round(255 * TARGET_DIM_FACTOR);
+    var TARGET_DIM_DESAT    = 0.72;
+    var TARGET_DIM_TINT     = 0x8a8a8a;
+
+    function targetDimContext(scene) {
+        var pool = (scene && scene._targetPool) || [];
+        var active = !!(scene && pool.length > 0 &&
+            (scene._phase === 'target_select' ||
+             (scene._phase === 'turn_queue' && scene._activeStep &&
+              scene._activeStep.kind === 'action_select_target')));
+        var caster = null;
+        if (scene) {
+            caster = (scene._phase === 'turn_queue' && scene._activeStep &&
+                scene._activeStep.battler) ? scene._activeStep.battler :
+                scene._currentBattler;
+        }
+        var targets = [];
+        if (active) {
+            targets = scene._targetAllMode ? pool.slice() :
+                [pool[scene._targetIndex]].filter(Boolean);
+        }
+        return { active: active, caster: caster, targets: targets };
+    }
+
+    function isTargetDimParticipant(ctx, battler) {
+        return !!(ctx && ctx.active && battler &&
+            (battler === ctx.caster || ctx.targets.indexOf(battler) >= 0));
+    }
+
+    window.BattleTargetDimContext = targetDimContext;
+    window.BattleTargetDimParticipant = isTargetDimParticipant;
 
     function rgbToHex(rgbArr) {
         var r = Math.max(0, Math.min(255, Math.round(rgbArr[0]))).toString(16);
@@ -1085,7 +1120,7 @@
             bmp.drawText(name, 0, 0, 220, 15, 'center');
             bmp._setDirty();
         }
-        var numeric = boss ? Math.max(0, boss.hp) + '/' + Math.max(0, boss.mhp) : '';
+        var numeric = boss ? '??/??' : '';
         if (numeric !== this._lastNumeric) {
             this._lastNumeric = numeric;
             var nbmp = this._numericSprite.bitmap;
@@ -1224,9 +1259,36 @@
         this._refreshText(boss);
         var scene = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
         var bossSprite = (scene && scene._spriteFor) ? scene._spriteFor(boss) : null;
+        var bossTargeted = false;
+        if (scene && scene._targetPool && scene._targetPool.length > 0) {
+            var bossTargets = scene._targetAllMode ? scene._targetPool :
+                [scene._targetPool[scene._targetIndex]].filter(Boolean);
+            bossTargeted = bossTargets.indexOf(boss) >= 0;
+        }
+        if (!bossTargeted && bossSprite && typeof TouchInput !== 'undefined') {
+            var bfw = (bossSprite._frame && bossSprite._frame.width) ?
+                bossSprite._frame.width * Math.abs(bossSprite.scale.x || 1) : 64;
+            var bfh = (bossSprite._frame && bossSprite._frame.height) ?
+                bossSprite._frame.height * Math.abs(bossSprite.scale.y || 1) : 64;
+            bossTargeted = TouchInput.x >= bossSprite.x - bfw / 2 - 8 &&
+                TouchInput.x <= bossSprite.x + bfw / 2 + 8 &&
+                TouchInput.y >= bossSprite.y - bfh - 8 &&
+                TouchInput.y <= bossSprite.y + 24;
+        }
+        var bossDimCtx = targetDimContext(scene);
+        var bossDimTarget = (bossDimCtx.active &&
+            !isTargetDimParticipant(bossDimCtx, boss)) ? TARGET_DIM_FACTOR : 1;
+        if (this._targetDimAlpha == null) this._targetDimAlpha = 1;
+        this._targetDimAlpha += (bossDimTarget - this._targetDimAlpha) * 0.25;
+        if (Math.abs(bossDimTarget - this._targetDimAlpha) < 0.01) {
+            this._targetDimAlpha = bossDimTarget;
+        }
+        this.opacity = Math.round(hudAlpha * this._targetDimAlpha);
+        this._numericSprite.visible = bossTargeted && nameEase > 0;
+        this._numericSprite.opacity = Math.round(255 * nameEase * this._targetDimAlpha);
         if (bossSprite) {
             this._nameSprite.visible = nameEase > 0;
-            this._nameSprite.opacity = Math.round(255 * nameEase);
+            this._nameSprite.opacity = Math.round(255 * nameEase * this._targetDimAlpha);
             this._nameSprite.x = Math.round(bossSprite.x - this.x - 110);
             // Entrance slide comes from above (-6) so the name
             // never dips into the action gauge while fading in
@@ -2410,6 +2472,18 @@
             ctx.moveTo(7, 10);
             ctx.lineTo(FRAME_W - 6, FRAME_H - 3);
             ctx.stroke();
+            ctx.strokeStyle = '#e95671';
+            ctx.lineWidth = 4;
+            ctx.beginPath();
+            ctx.moveTo(FRAME_W - 3, 7);
+            ctx.lineTo(7, FRAME_H - 3);
+            ctx.stroke();
+            ctx.strokeStyle = '#262b44';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(FRAME_W - 6, 10);
+            ctx.lineTo(7, FRAME_H - 3);
+            ctx.stroke();
         }
         ctx.restore();
         bmp._setDirty();
@@ -2849,14 +2923,24 @@
             }
 
             if (!row._satCache) row._satCache = { lastSat: null, filter: null };
-            var dimmed = !!(activeActor && !active && row.actor.isAlive());
-            var targetAlpha = dimmed ? ALLY_DIM_OPACITY : 255;
+            var dimCtx = targetDimContext(scene);
+            var dimmed;
+            var targetAlpha;
+            var dimDesat;
+            if (dimCtx.active) {
+                dimmed = !isTargetDimParticipant(dimCtx, row.actor);
+                targetAlpha = dimmed ? TARGET_DIM_OPACITY : 255;
+                dimDesat = dimmed ? TARGET_DIM_DESAT : 0;
+            } else {
+                dimmed = !!(activeActor && !active && row.actor.isAlive());
+                targetAlpha = dimmed ? ALLY_DIM_OPACITY : 255;
+                dimDesat = dimmed ? ALLY_DIM_DESAT : 0;
+            }
             row.container.opacity += (targetAlpha - row.container.opacity) * ALLY_DIM_LERP_SPEED;
             if (Math.abs(targetAlpha - row.container.opacity) < 0.5) {
                 row.container.opacity = targetAlpha;
             }
-            applyDesaturation(row.container, row._satCache,
-                dimmed ? ALLY_DIM_DESAT : 0);
+            applyDesaturation(row.container, row._satCache, dimDesat);
         });
 
         this._applyPreviews(scene);
@@ -4116,6 +4200,7 @@
         if (!sprite._allyDimState) {
             sprite._allyDimState = {
                 wasDimmed: false,
+                factor: 1,
                 satCache: { lastSat: null, filter: null }
             };
         }
@@ -4128,6 +4213,25 @@
         }
         return this._phase === 'turn_queue' &&
             !!(this._activeStep && this._activeStep.kind === 'action_select_target');
+    };
+
+    Scene_Battle.prototype._applyBattlerDim = function(sp, state, factor, desat, tint) {
+        if (!sp || !state) return;
+        applyDesaturation(sp, state.satCache, desat);
+        if (factor < 1) {
+            sp.tint = tint;
+        } else if (sp.tint === ALLY_DIM_TINT || sp.tint === TARGET_DIM_TINT) {
+            sp.tint = 0xFFFFFF;
+        }
+        state.factor = factor;
+        state.wasDimmed = factor < 1;
+        if (sp.visible && sp._scanlinePhase !== 'hidden') {
+            var targetOpacity = Math.round(255 * factor);
+            sp.opacity += (targetOpacity - sp.opacity) * ALLY_DIM_LERP_SPEED;
+            if (Math.abs(targetOpacity - sp.opacity) < 0.5) {
+                sp.opacity = targetOpacity;
+            }
+        }
     };
 
     Scene_Battle.prototype._updateAllyTurnHighlightAndDimming = function() {
@@ -4143,6 +4247,7 @@
             this._partyStatusWindow.setHighlightedActor(activeHighlightAlly);
         }
 
+        var dimCtx = targetDimContext(this);
         var members = $gameParty.battleMembers ? $gameParty.battleMembers() : [];
         for (var i = 0; i < members.length; i++) {
             var member = members[i];
@@ -4150,24 +4255,19 @@
             if (!sp || sp._deathStarted) continue;
 
             var dimState = this._ensureBattlerDimState(sp);
-            var shouldDim = !!(activeHighlightAlly && member !== activeHighlightAlly && member.isAlive());
-
-            applyDesaturation(sp, dimState.satCache, shouldDim ? ALLY_DIM_DESAT : 0);
-
-            if (shouldDim) {
-                sp.tint = ALLY_DIM_TINT;
-                if (!dimState.wasDimmed && sp._scanlinePhase !== 'hidden' && sp.opacity > 0) {
-                    sp.opacity = Math.max(0, Math.min(255, Math.round(sp.opacity * ALLY_DIM_FACTOR)));
-                }
-                dimState.wasDimmed = true;
+            if (dimCtx.active) {
+                var participant = isTargetDimParticipant(dimCtx, member);
+                this._applyBattlerDim(sp, dimState,
+                    participant ? 1 : TARGET_DIM_FACTOR,
+                    participant ? 0 : TARGET_DIM_DESAT,
+                    TARGET_DIM_TINT);
             } else {
-                if (sp.tint === ALLY_DIM_TINT) {
-                    sp.tint = 0xFFFFFF;
-                }
-                if (dimState.wasDimmed && sp._scanlinePhase !== 'hidden' && sp.opacity > 0 && ALLY_DIM_FACTOR > 0) {
-                    sp.opacity = Math.max(0, Math.min(255, Math.round(sp.opacity / ALLY_DIM_FACTOR)));
-                }
-                dimState.wasDimmed = false;
+                var shouldDim = !!(activeHighlightAlly &&
+                    member !== activeHighlightAlly && member.isAlive());
+                this._applyBattlerDim(sp, dimState,
+                    shouldDim ? ALLY_DIM_FACTOR : 1,
+                    shouldDim ? ALLY_DIM_DESAT : 0,
+                    ALLY_DIM_TINT);
             }
         }
 
@@ -4180,6 +4280,7 @@
         if (!sprite._enemyTargetDimState) {
             sprite._enemyTargetDimState = {
                 wasDimmed: false,
+                factor: 1,
                 satCache: { lastSat: null, filter: null }
             };
         }
@@ -4187,37 +4288,19 @@
     };
 
     Scene_Battle.prototype._updateEnemyTargetDimming = function() {
-        var pool = this._targetPool || [];
-        var selectingEnemy = pool.some(function(t) {
-            return t && t.isEnemy && t.isEnemy();
-        });
-        var selected = [];
-        if (selectingEnemy) {
-            selected = this._targetAllMode ? pool :
-                [pool[this._targetIndex]].filter(Boolean);
-        }
+        var dimCtx = targetDimContext(this);
         var enemies = ($gameTroop && $gameTroop.members) ? $gameTroop.members() : [];
         for (var i = 0; i < enemies.length; i++) {
             var enemy = enemies[i];
             var sp = (enemy && this._spriteFor) ? this._spriteFor(enemy) : null;
             if (!sp || sp._deathStarted) continue;
             var state = this._ensureEnemyTargetDimState(sp);
-            var shouldDim = !!(selectingEnemy && enemy.isAlive() &&
-                selected.indexOf(enemy) < 0);
-            applyDesaturation(sp, state.satCache, shouldDim ? 0.72 : 0);
-            if (shouldDim) {
-                sp.tint = 0x8a8a8a;
-                if (!state.wasDimmed && sp._scanlinePhase !== 'hidden' && sp.opacity > 0) {
-                    sp.opacity = Math.max(0, Math.min(255, Math.round(sp.opacity * 0.55)));
-                }
-                state.wasDimmed = true;
-            } else {
-                if (sp.tint === 0x8a8a8a) sp.tint = 0xFFFFFF;
-                if (state.wasDimmed && sp._scanlinePhase !== 'hidden' && sp.opacity > 0) {
-                    sp.opacity = Math.max(0, Math.min(255, Math.round(sp.opacity / 0.55)));
-                }
-                state.wasDimmed = false;
-            }
+            var participant = !dimCtx.active ||
+                isTargetDimParticipant(dimCtx, enemy);
+            this._applyBattlerDim(sp, state,
+                participant ? 1 : TARGET_DIM_FACTOR,
+                participant ? 0 : TARGET_DIM_DESAT,
+                TARGET_DIM_TINT);
         }
     };
 
