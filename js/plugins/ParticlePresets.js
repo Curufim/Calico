@@ -107,6 +107,15 @@
  * at map feet (world space), tracked unless opts.track is false.
  * See ParticlesTutorial.txt tidal_surge section for options.
  *
+ * holy_wings is a sequenced preset (manual, plus BattleEngine
+ * $holy_wings hookup at each target's feet): 150f total,
+ * following the reference sheet - a seed sparkle, golden wings
+ * unfold and flare white (hit 54f), feather rays lengthen
+ * downward (hit 96f), cross sparkles disperse and fall while
+ * the wings fade (150f). $multihit:[13.5:0.5, 24:0.5] lands
+ * damage/healing on the hit frames. Saint1/Bell2/Heal2 cues;
+ * audio:false silences. See ParticlesTutorial.txt holy_wings.
+ *
  * Presets: rain, snow, waterfall_mist, torch, chimney_smoke, pollen,
  * fireflies, dust_shaft, magic_ambience, magical_cast, leaf_drift, ember_rise,
  * frost_mist, poison_bubbles, holy_motes, shadow_smoke, heal_sparkle,
@@ -141,7 +150,8 @@
         'dust_a','dust_b','flame_a','flame_b','frost_a','frost_b','bolt_a','bolt_b',
         'halo_a','halo_b','diamond_a','diamond_b','smoke_flip','flame_flip','spark_flip',
         'ring_flip','splash_flip','rune_flip','hexagram','slash_straight','helix_segment',
-        'impact_star'];
+        'impact_star','wing_left','wing_right','feather_ray',
+        'cross_sparkle'];
     // N95: claw_rake / pierce_lance stay registered as known
     // textures in ParticleCore (future punch/pierce presets) but
     // are not preloaded here while no preset uses them.
@@ -370,6 +380,19 @@
                 scaleStart:1,scaleEnd:1,opacityStart:200,opacityEnd:0,
                 colorStart:0x3b5dc9,colorEnd:0x73eff7,fieldResponse:0,
                 audio:{spawn:'Water2',volume:45,pitch:82,cooldown:0,maxConcurrent:2}},
+            // Sequenced in spawnHolyWings; 150f total, hits
+            // 54/96, 53 particles incl. conductor.
+            holy_wings: {images:['wing_left','wing_right',
+                'feather_ray','cross_sparkle','glow','halo_a',
+                'mote'],
+                layer:'overlay',space:'world',blend:'normal',
+                interval:999,burstCount:1,duration:150,
+                maxParticles:53,life:158,scaleStart:1,scaleEnd:1,
+                opacityStart:235,opacityEnd:0,
+                colorStart:0xffcd75,colorEnd:0xf4f4f4,
+                fieldResponse:0,
+                audio:{spawn:'Saint1',volume:45,pitch:100,
+                    cooldown:0,maxConcurrent:2}},
             residue_fire: residue(['ember_a','ember_b','flame_a','smoke_b'],[0xf9c770,0xf65823,0x311309],{blend:'add'}),
             residue_water: residue(['droplet_a','bubble_a','splash_a','ring_a'],[0xe2f1fe,0x4fa8ee,0x104f81],{blend:'screen'}),
             residue_earth: residue(['dust_a','dust_b','shard_b','smoke_c'],[0xf2d196,0xbc5330,0x402117],{blend:'normal',gravityY:0.025}),
@@ -3639,6 +3662,368 @@
         return handle;
     }
 
+    // holy_wings (sequenced preset; BattleEngine $holy_wings
+    // hookup): 150f golden wings following the reference sheet.
+    //   0-12    seed cross sparkle at wing root height
+    //   8-54    wing_left/wing_right unfold outward from the
+    //           center root, slight flap settle; hit at 54
+    //           (white flare, sheet's bright frame)
+    //   42-96   feather_ray streaks lengthen downward from
+    //           the wing undersides, fanning outward;
+    //           hit at 96 (rays full length)
+    //   60-150  cross sparkles + motes disperse and fall,
+    //           wings/rays fade root-to-tip by opacity
+    // Palette: gold #ffcd75, orange #ef7d57 ray tips, white
+    // #f4f4f4 flare/sparkles. 53 particles incl. conductor.
+    var _holySeq = 0;
+    var _holyHandles = [];
+    function spawnHolyWings(x, y, opts) {
+        var pc = core(); if (!pc) return null;
+        opts = opts || {};
+        triInstallKillGuard(pc);
+        for (var pi = _holyHandles.length - 1; pi >= 0; pi--) {
+            if (!_holyHandles[pi].active)
+                _holyHandles.splice(pi, 1);
+        }
+        var anchor = tidalAnchor(opts);
+        if (anchor === null) {
+            laserWarn('holy_wings anchor unresolved in this ' +
+                'scene; spawn aborted.');
+            return null;
+        }
+        if (anchor) { x = anchor.x; y = anchor.y; }
+        if (!laserFinite(x) || !laserFinite(y)) {
+            laserWarn('holy_wings spawn coordinates non-finite; ' +
+                'spawn aborted.');
+            return null;
+        }
+        x = Number(x); y = Number(y);
+        var priority = 'high';
+        if (opts.priority != null) {
+            var pr = String(opts.priority).toLowerCase();
+            if (['critical','high','normal','low','ambient',
+                    'residue'].indexOf(pr) < 0) {
+                laserWarn('holy_wings invalid priority "' +
+                    opts.priority + '"; using high.');
+            } else priority = pr;
+        }
+        var duration = Math.round(laserClamp(opts.duration, 90, 300, 150));
+        var timeScale = duration / 150;
+        var hits = [Math.round(54 * timeScale),
+                    Math.round(96 * timeScale)];
+        var scale = laserClamp(opts.scale, 0.5, 2, 1);
+        var space = opts.space;
+        if (space != null && space !== 'world' && space !== 'screen') {
+            laserWarn('holy_wings invalid space "' + space +
+                '"; using world.');
+            space = null;
+        }
+        space = space || (anchor ? anchor.space : 'world');
+        var tint = parseTint(opts.tint != null ? opts.tint :
+            opts.colorStart, 0xffcd75) & 0xffffff;
+        var userTag = (typeof opts.tag === 'string' && opts.tag)
+            ? opts.tag : null;
+        if (opts.tag != null && !userTag)
+            laserWarn('holy_wings non-string/empty tag ignored.');
+        var tag = 'particlepreset:holy_wings:' + (++_holySeq) +
+            ':' + Math.floor(Math.random() * 1000000000);
+        var seedState = laserFinite(opts.seed)
+            ? (Math.floor(Math.abs(Number(opts.seed))) % 2147483646) + 1
+            : Math.floor(Math.random() * 2147483646) + 1;
+        function rnd() {
+            seedState = (seedState * 48271) % 2147483647;
+            return seedState / 2147483647;
+        }
+        var particles = [];
+        function clamp01(v) { return Math.max(0, Math.min(1, v)); }
+        function smooth(v) {
+            v = clamp01(v); return v * v * (3 - 2 * v);
+        }
+        function easeOut(v) { v = clamp01(v); return 1 - Math.pow(1 - v, 3); }
+        function lerp(a, b, t) { return a + (b - a) * t; }
+        function phase(age, from, to) {
+            return clamp01((age - from) / (to - from));
+        }
+        function add(cfg) {
+            var p = pc.spawn(merge({
+                x: x, y: y, life: duration + 8, layer: 'overlay',
+                space: space, blend: 'normal', tag: tag,
+                priority: priority, fieldResponse: 0,
+                opacityStart: 0, opacityEnd: 0,
+                colorStart: tint, colorEnd: tint
+            }, cfg));
+            if (p) particles.push(p);
+            return p;
+        }
+        var tracking = !!anchor && opts.track !== false;
+        var trackDx = 0, trackDy = 0, trackAge = null;
+        function refreshTrack(age) {
+            if (!tracking) return;
+            if (age != null && age === trackAge) return;
+            trackAge = age;
+            var pt = tidalAnchorPoint(anchor);
+            if (pt) { trackDx = pt.x - x; trackDy = pt.y - y; }
+        }
+        var rootY = -80; // wing root height above feet/base
+        // Halo behind wings.
+        add({image: 'halo_a', blend: 'add', protected: true,
+            priority: 'critical', onUpdate: function(p) {
+            refreshTrack(p.age);
+            var a = p.age / timeScale;
+            p.x = x + trackDx;
+            p.y = y + (rootY + 6) * scale + trackDy;
+            var grow = easeOut(phase(a, 4, 54));
+            var s = lerp(0.5, 2.5, grow) * scale;
+            p.startScaleX = p.endScaleX = s;
+            p.startScaleY = p.endScaleY = s * 0.72;
+            p.tint = tint;
+            p.opacity = Math.round(120 * smooth(phase(a, 4, 30)) *
+                (1 - smooth(phase(a, 104, 150))));
+        }});
+        // Wings unfold: root pinned at center, tips travel out.
+        for (var wi = 0; wi < 2; wi++) {
+            (function(wi) {
+                var dir = wi === 0 ? -1 : 1;
+                add({image: wi === 0 ? 'wing_left' : 'wing_right',
+                    protected: true, priority: 'critical',
+                    onUpdate: function(p) {
+                    refreshTrack(p.age);
+                    var a = p.age / timeScale;
+                    var unfold = easeOut(phase(a, 8, 54));
+                    var sx = lerp(0.16, 1, unfold) * scale;
+                    var sy = lerp(0.42, 1, unfold) * scale;
+                    // Texture root sits 68px from center toward
+                    // the middle; offset keeps root at x +/- 6.
+                    p.x = x + dir * (2 + 68 * sx) + trackDx;
+                    var flap = Math.sin(phase(a, 54, 120) *
+                        Math.PI * 2) * 3 * phase(a, 54, 84) *
+                        (1 - phase(a, 104, 140));
+                    p.y = y + (rootY + 10 + flap) * scale + trackDy;
+                    p.rotation = dir * lerp(0.34, 0.03, unfold) -
+                        dir * flap * 0.006;
+                    p.startScaleX = p.endScaleX = sx;
+                    p.startScaleY = p.endScaleY = sy;
+                    // White flare at hit 54, gold otherwise.
+                    var flare = Math.max(0, 1 -
+                        Math.abs(a - 54) / 12);
+                    p.tint = flare > 0.55 ? 0xf4f4f4 : tint;
+                    p.opacity = Math.round(245 *
+                        smooth(phase(a, 8, 24)) *
+                        (1 - smooth(phase(a, 108, 150))));
+                }});
+            })(wi);
+        }
+        // Center seed/flare cross sparkle.
+        add({image: 'cross_sparkle', blend: 'add', protected: true,
+            priority: 'critical', onUpdate: function(p) {
+            refreshTrack(p.age);
+            var a = p.age / timeScale;
+            p.x = x + trackDx;
+            p.y = y + (rootY + 2) * scale + trackDy;
+            var seed = 1 - phase(a, 0, 16);
+            var flareAge = a - 54;
+            var flare = (flareAge >= 0 && flareAge <= 22)
+                ? 1 - flareAge / 22 : 0;
+            var s = Math.max(seed * 0.55, flare * 1.25) * scale;
+            p.startScaleX = p.endScaleX = Math.max(0.01, s);
+            p.startScaleY = p.endScaleY = Math.max(0.01, s);
+            p.rotation = a * 0.012;
+            p.tint = 0xf4f4f4;
+            p.opacity = Math.round(255 *
+                Math.max(seed, Math.pow(flare, 1.3)));
+        }});
+        // Feather rays lengthen downward from wing undersides.
+        for (var ri = 0; ri < 14; ri++) {
+            (function(ri) {
+                var dir = ri < 7 ? -1 : 1;
+                var k = ri % 7;
+                var ox = dir * (22 + k * 19);
+                var oy = rootY + 30 + k * 3;
+                var delay = 42 + k * 4;
+                add({image: 'feather_ray', blend: 'add',
+                    protected: k < 3, onUpdate: function(p) {
+                    refreshTrack(p.age);
+                    var a = p.age / timeScale;
+                    var grow = easeOut(phase(a, delay, 96));
+                    var len = lerp(0.08, 0.78 - k * 0.045, grow);
+                    p.x = x + ox * scale + trackDx;
+                    // Ray texture hangs below its center; offset
+                    // keeps its head at the wing underside.
+                    p.y = y + (oy + 64 * len) * scale + trackDy;
+                    p.rotation = dir * (0.10 + k * 0.055) * grow;
+                    p.startScaleX = p.endScaleX =
+                        lerp(0.3, 0.58, grow) * scale;
+                    p.startScaleY = p.endScaleY = len * scale;
+                    p.tint = k % 3 === 2 ? 0xef7d57 : tint;
+                    p.opacity = Math.round(195 *
+                        smooth(phase(a, delay, delay + 14)) *
+                        (1 - smooth(phase(a, 112, 150))));
+                }});
+            })(ri);
+        }
+        // Cross sparkles disperse outward and fall.
+        for (var si = 0; si < 18; si++) {
+            (function(si) {
+                var dir = si % 2 ? 1 : -1;
+                var ox = dir * (14 + rnd() * 118);
+                var oy = rootY + 16 + rnd() * 42;
+                var startF = 56 + rnd() * 30;
+                var vx = dir * (0.25 + rnd() * 0.75);
+                var vy = 0.35 + rnd() * 0.8;
+                var size = 0.22 + rnd() * 0.3;
+                add({image: 'cross_sparkle', blend: 'add',
+                    onUpdate: function(p) {
+                    refreshTrack(p.age);
+                    var a = p.age / timeScale;
+                    var age = a - startF;
+                    if (age < 0 || a > 150) { p.opacity = 0; return; }
+                    p.x = x + (ox + vx * age) * scale + trackDx;
+                    p.y = y + (oy + vy * age +
+                        0.004 * age * age) * scale + trackDy;
+                    var tw = 0.75 + 0.25 * Math.sin(age * 0.55 + si);
+                    p.startScaleX = p.endScaleX = size * tw * scale;
+                    p.startScaleY = p.endScaleY = size * tw * scale;
+                    p.rotation = age * 0.02 * dir;
+                    p.tint = si % 3 === 0 ? 0xf4f4f4 : tint;
+                    p.opacity = Math.round(235 *
+                        smooth(phase(age, 0, 7)) *
+                        (1 - smooth(phase(a, 118, 150))));
+                }});
+            })(si);
+        }
+        // Fine motes fall through the ray field.
+        for (var mi = 0; mi < 16; mi++) {
+            (function(mi) {
+                var ox = (rnd() * 2 - 1) * 126;
+                var oy = rootY + 22 + rnd() * 50;
+                var startF = 48 + rnd() * 36;
+                var drift = (rnd() * 2 - 1) * 16;
+                add({image: 'mote', blend: 'add',
+                    onUpdate: function(p) {
+                    refreshTrack(p.age);
+                    var a = p.age / timeScale;
+                    var age = a - startF;
+                    if (age < 0 || a > 150) { p.opacity = 0; return; }
+                    p.x = x + (ox + drift *
+                        phase(a, startF, 150)) * scale + trackDx;
+                    p.y = y + (oy + age * 0.85) * scale + trackDy;
+                    var s = 0.26 * scale;
+                    p.startScaleX = p.endScaleX = s;
+                    p.startScaleY = p.endScaleY = s;
+                    p.tint = mi % 4 === 0 ? 0xf4f4f4 : tint;
+                    p.opacity = Math.round(180 *
+                        smooth(phase(age, 0, 8)) *
+                        (1 - smooth(phase(a, 122, 150))));
+                }});
+            })(mi);
+        }
+        var finished = false;
+        var cancelled = false;
+        var conductorLost = false;
+        var lostParticlesKilled = false;
+        var cues = [
+            {frame: 0, spawn: 'Saint1', volume: 45, pitch: 100},
+            {frame: hits[0], spawn: 'Bell2', volume: 42, pitch: 132},
+            {frame: hits[1], spawn: 'Heal2', volume: 38, pitch: 112}
+        ];
+        var audioOpt = (opts.audio && typeof opts.audio === 'object' &&
+            Object.prototype.toString.call(opts.audio) !==
+                '[object Array]') ? opts.audio : null;
+        if (audioOpt) {
+            if (typeof audioOpt.spawn === 'string' && audioOpt.spawn)
+                cues[0].spawn = audioOpt.spawn;
+            else if (audioOpt.spawn === false) cues[0].spawn = false;
+            var volScale = laserFinite(audioOpt.volume)
+                ? Math.max(0, Math.min(100, Number(audioOpt.volume))) / 45
+                : 1;
+            var pitchScale = laserFinite(audioOpt.pitch)
+                ? Number(audioOpt.pitch) / 100 : 1;
+            for (var qi = 0; qi < cues.length; qi++) {
+                cues[qi].volume = Math.round(
+                    Math.max(0, Math.min(100, cues[qi].volume * volScale)));
+                cues[qi].pitch = Math.max(50, Math.min(150,
+                    Math.round(cues[qi].pitch * pitchScale)));
+            }
+        }
+        var sounded = [false, false, false];
+        var conductor = add({
+            image: 'mote', scaleStart: 0.01, scaleEnd: 0.01,
+            protected: true, priority: 'critical',
+            onUpdate: function(p) {
+                refreshTrack(p.age);
+                p.opacity = 0;
+                p.x = x + trackDx; p.y = y + trackDy;
+                if (finished || cancelled) return;
+                for (var n = 0; n < cues.length; n++) {
+                    if (!sounded[n] && p.age >= cues[n].frame) {
+                        sounded[n] = true;
+                        if (opts.audio !== false &&
+                                cues[n].spawn !== false &&
+                                pc.playAudioCue) {
+                            pc.playAudioCue({
+                                spawn: cues[n].spawn,
+                                volume: cues[n].volume,
+                                pitch: cues[n].pitch,
+                                cooldown: 0, maxConcurrent: 2
+                            }, {x: x + trackDx, y: y + trackDy,
+                                space: space}, 'spawn');
+                        }
+                    }
+                }
+                if (p.age >= duration && !finished) {
+                    finished = true;
+                    var ti = _holyHandles.indexOf(handle);
+                    if (ti >= 0) _holyHandles.splice(ti, 1);
+                    if (typeof opts.onComplete === 'function') {
+                        try { opts.onComplete(); }
+                        catch (e) {
+                            laserWarn('holy_wings onComplete threw: ' + e);
+                        }
+                    }
+                }
+            }
+        });
+        var handle = {
+            name: 'holy_wings', tag: tag, userTag: userTag,
+            particles: particles, conductor: conductor,
+            duration: duration, hits: hits,
+            center: {x: x, y: y}, space: space, tracking: tracking,
+            getParticles: function() { return particles.slice(); },
+            _cancel: function() {
+                if (finished || cancelled) return false;
+                cancelled = true;
+                var ti = _holyHandles.indexOf(handle);
+                if (ti >= 0) _holyHandles.splice(ti, 1);
+                return true;
+            },
+            stop: function() {
+                if (conductorLost) {
+                    if (lostParticlesKilled) return false;
+                    lostParticlesKilled = true;
+                    handle._cancel();
+                    pc.killByTag(tag, true);
+                    return true;
+                }
+                if (!handle._cancel()) return false;
+                pc.killByTag(tag, true);
+                return true;
+            }
+        };
+        Object.defineProperty(handle, 'active', {enumerable: true,
+            get: function() { return !finished && !cancelled; }});
+        if (!conductor) {
+            conductorLost = true;
+            cancelled = true;
+            lostParticlesKilled = true;
+            laserWarn('holy_wings conductor dropped (pool ' +
+                'saturated); sequence aborted, no audio.');
+            pc.killByTag(tag, true);
+            return handle;
+        }
+        _holyHandles.push(handle);
+        return handle;
+    }
+
     function registerAll(force) {
         var pc = core();
         if (!pc || (_registered && !force)) return false;
@@ -3690,6 +4075,9 @@
         }
         if (key === 'tidal_surge') {
             return spawnTidalSurge(x == null ? 0 : x, y == null ? 0 : y, opts || {});
+        }
+        if (key === 'holy_wings') {
+            return spawnHolyWings(x == null ? 0 : x, y == null ? 0 : y, opts || {});
         }
         if (key === 'magical_cast') {
             return spawnMagicalCast(Number(x || 0), Number(y || 0),
@@ -3767,6 +4155,17 @@
                     (handleOrTag != null && wh.userTag === handleOrTag) ||
                     wh.name === handleOrTag) {
                 if (wh.stop()) stopped = true;
+            }
+        }
+        if (stopped) return true;
+        // Holy-wings instances: exact handle, unique tag, or name.
+        var holySnapshot = _holyHandles.slice();
+        for (var hi2 = holySnapshot.length - 1; hi2 >= 0; hi2--) {
+            var hh2 = holySnapshot[hi2];
+            if (hh2 === handleOrTag || hh2.tag === handleOrTag ||
+                    (handleOrTag != null && hh2.userTag === handleOrTag) ||
+                    hh2.name === handleOrTag) {
+                if (hh2.stop()) stopped = true;
             }
         }
         if (stopped) return true;

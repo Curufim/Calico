@@ -20,6 +20,7 @@ Automatic battle behavior currently retained:
 - $beam_sequence skills/items spawn beam_sequence caster to target.
 - $tri_slash skills/items spawn tri_slash at each target's center.
 - $tidal_surge skills/items spawn tidal_surge at each target's feet.
+- $holy_wings skills/items spawn holy_wings at each target's feet.
 - Manual ParticleBattle effects are cleaned up at battle end.
 
 Everything else is started explicitly by:
@@ -103,7 +104,7 @@ General presets:
   residue_fire, residue_water, residue_earth, residue_air,
   residue_holy, residue_shadow, residue_poison, residue_heal,
   residue_physical, soul_departure, beam_sequence, continuous_laser, teleport_out, teleport_in,
-  teleport, helix_rise, tri_slash, tidal_surge.
+  teleport, helix_rise, tri_slash, tidal_surge, holy_wings.
 
 Rain and snow are screen weather. They always spawn from the top edge,
 regardless of the x/y supplied to start/spawn. Pass
@@ -195,11 +196,12 @@ synthesis, item support and timing rules apply to
 $helix_rise (default $multihit:[30:1], touch at 120f) and
 $tri_slash (default $multihit:[3:0.34, 9:0.33, 15:0.33],
 hits 12/36/60f) and $tidal_surge (default
-$multihit:[17.5:0.5, 27.5:0.5], hits 70/110f). Preset tags spawn only on damage/heal
+$multihit:[17.5:0.5, 27.5:0.5], hits 70/110f) and $holy_wings (default
+$multihit:[13.5:0.5, 24:0.5], hits 54/96f). Preset tags spawn only on damage/heal
 actions: on revive/buff/scope-0 actions the preset is
 suppressed with one console warning and resolution stays
 frame-0 with the database animation. Multiple preset tags
-spawn one preset only (beam > tri > tidal > helix;
+spawn one preset only (beam > tri > tidal > holy > helix;
 $helix_rise+$beam_sequence spawns beam only, warned once),
 because one $multihit split cannot align with two presets.
 A spawned preset is the animation: the database animation
@@ -600,6 +602,57 @@ Battle test (screen pixels, first enemy feet):
   var e = $gameTroop.members()[0];
   var spr = SceneManager._scene._spriteFor(e);
   ParticlePresets.spawn('tidal_surge', spr.x, spr.y,
+      { space: 'screen', battler: e });
+
+holy_wings is a sequenced preset, 150 frames total, using
+wing_left/wing_right (160x96 feathered wings), feather_ray
+(32x128 segmented ray) and cross_sparkle (64x64 four-point
+sparkle), all white and tintable: 0-12f a seed cross sparkle
+at wing-root height; 8-54f the golden wings (#ffcd75) unfold
+outward from the center root with a slight flap settle and
+flare white at the 54f hit; 42-96f fourteen feather rays
+lengthen downward from the wing undersides fanning outward
+(hit frame 96, rays full length); 60-150f cross sparkles and
+motes disperse outward and fall while wings and rays fade.
+Audio: Saint1 at 0, Bell2 at the 54f flare, Heal2 at 96f;
+audio:false silences, an audio object scales volume/pitch
+(spawn replaces the Saint1 SE). x/y is the base center at the
+target's feet (wings unfold ~80px above), or anchor with
+opts.targetBattler/battler or opts.targetSprite/sprite
+(sprite feet, screen space inferred) or
+opts.targetCharacter/character (map feet, world space
+inferred); an unresolved anchor aborts the spawn, and the
+sequence tracks a moving anchor unless opts.track is false.
+Options: duration 90..300f (default 150; phases and hit
+frames scale proportionally), scale 0.5..2 (default 1), tint
+hex for wings/rays (default 0xffcd75), space, tag, seed,
+priority, onComplete. Handle exposes hits [54,96] default
+and duration. ParticlePresets.stop(handle), handle.stop(),
+stop(handle.tag) or stop(opts.tag) cancels one instance;
+stop('holy_wings') stops every live instance. 53 particles
+per instance; battle audio plays on the first spawned
+sequence only.
+Skill/item hookup: put $holy_wings in a skill's or item's
+note. BattleEngine spawns holy_wings at each target's feet
+(screen space) when the action begins executing: one per
+target on all-target actions, ally and enemy alike. Combined
+with $magical, the wings fire after the cast resolves.
+Damage/healing timing (shared clock): hit frames 54/96f =
+$multihit:[13.5:0.5, 24:0.5], synthesized automatically
+when no valid $multihit exists (revive/buff/scope-0 suppress
+the preset).
+
+Map event Script test (wings at the player feet):
+
+  var px = $gamePlayer._realX * 48 + 24;
+  var py = $gamePlayer._realY * 48 + 48;
+  ParticlePresets.spawn('holy_wings', px, py);
+
+Battle test (screen pixels, first enemy feet):
+
+  var e = $gameTroop.members()[0];
+  var spr = SceneManager._scene._spriteFor(e);
+  ParticlePresets.spawn('holy_wings', spr.x, spr.y,
       { space: 'screen', battler: e });
 
 Useful preset options:
@@ -1600,6 +1653,7 @@ Automatic:
 - $beam_sequence skills/items: beam_sequence caster to target.
 - $tri_slash skills/items: tri_slash at each target's center.
 - $tidal_surge skills/items: tidal_surge at each target's feet.
+- $holy_wings skills/items: holy_wings at each target's feet.
 
 Detached:
 - Other skill/item $tags do not spawn cast/projectile/impact/residue.
@@ -1793,7 +1847,7 @@ Audio repeats too much:
 
 Skill/status effect does not appear:
 - Expected under the current detached model.
-- Skill/item $tags other than $magical/$helix_rise/$beam_sequence/$tri_slash/$tidal_surge
+- Skill/item $tags other than $magical/$helix_rise/$beam_sequence/$tri_slash/$tidal_surge/$holy_wings
   and status effects are not automatic particle triggers.
 - Use presets/manual APIs only when authoring that system later.
 - Boss aura remains automatic for $boss.
