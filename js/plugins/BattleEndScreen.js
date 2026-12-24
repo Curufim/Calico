@@ -416,7 +416,7 @@
         if (a.dead) DC.state.setDesaturation(portrait, 1);
         cont.addChild(portrait);
         row.portrait = portrait;
-        var gx = px + PORTRAIT_SIZE + 2;
+        var gx = px + PORTRAIT_SIZE + 3;
         row.miniGaugeSpr = DC.gauge.createMini(a.actor);
         row.miniGaugeSpr.x = gx; row.miniGaugeSpr.y = 18;
         cont.addChild(row.miniGaugeSpr);

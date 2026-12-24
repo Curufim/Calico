@@ -208,7 +208,7 @@
         this._portraitSpr.y = bottomY;
         this.addChild(this._portraitSpr);
 
-        var gaugeX = PORTRAIT_SIZE - GAUGE_OVERLAP_X;
+        var gaugeX = PORTRAIT_SIZE - GAUGE_OVERLAP_X + 1;
         var hpY = bottomY + 3;
 
         this._miniGaugeSpr = DC.gauge.createMini(actor);
@@ -593,7 +593,7 @@
             }
         }
 
-        var gaugeX = PORTRAIT_SIZE - GAUGE_OVERLAP_X;
+        var gaugeX = PORTRAIT_SIZE - GAUGE_OVERLAP_X + 1;
         var hpBmp = loadStatusBitmap('gauge_mini_empty');
         var barW = (hpBmp && hpBmp.width > 0) ? hpBmp.width : 128;
         var minNeededColW = gaugeX + barW;

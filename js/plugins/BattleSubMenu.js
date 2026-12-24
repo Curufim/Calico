@@ -389,14 +389,11 @@
         }
 
         var st = CATEGORY_STYLES[this._entry.category] || CATEGORY_STYLES.physical;
-        ctx.fillStyle = st.border;
-        ctx.globalAlpha = this._entry.enabled ? 0.92 : 0.32;
-        ctx.fillRect(0, 4, 4, Math.max(4, bh - 8));
         ctx.restore();
 
         bmp.fontSize = FONT_SIZE_ENTRY_NAME;
         bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
-        bmp.textColor = this._entry.enabled ? '#f4f4f4' : '#819bb0';
+        bmp.textColor = this._entry.enabled ? st.costColor : '#819bb0';
         var costSpace = this._entry.mpCost > 0 ? Math.max(68, 34 + Math.ceil(this._entry.mpCost / 2) * 8 + (this._entry.tpCost > 0 ? 34 : 0)) : (this._entry.costText ? 68 : 14);
         var nameX = Math.round(ENTRY_NAME_OFFSET_X);
         var nameY = Math.round(ENTRY_NAME_OFFSET_Y);
@@ -846,7 +843,7 @@
             } else if (tpCost > 0) {
                 costLabel = Math.max(1, Math.round(tpCost / 333)) + '◆';
             } else if (mpCost > 0) {
-                costLabel = '#' + mpCost;
+                costLabel = String(mpCost);
             }
 
             list.push({

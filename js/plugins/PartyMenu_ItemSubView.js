@@ -102,9 +102,9 @@
 
     // Actor popup card constants (48x48 portrait + 48x8 HP + 48x8 MP, zero vertical gap)
     var POPUP_PORTRAIT_SIZE     = 48;
-    var POPUP_GAUGE_W           = 90;
-    var POPUP_GAUGE_H           = 19; // stars 8 + gap 1 + HP 10
-    var POPUP_CARD_W            = 90;
+    var POPUP_GAUGE_W           = 91;
+    var POPUP_GAUGE_H           = 20; // stars 8 + gap 2 + HP 10
+    var POPUP_CARD_W            = 91;
     var POPUP_CARD_H            = POPUP_PORTRAIT_SIZE + POPUP_GAUGE_H;
     var POPUP_CARD_GAP_X        = 4;
     var POPUP_PAD_X             = 20;
@@ -344,7 +344,7 @@
         this._portraitSpr.y = 0;
         this.addChild(this._portraitSpr);
         this._miniGaugeSpr = DC.gauge.createMini(actor);
-        this._miniGaugeSpr.x = 0;
+        this._miniGaugeSpr.x = 1;
         this._miniGaugeSpr.y = POPUP_PORTRAIT_SIZE;
         this.addChild(this._miniGaugeSpr);
 

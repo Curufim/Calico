@@ -145,9 +145,9 @@
     var ELEMENT_ICON_OFFSET_Y = -1;
 
     var POPUP_PORTRAIT_SIZE   = 48;
-    var POPUP_GAUGE_W         = 90;
-    var POPUP_GAUGE_H         = 19; // stars 8 + gap 1 + HP 10
-    var POPUP_CARD_W          = 90;
+    var POPUP_GAUGE_W         = 91;
+    var POPUP_GAUGE_H         = 20; // stars 8 + gap 2 + HP 10
+    var POPUP_CARD_W          = 91;
     var POPUP_CARD_H          = POPUP_PORTRAIT_SIZE + POPUP_GAUGE_H;
     var POPUP_CARD_GAP_X      = 14;
     var POPUP_PAD_X           = 20;
@@ -409,7 +409,7 @@
         this._portraitSpr.y = 0;
         this.addChild(this._portraitSpr);
         this._miniGaugeSpr = DC.gauge.createMini(actor);
-        this._miniGaugeSpr.x = 0;
+        this._miniGaugeSpr.x = 1;
         this._miniGaugeSpr.y = POPUP_PORTRAIT_SIZE;
         this.addChild(this._miniGaugeSpr);
 
@@ -790,7 +790,7 @@
             if (tpCost > 0) {
                 costLabel = Math.max(1, Math.round(tpCost / 333)) + '★';
             } else if (mpCost > 0) {
-                costLabel = '#' + mpCost;
+                costLabel = String(mpCost);
             }
 
             list.push({
@@ -864,16 +864,13 @@
         }
 
         var st = CATEGORY_STYLES[entry.category] || CATEGORY_STYLES.physical;
-        ctx.fillStyle = entry.enabled ? st.border : '#637a92';
-        ctx.globalAlpha = entry.enabled ? 0.92 : 0.35;
-        ctx.fillRect(0, 4, 4, Math.max(4, bh - 8));
         ctx.restore();
 
         cell.setTargetOpacity(entry.enabled ? 255 : DISABLED_CELL_OPACITY);
 
         bmp.fontSize = FONT_SIZE_ENTRY_NAME;
         bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
-        bmp.textColor = entry.enabled ? '#f4f4f4' : '#819bb0';
+        bmp.textColor = entry.enabled ? st.costColor : '#819bb0';
         var costSpace = entry.mpCost > 0 ? Math.max(68, 34 + Math.ceil(entry.mpCost / 2) * 8 + (entry.tpCost > 0 ? 34 : 0)) : (entry.costText ? 68 : 14);
         var nameX = Math.round(ENTRY_NAME_OFFSET_X);
         var nameY = Math.round(ENTRY_NAME_OFFSET_Y);

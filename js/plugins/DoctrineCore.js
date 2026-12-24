@@ -667,6 +667,7 @@
 
     // ---- mini HP gauge + mana stars (90x10 / 8x8 cells) ----
     var MINI_GAUGE_W = 90, MINI_GAUGE_H = 10, MINI_STAR = 8;
+    var MINI_STAR_GAP = 2; // 1px wider than original 1px gap (OP)
     function miniBitmap(name) {
         var bmp = loadSkin('img/battle/', name);
         return (bmp && bmp.isReady && bmp.isReady() && bmp.width > 0) ? bmp : null;
@@ -715,7 +716,7 @@
                 }
             }
         }
-        var gy = y + MINI_STAR + 1;
+        var gy = y + MINI_STAR + MINI_STAR_GAP;
         var empty = miniBitmap('gauge_mini_empty');
         var full = miniBitmap('hp_mini_full');
         ctx.save();
@@ -759,7 +760,7 @@
         cost = Math.max(0, Math.floor(Number(cost) || 0));
         if (!bmp || cost <= 0) return 0;
         var stars = Math.ceil(cost / 2);
-        var label = '#' + cost;
+        var label = String(cost);
         var labelW = dogicaTextWidth(label, 14);
         var groupW = labelW + 3 + stars * MINI_STAR;
         var x = Math.round(rightX - groupW);
@@ -778,7 +779,7 @@
         return groupW;
     }
     function createMiniGaugeSprite(actor) {
-        var spr = new Sprite(new Bitmap(MINI_GAUGE_W, MINI_STAR + 1 + MINI_GAUGE_H));
+        var spr = new Sprite(new Bitmap(MINI_GAUGE_W, MINI_STAR + MINI_STAR_GAP + MINI_GAUGE_H));
         spr._miniActor = actor;
         spr.refreshMini = function(opts) {
             this.bitmap.clear();
@@ -788,8 +789,13 @@
         return spr;
     }
     var gauge = {
-        miniW: MINI_GAUGE_W, miniH: MINI_STAR + 1 + MINI_GAUGE_H,
+        miniW: MINI_GAUGE_W, miniH: MINI_STAR + MINI_STAR_GAP + MINI_GAUGE_H,
         drawMini: drawMiniGauge,
+        miniAssetsReady: function() {
+            return !!(miniBitmap('gauge_mini_empty') &&
+                miniBitmap('hp_mini_full') &&
+                miniBitmap('mana_star_mini'));
+        },
         drawManaCost: drawManaCost,
         createMini: createMiniGaugeSprite,
         palettes: GAUGE_PALETTES,

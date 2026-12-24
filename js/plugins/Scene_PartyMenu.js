@@ -1215,7 +1215,10 @@
             row._portraitSize = pSize;
             this._applyFormationPortrait(row);
             var iconX = 40;
-            var iconY = Math.floor((rowH - pSize) / 2) + depth * 2;
+            // Top-aligned icon leaves a clear band under the frame
+            // for the mini gauge (stars + HP); centered icon put the
+            // gauge under the frame/next row and it read as absent.
+            var iconY = depth * 2;
             row._frameSpr.x = iconX;
             row._frameSpr.y = iconY;
             row._frameSpr.scale.x = pSize / 48;
@@ -1236,8 +1239,10 @@
             row._diamondSpr.x = 20;
             row._diamondSpr.y = Math.floor(rowH / 2) + depth * 2;
             row._miniGaugeSpr._miniActor = actor;
-            row._miniGaugeSpr.x = 20;
-            row._miniGaugeSpr.y = iconY + pSize - 4;
+            row._miniGaugeSpr.x = 21;
+            row._miniGaugeSpr.y = iconY + pSize + 1;
+            row._miniGaugeSpr.visible = true;
+            row._miniGaugeSpr.opacity = 255;
             row._miniGaugeSpr.refreshMini();
             row.opacity = 255 - depth * 18;
             this._applyFormationRowTone(row);
@@ -1309,6 +1314,13 @@
 
     Scene_PartyMenu.prototype._updateFormationRows = function() {
         if (!this._formationContent) return;
+        if (!this._miniGaugeAssetsReady && DC.gauge.miniAssetsReady()) {
+            this._miniGaugeAssetsReady = true;
+            for (var gid in this._formationRowsById) {
+                var grow = this._formationRowsById[gid];
+                if (grow._miniGaugeSpr) grow._miniGaugeSpr.refreshMini();
+            }
+        }
         for (var id in this._formationRowsById) {
             var row = this._formationRowsById[id];
             if (row._portraitBmp && !row._portraitSpr.visible) {
@@ -1577,7 +1589,7 @@
             bmp.textColor = isSelected ? '#f7b643' : '#718aa0';
             bmp.drawText('Lv.' + act.level, 196, ry + 4, 56, 20, 'left');
 
-            DC.gauge.drawMini(bmp, 10, ry + 26, act);
+            DC.gauge.drawMini(bmp, 11, ry + 26, act);
         }
         bmp._setDirty();
     };

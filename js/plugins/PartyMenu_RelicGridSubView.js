@@ -1063,7 +1063,7 @@
         this._pageRoot.addChild(this._pointsSpr);
 
         this._miniGaugeSpr = DC.gauge.createMini(null);
-        this._miniGaugeSpr.x = ptsX + 300;
+        this._miniGaugeSpr.x = ptsX + 301;
         this._miniGaugeSpr.y = innerY + 6 + Math.round((PORTRAIT_BOX_SIZE - DC.gauge.miniH) * 0.5);
         this._pageRoot.addChild(this._miniGaugeSpr);
 
