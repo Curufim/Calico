@@ -2443,6 +2443,25 @@
         this._activeStep = null;
     };
 
+
+    // Enemy thinking window: one FFXII target-line pulse (48f) plus
+    // 32f delay = 80f minimum; line gone, then the enemy acts.
+    function enemyThinkFrames() {
+        var base = (window.BattleEnemyAI &&
+            typeof BattleEnemyAI.thinkDelayFrames === 'number')
+            ? BattleEnemyAI.thinkDelayFrames : 80;
+        var cycle = (window.BattleTargetLines && BattleTargetLines.cycleFrames) || 80;
+        return Math.max(cycle, base);
+    }
+    function showThinkTargetLines(scene, battler, targets) {
+        if (window.BattleTargetLines) {
+            BattleTargetLines.showOnce(scene, battler, targets || []);
+        }
+    }
+    function hideThinkTargetLines(scene) {
+        if (window.BattleTargetLines) BattleTargetLines.hide(scene);
+    }
+
     Scene_Battle.prototype._runActionSelectTarget = function(step) {
         var battler = step.battler || this._currentBattler;
         if (!battler || !battler.isActiveCombatant || !battler.isActiveCombatant()) {
@@ -2472,29 +2491,30 @@
         }
         if (forcedRestriction >= 1) {
             if (step.thinkTimer == null) {
-                step.thinkTimer = (window.BattleEnemyAI &&
-                    typeof BattleEnemyAI.thinkDelayFrames === 'number')
-                    ? BattleEnemyAI.thinkDelayFrames : 30;
+                var isActorBattler = !!(battler.isActor && battler.isActor());
+                var allyPool = (isActorBattler ? $gameParty.battleMembers() : $gameTroop.members())
+                    .filter(function(b) { return b && b.isAlive() && (!b.hasFled || !b.hasFled()); });
+                var foePool = (isActorBattler ? $gameTroop.members() : $gameParty.battleMembers())
+                    .filter(function(b) { return b && b.isAlive() && (!b.hasFled || !b.hasFled()); });
+                var forcedPool = forcedRestriction === 1 ? foePool
+                    : forcedRestriction === 3 ? allyPool
+                    : allyPool.concat(foePool).filter(function(b) { return b !== battler; });
+                if (forcedPool.length === 0) forcedPool = foePool;
+                if (forcedPool.length === 0) {
+                    this._turnQueue = [{ kind: 'turn_end_status', battler: battler }];
+                    this._activeStep = null;
+                    return;
+                }
+                step._forcedTarget = forcedPool[Math.floor(Math.random() * forcedPool.length)];
+                step.thinkTimer = enemyThinkFrames();
+                showThinkTargetLines(this, battler, [step._forcedTarget]);
             }
             if (step.thinkTimer > 0) {
                 step.thinkTimer--;
                 return;
             }
-            var isActorBattler = !!(battler.isActor && battler.isActor());
-            var allyPool = (isActorBattler ? $gameParty.battleMembers() : $gameTroop.members())
-                .filter(function(b) { return b && b.isAlive() && (!b.hasFled || !b.hasFled()); });
-            var foePool = (isActorBattler ? $gameTroop.members() : $gameParty.battleMembers())
-                .filter(function(b) { return b && b.isAlive() && (!b.hasFled || !b.hasFled()); });
-            var forcedPool = forcedRestriction === 1 ? foePool
-                : forcedRestriction === 3 ? allyPool
-                : allyPool.concat(foePool).filter(function(b) { return b !== battler; });
-            if (forcedPool.length === 0) forcedPool = foePool;
-            if (forcedPool.length === 0) {
-                this._turnQueue = [{ kind: 'turn_end_status', battler: battler }];
-                this._activeStep = null;
-                return;
-            }
-            var forcedTarget = forcedPool[Math.floor(Math.random() * forcedPool.length)];
+            hideThinkTargetLines(this);
+            var forcedTarget = step._forcedTarget;
             BattleManager.announce(battler.name ? battler.name() : '', 'Confused');
             this._activeStep = null;
             this._insertNextStep({
@@ -2530,16 +2550,33 @@
 
         // MAJOR-05: Think Delay Frames (BattleEnemyAI) drives the enemy
         // decision delay; the former enemy_turn phase was unreachable.
+        // Action + targets are decided at think start so the target
+        // line telegraphs them for one 48f pulse + 32f delay (80f);
+        // the line is gone before the enemy acts.
         if (step.thinkTimer == null) {
-            step.thinkTimer = (window.BattleEnemyAI &&
-                typeof BattleEnemyAI.thinkDelayFrames === 'number')
-                ? BattleEnemyAI.thinkDelayFrames : 30;
+            step._chosenAction = this._chooseEnemyTurnAction(battler);
+            step.thinkTimer = enemyThinkFrames();
+            if (step._chosenAction.type !== 'flee' &&
+                    step._chosenAction.type !== 'escape') {
+                showThinkTargetLines(this, battler, step._chosenAction.targets);
+            }
         }
         if (step.thinkTimer > 0) {
             step.thinkTimer--;
             return;
         }
+        hideThinkTargetLines(this);
+        var chosenAction = step._chosenAction;
+        step._chosenAction = null;
+        this._activeStep = null;
+        this._insertNextStep({
+            kind: 'action_execute',
+            battler: battler,
+            action: chosenAction
+        });
+    };
 
+    Scene_Battle.prototype._chooseEnemyTurnAction = function(battler) {
         var chosenAction = null;
         if (window.BattleEnemyAI && typeof window.BattleEnemyAI.selectTurnAction === 'function') {
             chosenAction = window.BattleEnemyAI.selectTurnAction(battler, this);
@@ -2575,12 +2612,7 @@
         chosenAction.source = 'action';
         chosenAction.attacker = battler;
         chosenAction.targets = this._normalizeActionTargets(battler, chosenAction);
-        this._activeStep = null;
-        this._insertNextStep({
-            kind: 'action_execute',
-            battler: battler,
-            action: chosenAction
-        });
+        return chosenAction;
     };
 
     Scene_Battle.prototype._runActionExecuteStep = function(step) {

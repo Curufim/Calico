@@ -4,7 +4,7 @@
  *
  * @param Think Delay Frames
  * @desc Frames to wait before an enemy commits to its AI decision.
- * @default 30
+ * @default 80
  *
  * @help
  * BattleEnemyAI.js
@@ -24,7 +24,7 @@
     'use strict';
 
     var params = PluginManager.parameters('BattleEnemyAI');
-    var THINK_DELAY_FRAMES = Math.max(0, Number(params['Think Delay Frames'] != null ? params['Think Delay Frames'] : 30));
+    var THINK_DELAY_FRAMES = Math.max(0, Number(params['Think Delay Frames'] != null ? params['Think Delay Frames'] : 80));
 
     // MAJOR-18 turn count single source: battler._battleTurnCount,
     // incremented by BattleEngine CTB when the battler becomes ready.

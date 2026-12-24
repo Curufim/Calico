@@ -2,7 +2,8 @@
  * @plugindesc v1.2.1 Target selection, single/all scope resolution, and floating target cursor controller. Requires BattleEngine.
  * @author
  *
- * Target highlight is the edge snake (red enemy / green ally); the
+ * Target highlight is the edge snake (red enemy / blue ally) plus
+ * FFXII-style pulsing caster-to-target lines; the
  * former floating-cursor parameters (Cursor Offset Y / Pulse Speed /
  * Pulse Amplitude) were inert after the snake replaced the cursor and
  * were removed (MAJOR-05).
@@ -82,7 +83,7 @@
     // selected target sprite, replacing the former floating arrow.
     // One pooled snake instance per simultaneous target (all-scope
     // selection highlights every target), recreated only when the
-    // pooled slot switches between enemy (red) and ally (green).
+    // pooled slot switches between enemy (red) and ally (blue).
     function Sprite_TargetCursor() {
         this.initialize.apply(this, arguments);
     }
@@ -116,7 +117,7 @@
                 ? DoctrineCore.snake.createContour({
                     color: 'red', thickness: 3, length: 34, speed: 2.0 })
                 : DoctrineCore.snake.createContour({
-                    color: 'green', thickness: 2, length: 24, speed: 2.0 });
+                    color: 'blue', thickness: 2, length: 24, speed: 2.0 });
             snake._targetKind = kind;
             this._snakeKindCache[index][kind] = snake;
         }
@@ -175,6 +176,180 @@
         this.visible = false; // container only; snakes render on targets
     };
 
+
+    // FFXII-style target lines: shallow arc, 2px core + faint glow,
+    // 4px endpoint dot (6px self dot, no line). Pulse travels
+    // caster -> target over 48f, then 32f delay; party selection
+    // repeats, enemy thinking plays once. Hostile relation red
+    // #b13e53, allied relation blue #41a6f6. Single-target endpoint
+    // springs between targets (no disappear/reappear); all-target
+    // endpoints sit on their targets.
+    var TARGET_LINE_PULSE_FRAMES = 48;
+    var TARGET_LINE_DELAY_FRAMES = 32;
+    var TARGET_LINE_CYCLE = TARGET_LINE_PULSE_FRAMES + TARGET_LINE_DELAY_FRAMES;
+    var TARGET_LINE_RED = 0xb13e53;
+    var TARGET_LINE_BLUE = 0x41a6f6;
+
+    function Sprite_TargetLines() {
+        this.initialize.apply(this, arguments);
+    }
+    Sprite_TargetLines.prototype = Object.create(Sprite.prototype);
+    Sprite_TargetLines.prototype.constructor = Sprite_TargetLines;
+
+    Sprite_TargetLines.prototype.initialize = function() {
+        Sprite.prototype.initialize.call(this);
+        this._gfx = new PIXI.Graphics();
+        this.addChild(this._gfx);
+        this._caster = null;
+        this._targets = [];
+        this._mode = '';
+        this._once = false;
+        this._phase = 0;
+        this._endpoints = []; // {x,y,vx,vy,target}
+        this.visible = false;
+    };
+
+    Sprite_TargetLines.prototype._spritePoint = function(scene, battler, chest) {
+        var sp = scene && scene._spriteFor ? scene._spriteFor(battler) : null;
+        if (!sp) return null;
+        var fh = (sp._frame && sp._frame.height) ? sp._frame.height : (sp.height || 96);
+        fh *= Math.abs(sp.scale.y || 1);
+        return { x: sp.x, y: sp.y - fh * (chest ? 0.48 : 0.5) };
+    };
+
+    Sprite_TargetLines.prototype.show = function(scene, caster, targets, opts) {
+        opts = opts || {};
+        targets = (targets || []).filter(Boolean);
+        if (!scene || !caster || targets.length === 0) { this.hide(); return; }
+        var mode = opts.mode || 'selection';
+        var sameCaster = this._caster === caster && this._mode === mode;
+        this._scene = scene;
+        this._caster = caster;
+        this._targets = targets.slice();
+        this._mode = mode;
+        this._once = !!opts.once;
+        this._allMode = !!opts.allMode || targets.length > 1;
+        if (!sameCaster) {
+            this._phase = 0;
+            this._endpoints = [];
+        }
+        // Endpoint slots persist across retargets so the dot springs
+        // to the new target instead of vanishing and reappearing.
+        while (this._endpoints.length < targets.length) {
+            var pt = this._spritePoint(scene, targets[this._endpoints.length], false);
+            this._endpoints.push({ x: pt ? pt.x : 0, y: pt ? pt.y : 0, vx: 0, vy: 0 });
+        }
+        this._endpoints.length = targets.length;
+        var parent = scene._battleField || scene;
+        if (this.parent !== parent) {
+            if (this.parent) this.parent.removeChild(this);
+            parent.addChild(this);
+        } else if (parent.children[parent.children.length - 1] !== this) {
+            parent.removeChild(this);
+            parent.addChild(this);
+        }
+        this.visible = true;
+        this._draw();
+    };
+
+    Sprite_TargetLines.prototype.hide = function() {
+        this.visible = false;
+        this._caster = null;
+        this._targets = [];
+        this._mode = '';
+        this._endpoints = [];
+        if (this._gfx) this._gfx.clear();
+    };
+
+    Sprite_TargetLines.prototype.update = function() {
+        Sprite.prototype.update.call(this);
+        if (!this.visible || !this._caster) return;
+        this._phase++;
+        if (this._once && this._phase >= TARGET_LINE_CYCLE) {
+            this.hide();
+            return;
+        }
+        if (!this._once) this._phase %= TARGET_LINE_CYCLE;
+        this._draw();
+    };
+
+    Sprite_TargetLines.prototype._draw = function() {
+        var gfx = this._gfx;
+        gfx.clear();
+        var origin = this._spritePoint(this._scene, this._caster, true);
+        if (!origin) return;
+        var phase = this._phase;
+        var inPulse = phase < TARGET_LINE_PULSE_FRAMES;
+        var front = inPulse ? phase / (TARGET_LINE_PULSE_FRAMES - 1) : 1;
+        var envelope = inPulse
+            ? Math.pow(Math.sin(Math.PI * Math.min(1, phase / TARGET_LINE_PULSE_FRAMES)), 0.5)
+            : Math.max(0, 1 - (phase - TARGET_LINE_PULSE_FRAMES) / 12);
+        for (var i = 0; i < this._targets.length; i++) {
+            var target = this._targets[i];
+            var dest = this._spritePoint(this._scene, target, false);
+            if (!dest) continue;
+            var ep = this._endpoints[i];
+            if (this._allMode) {
+                ep.x = dest.x; ep.y = dest.y; ep.vx = 0; ep.vy = 0;
+            } else {
+                ep.vx = (ep.vx + (dest.x - ep.x) * 0.32) * 0.52;
+                ep.vy = (ep.vy + (dest.y - ep.y) * 0.32) * 0.52;
+                ep.x += ep.vx; ep.y += ep.vy;
+                if (Math.abs(dest.x - ep.x) < 0.5 && Math.abs(dest.y - ep.y) < 0.5) {
+                    ep.x = dest.x; ep.y = dest.y; ep.vx = 0; ep.vy = 0;
+                }
+            }
+            var hostile = !!(this._caster.isEnemy && target.isEnemy &&
+                this._caster.isEnemy() !== target.isEnemy());
+            var color = hostile ? TARGET_LINE_RED : TARGET_LINE_BLUE;
+            if (target === this._caster) {
+                // Self target: 6px dot, no line.
+                gfx.beginFill(color, 0.25 + 0.65 * envelope);
+                gfx.drawCircle(dest.x, dest.y, 3);
+                gfx.endFill();
+                continue;
+            }
+            var dx = ep.x - origin.x, dy = ep.y - origin.y;
+            var dist = Math.sqrt(dx * dx + dy * dy);
+            var lift = Math.max(24, Math.min(72, dist * 0.18));
+            var cx = (origin.x + ep.x) / 2;
+            var cy = Math.min(origin.y, ep.y) - lift;
+            var segments = 40;
+            var prev = null;
+            for (var j = 0; j <= segments; j++) {
+                var u = j / segments;
+                var mt = 1 - u;
+                var px = mt * mt * origin.x + 2 * mt * u * cx + u * u * ep.x;
+                var py = mt * mt * origin.y + 2 * mt * u * cy + u * u * ep.y;
+                if (prev) {
+                    var um = u - 0.5 / segments;
+                    var band = Math.exp(-Math.pow((um - front) / 0.16, 2));
+                    var trail = (inPulse && um <= front)
+                        ? Math.exp(-(front - um) * 2.2) * 0.35 : 0;
+                    var originFade = Math.min(1, um / 0.10);
+                    originFade = originFade * originFade * (3 - 2 * originFade);
+                    var alpha = (0.10 + 0.75 * band + 0.35 * trail) *
+                        envelope * originFade;
+                    if (alpha > 0.01) {
+                        gfx.lineStyle(5, color, alpha * 0.22);
+                        gfx.moveTo(prev.x, prev.y);
+                        gfx.lineTo(px, py);
+                        gfx.lineStyle(2, color, Math.min(0.9, alpha));
+                        gfx.moveTo(prev.x, prev.y);
+                        gfx.lineTo(px, py);
+                    }
+                }
+                prev = { x: px, y: py };
+            }
+            var dotAlpha = inPulse
+                ? 0.35 + 0.65 * Math.exp(-Math.pow((1 - front) / 0.18, 2))
+                : envelope;
+            gfx.beginFill(color, Math.min(0.95, dotAlpha * (0.35 + 0.65 * envelope)));
+            gfx.drawCircle(ep.x, ep.y, 2);
+            gfx.endFill();
+        }
+    };
+
     var _BT_Scene_Battle_init = Scene_Battle.prototype.initialize;
     Scene_Battle.prototype.initialize = function() {
         if (typeof _BT_Scene_Battle_init === 'function') _BT_Scene_Battle_init.call(this);
@@ -191,6 +366,7 @@
         if (typeof _BT_Scene_Battle_create === 'function') _BT_Scene_Battle_create.call(this);
         this._targetCursorSprite = new Sprite_TargetCursor();
         this.addChild(this._targetCursorSprite);
+        this._targetLineSprite = new Sprite_TargetLines();
         // Hover tracking via DoctrineCore.pointer (TouchInput only
         // updates coordinates while pressed).
     };
@@ -213,10 +389,18 @@
     var _BT_Scene_Battle_update = Scene_Battle.prototype.update;
     Scene_Battle.prototype.update = function() {
         if (typeof _BT_Scene_Battle_update === 'function') _BT_Scene_Battle_update.call(this);
+        // Line sprite lives in _battleField; field children are not
+        // auto-updated, so tick it here (pulse phase + endpoint spring).
+        if (this._targetLineSprite && this._targetLineSprite.visible) {
+            this._targetLineSprite.update();
+        }
         if (this._isInTargetSelectionPhase()) {
             this.updateTargetSelectPhase();
-        } else if (this._targetCursorSprite && this._targetCursorSprite.visible) {
+        } else if (this._targetCursorSprite) {
             this._targetCursorSprite.hideAll();
+            if (this._targetLineSprite && this._targetLineSprite._mode === 'selection') {
+                this._targetLineSprite.hide();
+            }
         }
     };
 
@@ -344,6 +528,16 @@
             ? this._targetPool
             : [this._targetPool[this._targetIndex]].filter(Boolean);
         this._targetCursorSprite.syncToTargets(activeTargets, this._spriteFor.bind(this));
+        if (this._targetLineSprite) {
+            var scope = this._pendingTargetAction
+                ? getActionScope(this._pendingTargetAction, this._getActiveSelectionBattler()) : 1;
+            if (scope === 0) {
+                this._targetLineSprite.hide();
+            } else {
+                this._targetLineSprite.show(this, this._getActiveSelectionBattler(),
+                    activeTargets, { mode: 'selection', allMode: this._targetAllMode });
+            }
+        }
     };
 
     Scene_Battle.prototype._targetIndexAtPoint = function(tx, ty) {
@@ -499,6 +693,7 @@
         if (this._targetCursorSprite) {
             this._targetCursorSprite.hideAll();
         }
+        if (this._targetLineSprite) this._targetLineSprite.hide();
 
         var inTurnQueue = this._phase === 'turn_queue';
         this._pendingTargetAction = null;
@@ -524,6 +719,7 @@
         if (this._targetCursorSprite) {
             this._targetCursorSprite.hideAll();
         }
+        if (this._targetLineSprite) this._targetLineSprite.hide();
         var returnSource = this._targetReturnSource || 'command';
         var inTurnQueue = this._phase === 'turn_queue';
         this._pendingTargetAction = null;
@@ -623,4 +819,19 @@
     };
 
     window.Sprite_TargetCursor = Sprite_TargetCursor;
+
+    window.BattleTargetLines = {
+        pulseFrames: TARGET_LINE_PULSE_FRAMES,
+        delayFrames: TARGET_LINE_DELAY_FRAMES,
+        cycleFrames: TARGET_LINE_CYCLE,
+        showOnce: function(scene, caster, targets) {
+            if (scene && scene._targetLineSprite) {
+                scene._targetLineSprite.show(scene, caster, targets,
+                    { mode: 'once', once: true, allMode: targets && targets.length > 1 });
+            }
+        },
+        hide: function(scene) {
+            if (scene && scene._targetLineSprite) scene._targetLineSprite.hide();
+        }
+    };
 })();
