@@ -46,9 +46,10 @@
  * Far/back/near are TilingSprites: horizontal wrap, no edge gaps.
  *
  * Cliffstream also starts the ParticlePresets fireflies preset in two
- * sparse screen-space strips: a larger top strip over the sky and a
- * slightly smaller bottom strip over the near clouds. The emitters stop
- * when the battle end screen takes over (it runs its own fireflies) and
+ * sparse screen-space strips: a top strip over the sky at half the
+ * bottom strip height, and a bottom strip over the near clouds. The
+ * emitters stop when the battle end screen takes over (it runs its
+ * own fireflies) and
  * on scene terminate.
  *
  * Presets are defined in the PRESETS table in this file. Per preset:
@@ -73,13 +74,23 @@
             near: { image: 'cliffstream_near_clouds', depth: 1.0,  drift: -0.15 },
             // Sparse ambient fireflies, mostly across the top sky
             // strip and slightly fewer along the bottom cloud strip.
-            // Spawn rects are centered on x/y; the preset wave motion
-            // (±18px) stays inside the strip bands. Top renders on
-            // the particle ground layer (above far sky, below mid),
-            // bottom on the world layer (above the near clouds).
+            // Spawn rects are centered on x/y. Top strip height is
+            // half the bottom strip (36 vs 72), preserving the former
+            // top edge at y=24. Both strips render on the particle
+            // world layer: the top strip previously sat on the ground
+            // layer with the preset pale pulse (opacity 40±150),
+            // which washed out against the bright far sky and read
+            // as invisible. Top overrides raise the opacity floor,
+            // use palette yellow/green, seed an initial burst, and
+            // narrow the wave so motes stay in the shallow band.
             fireflies: [
-                { x: 480, y: 84,  width: 920, height: 120,
-                  maxParticles: 18, interval: 8,  layer: 'ground',
+                { x: 480, y: 42,  width: 920, height: 36,
+                  maxParticles: 18, interval: 8,  layer: 'world',
+                  initialBurst: 8, waveAmp: 8,
+                  opacityStart: 150, opacityEnd: 150,
+                  opacityPulseAmp: 70,
+                  scaleStart: 0.42, scaleEnd: 0.55,
+                  colorStart: 0xffcd75, colorEnd: 0xa7f070,
                   seed: 20261224 },
                 { x: 480, y: 486, width: 920, height: 72,
                   maxParticles: 12, interval: 12, layer: 'world',
@@ -217,23 +228,35 @@
             return;
         }
         var handles = [];
+        var stripOpts = ['initialBurst', 'waveAmp', 'opacityStart',
+            'opacityEnd', 'opacityPulseAmp', 'scaleStart', 'scaleEnd',
+            'colorStart', 'colorEnd'];
         for (var i = 0; i < strips.length; i++) {
             var strip = strips[i];
+            var opts = {
+                tag: 'battleback:fireflies:' + i,
+                priority: 'ambient',
+                layer: strip.layer || 'world',
+                space: 'screen',
+                depthSort: false,
+                width: strip.width,
+                height: strip.height,
+                interval: strip.interval,
+                burstCount: 1,
+                maxParticles: strip.maxParticles,
+                seed: strip.seed,
+                audio: false
+            };
+            // Per-strip visual overrides only when authored, so an
+            // absent key keeps the fireflies preset value instead of
+            // overriding it with undefined.
+            for (var j = 0; j < stripOpts.length; j++) {
+                if (strip[stripOpts[j]] != null) {
+                    opts[stripOpts[j]] = strip[stripOpts[j]];
+                }
+            }
             var handle = window.ParticlePresets.start(
-                'fireflies', strip.x, strip.y, {
-                    tag: 'battleback:fireflies:' + i,
-                    priority: 'ambient',
-                    layer: strip.layer || 'world',
-                    space: 'screen',
-                    depthSort: false,
-                    width: strip.width,
-                    height: strip.height,
-                    interval: strip.interval,
-                    burstCount: 1,
-                    maxParticles: strip.maxParticles,
-                    seed: strip.seed,
-                    audio: false
-                });
+                'fireflies', strip.x, strip.y, opts);
             if (handle) handles.push(handle);
         }
         scene._bbFireflies = handles.length ? handles : null;
