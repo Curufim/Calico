@@ -268,6 +268,8 @@
                 priority:'residue',fieldResponse:0},
             // Sequenced in spawnMagicalCast; this entry registers the name,
             // list() membership and phase-A config for validation.
+            // frameCols 20 = authored flipbook frames, not
+            // particle cutting (A25 audit 2026-12-24).
             magical_cast: {image:'hexagram',frameCols:20,frameRows:1,frameStart:0,frameEnd:18,
                 frameMode:'once',animSpeed:0.475,
                 layer:'ground',space:'world',blend:'normal',interval:999,burstCount:1,duration:2,
@@ -2673,7 +2675,11 @@
     // starts at n*interval and draws over `draw` frames (hit
     // frame = start+draw). Each slash is built from 16 cropped
     // texture segments (frameCols 16 over the 128px sheet, exact
-    // 8px slices). A stroke head reveals the segments in order;
+    // 8px slices). A25 audit 2026-12-24: retained — reveal-only
+    // slicing, segments reassemble the whole authored slash
+    // exactly (no shape forcing); fewer slices would coarsen
+    // the OP-approved fluid stroke/fade front. A stroke head
+    // reveals the segments in order;
     // the frame drawing completes, a soft directional fade
     // front starts at the stroke origin and travels to the tip
     // over `fade` frames, thinning as it passes. Slices are
@@ -3295,7 +3301,10 @@
         }
         // Wings: four root-to-tip crop bands per wing
         // (frameCols 4 over the 160px sheet = exact 40px
-        // bands). Closed state compresses band centers toward
+        // bands). A25 audit 2026-12-24: retained — moderate
+        // articulation count, bands reassemble the whole wing;
+        // fewer bands would degrade the approved spread.
+        // Closed state compresses band centers toward
         // the pinned root, narrows scaleX, rotates the tips
         // down/inward and hides outer bands; spread reverses
         // all four smoothly, root band first.

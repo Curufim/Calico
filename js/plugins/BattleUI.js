@@ -237,15 +237,22 @@
     // Row pitch 74 = content 71 + 3 gap between party member
     // panels (OP order 2026-12-23, +1px). Window 215 wide
     // (contents 207 = HP right edge), height 227. Screen HP
-    // right edge 225, 231 at full active slide: clear of the
+    // right edge 225, 243 at full active slide: clear of the
     // diamond menu (Magic anchor x636, label extends left to
     // ~560) and the centered command window (x370..590).
+    // Current-turn panel slides right (OP order 2026-12-24:
+    // 18px, up from 6px) over 16f easeOutCubic (S1/S20,
+    // between S19 standard 12f and emphasis 24f), interruptible
+    // from the current amount (S5); the slide replaces the
+    // former yellow snake around the portrait frame.
     var PARTY_ROW_CONTENT_H = BAR_HP_OFFSET_Y + BAR_HP_H + BAR_GAP_Y +
         BAR_ACT_H + STATUS_OFFSET_Y + STATUS_ICON_SIZE;
     var PARTY_ROW_H = PARTY_ROW_CONTENT_H + 3;
     var PARTY_H = 4 + (PARTY_MAX_MEMBERS - 1) * PARTY_ROW_H +
         PARTY_ROW_CONTENT_H + 4;
     var PARTY_Y = SCREEN_H - PARTY_H - 6;
+    var PARTY_ACTIVE_SLIDE_X = 18;
+    var PARTY_ACTIVE_SLIDE_FRAMES = 16;
 
     var HUD_REVEAL_FADE_SPEED = 12;
     var _hudRevealAlpha = 0;
@@ -1100,20 +1107,26 @@
     // ================================================================
     var BOSS_HP_EMPTY_BMP = DoctrineCore.skin.load(BATTLE_SPRITE_DIR, 'bosshp');
     var BOSS_HP_FULL_BMP = DoctrineCore.skin.load(BATTLE_SPRITE_DIR, 'bosshp_full');
-    // N42: boss name (15px tall) sits below the boss sprite and
-    // must clear the enemy action gauge, whose top is BattleEngine
-    // 'Gauge Offset Y' below the feet (plugins.js 18 at head; the
-    // audit geometry had 11, where feet+3 struck through the name).
-    // Cap the name top so its bottom never passes the gauge top:
-    // offset 18 keeps the shipped feet+3 exactly, offset 11 moves
-    // the name to feet-4 (hearts are hidden for bosses). Fallback
-    // 11 mirrors BattleEngine's own parameter fallback.
-    var _bossGaugeOffsetRaw = (typeof PluginManager !== 'undefined')
-        ? PluginManager.parameters('BattleEngine')['Gauge Offset Y'] : null;
-    var BOSS_GAUGE_OFFSET_Y = _bossGaugeOffsetRaw
-        ? Number(_bossGaugeOffsetRaw) : 11;
-    if (isNaN(BOSS_GAUGE_OFFSET_Y)) BOSS_GAUGE_OFFSET_Y = 11;
-    var BOSS_NAME_Y_OFFSET = Math.min(3, BOSS_GAUGE_OFFSET_Y - 15);
+    // Boss stack at the sprite feet (OP order 2026-12-24),
+    // mirroring regular enemies: status row (24px, cap 4,
+    // paging; BattleEnemyHealth) above the hidden hearts row,
+    // boss name (15px) 2px above the status row, ??/?? always
+    // beside the name on the right (exact HP stays hidden).
+    // Hearts row top = feet + BattleEnemyHealth 'Hearts Y
+    // Offset' (plugins.js 3 at head; code fallback -4 mirrors
+    // BattleEnemyHealth). Status top = hearts top - 26
+    // (24 icon + 2 gap); name top = status top - 17 (15 + 2).
+    // Shipped geometry: name feet-40..-25, status feet-23..+1,
+    // hearts (hidden) feet+3..+15, action gauge feet+18: no
+    // overlap. Supersedes the N42 name-below-sprite placement.
+    var _bossHeartsOffsetRaw = (typeof PluginManager !== 'undefined')
+        ? PluginManager.parameters('BattleEnemyHealth')['Hearts Y Offset']
+        : null;
+    var BOSS_HEARTS_OFFSET_Y = _bossHeartsOffsetRaw
+        ? Number(_bossHeartsOffsetRaw) : -4;
+    if (isNaN(BOSS_HEARTS_OFFSET_Y)) BOSS_HEARTS_OFFSET_Y = -4;
+    var BOSS_NAME_Y_OFFSET = BOSS_HEARTS_OFFSET_Y - 43;
+    var BOSS_NAME_NUMERIC_GAP = 6;
 
     function Sprite_BossHpGauge() { this.initialize.apply(this, arguments); }
     Sprite_BossHpGauge.prototype = Object.create(Sprite.prototype);
@@ -1150,15 +1163,16 @@
         this.addChild(this._fullSprite);
 
         this._nameSprite = new Sprite(new Bitmap(220, 15));
-        this._nameSprite.x = 298;
-        this._nameSprite.y = 0;
+        this._nameSprite.visible = false;
         this.addChild(this._nameSprite);
+        this._nameTextW = 0;
 
-        this._numericSprite = new Sprite(new Bitmap(130, 15));
-        this._numericSprite.x = 676;
-        this._numericSprite.y = 0;
+        // ??/?? beside the name (positioned per-frame in update
+        // from the measured name width), always shown with it.
+        this._numericSprite = new Sprite(new Bitmap(64, 15));
         this._numericSprite.visible = false;
         this.addChild(this._numericSprite);
+        this._numericTextW = 0;
 
         // Dramatic-entrance overlay: center diamond flash, hairline,
         // fill-sweep leading edge. Cleared when the entrance ends.
@@ -1188,6 +1202,8 @@
             bmp.textColor = '#f4f4f4';
             bmp.outlineColor = 'rgba(38,43,68,0.95)';
             bmp.outlineWidth = 3;
+            this._nameTextW = Math.min(220,
+                Math.ceil(bmp.measureTextWidth(name)));
             bmp.drawText(name, 0, 0, 220, 15, 'center');
             bmp._setDirty();
         }
@@ -1200,7 +1216,9 @@
             nbmp.textColor = '#f4f4f4';
             nbmp.outlineColor = 'rgba(38,43,68,0.95)';
             nbmp.outlineWidth = 3;
-            nbmp.drawText(numeric, 0, 0, 130, 15, 'right');
+            this._numericTextW = Math.ceil(
+                nbmp.measureTextWidth(numeric));
+            nbmp.drawText(numeric, 0, 0, 64, 15, 'left');
             nbmp._setDirty();
         }
     };
@@ -1330,43 +1348,40 @@
         this._refreshText(boss);
         var scene = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
         var bossSprite = (scene && scene._spriteFor) ? scene._spriteFor(boss) : null;
-        var bossTargeted = false;
-        if (scene && scene._targetPool && scene._targetPool.length > 0) {
-            var bossTargets = scene._targetAllMode ? scene._targetPool :
-                [scene._targetPool[scene._targetIndex]].filter(Boolean);
-            bossTargeted = bossTargets.indexOf(boss) >= 0;
-        }
-        if (!bossTargeted && bossSprite && typeof TouchInput !== 'undefined') {
-            var bfw = (bossSprite._frame && bossSprite._frame.width) ?
-                bossSprite._frame.width * Math.abs(bossSprite.scale.x || 1) : 64;
-            var bfh = (bossSprite._frame && bossSprite._frame.height) ?
-                bossSprite._frame.height * Math.abs(bossSprite.scale.y || 1) : 64;
-            bossTargeted = TouchInput.x >= bossSprite.x - bfw / 2 - 8 &&
-                TouchInput.x <= bossSprite.x + bfw / 2 + 8 &&
-                TouchInput.y >= bossSprite.y - bfh - 8 &&
-                TouchInput.y <= bossSprite.y + 24;
-        }
-        var bossDimCtx = targetDimContext(scene);
-        var bossDimTarget = (bossDimCtx.active &&
-            !isTargetDimParticipant(bossDimCtx, boss)) ? TARGET_DIM_FACTOR : 1;
-        if (this._targetDimAlpha == null) this._targetDimAlpha = 1;
-        this._targetDimAlpha += (bossDimTarget - this._targetDimAlpha) * 0.25;
-        if (Math.abs(bossDimTarget - this._targetDimAlpha) < 0.01) {
-            this._targetDimAlpha = bossDimTarget;
-        }
-        this.opacity = Math.round(hudAlpha * this._targetDimAlpha);
-        this._numericSprite.visible = bossTargeted && nameEase > 0;
-        this._numericSprite.opacity = Math.round(255 * nameEase * this._targetDimAlpha);
+        // OP order 2026-12-24: boss HP gauge, name and ??/??
+        // are never participant-dimmed (same rule as hearts and
+        // the enemy action gauge); HUD reveal + entrance fades
+        // are distinct and retained. ??/?? is always beside the
+        // name, superseding the hover/target-only doto display;
+        // exact boss HP stays hidden.
+        this.opacity = hudAlpha;
         if (bossSprite) {
-            this._nameSprite.visible = nameEase > 0;
-            this._nameSprite.opacity = Math.round(255 * nameEase * this._targetDimAlpha);
-            this._nameSprite.x = Math.round(bossSprite.x - this.x - 110);
+            var groupW = this._nameTextW + BOSS_NAME_NUMERIC_GAP +
+                this._numericTextW;
+            var groupLeft = Math.round(bossSprite.x - groupW / 2);
+            groupLeft = Math.max(4,
+                Math.min(SCREEN_W - groupW - 4, groupLeft));
             // Entrance slide comes from above (-6) so the name
-            // never dips into the action gauge while fading in
-            // (N42); it settles down into BOSS_NAME_Y_OFFSET.
-            this._nameSprite.y = Math.round(bossSprite.y +
+            // row never dips into the status row while fading
+            // in; it settles down into BOSS_NAME_Y_OFFSET.
+            var nameY = Math.round(bossSprite.y +
                 BOSS_NAME_Y_OFFSET - this.y - (1 - nameEase) * 6);
-        } else this._nameSprite.visible = false;
+            this._nameSprite.visible = nameEase > 0;
+            this._nameSprite.opacity = Math.round(255 * nameEase);
+            // Name text is centered in its 220px bitmap; offset
+            // so the measured text starts at the group left edge.
+            this._nameSprite.x = Math.round(groupLeft - this.x -
+                (220 - this._nameTextW) / 2);
+            this._nameSprite.y = nameY;
+            this._numericSprite.visible = nameEase > 0;
+            this._numericSprite.opacity = Math.round(255 * nameEase);
+            this._numericSprite.x = Math.round(groupLeft +
+                this._nameTextW + BOSS_NAME_NUMERIC_GAP - this.x);
+            this._numericSprite.y = nameY;
+        } else {
+            this._nameSprite.visible = false;
+            this._numericSprite.visible = false;
+        }
         this._drawEntranceFx(ef, clipLeft, clipRight, sweepW);
     };
 
@@ -2454,18 +2469,10 @@
         this._overlaySprite.y = -4;
         this.addChild(this._overlaySprite);
 
-        // Current-turn marker: yellow DoctrineCore rect snake around
-        // the portrait frame (61x70, pad 2), replacing the former
-        // left-bracket/chevron marker.
-        this._turnSnake = DoctrineCore.snake.createRect({
-            color: 'yellow',
-            thickness: 2,
-            length: 72,
-            speed: 2.2,
-            pad: 2
-        });
-        this.addChild(this._turnSnake);
-
+        // No snake around the portrait frame (OP order
+        // 2026-12-24): the current-turn panel slide marks the
+        // turn owner in the HUD; target snakes (BattleTarget)
+        // and the battler contour snake are retained.
 
         this._guardBadge = new Sprite(new Bitmap(16, 16));
         this._guardBadge.x = -3;
@@ -2522,8 +2529,8 @@
             ctx.lineTo(x, y + dy * 13);
             ctx.stroke();
         }
-        // Active (current turn) is marked by the yellow rect snake
-        // around the portrait, not by an overlay bracket/chevron.
+        // Active (current turn) is marked by the panel slide,
+        // not by a snake/bracket/chevron around the portrait.
         if (targeted) {
             corner(6, 6, 1, 1, '#71ee9c');
             corner(FRAME_W + 2, 6, -1, 1, '#71ee9c');
@@ -2638,17 +2645,6 @@
         this._hurtFaceSprite.y = this._faceSprite.y;
         this._readyDiamond.x = FRAME_W / 2 + Math.round(offsetX);
         this._readyDiamond.y = FRAME_H - 12 + Math.round(offsetY);
-
-        if (this._hudActive && !dead) {
-            if (!this._turnSnake.visible) {
-                this._turnSnake.resetTrail();
-                this._turnSnake.showRect(0, 0, FRAME_W, FRAME_H, true);
-            }
-            this._turnSnake.x = -2 + Math.round(offsetX);
-            this._turnSnake.y = -2 + Math.round(offsetY);
-        } else if (this._turnSnake.visible) {
-            this._turnSnake.hide();
-        }
 
         var faceTint = 0xffffff;
         var faceOpacity = 255;
@@ -2806,7 +2802,10 @@
                 queueSprite: queueSprite,
                 statusSprite: statusSprite,
                 baseX: 0,
-                slideX: 0,
+                slideAmount: 0,
+                slideFrom: 0,
+                slideTo: 0,
+                slideFrame: PARTY_ACTIVE_SLIDE_FRAMES,
                 lastQueueRank: -1,
                 lastStatusKey: ''
             });
@@ -2972,10 +2971,24 @@
         this._rowSprites.forEach(function(row) {
             var active = row.actor === activeActor;
             var targeted = targetActors.indexOf(row.actor) >= 0;
-            var targetSlide = active ? 6 : 0;
-            row.slideX += (targetSlide - row.slideX) * 0.35;
-            if (Math.abs(targetSlide - row.slideX) < 0.1) row.slideX = targetSlide;
-            row.container.x = Math.round(row.baseX + row.slideX);
+            var slideTarget = active ? 1 : 0;
+            if (slideTarget !== row.slideTo) {
+                row.slideFrom = row.slideAmount;
+                row.slideTo = slideTarget;
+                row.slideFrame = 0;
+            }
+            if (row.slideFrame < PARTY_ACTIVE_SLIDE_FRAMES) {
+                row.slideFrame++;
+                var slideT = row.slideFrame /
+                    PARTY_ACTIVE_SLIDE_FRAMES;
+                row.slideAmount = row.slideFrom +
+                    (row.slideTo - row.slideFrom) *
+                    DoctrineCore.motion.easeOutCubic(slideT);
+            } else {
+                row.slideAmount = row.slideTo;
+            }
+            row.container.x = Math.round(row.baseX +
+                row.slideAmount * PARTY_ACTIVE_SLIDE_X);
             var queueRank = hudQueueRank(row.actor);
             row.portrait.setHudState(active, targeted, queueRank);
             self._drawQueuePip(row, queueRank);

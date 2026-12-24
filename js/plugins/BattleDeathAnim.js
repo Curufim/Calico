@@ -814,8 +814,9 @@
                 return;
             }
             this._deathFadeTimer = 0;
-            // Opacity owned by base update (target-selection dimming
-            // lerps it); resetting here capped dim at one lerp step.
+            // Opacity owned by base update (full authored opacity;
+            // participant dimming never applies to the gauge). The
+            // death fade above is the only gauge fade.
             this.visible = true;
             this.scale.x = 1;
             if (this._gaugeBaseY != null) this.y = this._gaugeBaseY;

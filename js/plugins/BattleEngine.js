@@ -2051,32 +2051,15 @@
         this._updateParticles();
         this._drawQueuePip(battleHudQueueRank(this._battler));
 
-        var scene = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
-        var targeted = false;
-        var selectionDimmed = false;
-        if (scene && scene._targetPool && scene._targetPool.length > 0) {
-            var targets = scene._targetAllMode ? scene._targetPool :
-                [scene._targetPool[scene._targetIndex]].filter(Boolean);
-            targeted = targets.indexOf(this._battler) >= 0;
-        }
-        if (scene) {
-            var dimCtx = window.BattleTargetDimContext ?
-                window.BattleTargetDimContext(scene) : null;
-            selectionDimmed = !!(dimCtx && dimCtx.active &&
-                !(window.BattleTargetDimParticipant &&
-                  window.BattleTargetDimParticipant(dimCtx, this._battler)));
-            if (dimCtx && dimCtx.active &&
-                    dimCtx.targets.indexOf(this._battler) >= 0) {
-                targeted = true;
-            }
-        }
         this._targetTicks.visible = false;
 
-        var current = scene ? scene._currentBattler : null;
-        var targetOpacity = selectionDimmed ? 105 :
-            ((!current || current === this._battler || targeted) ? 255 : 150);
-        this.opacity += (targetOpacity - this.opacity) * 0.25;
-        if (Math.abs(targetOpacity - this.opacity) < 1) this.opacity = targetOpacity;
+        // OP order 2026-12-24: the enemy action gauge is never
+        // participant-dimmed (target selection or another
+        // battler's action); only the battler sprite dims.
+        // Authored child fades (speed-state blend, ghost, flash,
+        // motes) and the BattleDeathAnim death fade are distinct
+        // and retained.
+        this.opacity = 255;
 
         if (this._battlerSprite) {
             this.x = Math.round(this._battlerSprite.x);

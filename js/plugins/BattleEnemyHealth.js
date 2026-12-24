@@ -421,9 +421,33 @@
         return heartsStartX - 4 - contentW;
     };
 
+    Sprite_EnemyHearts.prototype._isBoss = function() {
+        return !!(window.BattleHUDIsBoss &&
+            window.BattleHUDIsBoss(this._battler));
+    };
+
+    // Bosses keep the status row (OP order 2026-12-24) in the
+    // regular slot above the hidden hearts/action gauge, but the
+    // hearts, layer label, exact HP and ticks stay suppressed:
+    // boss HP reads only from the BattleUI boss gauge + ??/??.
+    Sprite_EnemyHearts.prototype._applyBossSuppression = function() {
+        if (!this._isBoss()) return;
+        this._shadowSprite.visible = false;
+        this._trailSprite.visible = false;
+        this._layerSprite.visible = false;
+        this._exactSprite.visible = false;
+        this._targetTicks.visible = false;
+        for (var i = 0; i < this._heartSprites.length; i++) {
+            this._heartSprites[i].visible = false;
+        }
+    };
+
     Sprite_EnemyHearts.prototype._refreshStatusIcons = function() {
         if (!this._statusSprite || !this._statusSprite.bitmap) return;
-        this._statusSprite.x = this._statusRowLeftX();
+        // Boss: no layer gauge, so the row starts at the hearts
+        // span left edge (aligned with the action gauge below).
+        this._statusSprite.x = this._isBoss() ? 0 :
+            this._statusRowLeftX();
         if (!this._battler || !this._battler.isAlive()) {
             this._statusIconCount = 0;
             this._statusPageCount = 1;
@@ -887,6 +911,7 @@
             }
             this.visible = this.opacity > 0;
             this._refreshStatusIcons();
+            this._applyBossSuppression();
             return;
         }
         this._deathFadeTimer = 0;
@@ -938,31 +963,31 @@
 
         var scene = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
         var targeted = this._isTargetedOrHovered(scene);
-        var current = scene ? scene._currentBattler : null;
-        var isBoss = window.BattleHUDIsBoss && window.BattleHUDIsBoss(this._battler);
+        var isBoss = this._isBoss();
         var dimCtx = window.BattleTargetDimContext ?
             window.BattleTargetDimContext(scene) : null;
-        var selectionDimmed = !!(dimCtx && dimCtx.active &&
-            !(window.BattleTargetDimParticipant &&
-              window.BattleTargetDimParticipant(dimCtx, this._battler)));
         if (dimCtx && dimCtx.active &&
                 window.BattleTargetDimParticipant &&
                 window.BattleTargetDimParticipant(dimCtx, this._battler)) {
             targeted = true;
         }
-        var dimmed = selectionDimmed || !!(current && current !== this._battler && !targeted);
-        var targetOpacity = Math.round(this._introHudAlpha *
-            (selectionDimmed ? 0.42 : dimmed ? 0.62 : 1));
-        this.opacity += (targetOpacity - this.opacity) * 0.25;
-        if (Math.abs(targetOpacity - this.opacity) < 1) this.opacity = targetOpacity;
+        // OP order 2026-12-24: hearts (and the status/exact-HP
+        // row riding with them) are never participant-dimmed;
+        // only the battler sprite dims. Intro reveal alpha above
+        // and the death fade are distinct and retained; authored
+        // child opacities (shadow, trail, page-flip dip) stand.
+        this.opacity = this._introHudAlpha;
         this._targetTicks.visible = false;
         this._refreshStatusIcons();
         this._refreshExactHp(targeted && !isBoss);
+        this._applyBossSuppression();
 
         if (this._battlerSprite) {
             this.x = Math.round(this._battlerSprite.x - SLOT_SPAN / 2);
             this.y = Math.round(this._battlerSprite.y + HEARTS_Y_OFFSET);
-            this.visible = !isBoss && this._battlerSprite.visible && this._battler.isAlive();
+            // Boss container stays visible for the status row;
+            // _applyBossSuppression hides the hearts themselves.
+            this.visible = this._battlerSprite.visible && this._battler.isAlive();
         }
     };
 
