@@ -128,6 +128,23 @@
         if (m && m[1]) return m[1].replace(/\.png$/i, '').trim() + '_mini';
         return 'actor' + (actor && actor.actorId ? actor.actorId() : 1) + '_mini';
     }
+    // Actor panels read formation order (slot 1,2,3), matching
+    // BattleUI plates and the PartyMenu formation column.
+    // BattleEngine owns the slot API; fall back to battle
+    // members when it is absent (load-order safety).
+    function formationMembers() {
+        if (typeof $gameParty !== 'undefined' && $gameParty &&
+                $gameParty.formationMembers) {
+            return $gameParty.formationMembers().filter(function(a) {
+                return !!a;
+            });
+        }
+        if (typeof $gameParty !== 'undefined' && $gameParty &&
+                $gameParty.battleMembers) {
+            return $gameParty.battleMembers();
+        }
+        return [];
+    }
     function gridPointsOf(actor) {
         if (window.RelicGridCore && RelicGridCore.getUnlockPoints) {
             var v = RelicGridCore.getUnlockPoints(actor);
@@ -952,7 +969,7 @@
         else state = 'gameover';
 
         var data = { actors: [], items: [], gold: 0, exp: 0 };
-        var members = $gameParty.battleMembers();
+        var members = formationMembers();
         var i, actor;
         if (state === 'victory') {
             var exp = $gameTroop.expTotal ? $gameTroop.expTotal() : 0;

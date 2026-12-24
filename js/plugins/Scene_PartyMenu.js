@@ -106,6 +106,12 @@
     // This scene owns one animator for preview gold cells.
     var COIN_FRAME_W     = DC.coin.frameW;
     var COIN_FRAME_H     = DC.coin.frameH;
+    // Preview gold cells are hoverable presentation: cell-sized
+    // snake + this description on hover, never dimmed, and click
+    // still only opens the item sub-view (gold is not usable).
+    var GOLD_DESCRIPTION = 'Universal currency of the world';
+    var GOLD_SNAKE_LENGTH = 32; // matches PartyMenu_ItemSubView
+    var GOLD_SNAKE_SPEED  = 0.8;
 
     // Panel sizing & tighter spacing (slightly taller/wider panels, compact gaps)
     var PANEL_GAP_X     = 10;
@@ -321,6 +327,7 @@
 
         this._hoverKey = '';
         this._tooltipOpacity = 0;
+        this._previewGoldHoverIndex = -1;
         this._formationOrder = [];
         this._formationPreview = null;
         this._formationRowsById = {};
@@ -637,6 +644,49 @@
             if (cells[i]._icon) DC.state.setTone(cells[i]._icon, tone);
             if (cells[i]._qty) DC.state.setTone(cells[i]._qty, tone);
         }
+    };
+
+    // Rendered preview gold cell under the pointer, or null. Only
+    // cells inside the fixed preview capacity exist as sprites;
+    // stacks beyond capacity are reachable (scrollable) in the
+    // item sub-view, not here. Bounds use the live container
+    // position so panel lift / tab slide / open offset are exact.
+    Scene_PartyMenu.prototype._previewGoldCellAt = function(px, py) {
+        if (!this._itemPreviewCoinContainer ||
+                !this._itemPreviewCoinContainer.visible) return null;
+        var cells = this._itemPreviewCoinSprites || [];
+        var half = ITEM_PREVIEW_ICON_SIZE * 0.5;
+        for (var i = 0; i < cells.length; i++) {
+            var cell = cells[i];
+            var cx = this._itemPreviewCoinContainer.x + cell.x;
+            var cy = this._itemPreviewCoinContainer.y + cell.y;
+            if (px >= cx - half && px <= cx + half &&
+                    py >= cy - half && py <= cy + half) {
+                return cell;
+            }
+        }
+        return null;
+    };
+
+    Scene_PartyMenu.prototype._previewGoldHoverCell = function() {
+        if (this._previewGoldHoverIndex < 0) return null;
+        var cells = this._itemPreviewCoinSprites || [];
+        for (var i = 0; i < cells.length; i++) {
+            if (cells[i]._entryIndex ===
+                    this._previewGoldHoverIndex) return cells[i];
+        }
+        return null;
+    };
+
+    // Gold hover is active only while the item panel holds focus
+    // (mouse move onto the cell focuses it) and no drag/carry or
+    // sub-panel owns input; keyboard focus elsewhere reclaims the
+    // snake even if the pointer stays parked on the cell.
+    Scene_PartyMenu.prototype._previewGoldHoverActive = function() {
+        return !this._activeSubPanel && !this._formationDrag &&
+            this._formationCarry == null &&
+            this._currentFocusKey() === 'item' &&
+            !!this._previewGoldHoverCell();
     };
 
     Scene_PartyMenu.prototype._createSnakeCursor = function() {
@@ -1668,6 +1718,8 @@
                     });
                 }
                 coinCell.setQuantity(entry.count);
+                // Gold is never dimmed like an unusable item.
+                coinCell.opacity = 255;
                 this._itemPreviewCoinContainer.addChild(coinCell);
                 this._itemPreviewCoinSprites.push(coinCell);
                 shown++;
@@ -1689,6 +1741,12 @@
             shown++;
         }
         bmp._setDirty();
+        // Rebuilt cells: a hovered stack that fell out of the
+        // preview capacity (or vanished) drops its hover.
+        if (this._previewGoldHoverIndex >= 0 &&
+                !this._previewGoldHoverCell()) {
+            this._previewGoldHoverIndex = -1;
+        }
         this._syncItemPreviewCoinLayer();
         this._setItemPreviewCoinTone(
             (!this._activeSubPanel &&
@@ -1727,6 +1785,7 @@
     // Exact Directional Focus & Cancel Navigation Rules
     // ================================================================
     Scene_PartyMenu.prototype._handleDirectionalMove = function(dir) {
+        this._previewGoldHoverIndex = -1;
         if (this._activeSubPanel) return;
         if (this._formationDrag) return;
         if (this._formationCarry != null) {
@@ -1863,6 +1922,7 @@
     };
 
     Scene_PartyMenu.prototype._activateTargetKey = function(key) {
+        this._previewGoldHoverIndex = -1;
         this._resetHoverTooltip();
         if (key === 'arrow_left') {
             this._triggerKeyFeedback('arrow_left', false);
@@ -2045,6 +2105,28 @@
             return;
         }
         var pos = this._getCursorXY();
+        // Hovered preview gold shows its description instead of
+        // the generic inventory tooltip.
+        if (this._previewGoldHoverActive() &&
+                this._previewGoldCellAt(pos.x, pos.y)) {
+            var goldKey = 'gold_preview_' +
+                this._previewGoldHoverIndex;
+            if (DC.pointer.consumeMoved()) {
+                this._hoverKey = goldKey;
+                this._resetHoverTooltip();
+                return;
+            }
+            this._hoverKey = goldKey;
+            var goldShown = this._tooltipSpr.updateHover(goldKey,
+                'Gold · ' + GOLD_DESCRIPTION, pos.x, pos.y);
+            if (goldShown) {
+                this._tooltipOpacity = Math.min(255,
+                    this._tooltipOpacity + 255 / TIME_FAST_FRAMES);
+                this._tooltipSpr.opacity =
+                    Math.round(this._tooltipOpacity);
+            }
+            return;
+        }
         var hovered = this._hitTestAt(pos.x, pos.y);
         if (!hovered) {
             this._hoverKey = '';
@@ -2088,8 +2170,19 @@
 
         if (moved) {
             var hovered = this._hitTestAt(mx, my);
+            var goldCell = (hovered === 'item') ?
+                this._previewGoldCellAt(mx, my) : null;
+            var goldIndex = goldCell ? goldCell._entryIndex : -1;
+            var goldChanged =
+                goldIndex !== this._previewGoldHoverIndex;
+            this._previewGoldHoverIndex = goldIndex;
             if (hovered && hovered !== this._currentFocusKey()) {
                 this._setFocusKey(hovered, false);
+            } else if (goldChanged && goldIndex >= 0) {
+                // Focus already on the item panel: entering a gold
+                // cell still gets its hover cue (S9); a focus
+                // change above already played it.
+                DC.audio.hover();
             }
             if (hovered === 'formation') {
                 var rowIdx = this._formationRowAt(mx, my);
@@ -2221,6 +2314,34 @@
             return;
         }
         var b = this._getFocusBounds();
+        // Hovered preview gold shrinks the snake from the item
+        // panel to the cell (glide = S18 travel), at the item
+        // sub-view's cell snake length/speed; leaving restores
+        // the panel snake. Target uses unlifted anchors:
+        // _applyOpenAnimation applies group offset + focus lift.
+        var goldCell = this._previewGoldHoverActive() ?
+            this._previewGoldHoverCell() : null;
+        if (goldCell) {
+            var half = ITEM_PREVIEW_ICON_SIZE * 0.5;
+            b = {
+                x: this._itemPreviewSpr._anchorX + goldCell.x - half,
+                y: this._itemPreviewSpr._anchorY + goldCell.y - half,
+                w: ITEM_PREVIEW_ICON_SIZE,
+                h: ITEM_PREVIEW_ICON_SIZE
+            };
+            if (!this._snakeGoldMode) {
+                this._snakeGoldMode = true;
+                this._snakeSprite.setSize(SNAKE_THICKNESS,
+                    GOLD_SNAKE_LENGTH);
+                this._snakeSprite.setOptions({
+                    speed: GOLD_SNAKE_SPEED
+                });
+            }
+        } else if (this._snakeGoldMode) {
+            this._snakeGoldMode = false;
+            this._snakeSprite.setSize(SNAKE_THICKNESS, SNAKE_LENGTH);
+            this._snakeSprite.setOptions({ speed: SNAKE_SPEED });
+        }
         var snap = !this._snakeRect.init;
         this._snakeRect.x = b.x;
         this._snakeRect.y = b.y;

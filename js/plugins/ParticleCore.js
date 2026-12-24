@@ -187,7 +187,12 @@
  *   stopEmitter(emitter, killOwnedParticles)
  *   setEmitterPos(emitter,x,y), setEmitterTarget(emitter,x,y)
  *   setLayerBehindSprite(layerName,targetSprite)
- *   clearSceneParticles(), killByTag(tag[,force]), getLayerContainer(layerName)
+ *   clearSceneParticles(), killByTag(tag[,force]), killParticle(p),
+ *   addClearListener(fn), getLayerContainer(layerName)
+ *   addClearListener registers fn to run before every scene clear
+ *   (including internal goto/push/terminate clears), so sequenced
+ *   preset handles can cancel instead of leaking. killParticle
+ *   releases one exact particle, protected included.
  *   loadBitmap(filename)  Particle textures bypass the ImageManager cache:
  *     a missing file warns once and renders invisible instead of throwing
  *     from ImageManager.isReady() and killing scene start. killByTag force
@@ -241,6 +246,8 @@
     var _freeParticles = [];
     var _activeParticles = [];
     var _activeEmitters = [];
+    var _clearListeners = [];
+    var _clearing = false;
     var _layers = null;
     var _attachedScene = null;
     var _spawnQueue = [];
@@ -2594,7 +2601,8 @@
 
         if (killOwnedParticles) {
             for (var i = _activeParticles.length - 1; i >= 0; i--) {
-                if (_activeParticles[i].emitter === emitter) {
+                if (_activeParticles[i] &&
+                        _activeParticles[i].emitter === emitter) {
                     releaseParticle(_activeParticles[i], true);
                 }
             }
@@ -2608,7 +2616,7 @@
         if (!tag) return 0;
         var killed = 0;
         for (var i = _activeParticles.length - 1; i >= 0; i--) {
-            if (_activeParticles[i].tag === tag &&
+            if (_activeParticles[i] && _activeParticles[i].tag === tag &&
                     (force || !_activeParticles[i].protected)) {
                 releaseParticle(_activeParticles[i], true);
                 killed++;
@@ -2617,7 +2625,34 @@
         return killed;
     }
 
+    // Release one exact particle, protected included. Sequenced
+    // presets use this to retire a cancelled conductor without
+    // force-killing every particle that shares its tag (N69).
+    function killParticle(p) {
+        if (!p || !p.active) return false;
+        releaseParticle(p, true);
+        return true;
+    }
+
+    // N75: scene clears also run internally (goto/push/terminate),
+    // bypassing the public clearSceneParticles wrapper that preset
+    // kill guards intercept. Registered listeners run before any
+    // clear so sequenced handles cancel instead of leaking.
+    function addClearListener(fn) {
+        if (typeof fn !== 'function') return false;
+        if (_clearListeners.indexOf(fn) < 0) _clearListeners.push(fn);
+        return true;
+    }
+
     function clearAllParticlesAndEmitters() {
+        if (!_clearing && _clearListeners.length) {
+            _clearing = true;
+            var listeners = _clearListeners.slice();
+            for (var li = 0; li < listeners.length; li++) {
+                try { listeners[li](); } catch (e) {}
+            }
+            _clearing = false;
+        }
         for (var i = _activeParticles.length - 1; i >= 0; i--) {
             releaseParticle(_activeParticles[i], false);
         }
@@ -2699,11 +2734,17 @@
         }
 
         for (var i = _activeParticles.length - 1; i >= 0; i--) {
+            // An onUpdate (including the N68 death catch-up) may
+            // reentrantly kill a whole tag, swap-removing many
+            // particles and shrinking the list below i. Never
+            // swap-remove at a stale index: that writes past the
+            // end and leaves holes in _activeParticles.
+            if (i >= _activeParticles.length) continue;
             var p = _activeParticles[i];
             if (!p || !p.active) {
                 var lastP = _activeParticles[_activeParticles.length - 1];
                 _activeParticles[i] = lastP;
-                lastP._activeIndex = i;
+                if (lastP) lastP._activeIndex = i;
                 _activeParticles.length--;
                 continue;
             }
@@ -2712,6 +2753,17 @@
             if (dt <= 0) continue;
             p.age += dt;
             if (p.age >= p.maxLife) {
+                // N68: conductor catch-up. An extreme timeScale jump
+                // can carry age past maxLife in one frame; protected
+                // sequenced-preset conductors get one final onUpdate
+                // at their end age so midpoint/completion/restore
+                // beats fire instead of being skipped with the
+                // release. The callback may kill this particle (or
+                // its whole tag) reentrantly; honor that release.
+                if (p.protected && p.onUpdate) {
+                    p.onUpdate(p, 1);
+                    if (!p.active) continue;
+                }
                 // Natural death only. Capture/fire before pool release so
                 // descendants retain position, velocity, color, layer, tag.
                 fireSubEmitters(p, 'lifeFraction');
@@ -3073,6 +3125,8 @@
         setLayerBehindSprite: setLayerBehindSprite,
         clearSceneParticles:  clearAllParticlesAndEmitters,
         killByTag:            killParticlesByTag,
+        killParticle:         killParticle,
+        addClearListener:     addClearListener,
         getLayerContainer:    getLayerContainer,
         loadBitmap:           loadParticleBitmap,
         preloadImages:        preloadImages,

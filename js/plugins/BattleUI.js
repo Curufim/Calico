@@ -121,7 +121,7 @@
     // PARTY_H / PARTY_Y / PARTY_ROW_H are derived from the gauge
     // and status-icon geometry below (after STATUS_ICON_SIZE).
     var PARTY_X = 18;
-    var PARTY_W = 213;
+    var PARTY_W = 215;
     var PARTY_MAX_MEMBERS = 3;
 
     var CMD_W = 220;
@@ -164,8 +164,10 @@
     var EMPTY_FRAME_FILE = 'empty_icon_frame';
 
     // Portrait frame 61x70, portrait 52x56 centered inside.
-    // Gauges butt directly against the frame (no gap).
+    // Gauges sit 2px right of the frame (OP gap order; gauges
+    // move right, not left, so the frame-to-gauge gap grows).
     var FRAME_W           = 61;
+    var GAUGE_X           = FRAME_W + 2; // 2px frame-to-gauge gap
     var FRAME_H           = 70;
     var PORTRAIT_W        = 52;
     var PORTRAIT_H        = 56;
@@ -227,9 +229,13 @@
 
     // Party row geometry (container-relative): mana stars 0..12,
     // HP 13..30, action 30..45, status row 47..71. Frame 61x70
-    // at x0, gauges at x61 (no gap), HP ends x205. Row pitch
-    // 74 = content 71 + 3 gap between party member panels
-    // (OP order 2026-12-23, +1px). Window 213 wide, height 227.
+    // at x0, gauges/status/mana at x63 (2px gap), HP ends x207.
+    // Row pitch 74 = content 71 + 3 gap between party member
+    // panels (OP order 2026-12-23, +1px). Window 215 wide
+    // (contents 207 = HP right edge), height 227. Screen HP
+    // right edge 225, 231 at full active slide: clear of the
+    // diamond menu (Magic anchor x636, label extends left to
+    // ~560) and the centered command window (x370..590).
     var PARTY_ROW_CONTENT_H = BAR_HP_OFFSET_Y + BAR_HP_H + BAR_GAP_Y +
         BAR_ACT_H + STATUS_OFFSET_Y + STATUS_ICON_SIZE;
     var PARTY_ROW_H = PARTY_ROW_CONTENT_H + 3;
@@ -536,6 +542,24 @@
         }).sort(function(a, b) { return (b._charge || 0) - (a._charge || 0); });
         var idx = all.indexOf(battler);
         return idx >= 0 && idx < 3 && (battler._charge || 0) >= 0.5 ? idx + 1 : 0;
+    }
+
+    // Actor panels read formation order top-to-bottom (slot
+    // 1,2,3), matching Scene_PartyMenu formation column.
+    // BattleEngine owns the slot API; fall back to battle
+    // members when it is absent (load-order safety).
+    function formationMembers() {
+        if (typeof $gameParty !== 'undefined' && $gameParty &&
+                $gameParty.formationMembers) {
+            return $gameParty.formationMembers().filter(function(a) {
+                return !!a;
+            });
+        }
+        if (typeof $gameParty !== 'undefined' && $gameParty &&
+                $gameParty.battleMembers) {
+            return $gameParty.battleMembers();
+        }
+        return [];
     }
 
     function isBossEnemy(enemy) {
@@ -2434,7 +2458,7 @@
             this.removeChild(this._rowSprites[i].container);
         }
         this._rowSprites = [];
-        var members = $gameParty.battleMembers();
+        var members = formationMembers();
         this._rowHeight = PARTY_ROW_H;
 
         for (var idx = 0; idx < members.length && idx < PARTY_MAX_MEMBERS; idx++) {
@@ -2456,17 +2480,17 @@
             // right edge (indented right per example). No party
             // names, no MP/HP numerics.
             var manaStars = new Sprite_ManaStars(actor);
-            manaStars.x = FRAME_W;
+            manaStars.x = GAUGE_X;
             manaStars.y = 0;
             container.addChild(manaStars);
 
             var hpBar = new Sprite_AllyBar(actor, 'hp');
-            hpBar.x = FRAME_W;
+            hpBar.x = GAUGE_X;
             hpBar.y = BAR_HP_OFFSET_Y;
             container.addChild(hpBar);
 
             var actionBar = new Sprite_AllyBar(actor, 'action');
-            actionBar.x = FRAME_W;
+            actionBar.x = GAUGE_X;
             actionBar.y = BAR_HP_OFFSET_Y + BAR_HP_H + BAR_GAP_Y;
             container.addChild(actionBar);
 
@@ -2484,7 +2508,7 @@
                 (STATUS_MAX_ICONS - 1) * STATUS_ICON_GAP;
             var statusSprite = new Sprite(
                 new Bitmap(statusW, STATUS_ICON_SIZE));
-            statusSprite.x = FRAME_W + STATUS_OFFSET_X;
+            statusSprite.x = GAUGE_X + STATUS_OFFSET_X;
             statusSprite.y = actionBar.y + BAR_ACT_H + STATUS_OFFSET_Y;
             container.addChild(statusSprite);
 
@@ -2644,7 +2668,7 @@
         if (this._windowBackSprite) this._windowBackSprite.visible = false;
         if (this._windowFrameSprite) this._windowFrameSprite.visible = false;
 
-        var members = $gameParty.battleMembers();
+        var members = formationMembers();
         var sig = this._computeStatusSignature(members);
         if (sig !== this._lastStateSig) {
             this._lastStateSig = sig;
@@ -2760,6 +2784,16 @@
         this._idlePhase = (config.idlePhase !== undefined) ? config.idlePhase : 0;
 
         this._confirmKickOffset = 0;
+        // N54: selection amount eases 0..1 over the DoctrineCore
+        // standard timing (S19, 12f) with easeOutCubic (S1/S20);
+        // radial offset, scale, tint and desaturation all read
+        // this amount, so no selection state snaps in one frame.
+        // Interruptible (S5/S16): a target flip mid-flight
+        // restarts from the current amount.
+        this._selAmount = 0;
+        this._selAnimFrom = 0;
+        this._selAnimTo = 0;
+        this._selAnimFrame = 0;
         this._flashProgress = 0;
         this._vibrateFrames = 0;
         this._wiggleFrames = 0;
@@ -2865,6 +2899,10 @@
         this._wiggleFrames = 0;
         this._bounceFrames = 0;
         this._popScale = 1.0;
+        this._selAmount = 0;
+        this._selAnimFrom = 0;
+        this._selAnimTo = 0;
+        this._selAnimFrame = 0;
         if (this._flashSprite) {
             this._flashSprite.opacity = 0;
             this._flashSprite.visible = false;
@@ -3053,16 +3091,29 @@
         if (!this.visible) return;
 
         var phase = (typeof pulsePhase === 'number' ? pulsePhase : 0) + this._idlePhase;
-        var floatY = this._selected ? 0 : Math.sin(phase * (NODE_IDLE_FLOAT_SPEED / 0.14)) * NODE_IDLE_FLOAT_AMP;
-        var radialOffset;
-
-        if (!this._enabled) {
-            radialOffset = -NODE_UNSELECTED_INWARD;
-        } else if (this._selected) {
-            radialOffset = NODE_SELECTED_OUTWARD;
-        } else {
-            radialOffset = -NODE_UNSELECTED_INWARD;
+        // N54 selection easing (S1 ease-out, S7 hover lift reads
+        // as the radial outward travel, S19 standard duration).
+        var selTarget = (this._selected && this._enabled) ? 1 : 0;
+        if (selTarget !== this._selAnimTo) {
+            this._selAnimFrom = this._selAmount;
+            this._selAnimTo = selTarget;
+            this._selAnimFrame = 0;
         }
+        var selDur = DoctrineCore.motion.STANDARD || 12;
+        if (this._selAnimFrame < selDur) {
+            this._selAnimFrame++;
+            var selT = DoctrineCore.motion.easeOutCubic(
+                this._selAnimFrame / selDur);
+            this._selAmount = this._selAnimFrom +
+                (this._selAnimTo - this._selAnimFrom) * selT;
+        } else {
+            this._selAmount = this._selAnimTo;
+        }
+        var selAmt = this._selAmount;
+        var floatY = Math.sin(phase * (NODE_IDLE_FLOAT_SPEED / 0.14)) *
+            NODE_IDLE_FLOAT_AMP * (1 - selAmt);
+        var radialOffset = -NODE_UNSELECTED_INWARD +
+            (NODE_SELECTED_OUTWARD + NODE_UNSELECTED_INWARD) * selAmt;
 
         var kick = 0;
         var bounceScale = 1.0;
@@ -3104,7 +3155,7 @@
             jy = Math.sin((1 - vDecay) * Math.PI) * 3;
         }
 
-        var selScale = (this._selected && this._enabled) ? NODE_SELECTED_SCALE : 1.0;
+        var selScale = 1.0 + (NODE_SELECTED_SCALE - 1.0) * selAmt;
         var finalScale = selScale * bounceScale * this._popScale;
         this.scale.x = finalScale;
         this.scale.y = finalScale;
@@ -3114,21 +3165,31 @@
         this.y = Math.round(this._baseY + this._dirY * totalRadial + floatY + bounceY + jy);
 
         var targetOpacity;
-        var targetTint;
-        var targetDesat;
+        var baseTint;
+        var baseDesat;
 
         if (!this._enabled) {
             targetOpacity = NODE_DISABLED_OPACITY;
-            targetTint = NODE_DISABLED_TINT;
-            targetDesat = NODE_DESATURATE_DISABLED;
-        } else if (this._selected) {
-            targetOpacity = NODE_SELECTED_OPACITY;
-            targetTint = NODE_SELECTED_TINT;
-            targetDesat = 0;
+            baseTint = NODE_DISABLED_TINT;
+            baseDesat = NODE_DESATURATE_DISABLED;
         } else {
-            targetOpacity = NODE_UNSELECTED_OPACITY;
-            targetTint = NODE_UNSELECTED_TINT;
-            targetDesat = NODE_DESATURATE_UNSEL;
+            targetOpacity = NODE_UNSELECTED_OPACITY +
+                (NODE_SELECTED_OPACITY - NODE_UNSELECTED_OPACITY) * selAmt;
+            baseTint = NODE_UNSELECTED_TINT;
+            baseDesat = NODE_DESATURATE_UNSEL;
+        }
+        // Tint/desaturation ride the same eased amount toward
+        // the selected state (white, no desaturation); quantized
+        // desaturation bounds filter/tone updates per transition.
+        var targetDesat = Math.round(baseDesat * (1 - selAmt) * 100) / 100;
+        var targetTint = baseTint;
+        if (selAmt > 0 && this._enabled) {
+            var br = (baseTint >> 16) & 0xff;
+            var bg = (baseTint >> 8) & 0xff;
+            var bb = baseTint & 0xff;
+            targetTint = (Math.round(br + (255 - br) * selAmt) << 16) |
+                (Math.round(bg + (255 - bg) * selAmt) << 8) |
+                Math.round(bb + (255 - bb) * selAmt);
         }
 
         this.opacity += (targetOpacity - this.opacity) * 0.35;

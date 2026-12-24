@@ -110,10 +110,17 @@
     // starting at the roman-numeral/pip gauge left edge, bottom
     // edge ENEMY_STATUS_OFFSET_Y above the hearts row (action
     // gauge sits below the hearts, so no overlap either side).
+    // N50/N51: cap 4 per page (span 4*24+3*2=102, inside the
+    // 110 hearts span from a 0 left edge; the former cap-8 row
+    // spanned 206 and clipped/overran). Overflow states
+    // page-flip every ENEMY_STATUS_PAGE_FRAMES with a fade dip,
+    // mirroring the party plate status paging (BattleUI cap 4,
+    // 120f) so overflow is shown, never silently dropped.
     var ENEMY_STATUS_ICON_SIZE = 24;
     var ENEMY_STATUS_ICON_GAP  = 2;
     var ENEMY_STATUS_OFFSET_Y  = 2;
-    var ENEMY_STATUS_MAX_ICONS = 8;
+    var ENEMY_STATUS_MAX_ICONS = 4;
+    var ENEMY_STATUS_PAGE_FRAMES = 120;
     var ENEMY_STATUS_ROW_W     = ENEMY_STATUS_MAX_ICONS * ENEMY_STATUS_ICON_SIZE +
         (ENEMY_STATUS_MAX_ICONS - 1) * ENEMY_STATUS_ICON_GAP;
 
@@ -294,6 +301,8 @@
         this._statusSprite.y = -(ENEMY_STATUS_ICON_SIZE + ENEMY_STATUS_OFFSET_Y);
         this.addChild(this._statusSprite);
         this._lastStatusKey = '';
+        this._statusIconCount = 0;
+        this._statusPageCount = 1;
 
         this._layerSprite = new Sprite(new Bitmap(96, 14));
         this._layerSprite.anchor.x = 1;
@@ -416,6 +425,9 @@
         if (!this._statusSprite || !this._statusSprite.bitmap) return;
         this._statusSprite.x = this._statusRowLeftX();
         if (!this._battler || !this._battler.isAlive()) {
+            this._statusIconCount = 0;
+            this._statusPageCount = 1;
+            this._statusSprite.opacity = 255;
             if (this._lastStatusKey !== '') {
                 this._lastStatusKey = '';
                 this._statusSprite.bitmap.clear();
@@ -425,26 +437,51 @@
         }
 
         var states = this._battler.states ? this._battler.states() : [];
-        var iconStates = [];
-        for (var i = 0; i < states.length && iconStates.length < ENEMY_STATUS_MAX_ICONS; i++) {
+        var allIcons = [];
+        for (var i = 0; i < states.length; i++) {
             var st = states[i];
             if (st && st.iconIndex > 0) {
-                iconStates.push(st.iconIndex);
+                allIcons.push(st.iconIndex);
             }
         }
+        this._statusIconCount = allIcons.length;
+        var pageCount = Math.max(1,
+            Math.ceil(allIcons.length / ENEMY_STATUS_MAX_ICONS));
+        this._statusPageCount = pageCount;
+        var page = pageCount > 1
+            ? Math.floor(Graphics.frameCount /
+                ENEMY_STATUS_PAGE_FRAMES) % pageCount
+            : 0;
+        // Page-flip dip (S1, no hard cut), same shape as the
+        // party plate status row.
+        if (pageCount > 1) {
+            var flipPhase = Graphics.frameCount %
+                ENEMY_STATUS_PAGE_FRAMES;
+            var dip = Math.min(flipPhase,
+                ENEMY_STATUS_PAGE_FRAMES - flipPhase);
+            this._statusSprite.opacity = dip >= 8 ? 255
+                : Math.round(40 + 215 * (dip / 8));
+        } else {
+            this._statusSprite.opacity = 255;
+        }
+        var iconStates = allIcons.slice(
+            page * ENEMY_STATUS_MAX_ICONS,
+            (page + 1) * ENEMY_STATUS_MAX_ICONS);
 
-        var key = iconStates.join(',');
+        var key = iconStates.join(',') + '|' + page + '/' + pageCount;
         if (key === this._lastStatusKey) return;
+
+        var iconSet = ImageManager.loadSystem('IconSet');
+        if (iconStates.length > 0 &&
+                (!iconSet || !iconSet.isReady())) {
+            // N51: do not latch the key (or clear) before the
+            // sheet is ready; next frame retries the same page.
+            return;
+        }
         this._lastStatusKey = key;
 
         var bmp = this._statusSprite.bitmap;
         bmp.clear();
-
-        var iconSet = ImageManager.loadSystem('IconSet');
-        if (!iconSet || !iconSet.isReady()) {
-            this._lastStatusKey = '';
-            return;
-        }
 
         for (var j = 0; j < iconStates.length; j++) {
             var iconIndex = iconStates[j];
@@ -615,6 +652,18 @@
     Sprite_EnemyHearts.prototype._refreshExactHp = function(show) {
         var key = show ? this._battler.hp + '/' + this._battler.mhp : '';
         this._exactSprite.visible = !!show;
+        // N50: exact HP (x46..110) overlapped the status row
+        // (y-26..-2) at 2+ icons. With icons present it rides
+        // above the status row (y-40..-26, clear of the cast
+        // icon top at hearts-local y-23); without icons it
+        // keeps the y-14 slot. Travel eases (S1/P3), no snap.
+        var exactTargetY = this._statusIconCount > 0
+            ? -(ENEMY_STATUS_ICON_SIZE + ENEMY_STATUS_OFFSET_Y + 14)
+            : -14;
+        this._exactSprite.y += (exactTargetY - this._exactSprite.y) * 0.35;
+        if (Math.abs(exactTargetY - this._exactSprite.y) < 0.5) {
+            this._exactSprite.y = exactTargetY;
+        }
         if (key === this._lastExactKey) return;
         this._lastExactKey = key;
         var bmp = this._exactSprite.bitmap;
@@ -694,7 +743,14 @@
         var layers = this._layers();
         var dispRounded = this._roundedHPFromRatio(this._displayRatio);
         var trailRounded = this._roundedHPFromRatio(this._trailRatio);
-        var key = this._battler.mhp + '|' + dispRounded + '|' + trailRounded;
+        // N51: readiness in the render key. Before the heart
+        // sheets load, placeholder squares render; without this
+        // the key latched and placeholders stayed until HP
+        // changed. The ready flip now forces one real redraw.
+        var heartsReady = BASE_FULL.isReady() && BASE_HALF.isReady() &&
+            BASE_EMPTY.isReady();
+        var key = this._battler.mhp + '|' + dispRounded + '|' +
+            trailRounded + '|' + (heartsReady ? 'ready' : 'loading');
 
         if (key === this._lastRenderedKey) return;
         this._lastRenderedKey = key;
@@ -891,6 +947,7 @@
         this.opacity += (targetOpacity - this.opacity) * 0.25;
         if (Math.abs(targetOpacity - this.opacity) < 1) this.opacity = targetOpacity;
         this._targetTicks.visible = false;
+        this._refreshStatusIcons();
         this._refreshExactHp(targeted && !isBoss);
 
         if (this._battlerSprite) {
@@ -898,8 +955,6 @@
             this.y = Math.round(this._battlerSprite.y + HEARTS_Y_OFFSET);
             this.visible = !isBoss && this._battlerSprite.visible && this._battler.isAlive();
         }
-
-        this._refreshStatusIcons();
     };
 
     // ================================================================

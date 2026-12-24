@@ -55,25 +55,39 @@
  *                              caster, MP motes above); element tag selects only
  *                              the shard ring texture/tint: $fire/$water/$air/
  *                              $earth/$physical ($element:<name> also read).
- *   $helix_rise              - Skill tag: spawns the helix_rise preset at each
- *                              target's feet (screen space) when the action
- *                              begins executing; all-target skills spawn one
- *                              per target, ally and enemy alike. Damage timing
- *                              shares the preset clock: add $multihit:[30:1]
- *                              to land the hit at 30*4=120f, the helix touch.
- *   $beam_sequence           - Skill tag: spawns the beam_sequence preset from
- *                              caster to each target (screen space, live-tracked
- *                              battler endpoints) when the action begins
- *                              executing; all-target skills spawn one sequence
- *                              per target. Default hits land at frames
- *                              10/24/38/52/66 from spawn.
- *   $tri_slash               - Skill tag: spawns the tri_slash preset at each
- *                              target's frame center (screen space) when the
- *                              action begins executing; all-target skills
- *                              spawn one sequence per target. Default hits
- *                              land at frames 12/36/60 from spawn; pair with
- *                              $multihit:[3:0.34, 9:0.33, 15:0.33] (x4
- *                              scaling) to land damage on the hit frames.
+ *   $helix_rise              - Skill/item tag: spawns the helix_rise preset at
+ *                              each target's feet (screen space) when the
+ *                              action begins executing; all-target actions
+ *                              spawn one per target, ally and enemy alike.
+ *                              Damage timing shares the preset clock:
+ *                              $multihit:[30:1] lands the hit at 30*4=120f,
+ *                              the helix touch; with no valid $multihit
+ *                              that split is synthesized automatically.
+ *   $beam_sequence           - Skill/item tag (no argument; a ":..." suffix
+ *                              warns): spawns beam_sequence from caster to
+ *                              each target (screen space, live-tracked
+ *                              endpoints, element tint, audio on the first
+ *                              spawned sequence only). Default hits land
+ *                              at frames 10/24/38/52/66 from spawn;
+ *                              $multihit:[2.5:0.2, 6:0.2, 9.5:0.2,
+ *                              13:0.2, 16.5:0.2] matches them and is
+ *                              synthesized when no valid $multihit exists.
+ *   $tri_slash               - Skill/item tag: spawns the tri_slash preset at
+ *                              each target's frame center (screen space).
+ *                              Default hits land at frames 12/36/60;
+ *                              $multihit:[3:0.34, 9:0.33, 15:0.33] matches
+ *                              them and is synthesized when absent/invalid.
+ *   Preset tags spawn only for damage/heal actions: on revive/
+ *   buff/scope-0 actions the preset is suppressed (console
+ *   warning, once per action) and resolution stays frame-0 with
+ *   the database animation. Multiple preset tags spawn one only
+ *   (beam > tri > helix; $helix_rise+$beam_sequence = beam).
+ *   A spawned preset suppresses the database animation.
+ *   $multihit:[f:m, ...]     - Skill/item tag: split damage/healing into
+ *                              queued hits at round(f*4) game frames; f may
+ *                              be fractional (2.5 = 10f), f and m finite
+ *                              >= 0. Database effects/statuses/
+ *                              $counterstance defer to the first hit.
  *   $attack:<skillId>        - Actor note: basic attack command uses this
  *                              skill (cost/scope from skill). Relic note with
  *                              same tag overrides; one slotted $attack relic
@@ -278,26 +292,129 @@
         });
     }
 
-    function isHelixRiseSkillAction(action, attacker) {
-        var skillId = actionSkillId(action, attacker);
-        if (!skillId) return false;
-        if (typeof $dataSkills === 'undefined' || !$dataSkills[skillId]) return false;
-        var note = normalizeNoteText($dataSkills[skillId].note);
-        return /\$helix_rise\b/i.test(note);
+    // Preset hookup tags ($helix_rise/$beam_sequence/$tri_slash)
+    // and $multihit read the action's database note: skill note,
+    // item note, or the basic-attack skill note (attack actions
+    // carry no skillId). Items are first-class: a tagged item
+    // spawns the preset and splits by $multihit like a skill.
+    function actionNoteDbObj(action, attacker) {
+        if (!action) return null;
+        if (action.type === 'item') {
+            return (action.itemId && typeof $dataItems !== 'undefined')
+                ? ($dataItems[action.itemId] || null) : null;
+        }
+        if (action.type === 'skill') {
+            return (action.skillId && typeof $dataSkills !== 'undefined')
+                ? ($dataSkills[action.skillId] || null) : null;
+        }
+        if (action.type === 'attack') {
+            var atkSkillId = actionSkillId(action, attacker);
+            return (atkSkillId && typeof $dataSkills !== 'undefined')
+                ? ($dataSkills[atkSkillId] || null) : null;
+        }
+        return null;
     }
 
-    // helix_rise on each target of a $helix_rise skill: base center
-    // at the target sprite's feet (anchor 0.5,1, so sprite x/y is
-    // the feet point on both sides), screen space. Called from
-    // _beginAction once targets are normalized, so all-target
-    // skills spawn one helix per target and a $magical+$helix_rise
-    // skill fires the helix after the cast resolves, at execution.
-    // Shared clock (Model 1): _beginAction resets
-    // _multiHitElapsedFrames to 0 in the same call that spawns the
-    // helix, so preset age and multihit elapsed share frame zero.
-    // $multihit frames scale x4 (kept per OP order), so
-    // $helix_rise + $multihit:[30:1] lands damage/healing at
-    // 30*4=120f, the helix touch frame.
+    function actionPresetTags(action, attacker) {
+        var dbObj = actionNoteDbObj(action, attacker);
+        var note = dbObj ? normalizeNoteText(dbObj.note) : '';
+        return {
+            dbObj: dbObj,
+            helix: /\$helix_rise(?![\w])/i.test(note),
+            beam: /\$beam_sequence(?![\w])/i.test(note),
+            tri: /\$tri_slash(?![\w])/i.test(note),
+            // $beam_sequence takes no argument; a colon suffix is
+            // an authoring error (warned once in _beginAction).
+            beamMalformed: /\$beam_sequence\s*:/i.test(note)
+        };
+    }
+
+    // Default $multihit splits synthesized in _beginAction when a
+    // preset tag has no valid authored $multihit, so resolution
+    // lands on the preset hit frames instead of frame 0.
+    // $multihit frames scale x4 into game frames (kept per OP
+    // order) and may be fractional: trigger = round(frame * 4),
+    // so 2.5 lands at 10f. Beam hits 10/24/38/52/66, tri_slash
+    // 12/36/60, helix touch 120.
+    var PRESET_DEFAULT_MULTIHIT = {
+        helix: [[30, 1]],
+        beam: [[2.5, 0.2], [6, 0.2], [9.5, 0.2], [13, 0.2],
+               [16.5, 0.2]],
+        tri: [[3, 0.34], [9, 0.33], [15, 0.33]]
+    };
+    function presetDefaultEntries(presetName) {
+        var spec = PRESET_DEFAULT_MULTIHIT[presetName] || [];
+        var entries = [];
+        for (var i = 0; i < spec.length; i++) {
+            entries.push({
+                animFrame: spec[i][0],
+                multiplier: spec[i][1],
+                hitIndex: i
+            });
+        }
+        return entries.length ? entries : null;
+    }
+    function multihitTriggerFrame(entry, frameStep) {
+        return Math.max(0,
+            Math.round(entry.animFrame * (frameStep || 4)));
+    }
+
+    // Beam tint by element, palette tints matching the
+    // magical_cast shard ring (ParticlePresets MC_SHARDS).
+    // Element source: $element:<name> / shorthand flag in the
+    // note first, then database damage.elementId (System
+    // elements 1 Fisico, 2 Fogo, 3 Gelo, 4 Trovao, 5 agua,
+    // 6 Terra, 7 Vento, 8 Luz, 9 Escuridao; -1 normal attack),
+    // else arcane.
+    var BEAM_ELEMENT_TINTS = {
+        fire: 0xef7d57, water: 0x3b5dc9, earth: 0x38b764,
+        air: 0x94b0c2, physical: 0x566c86, arcane: 0x5d275d
+    };
+    var BEAM_ELEMENT_ALIASES = {
+        ice: 'water', lightning: 'air', thunder: 'air',
+        wind: 'air', holy: 'arcane', light: 'arcane',
+        shadow: 'arcane', dark: 'arcane'
+    };
+    var BEAM_ELEMENT_ID_KEYS = {
+        1: 'physical', 2: 'fire', 3: 'water', 4: 'air',
+        5: 'water', 6: 'earth', 7: 'air', 8: 'arcane',
+        9: 'arcane'
+    };
+    function beamElementTint(action, attacker) {
+        var dbObj = actionNoteDbObj(action, attacker);
+        var note = dbObj ? normalizeNoteText(dbObj.note) : '';
+        var m = note.match(/\$element:\s*([a-z]+)/i);
+        if (m) {
+            var named = m[1].toLowerCase();
+            if (BEAM_ELEMENT_TINTS[named] != null)
+                return BEAM_ELEMENT_TINTS[named];
+            if (BEAM_ELEMENT_ALIASES[named])
+                return BEAM_ELEMENT_TINTS[BEAM_ELEMENT_ALIASES[named]];
+        }
+        var names = ['fire', 'water', 'air', 'earth', 'physical',
+                     'arcane'];
+        for (var i = 0; i < names.length; i++) {
+            var re = new RegExp('\\$' + names[i] + '(?![\\w:])', 'i');
+            if (re.test(note)) return BEAM_ELEMENT_TINTS[names[i]];
+        }
+        var elementId = (dbObj && dbObj.damage)
+            ? dbObj.damage.elementId : 0;
+        if (elementId === -1) return BEAM_ELEMENT_TINTS.physical;
+        var key = BEAM_ELEMENT_ID_KEYS[elementId];
+        return key ? BEAM_ELEMENT_TINTS[key]
+                   : BEAM_ELEMENT_TINTS.arcane;
+    }
+
+    // helix_rise on each target of a $helix_rise action: base
+    // center at the target sprite's feet (anchor 0.5,1, so
+    // sprite x/y is the feet point on both sides), screen space.
+    // Called from _beginAction once targets are normalized, so
+    // all-target actions spawn one helix per target (deduped)
+    // and a $magical+$helix_rise skill fires the helix after the
+    // cast resolves, at execution. Shared clock (Model 1):
+    // _beginAction resets _multiHitElapsedFrames to 0 in the
+    // same call that spawns the helix, so preset age and
+    // multihit elapsed share frame zero.
     function spawnHelixRiseFx(scene, action, targets) {
         if (!scene || !targets || !targets.length) return;
         if (!window.ParticlePresets || !window.ParticlePresets.spawn) return;
@@ -315,60 +432,89 @@
         }
     }
 
-    function isBeamSequenceSkillAction(action, attacker) {
-        var skillId = actionSkillId(action, attacker);
-        if (!skillId) return false;
-        if (typeof $dataSkills === 'undefined' || !$dataSkills[skillId]) return false;
-        var note = normalizeNoteText($dataSkills[skillId].note);
-        return /\$beam_sequence\b/i.test(note);
-    }
-
-    // beam_sequence from caster to each target of a $beam_sequence
-    // skill: battler endpoints are live-tracked by the preset and
-    // height-aware (42% down from sprite top, near frame center),
-    // screen space. Called from _beginAction once targets are
-    // normalized, so all-target skills spawn one sequence per
-    // target and a $magical+$beam_sequence skill fires the beams
-    // after the cast resolves, at execution. Shared clock with
-    // $multihit (Model 1): default beams hit at frames
-    // 10/24/38/52/66 from spawn.
+    // beam_sequence from caster to each target of a
+    // $beam_sequence action: battler endpoints are live-tracked
+    // by the preset and height-aware (42% down from sprite top,
+    // near frame center), screen space. Called from _beginAction
+    // once targets are normalized, so all-target actions spawn
+    // one sequence per target (deduped; random-scope duplicate
+    // targets still take duplicate damage) and a
+    // $magical+$beam_sequence skill fires the beams after the
+    // cast resolves, at execution. Shared clock with $multihit
+    // (Model 1): default beams hit at frames 10/24/38/52/66
+    // from spawn. Audio only on the first successfully spawned
+    // sequence (N80); tint from the action element.
     function spawnBeamSequenceFx(scene, attacker, action, targets) {
         if (!scene || !attacker || !targets || !targets.length) return;
         if (!window.ParticlePresets || !window.ParticlePresets.spawn) return;
         var seen = [];
+        var spawned = 0;
+        var tint = beamElementTint(action, attacker);
         for (var i = 0; i < targets.length; i++) {
             var target = targets[i];
             if (!target || seen.indexOf(target) >= 0) continue;
             seen.push(target);
             if (target.hasFled && target.hasFled()) continue;
-            window.ParticlePresets.spawn('beam_sequence', 0, 0, {
+            var handle = window.ParticlePresets.spawn('beam_sequence', 0, 0, {
                 battler: attacker,
                 targetBattler: target,
-                space: 'screen'
+                space: 'screen',
+                tint: tint,
+                audio: spawned === 0
             });
+            if (handle) spawned++;
+            // N81: retain the handle per target so the sequence
+            // stops when that target dies or flees mid-sequence
+            // instead of firing every bolt into the corpse.
+            // wasAlive guards revive-style spawns on an already
+            // dead target: those are not stopped for being dead.
+            if (handle) {
+                if (!Array.isArray(scene._beamSequenceHandles))
+                    scene._beamSequenceHandles = [];
+                scene._beamSequenceHandles.push({
+                    target: target,
+                    handle: handle,
+                    wasAlive: !!(target.isAlive && target.isAlive())
+                });
+            }
         }
     }
 
-    function isTriSlashSkillAction(action, attacker) {
-        var skillId = actionSkillId(action, attacker);
-        if (!skillId) return false;
-        if (typeof $dataSkills === 'undefined' || !$dataSkills[skillId]) return false;
-        var note = normalizeNoteText($dataSkills[skillId].note);
-        return /\$tri_slash\b/i.test(note);
+    // N81: polled every battle frame from Scene_Battle.update.
+    // Stops a retained beam_sequence whose target died or fled
+    // after being alive; prunes finished/stopped handles.
+    function updateBeamSequenceHandles(scene) {
+        var list = scene && scene._beamSequenceHandles;
+        if (!Array.isArray(list) || !list.length) return;
+        for (var i = list.length - 1; i >= 0; i--) {
+            var entry = list[i];
+            var target = entry.target;
+            var handle = entry.handle;
+            if (!handle || !handle.active) {
+                list.splice(i, 1);
+                continue;
+            }
+            var alive = !!(target && target.isAlive && target.isAlive());
+            if (alive) entry.wasAlive = true;
+            var fled = !!(target && target.hasFled && target.hasFled());
+            if (entry.wasAlive && (!alive || fled)) {
+                if (typeof handle.stop === 'function') handle.stop();
+                list.splice(i, 1);
+            }
+        }
     }
 
-    // tri_slash at each target of a $tri_slash skill: spawn center
-    // is the target sprite's frame center (anchor-derived, same
-    // resolution as magical_cast), screen space. Called from
-    // _beginAction once targets are normalized, so all-target
-    // skills spawn one sequence per target (deduped, fled targets
-    // skipped) and a $magical+$tri_slash skill fires the slashes
-    // after the cast resolves, at execution. Shared clock with
-    // $multihit (Model 1): default hits land at frames 12/36/60
-    // from spawn, so $multihit:[3:0.34, 9:0.33, 15:0.33] (x4
-    // scaling) lands damage on the hit frames. The preset takes
-    // raw coordinates only: a moving battler is not tracked
-    // during the 72f sequence (Bugs.txt N88).
+    // tri_slash at each target of a $tri_slash action: spawn
+    // center is the target sprite's frame center (anchor-derived,
+    // same resolution as magical_cast), screen space. Called
+    // from _beginAction once targets are normalized, so
+    // all-target actions spawn one sequence per target (deduped,
+    // fled targets skipped) and a $magical+$tri_slash skill
+    // fires the slashes after the cast resolves, at execution.
+    // Shared clock with $multihit (Model 1): default hits land
+    // at frames 12/36/60 from spawn. battler: target anchors
+    // the preset to the moving battler (N88); center coords are
+    // the spawn-frame fallback.
     function spawnTriSlashFx(scene, action, targets) {
         if (!scene || !targets || !targets.length) return;
         if (!window.ParticlePresets || !window.ParticlePresets.spawn) return;
@@ -382,6 +528,7 @@
             if (!spr) continue;
             var center = battlerFrameCenter(spr);
             window.ParticlePresets.spawn('tri_slash', center.x, center.y, {
+                battler: target,
                 space: 'screen'
             });
         }
@@ -2064,6 +2211,9 @@
             case 'resolve':    this.updateResolvePhase(); break;
             case 'end':        this.updateEndPhase(); break;
         }
+        // N81: after the phase update applied any lethal hit,
+        // stop beam sequences whose target died or fled.
+        updateBeamSequenceHandles(this);
     };
 
     Scene_Battle.prototype._buildTurnQueueForBattler = function(battler) {
@@ -3387,12 +3537,19 @@
         return this._activeBattleAnims.length > 0;
     };
 
+    // $multihit:[frame:mult, ...] from the skill/item/attack
+    // note. Frames may be fractional (N78): the queued trigger
+    // is round(frame * 4) game frames, so 2.5 lands at 10f.
+    // Frame and multiplier must be finite and >= 0; any invalid
+    // token invalidates the whole tag (null), and a preset tag
+    // then falls back to its synthesized default split.
     Scene_Battle.prototype._parseMultiHitEntries = function(action, attacker) {
-        var skillId = actionSkillId(action, attacker);
-        var skill = (skillId > 0 && typeof $dataSkills !== 'undefined') ? $dataSkills[skillId] : null;
-        if (!skill || !skill.note) return null;
+        var dbObj = actionNoteDbObj(action, attacker);
+        if (!dbObj || !dbObj.note) return null;
+        var ownerLabel = ((action && action.type === 'item')
+            ? 'item #' : 'skill #') + (dbObj.id || '?');
 
-        var cleanNote = normalizeNoteText(skill.note);
+        var cleanNote = normalizeNoteText(dbObj.note);
         var match = cleanNote.match(/\$multihit:\s*\[([\s\S]*?)\]/i);
         if (!match) return null;
 
@@ -3402,16 +3559,18 @@
             var token = parts[i].trim();
             if (!token) continue;
             var segs = token.split(':');
-            var animFrame = Math.floor(Number(segs[0].trim()));
-            if (isNaN(animFrame) || animFrame < 0) {
-                console.warn('[BattleEngine] Invalid $multihit frame "' + segs[0] + '" in skill #' + skillId);
+            var frameText = segs[0].trim();
+            var animFrame = Number(frameText);
+            if (segs.length > 2 || frameText === '' ||
+                    !isFinite(animFrame) || animFrame < 0) {
+                console.warn('[BattleEngine] Invalid $multihit frame "' + segs[0] + '" in ' + ownerLabel);
                 return null;
             }
             var mult = 1.0;
             if (segs.length > 1 && segs[1].trim() !== '') {
                 var parsedMult = Number(segs[1].trim());
-                if (isNaN(parsedMult) || parsedMult < 0) {
-                    console.warn('[BattleEngine] Invalid $multihit multiplier "' + segs[1] + '" in skill #' + skillId);
+                if (!isFinite(parsedMult) || parsedMult < 0) {
+                    console.warn('[BattleEngine] Invalid $multihit multiplier "' + segs[1] + '" in ' + ownerLabel);
                     return null;
                 }
                 mult = parsedMult;
@@ -3556,6 +3715,28 @@
         var isMpHeal = !!(dbObj && dbObj.damage && dbObj.damage.type === 4);
         if (!isMpHeal && target.isUndead && target.isUndead()) {
             this._playBattlerAnimation(target, animId);
+            // Heal-on-undead queues on the same multihit clock
+            // instead of resolving at frame 0 under the preset.
+            if (multiHitEntries && multiHitEntries.length > 0 &&
+                    maxTriggerRef) {
+                for (var uIdx = 0; uIdx < multiHitEntries.length; uIdx++) {
+                    var uEntry = multiHitEntries[uIdx];
+                    var uTrig = multihitTriggerFrame(uEntry, frameStep);
+                    if (uTrig > maxTriggerRef.value)
+                        maxTriggerRef.value = uTrig;
+                    this._hitQueue.push({
+                        triggerFrame: uTrig,
+                        target: target,
+                        damage: Math.max(1,
+                            Math.floor(amount * uEntry.multiplier)),
+                        style: 'hit',
+                        hitIndex: uEntry.hitIndex,
+                        totalHits: multiHitEntries.length,
+                        action: action
+                    });
+                }
+                return;
+            }
             this.applyDamage(attacker, target, amount, 'hit', 0, 1, action);
             return;
         }
@@ -3567,7 +3748,7 @@
             for (var hIdx = 0; hIdx < totalHits; hIdx++) {
                 var entry = multiHitEntries[hIdx];
                 var hAmt = Math.max(1, Math.floor(amount * entry.multiplier));
-                var trigFrame = Math.max(0, entry.animFrame * (frameStep || 2));
+                var trigFrame = multihitTriggerFrame(entry, frameStep);
                 if (trigFrame > maxTriggerRef.value) maxTriggerRef.value = trigFrame;
                 this._hitQueue.push({
                     kind: 'heal',
@@ -3656,7 +3837,7 @@
             for (var hIdx = 0; hIdx < totalHits; hIdx++) {
                 var entry = multiHitEntries[hIdx];
                 var hitDmg = Math.max(1, Math.floor(baseDamage * styleMultiplier(style) * entry.multiplier));
-                var triggerGameFrame = Math.max(0, entry.animFrame * frameStep);
+                var triggerGameFrame = multihitTriggerFrame(entry, frameStep);
                 if (triggerGameFrame > maxTriggerRef.value) maxTriggerRef.value = triggerGameFrame;
                 this._hitQueue.push({
                     triggerFrame: triggerGameFrame,
@@ -3711,6 +3892,19 @@
         }
     };
 
+    // Database effects + note statuses + $counterstance for one
+    // target, applied together either at frame 0 (single-hit /
+    // revive / buff / scope-0 resolution) or deferred to the
+    // first queued multihit trigger (kind:'effects' queue entry
+    // fired by _fireHit before that hit's damage/healing).
+    Scene_Battle.prototype._applyActionEffects = function(attacker, action, target, dbObj) {
+        this._applyDatabaseEffects(attacker, action, target, dbObj);
+        if (window.BattleStatus && BattleStatus.applyActionStatuses && dbObj) {
+            BattleStatus.applyActionStatuses(dbObj, target);
+        }
+        if (dbObj) applyCounterStanceFromAction(dbObj, attacker, target);
+    };
+
     Scene_Battle.prototype._beginAction = function(action) {
         var attacker = (this._activeStep && this._activeStep.battler) || (action && action.attacker) || this._currentBattler;
         if (!attacker) {
@@ -3751,29 +3945,88 @@
             return;
         }
 
-        if (isHelixRiseSkillAction(action, attacker)) {
+        var dbObj = getActionDatabaseObject(action, attacker);
+        var scope = getActionScope(action, attacker);
+        var frameStep = getAnimationFrameStep(null);
+
+        // Preset hookup decision, once per action. A preset only
+        // spawns when a queued damage/heal hit can align with
+        // it: revive/buff/scope-0 resolution is frame-0, so the
+        // preset is suppressed there (warned once) and the
+        // database animation plays as normal. Multiple preset
+        // tags cannot all align with one $multihit split, so
+        // only one spawns, priority beam > tri > helix (warned
+        // once; $helix_rise+$beam_sequence spawns beam only).
+        var presetTags = actionPresetTags(action, attacker);
+        var taggedPresets = [];
+        if (presetTags.beam) taggedPresets.push('beam');
+        if (presetTags.tri) taggedPresets.push('tri');
+        if (presetTags.helix) taggedPresets.push('helix');
+        if (presetTags.beamMalformed) {
+            console.warn('[BattleEngine] $beam_sequence takes no ' +
+                'argument; ignoring the ":..." suffix.');
+        }
+        var alignable = (category === 'damage' ||
+                category === 'heal') && scope !== 0;
+        var spawnPreset = null;
+        if (taggedPresets.length > 0 && alignable &&
+                window.ParticlePresets &&
+                window.ParticlePresets.spawn) {
+            spawnPreset = taggedPresets[0];
+            if (taggedPresets.length > 1) {
+                console.warn('[BattleEngine] Multiple preset tags (' +
+                    taggedPresets.join(', ') + ') cannot align with ' +
+                    'one $multihit split; spawning ' + spawnPreset +
+                    ' only.');
+            }
+        } else if (taggedPresets.length > 0 && !alignable) {
+            console.warn('[BattleEngine] Preset tag(s) ' +
+                taggedPresets.join(', ') + ' suppressed: ' +
+                category + ' / scope ' + scope + ' resolution has ' +
+                'no queued hit to align with; resolving at frame 0.');
+        }
+
+        // $multihit (skill/item/attack note). Revive/buff/scope-0
+        // never queue hits, so their effects stay frame-0. A
+        // spawned preset with no valid authored $multihit
+        // synthesizes the preset default split so damage/healing
+        // lands on the preset hit frames, not frame 0.
+        var multiHitEntries = null;
+        if (alignable) {
+            multiHitEntries =
+                this._parseMultiHitEntries(action, attacker);
+            if (!multiHitEntries && spawnPreset) {
+                multiHitEntries = presetDefaultEntries(spawnPreset);
+            }
+        }
+        var firstTriggerFrame = null;
+        if (multiHitEntries && multiHitEntries.length > 0) {
+            for (var eIdx = 0; eIdx < multiHitEntries.length; eIdx++) {
+                var eTrig = multihitTriggerFrame(
+                    multiHitEntries[eIdx], frameStep);
+                if (firstTriggerFrame == null ||
+                        eTrig < firstTriggerFrame) {
+                    firstTriggerFrame = eTrig;
+                }
+            }
+        }
+
+        if (spawnPreset === 'helix') {
             spawnHelixRiseFx(this, action, targets);
-        }
-        if (isBeamSequenceSkillAction(action, attacker)) {
+        } else if (spawnPreset === 'beam') {
             spawnBeamSequenceFx(this, attacker, action, targets);
-        }
-        if (isTriSlashSkillAction(action, attacker)) {
+        } else if (spawnPreset === 'tri') {
             spawnTriSlashFx(this, action, targets);
         }
 
-        var dbObj = getActionDatabaseObject(action, attacker);
-        var animId = getActionAnimationId(action, attacker);
+        // A spawned preset is the animation: suppress the
+        // database animation (including the default attack
+        // animation) so nothing plays at frame 0 under it.
+        var animId = spawnPreset ? 0
+            : getActionAnimationId(action, attacker);
         var animData = (ENABLE_DB_ANIMATIONS && animId > 0 && typeof $dataAnimations !== 'undefined')
             ? $dataAnimations[animId]
             : null;
-        var frameStep = getAnimationFrameStep(animData);
-
-        var multiHitEntries = null;
-        if (category !== 'revive') {
-            multiHitEntries = (action.type === 'skill' || action.type === 'attack')
-                ? this._parseMultiHitEntries(action, attacker)
-                : null;
-        }
 
         this._multiHitMaxFrames = MAX_ACTION_WAIT_FRAMES;
         if (animData && Array.isArray(animData.frames)) {
@@ -3792,14 +4045,25 @@
             // revive resolution; remember pre-effect death so the
             // sprite revive path still runs.
             target._wasDeadBeforeEffects = target.isDead();
-            this._applyDatabaseEffects(attacker, action, target, dbObj);
-
-            if (window.BattleStatus && BattleStatus.applyActionStatuses && dbObj) {
-                BattleStatus.applyActionStatuses(dbObj, target);
-                applyCounterStanceFromAction(dbObj, attacker, target);
+            if (firstTriggerFrame != null) {
+                // Defer database effects/statuses/counterstance
+                // to the first queued hit trigger; _fireHit
+                // applies them before that hit's damage/healing.
+                this._hitQueue.push({
+                    kind: 'effects',
+                    triggerFrame: firstTriggerFrame,
+                    target: target,
+                    attacker: attacker,
+                    action: action,
+                    dbObj: dbObj,
+                    hitIndex: -1,
+                    totalHits: multiHitEntries.length
+                });
+            } else {
+                this._applyActionEffects(attacker, action, target, dbObj);
             }
 
-            if (getActionScope(action, attacker) === 0) {
+            if (scope === 0) {
                 this._playBattlerAnimation(target, animId);
             } else if (category === 'revive') {
                 this._resolveReviveTarget(attacker, action, target, animId);
@@ -3826,7 +4090,12 @@
 
         if (this._hitQueue.length > 1) {
             this._hitQueue.sort(function(a, b) {
-                return (a.triggerFrame - b.triggerFrame) || (a.hitIndex - b.hitIndex);
+                // Effects entries fire before damage/heal hits
+                // sharing their trigger frame.
+                var aFx = a.kind === 'effects' ? 0 : 1;
+                var bFx = b.kind === 'effects' ? 0 : 1;
+                return (a.triggerFrame - b.triggerFrame) ||
+                    (aFx - bFx) || (a.hitIndex - b.hitIndex);
             });
         }
 
@@ -3835,7 +4104,23 @@
     };
 
     Scene_Battle.prototype._fireHit = function(hit) {
-        if (!hit || !hit.target || !hit.target.isAlive() || (hit.target.hasFled && hit.target.hasFled())) {
+        if (!hit || !hit.target) return;
+        if (hit.kind === 'effects') {
+            // Deferred database effects/statuses/counterstance:
+            // fire even if the target died before the first hit
+            // trigger (effects may remove states / revive via
+            // database codes; status and counterstance helpers
+            // keep their own alive guards), but never on a fled
+            // target.
+            if (hit.target.hasFled && hit.target.hasFled()) return;
+            var fxAttacker = hit.attacker ||
+                (this._activeStep && this._activeStep.battler) ||
+                this._currentBattler;
+            this._applyActionEffects(fxAttacker, hit.action,
+                hit.target, hit.dbObj);
+            return;
+        }
+        if (!hit.target.isAlive() || (hit.target.hasFled && hit.target.hasFled())) {
             return;
         }
         if (hit.kind === 'heal') {

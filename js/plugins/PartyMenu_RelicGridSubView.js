@@ -297,8 +297,10 @@
 
     // S22 width single-sourced in DoctrineCore.button.width.
 
-    function createModeButton(label, keyName) {
-        var width = DC.button.width(label);
+    function createModeButton(label, keyName, explicitWidth) {
+        // S22 canonical width formula, widened to the widest label
+        // in the row so every button renders at one explicit width.
+        var width = explicitWidth || DC.button.width(label);
         var btn = DC.button.create({
             label: label, sheet: 'button', dir: IMG_DIR,
             width: width, height: BTN_RENDER_H, fontSize: BTN_FONT_SIZE,
@@ -1108,11 +1110,19 @@
 
         // One mode button toggles Equip/Unlock; its label names the
         // target mode (equip mode shows "Unlock", unlock mode shows
-        // "Equip"). Created with the wider "Unlock" label so its
-        // width remains stable; _syncModeButtons sets the label.
-        this._btnMode   = createModeButton('Unlock', 'btn_mode');
-        this._btnCancel = createModeButton('Cancel', 'btn_cancel');
-        this._btnSave   = createModeButton('Save',   'btn_save');
+        // "Equip"). All three buttons share the widest canonical
+        // width across every label they can show (Equip included),
+        // so the row geometry never shifts on a mode toggle;
+        // _syncModeButtons sets the label, DC.button keeps the
+        // explicit width across setLabel redraws.
+        var modeLabels = ['Unlock', 'Equip', 'Cancel', 'Save'];
+        var modeBtnW = 1;
+        for (var li = 0; li < modeLabels.length; li++) {
+            modeBtnW = Math.max(modeBtnW, DC.button.width(modeLabels[li]));
+        }
+        this._btnMode   = createModeButton('Unlock', 'btn_mode', modeBtnW);
+        this._btnCancel = createModeButton('Cancel', 'btn_cancel', modeBtnW);
+        this._btnSave   = createModeButton('Save',   'btn_save', modeBtnW);
 
         var modeBtns = [this._btnMode, this._btnCancel, this._btnSave];
         var btnWidths = [];
@@ -1126,9 +1136,9 @@
         this._rotateFallbackBmp = getFallbackRotateBitmap();
         this._rotateSpr = new Sprite();
 
-        // Rotate is leftmost below the inventory window. At font 14 the
-        // labeled buttons are 152 + 152 + 124px; with the 28px Rotate
-        // button and three 2px gaps, the centered row totals 462px.
+        // Rotate is leftmost below the inventory window; the three
+        // equal-width labeled buttons and three 2px gaps center as
+        // one row under the inventory column.
         var totalControlsW = ROTATE_BTN_SIZE + totalBtnW + BTN_GAP_X * 3;
         var startX = rightColX + Math.max(0, Math.floor((rightColW - totalControlsW) * 0.5));
         var controlsY = gridY + gridBoardH - BTN_RENDER_H;
@@ -1995,7 +2005,7 @@
 
     PartyMenu_RelicGridSubViewController.prototype._formatRelicBonusesText = function(relic) {
         if (!relic || !relic.itemId || !window.RelicGridCore || typeof window.RelicGridCore.getRelicMeta !== 'function') {
-            return { statsLine: 'Stats: None', skillsLine: 'Abilities: None' };
+            return { statsLine: 'Stats: None', skillsLine: '' };
         }
         var meta = window.RelicGridCore.getRelicMeta(relic.itemId);
         var labels = {
@@ -2031,7 +2041,10 @@
 
         return {
             statsLine: 'Stats: ' + (statParts.length > 0 ? statParts.join(', ') : 'None'),
-            skillsLine: 'Abilities: ' + (skillParts.length > 0 ? skillParts.join(', ') : 'None')
+            // No ability granted: hide the label entirely instead
+            // of printing 'Abilities: None'.
+            skillsLine: skillParts.length > 0 ?
+                'Abilities: ' + skillParts.join(', ') : ''
         };
     };
 
@@ -2359,10 +2372,12 @@
             Math.round(16 + INV_BONUS_OFFSET_X),
             Math.round(bonusY + 5 + INV_BONUS_OFFSET_Y),
             INV_BONUS_FONT_SIZE, '#e3e9fc', 17, Math.max(20, bmp.width - 32));
-        drawAttrText(bmp, bonusText.skillsLine,
-            Math.round(16 + INV_BONUS_OFFSET_X),
-            Math.round(bonusY + 23 + INV_BONUS_OFFSET_Y),
-            INV_BONUS_FONT_SIZE, '#a3eebd', 17, Math.max(20, bmp.width - 32));
+        if (bonusText.skillsLine) {
+            drawAttrText(bmp, bonusText.skillsLine,
+                Math.round(16 + INV_BONUS_OFFSET_X),
+                Math.round(bonusY + 23 + INV_BONUS_OFFSET_Y),
+                INV_BONUS_FONT_SIZE, '#a3eebd', 17, Math.max(20, bmp.width - 32));
+        }
 
         bmp._setDirty();
     };

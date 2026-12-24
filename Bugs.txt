@@ -1346,6 +1346,7 @@ N46. Announcement banner rebuilds every frame [Major]
              counter at 1 per announcement.
 
 N47. Preview segments are rectangles over slanted gauges [Minor]
+  STATUS: ACCEPTED/WONTFIX OP decision 2026-12-23: slant clip accepted.
   Mechanism: _placeSegment draws axis-aligned scaled 1x1 segment, not clipped to gauge
              polygon (BattleUI.js:1608-1617). At HP/MP seam MP segment from ratio 0
              paints triangular wedge over HP top rows; HP segment ending ratio 1
@@ -1374,6 +1375,7 @@ N49. Action fill half-pixel rim, enemy gauge border asymmetry [Minor]
              by 3px when full and ranked. Visual inconsistency only.
 
 N50. Enemy status strip clips, exact HP and cast icon overlap [Minor]
+  STATUS: FIXED-IN-CODE locally unpushed 2026-12-23: enemy status cap4/page flip 120f, exact HP eases above status row. Cast icon overlap residual (BattleEngine).
   Mechanism: Enemy status bitmap 110 wide, max 8 icons 16px + 2 gap = 142px centered
              negative dx (BattleEnemyHealth.js:112, 285, 395-420). Seven icons outer
              half-clipped; eight icons first/last entirely outside bitmap. Exact HP
@@ -1382,7 +1384,7 @@ N50. Enemy status strip clips, exact HP and cast icon overlap [Minor]
              state count and casting; geometry verified, live state not probed.
 
 N51. Status overflow silent, load-ready latches [Minor]
-  STATUS: PARTIAL overnight 2026-12-23: party load-ready latch already fixed at head (entry stale); enemy hearts latch + overflow indicator OPEN.
+  STATUS: FIXED-IN-CODE locally unpushed 2026-12-23: enemy hearts readiness in render key, status overflow pages both sides.
   Mechanism: Party status max 6 icons, seventh and later omitted, no overflow
              indicator (BattleUI.js:227, 2268-2295). Party _drawStatusIcons stores
              lastStatusKey before IconSet readiness check; sheet not ready on first
@@ -1408,6 +1410,7 @@ N53. Dead actor ready marker, low-HP pulse weakness [Minor]
              subtle alone; portrait frame, heart marker, face tint carry state.
 
 N54. Diamond selection motion instant [Minor]
+  STATUS: FIXED-IN-CODE locally unpushed 2026-12-23: diamond selection eases 12f easeOutCubic, interruptible.
   Mechanism: Selected scale 1.03 and radial offset +4/-3 apply in one frame, no easing;
              desaturation attaches/detaches discretely while opacity lerps
              (BattleUI.js:2650-2720). Doctrine S1/S7 deviation retained from before
@@ -1529,7 +1532,7 @@ N62. Prefix kill guard cancels handles without killing particles [Major, audit M
              animate to natural death.
 
 N63. Scene transfer/teardown bypasses restore-on-kill [Major, audit M3]
-  STATUS: OPEN.
+  STATUS: ACCEPTED/WONTFIX OP decision 2026-12-23: sprite left hidden on scene teardown.
   Mechanism: guard wraps only exported pc.clearSceneParticles
              (:1673-1680). Core clearAllParticlesAndEmitters called
              directly on SceneManager.goto/push, Scene_Base.terminate,
@@ -1549,13 +1552,13 @@ N64. Midpoint conductor unprotected, non-critical [Major, audit M4]
              unprotected.
 
 N65. onMidpoint reentrancy unguarded [Minor, audit m1]
-  STATUS: OPEN.
+  STATUS: FIXED-IN-CODE locally unpushed 2026-12-23: onMidpoint reentrancy guard.
   Mechanism: stop/kill/clear inside onMidpoint, or new teleport on same
              sprite, does not prevent arrival spawning afterward
              (:2060-2070); sprite re-hidden, onComplete fires.
 
 N66. Minimum-duration arrival flash/ring outlast completion [Minor, audit m2]
-  STATUS: OPEN.
+  STATUS: FIXED-IN-CODE locally unpushed 2026-12-23: arrival flash/ring clamped to visible duration.
   Mechanism: in-phase fixed 16f/18f (:1923-1954); at duration 22
              flash/ring decay to frame 26/28, after sprite restore.
              Visual tail only.
@@ -1567,13 +1570,13 @@ N67. Non-string custom tag crashes kill guard [Minor, audit m3]
              handle lives.
 
 N68. Extreme timeScale skips teleport completion [Minor, audit m4]
-  STATUS: OPEN.
+  STATUS: FIXED-IN-CODE locally unpushed 2026-12-23: protected conductor catch-up onUpdate before release; reentrant kill guards.
   Mechanism: core releases at age>=maxLife before onUpdate
              (ParticleCore.js:2713-2714); dt jump past 14f tail can
              skip midpoint/completion, sprite hidden, handle leaked.
 
 N69. Non-force exact kill leaves invisible conductor residue [Minor, audit m5]
-  STATUS: OPEN.
+  STATUS: FIXED-IN-CODE locally unpushed 2026-12-23: exact conductor retired on non-force kill.
   Mechanism: restore/cancel correct; protected conductor survives
              invisibly to tail expiry. Harmless residue.
 
@@ -1589,7 +1592,7 @@ all findings latent until authoring)
 ----------------------------------------------------------------------------------------------------
 
 N71. All-target helix truncation by frame spawn cap [Major, audit MAJOR-01]
-  STATUS: OPEN.
+  STATUS: ACCEPTED/WONTFIX OP decision 2026-12-23: all-target helix truncation accepted.
   Mechanism: one helix 156 particles/call (65 segments x2 + 24 motes +
              flash + conductor); ParticleCore frame cap 240 quality 0.
              2 targets: second helix line 2 truncated 19/65, flash/motes
@@ -1605,26 +1608,26 @@ N72. Action wait double-counts trigger, ~39f dead tail [Major, audit MAJOR-02]
              by 120f rise; fix scope OP decision.
 
 N73. Frame-zero side effects precede touch by 120f [Minor, audit MINOR-01]
-  STATUS: OPEN.
+  STATUS: FIXED-IN-CODE locally unpushed 2026-12-23: effects/status/counterstance deferred to first queued hit; DB animation suppressed when preset spawns.
   Mechanism: database effects/statuses and database animation apply frame 0;
              damage/healing 120f. Animation cannot be authored away
              (animationId<=0 defaults attack animation).
 
 N74. Desync paths, $helix_rise without queued hit [Minor, audit MINOR-02]
-  STATUS: OPEN.
+  STATUS: FIXED-IN-CODE locally unpushed 2026-12-23: default multihit synthesized for preset damage/heal; revive/buff/self preset suppressed with warning; item tag supported.
   Mechanism: no $multihit / invalid token / revive / buff / self /
              heal-on-undead resolve frame 0, touch/chime 120f later.
              Buff/self action ends ~24f, helix overlaps next actions.
              $helix_rise on item inert, undocumented.
 
 N75. Handle leak on scene exit mid-preset [Minor, audit MINOR-03]
-  STATUS: OPEN.
+  STATUS: FIXED-IN-CODE locally unpushed 2026-12-23: helix kill guard + core clear listener + spawn-refusal handle.
   Mechanism: ParticleCore scene clear kills conductor; _helixHandles not
              cleared, handle.active true indefinitely, onComplete never
              fires. Same on conductor spawn failure.
 
 N76. Pool occupancy and completion overshoot [Minor, audit MINOR-04]
-  STATUS: OPEN.
+  STATUS: FIXED-IN-CODE locally unpushed 2026-12-23: exact particle lives, no duration+14 overshoot.
   Mechanism: particle life duration+14=230f at opacity 0 past visual end;
              mote delay 0-3f, last motes vanish 216-219f, onComplete 216f.
 
@@ -1642,7 +1645,7 @@ MAJOR-01/02 live in data; no all-target $beam_sequence skill exists yet)
 ----------------------------------------------------------------------------------------------------
 
 N78. Live skill 26 damage drift +2..+10f vs beam hits [Major, audit MAJOR-01]
-  STATUS: OPEN.
+  STATUS: FIXED-IN-CODE locally unpushed 2026-12-23: fractional multihit frames supported, skill 26 retimed [2.5,6,9.5,13,16.5] hits 10/24/38/52/66 exact.
   Mechanism: default hits 10/24/38/52/66 (travel 10, interval 14);
              $multihit triggers multiples of 4, exact alignment impossible
              at defaults. Skill 26 triggers 12/28/44/60/76, drift grows
@@ -1659,27 +1662,27 @@ N79. Action resolve tail double-counts trigger, beam magnitudes [Major, audit MA
              overlap next action ~76f. Counter/victory/next action wait.
 
 N80. All-target beam audio triple-stack then silence [Major conditional, audit MAJOR-03]
-  STATUS: OPEN.
+  STATUS: FIXED-IN-CODE locally unpushed 2026-12-23: beam audio first spawned target only, rest audio:false.
   Mechanism: Flash1 per bolt, maxConcurrent 3, 30f stamp window, cadence
              14f. 3 targets: bolts 1/4 triple same-pitch cue, bolts 2/3/5
              silent. Parameter retune alone cannot fix both 1- and
              3-target cases. Conditional on all-target authoring.
 
 N81. Death/fled mid-sequence, beams continue, no handle [Minor, audit MINOR-01]
-  STATUS: OPEN.
+  STATUS: FIXED-IN-CODE locally unpushed 2026-12-23: per-target beam handle retained, death/fled stops sequence.
   Mechanism: target killed hit 1-4: queued hits drop, preset fires all
              5 bolts into corpse/frozen endpoint. BattleEngine discards
              spawn handle; stop('beam_sequence') stops every instance.
 
 N82. Desync / inert authoring paths [Minor, audit MINOR-02]
-  STATUS: OPEN.
+  STATUS: FIXED-IN-CODE locally unpushed 2026-12-23: synthesis/suppression/item support/malformed suffix warning; duplicate damage retained, preset deduped.
   Mechanism: no/invalid $multihit, revive, buff, self, heal-on-undead
              resolve frame 0 under 106f beams. Random scopes duplicate
              picks: 10-15 hits under 5 bolts. Item/basic-attack tag inert.
              $beam_sequence:<anything> silently defaults.
 
 N83. Frame-0 side effects, DB animation, $magical/$melee/tint [Minor, audit MINOR-03]
-  STATUS: OPEN.
+  STATUS: FIXED-IN-CODE locally unpushed 2026-12-23: effects deferred, DB anim suppressed with preset, beam element tint palette; combo one preset beam>tri>helix warned.
   Mechanism: effects/status/DB animation frame 0, 10-12f before first hit;
              animationId<=0 defaults animation 1 (skill 26 anim 0 plays
              it). Actor $melee point-blank 80px beams, enemy full length.
@@ -1693,7 +1696,7 @@ N84. First-bolt asymmetry and stale documentation [Minor, audit MINOR-04]
              tutorial tint default 0x9fd8ff vs code 0xa3d4fb.
 
 N85. Adaptive-quality bolt drops, damage without bolt [Minor, audit MINOR-05]
-  STATUS: OPEN.
+  STATUS: FIXED-IN-CODE locally unpushed 2026-12-23: beam bolts critical+protected, splash still degrades.
   Mechanism: bolts priority high, quality 2 drops ~10%, quality 3 ~25%;
              dropped bolt no audio/splash, queued damage lands invisible.
              Designed S15 degradation; bolt is core read. Low-end exposure.
@@ -1718,7 +1721,7 @@ N86. Stale helix_segment thickness calibration/documentation [Major, audit M1]
              retune computed from the comment lands 2x off.
 
 N87. Conductor loss leaks tri_slash handle [Major, audit M2]
-  STATUS: PARTIAL overnight 2026-12-23: force-kill/clear guards + spawn-refusal handle handling; no SE/onComplete on conductor refusal, scene teardown N63-class OPEN.
+  STATUS: FIXED-IN-CODE locally unpushed 2026-12-23: conductor refusal aborts cleanly, particles killed, inactive, no registry leak/onComplete.
   Mechanism: audio, completion, and _triHandles cleanup live only in the
              protected conductor particle onUpdate. If pc.spawn returns
              null for the conductor (budget refusal) or the tag is
@@ -1728,7 +1731,7 @@ N87. Conductor loss leaks tri_slash handle [Major, audit M2]
              Same class as helix N71/N72. stop() still works via killByTag.
 
 N88. No battler/character anchor or tracking for tri_slash [Major, audit M3]
-  STATUS: PARTIAL overnight 2026-12-23: anchor resolution added (battler/sprite/character, resolve once); tracking during sequence OPEN.
+  STATUS: FIXED-IN-CODE locally unpushed 2026-12-23: anchor tracking battler/sprite/character, BattleEngine passes battler:target; vanish freezes delta.
           (anchor-derived, screen space) at _beginAction, so skill use
           needs no caller-computed pixels. Anchor option and tracking
           remain unaddressed.
@@ -1739,7 +1742,7 @@ N88. No battler/character anchor or tracking for tri_slash [Major, audit M3]
              caller-computed screen pixels plus space:'screen'.
 
 N89. Custom tag collision kills shared-tag presets [Minor, audit m1]
-  STATUS: OPEN.
+  STATUS: FIXED-IN-CODE locally unpushed 2026-12-23: unique internal tag tri+helix, userTag selects instance.
   Mechanism: stop() calls killByTag(tag, true), force included. A
              caller-supplied tag shared with another preset kills that
              preset too, protected conductors included.
@@ -1752,7 +1755,7 @@ N90. Audio object overrides unvalidated [Minor, audit m2]
              applies to any replacement SE name as well.
 
 N91. Definition block static vs custom timing [Minor, audit m3]
-  STATUS: OPEN.
+  STATUS: FIXED-IN-CODE locally unpushed 2026-12-23: definition truthful defaults + custom timing re-register.
   Mechanism: definition duration 72, life 72, maxParticles 16, while
              custom interval/draw/fade reach duration 420f (interval 120,
              draw 120, fade 60). Actual particles use duration+8 life, so
@@ -1761,7 +1764,7 @@ N91. Definition block static vs custom timing [Minor, audit m3]
              not 16.
 
 N92. Fade longer than interval overlaps sequences [Minor, audit m4]
-  STATUS: OPEN.
+  STATUS: FIXED-IN-CODE locally unpushed 2026-12-23: fade clamped <= interval.
   Mechanism: fade clamps 4..60 independent of interval 8..120.
              fade > interval leaves slash 1 still fading while slash 3
              draws; total duration formula still bounds the end correctly.
@@ -1769,7 +1772,7 @@ N92. Fade longer than interval overlaps sequences [Minor, audit m4]
              at defaults.
 
 N93. Draw sweep moves both slash ends [Minor, audit m5]
-  STATUS: OPEN.
+  STATUS: FIXED-IN-CODE locally unpushed 2026-12-23: segmented stroke tail anchored fixed, verified probe.
   Mechanism: center shift (ease-1)*size*0.32 with length 0.18->1.0 size
              means the tail travels from -0.41 size to -0.50 size while
              the tip travels -0.23 to +0.50. Read is a sweep, not an
@@ -1777,13 +1780,13 @@ N93. Draw sweep moves both slash ends [Minor, audit m5]
              native test.
 
 N94. impact_star flash centered on slash offset center [Minor, audit m6]
-  STATUS: OPEN.
+  STATUS: FIXED-IN-CODE locally unpushed 2026-12-23: flash centered spawn center, scale capped size192.
   Mechanism: flash centers on the slash offset center, not a hit point,
              and rotates with slash angle. At size 384 the flash scale
              reaches 0.64 of a 128px sheet. Cosmetic.
 
 N95. claw_rake / pierce_lance registered, preloaded, unused [Minor, audit m7]
-  STATUS: OPEN.
+  STATUS: FIXED-IN-CODE locally unpushed 2026-12-23: claw_rake/pierce_lance preload removed, registration retained.
   Mechanism: both textures registered and preloaded but unused by any
              preset. Expected: punch/pierce presets not yet ordered.
              Preload cost only.
@@ -1884,3 +1887,27 @@ HELD FOR OP DECISION (consequential make/break):
 Remaining OPEN minors/conditionals not attempted overnight: N47, N49,
 N50, N52, N54-N58, N65, N66, N68, N69, N73-N76, N81-N83, N85,
 N89, N91-N95. Native OP test pending for all overnight changes.
+
+----------------------------------------------------------------------------------------------------
+DOTO+BUGS PASS 2026-12-23 (pulled 6d8c8d7; local unpushed; native test pending)
+----------------------------------------------------------------------------------------------------
+Doto 5 undone implemented + marked DONE: relic Ability:none hidden + equal
+button widths; helix motes varying fall speeds; gold cells hover snake +
+'Universal currency of the world' description, undimmed, PartyMenu+ItemSubView;
+BattleUI formation order + 2px gauge gap (moved right, goal increase gap);
+BattleEndScreen formation order.
+Bugs fixed: N50,N51,N54,N65,N66,N68,N69,N75,N76,N81,N89,N91,N95.
+HELD make-or-break/design: N63 teardown lifecycle, N71 helix spawn cap,
+N72/N79 resolve tail, N78 skill26 drift, N80 beam audio, N47 slant clip,
+N49/N52/N55-N58 conditional/obsolete, N73/N74/N82/N83 desync authoring,
+N85 quality degradation, N87/N88 partial residuals, N92-N94 visual judgment,
+C10/M9/M15/M17/M24 partials + design-held items.
+
+-----------------------------------------------------------------------------------------------------
+HELD DECISIONS PASS 2026-12-23 (local unpushed; native test pending)
+-----------------------------------------------------------------------------------------------------
+OP decisions: N63 leave hidden ACCEPTED; N71 truncation ACCEPTED; N47 slant clip ACCEPTED;
+N78 skill26 multihit retimed exact via fractional frames; N80 beam audio once;
+desync/quality/visual residuals fixed: N73 N74 N82 N83 N85 N87 N88 N92 N93 N94.
+Gauge gap verified rightwards away from frame: GAUGE_X=FRAME_W+2=63.
+Still held: N72/N79 resolve tail (no decision given this pass).

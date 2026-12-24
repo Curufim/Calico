@@ -119,6 +119,11 @@
 
     var POPUP_BACK_DIM_OPACITY  = 140;
     var DISABLED_CELL_OPACITY   = 130;
+    // Gold cells are hoverable presentation: snake + this
+    // description on hover, never selectable or usable, and
+    // never dimmed like an unusable item.
+    var GOLD_NAME               = 'Gold';
+    var GOLD_DESCRIPTION        = 'Universal currency of the world';
 
     var BTN_VIBRATE_FRAMES      = DC.motion.FAST;
     var BTN_VIBRATE_AMP_X       = 2.2;
@@ -564,6 +569,9 @@
 
         this._hoverKey = '';
         this._hoverPayload = null;
+        this._goldHoverIndex = -1;
+        this._goldDescEntry = null;
+        this._goldDescProgress = 0;
         this._coinBmp = loadUiSprite('coin');
         this._coinAnimator = DC.coin.createAnimator();
         this._coinIconSprites = [];
@@ -605,6 +613,44 @@
 
     PartyMenu_ItemSubViewController.prototype._resetHoverTooltip = function() {
         if (this._tooltipSpr) this._tooltipSpr.hide();
+    };
+
+    // Gold hover is transient pointer state only: _selectedIndex
+    // (keyboard selection / item use) never lands on a gold entry.
+    PartyMenu_ItemSubViewController.prototype._goldHoverEntry =
+            function() {
+        if (this._goldHoverIndex < 0) return null;
+        var entries = this._entries();
+        var entry = entries[this._goldHoverIndex];
+        return (entry && entry.gold) ? entry : null;
+    };
+
+    PartyMenu_ItemSubViewController.prototype._goldHoverSprite =
+            function() {
+        if (this._goldHoverIndex < 0) return null;
+        var sp = this._findCellSprite(this._goldHoverIndex);
+        return (sp && sp._entry && sp._entry.gold) ? sp : null;
+    };
+
+    PartyMenu_ItemSubViewController.prototype._setGoldHover =
+            function(index, playSe) {
+        if (this._goldHoverIndex === index) return false;
+        this._goldHoverIndex = index;
+        if (index >= 0) {
+            this._goldDescEntry = this._goldHoverEntry();
+            if (playSe) DC.audio.hover();
+        } else if (this._selectedItem()) {
+            // Item description replaces gold at once; the snapshot
+            // only survives a gold-only fade-out (see update()).
+            this._goldDescEntry = null;
+        }
+        this._refreshDescription();
+        return true;
+    };
+
+    PartyMenu_ItemSubViewController.prototype._clearGoldHover =
+            function() {
+        return this._setGoldHover(-1, false);
     };
 
     PartyMenu_ItemSubViewController.prototype._getCursorXY = function() {
@@ -711,6 +757,9 @@
         this._popupSelRect.init = false;
         this._hoverKey = '';
         this._hoverPayload = null;
+        this._goldHoverIndex = -1;
+        this._goldDescEntry = null;
+        this._goldDescProgress = 0;
         this._resetHoverTooltip();
         DC.coin.resetAnimator(this._coinAnimator);
         this._lastCoinReady = !!(this._coinBmp &&
@@ -739,13 +788,17 @@
         this._openProgress = 0;
         this._dropdownOpen = false;
         this._dropdownContainer.visible = false;
+        this._goldHoverIndex = -1;
+        this._goldDescEntry = null;
+        this._goldDescProgress = 0;
         this._resetHoverTooltip();
 
         if (this._scene._snakeSprite) this._scene._snakeSprite.visible = true;
     };
 
     // Rendered cells: 99-capped item stacks (party inventory only,
-    // equipped excluded), then non-selectable gold stacks.
+    // equipped excluded), then gold stacks: hoverable for snake +
+    // description, never selectable/usable.
     PartyMenu_ItemSubViewController.prototype._entries = function() {
         // Layout/snake read entries every frame; cache by inventory
         // signature so a large gold total does not rebuild every
@@ -919,6 +972,8 @@
         var entries = this._entries();
         if (entries.length <= 0) {
             this._selectedIndex = -1;
+            this._goldHoverIndex = -1;
+            this._goldDescEntry = null;
             this._scrollHintSprite.bitmap.clear();
             return;
         }
@@ -960,8 +1015,9 @@
             cellSpr._anchorY = geom.y;
             cellSpr._vibrateFrames = 0;
             cellSpr._wiggleFrames = 0;
-            // Gold is non-selectable presentation, not disabled:
-            // full opacity, no snake/description/use path.
+            // Gold is hoverable presentation, not disabled: full
+            // opacity (never dimmed), snake + description on
+            // hover, but no selection/use path.
             cellSpr._targetOpacity = (entry.gold || usable) ?
                 255 : DISABLED_CELL_OPACITY;
             cellSpr.opacity = cellSpr._targetOpacity;
@@ -994,6 +1050,13 @@
             this._cellSprites.push(cellSpr);
         }
 
+        // Scroll/refresh can move the hovered gold cell out of the
+        // visible row window: drop the hover so snake/description
+        // return to the keyboard selection instead of a stale cell.
+        if (this._goldHoverIndex >= 0 && !this._goldHoverSprite()) {
+            this._clearGoldHover();
+        }
+
         var sb = this._scrollHintSprite.bitmap;
         sb.clear();
         if (this._totalRows > this._visibleRows) {
@@ -1008,19 +1071,25 @@
     };
 
     PartyMenu_ItemSubViewController.prototype._refreshDescription = function() {
-        var item = this._selectedItem();
+        // Hovered gold owns the description area while hovered;
+        // the snapshot keeps it readable through the gold-only
+        // fade-out. Selection itself stays on the item.
+        var goldEntry = this._goldHoverEntry() ||
+            (!this._selectedItem() ? this._goldDescEntry : null);
+        var item = goldEntry ? null : this._selectedItem();
         var bmp = this._descTextSprite.bitmap;
         bmp.clear();
 
-        if (!item) {
+        if (!goldEntry && !item) {
             this._itemDivider.visible = false;
             return;
         }
 
         this._itemDivider.visible = true;
-        this._itemDivider.setItemName(item.name);
+        this._itemDivider.setItemName(goldEntry ? GOLD_NAME : item.name);
 
-        var rawLines = String(item.description || '').split(/\r?\n/);
+        var rawLines = String(goldEntry ? GOLD_DESCRIPTION :
+            (item.description || '')).split(/\r?\n/);
         var maxTextW = Math.round(PANEL_WIDTH * DESC_WIDTH_RATIO) - this._descTextLeftInset - this._descTextRightInset;
         var lines = [];
         for (var li = 0; li < rawLines.length; li++) {
@@ -1121,8 +1190,17 @@
         var p = DC.motion.clamp01(openProgress != null ? openProgress : 1);
         var eased = DC.motion.easeOutCubic(p);
 
-        var hasDesc = !!this._selectedItem();
-        var topH = hasDesc ? (DESC_HEIGHT + this._dividerZoneH) : 0;
+        var hasItemDesc = !!this._selectedItem();
+        // Gold-only inventory has no selected item reserving the
+        // description area, so hover reveals it with an eased
+        // expansion (P1/P3) instead of a layout jump; with an item
+        // selected the area is already reserved and only the
+        // content swaps.
+        var descProgress = hasItemDesc ? 1 :
+            DC.motion.easeOutCubic(this._goldDescProgress || 0);
+        var hasDesc = hasItemDesc || descProgress > 0.001;
+        var topH = Math.round((DESC_HEIGHT + this._dividerZoneH) *
+            descProgress);
         var totalH = topH + this._curMainH;
 
         this._panelBaseX = Math.round((Graphics.width - PANEL_WIDTH) * 0.5 + HORIZONTAL_OFFSET_X);
@@ -1146,6 +1224,8 @@
         var descX = Math.round((PANEL_WIDTH - this._descW) * 0.5);
         this._descWindow.visible = hasDesc;
         this._descTextSprite.visible = hasDesc;
+        this._descWindow.opacity = Math.round(255 * descProgress);
+        this._descTextSprite.opacity = Math.round(255 * descProgress);
         if (hasDesc) {
             this._descWindow.x = descX;
             this._descWindow.y = 0;
@@ -1157,9 +1237,10 @@
         this._itemDivider.update();
         var badgeW = this._itemDivider.badgeWidth();
         var badgeH = this._itemDivider.badgeHeight();
-        var gapCenterY = hasDesc
-            ? (DESC_HEIGHT + this._dividerZoneH * 0.5)
-            : (this._dividerZoneH * 0.5);
+        var gapCenterY = (DESC_HEIGHT + this._dividerZoneH * 0.5) *
+            descProgress;
+        this._itemDivider.visible = hasDesc;
+        this._itemDivider.opacity = Math.round(255 * descProgress);
         this._itemDivider.x = Math.round((PANEL_WIDTH - badgeW) * 0.5);
         this._itemDivider.y = Math.round(gapCenterY - badgeH * 0.5);
 
@@ -1184,6 +1265,22 @@
     // ================================================================
     // Live Focus Bounds & Two-Snake Perimeter Focus Cursor
     // ================================================================
+    PartyMenu_ItemSubViewController.prototype._cellBounds =
+            function(sp, geom) {
+        var sx = sp.scale ? sp.scale.x : 1;
+        var sy = sp.scale ? sp.scale.y : 1;
+        var w = geom.w * sx;
+        var h = geom.h * sy;
+        var ax = sp.anchor ? sp.anchor.x : 0;
+        var ay = sp.anchor ? sp.anchor.y : 0;
+        return {
+            x: sp.x - ax * w,
+            y: sp.y - ay * h,
+            w: w,
+            h: h
+        };
+    };
+
     PartyMenu_ItemSubViewController.prototype._getFocusBounds = function() {
         var cols = this._activeCols || 1;
         var visSlot = Math.max(0, this._selectedIndex - this._scrollRow * cols);
@@ -1191,24 +1288,33 @@
         for (var i = 0; i < this._cellSprites.length; i++) {
             var sp = this._cellSprites[i];
             if (sp && sp._entryIndex === this._selectedIndex) {
-                var sx = sp.scale ? sp.scale.x : 1;
-                var sy = sp.scale ? sp.scale.y : 1;
-                var w = geom.w * sx;
-                var h = geom.h * sy;
-                var ax = sp.anchor ? sp.anchor.x : 0;
-                var ay = sp.anchor ? sp.anchor.y : 0;
-                return {
-                    x: sp.x - ax * w,
-                    y: sp.y - ay * h,
-                    w: w,
-                    h: h
-                };
+                return this._cellBounds(sp, geom);
             }
         }
         return geom;
     };
 
     PartyMenu_ItemSubViewController.prototype._syncSnakeCursor = function(instant) {
+        // Hovered gold takes the snake (same glide/color as an item
+        // cell) without becoming the selection; keyboard movement
+        // clears the hover and the snake returns to the item.
+        var goldSpr = !this._dropdownOpen ? this._goldHoverSprite() : null;
+        if (goldSpr) {
+            var cols0 = this._activeCols || 1;
+            var goldSlot = Math.max(0,
+                goldSpr._entryIndex - this._scrollRow * cols0);
+            var gg = this._cellBounds(goldSpr,
+                this._cellGeometry(goldSlot));
+            var goldSnap = instant || !this._selRect.init;
+            this._selRect.init = true;
+            this._curSnakeRgb.r += (SNAKE_HEAD_RGB.r - this._curSnakeRgb.r) * COLOR_LERP_SPD;
+            this._curSnakeRgb.g += (SNAKE_HEAD_RGB.g - this._curSnakeRgb.g) * COLOR_LERP_SPD;
+            this._curSnakeRgb.b += (SNAKE_HEAD_RGB.b - this._curSnakeRgb.b) * COLOR_LERP_SPD;
+            this._snakeBorder.setColors(this._curSnakeRgb,
+                DC.state.desaturateRgb(this._curSnakeRgb, SNAKE_TAIL_DESAT, SNAKE_TAIL_DARKEN));
+            this._snakeBorder.showRect(gg.x, gg.y, gg.w, gg.h, goldSnap);
+            return;
+        }
         var entries = this._entries();
         this._clampSelection(entries);
         var cols = this._activeCols || 1;
@@ -1363,6 +1469,7 @@
             }
             return;
         }
+        this._clearGoldHover();
         if (this._totalRows > this._visibleRows) {
             var maxScroll = this._totalRows - this._visibleRows;
             var nextRow = Math.max(0, Math.min(maxScroll, this._scrollRow + dir));
@@ -1434,6 +1541,10 @@
     };
 
     PartyMenu_ItemSubViewController.prototype._moveSelection = function(dCol, dRow) {
+        // Keyboard navigation stays on items and reclaims the
+        // snake/description from a parked gold hover, even when
+        // the selection itself cannot move (single item).
+        this._clearGoldHover();
         var entries = this._entries();
         this._clampSelection(entries);
         var count = this._selectableCount(entries);
@@ -1524,6 +1635,7 @@
     };
 
     PartyMenu_ItemSubViewController.prototype._activateFocus = function() {
+        this._clearGoldHover();
         var item = this._selectedItem();
         var cellSpr = this._findCellSprite(this._selectedIndex);
         if (!item || !this._isUsableInMenu(item)) {
@@ -1638,15 +1750,22 @@
             this._lastMouseY = my;
 
             var hit = this._hitTestAt(mx, my);
-            if (moved && hit) {
-                if (hit.target === 'popup_card' && this._dropdownIndex !== hit.index) {
+            if (moved) {
+                if (hit && hit.target === 'popup_card' && this._dropdownIndex !== hit.index) {
                     this._dropdownIndex = hit.index;
                     DC.audio.hover();
                     this._syncPopupPreview();
-                } else if (hit.target === 'item_cell' && this._selectedIndex !== hit.index) {
-                    this._selectedIndex = hit.index;
-                    DC.audio.hover();
-                    this._refreshDescription();
+                } else if (hit && hit.target === 'gold_cell') {
+                    this._setGoldHover(hit.index, true);
+                } else if (hit && hit.target === 'item_cell') {
+                    this._clearGoldHover();
+                    if (this._selectedIndex !== hit.index) {
+                        this._selectedIndex = hit.index;
+                        DC.audio.hover();
+                        this._refreshDescription();
+                    }
+                } else if (!hit || hit.target !== 'popup_card') {
+                    this._clearGoldHover();
                 }
             }
 
@@ -1663,7 +1782,13 @@
                         this._dropdownOpen = false;
                         this._dropdownContainer.visible = false;
                         DC.audio.cancel();
+                    } else if (hit.target === 'gold_cell') {
+                        // Tap/click shows snake + description only;
+                        // gold is never usable from here.
+                        this._setGoldHover(hit.index,
+                            this._goldHoverIndex !== hit.index);
                     } else if (hit.target === 'item_cell') {
+                        this._clearGoldHover();
                         this._selectedIndex = hit.index;
                         this._refreshDescription();
                         this._activateFocus();
@@ -1697,6 +1822,20 @@
 
         this._curMainW += (this._targetMainW - this._curMainW) * WINDOW_RESIZE_SPEED;
         this._curMainH += (this._targetMainH - this._curMainH) * WINDOW_RESIZE_SPEED;
+
+        // Gold-only description reveal/collapse (S19 standard).
+        var descTarget = (this._selectedItem() ||
+            this._goldHoverIndex >= 0) ? 1 : 0;
+        if (this._goldDescProgress !== descTarget) {
+            var descStep = 1 / DC.motion.STANDARD;
+            this._goldDescProgress = descTarget > this._goldDescProgress ?
+                Math.min(descTarget, this._goldDescProgress + descStep) :
+                Math.max(descTarget, this._goldDescProgress - descStep);
+            if (this._goldDescProgress <= 0 && this._goldDescEntry) {
+                this._goldDescEntry = null;
+                this._refreshDescription();
+            }
+        }
 
         this._applyLayout(this._openProgress);
         this._syncSnakeCursor(false);

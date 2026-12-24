@@ -57,8 +57,10 @@
  * green lines (#38b764 / #a7f070) draw upward from opposite sides
  * of a 128px-wide base as a narrowing double helix, touch at the
  * top 168px above the spawn point after 120f, and burst into 24
- * motes that fall 84px over 64f at full opacity, then fade out
- * over 32f (216f total). The
+ * motes that fall ~84px (+-14px jitter) at varying per-mote
+ * speeds (fall duration 0.62..1.00 of the 64f fall phase) at
+ * full opacity, then fade out over the remaining burst frames
+ * (216f total). The
  * bottom end of each line trails off snake-style, fading through
  * white (#f4f4f4) to transparent as the lines lengthen; the
  * touch explosion fades both lines out completely. Rendered
@@ -81,10 +83,12 @@
  * completion a soft fade front travels the same direction
  * over 20f, independent of the next slash (total 80f).
  * Slash1 SE per slash, pitch rising 100/112/125.
- * Manual spawn may anchor once via opts.targetBattler/battler
+ * Manual spawn may anchor via opts.targetBattler/battler
  * or targetSprite/sprite (sprite frame center, screen space)
- * or targetCharacter/character (world space); a moving target
- * is not tracked after spawn.
+ * or targetCharacter/character (world space). The anchor
+ * center is re-resolved every frame and the whole sequence
+ * follows its delta from the spawn center (opts.track:false
+ * pins it); a vanished anchor freezes the last delta.
  * See ParticlesTutorial.txt tri_slash section for options.
  *
  * Presets: rain, snow, waterfall_mist, torch, chimney_smoke, pollen,
@@ -121,7 +125,10 @@
         'dust_a','dust_b','flame_a','flame_b','frost_a','frost_b','bolt_a','bolt_b',
         'halo_a','halo_b','diamond_a','diamond_b','smoke_flip','flame_flip','spark_flip',
         'ring_flip','splash_flip','rune_flip','hexagram','slash_straight','helix_segment',
-        'claw_rake','pierce_lance','impact_star'];
+        'impact_star'];
+    // N95: claw_rake / pierce_lance stay registered as known
+    // textures in ParticleCore (future punch/pierce presets) but
+    // are not preloaded here while no preset uses them.
     var _registered = false;
     var _handles = [];
 
@@ -324,10 +331,16 @@
                 colorStart:0x38b764,colorEnd:0xa7f070,fieldResponse:0,
                 audio:{spawn:'Ice5',volume:50,pitch:100,cooldown:0,maxConcurrent:2}},
             // Sequenced in spawnTriSlash; 3 straight slashes at
-            // equal interval, hit frames 12/36/60 default.
+            // equal interval, hit frames 12/36/60 default. N91:
+            // duration/life/maxParticles describe the default
+            // instance truthfully (80f total, +8f particle life,
+            // 48 segments + 3 impact stars + 1 conductor);
+            // spawnTriSlash re-registers these fields with the
+            // actual timing when custom interval/draw/fade differ,
+            // and each handle carries its own duration/hits.
             tri_slash: {images:['slash_straight','impact_star'],
                 layer:'overlay',space:'world',blend:'normal',interval:999,
-                burstCount:1,duration:72,maxParticles:16,life:72,
+                burstCount:1,duration:80,maxParticles:52,life:88,
                 scaleStart:1,scaleEnd:1,opacityStart:255,opacityEnd:0,
                 colorStart:0xf4f4f4,colorEnd:0x73eff7,fieldResponse:0,
                 audio:{spawn:'Slash1',volume:60,pitch:100,cooldown:0,maxConcurrent:3}},
@@ -1084,8 +1097,11 @@
     // instead of firing along a fallback line.
     // Degradation order under pool/quality pressure (S15): splash
     // sparks and halo segments degrade first; conductor, endpoint
-    // caps and the white core segments are critical + protected and
-    // survive. Explicit stop force-kills the protected skeleton.
+    // caps, the white core segments and the beam_sequence bolts
+    // (N85: at most 3 in flight, 5 per default sequence) are
+    // critical + protected and survive, so adaptive quality and
+    // the per-frame spawn cap cannot drop a core bolt. Explicit
+    // stop force-kills the protected skeleton.
     var _laserSeq = 0;
     var _laserHandles = [];
     function laserWarn(msg) {
@@ -1422,11 +1438,17 @@
             // no tail behind the origin, no full-opacity bolt parked
             // on the origin; splash fires the frame the tip arrives,
             // then the bolt shrinks into the impact over 2f.
+            // N85: the bolt is the core visual (default sequence
+            // fires 5, at most 3 concurrently), so it spawns
+            // critical + protected like the conductor/caps;
+            // adaptive quality and the frame cap degrade the
+            // splash/halo instead of dropping a bolt.
             return laserSpawn(L, {
                 image:'beam_a', x:L.from.x, y:L.from.y,
                 life:travel + 2, rotation:L.angle * 180 / Math.PI,
                 layer:'overlay', space:L.space, blend:'add',
-                tag:L.tag, priority:L.priority, fieldResponse:0,
+                tag:L.tag, priority:'critical', protected:true,
+                fieldResponse:0,
                 scaleXStart:0.01, scaleXEnd:0.01,
                 scaleYStart:L.width / 64, scaleYEnd:L.width / 64,
                 opacityStart:0, opacityEnd:0,
@@ -1785,7 +1807,17 @@
                 // cancel handles or restore sprites either.
                 var snapshot = _teleportHandles.slice();
                 for (var i = snapshot.length - 1; i >= 0; i--) {
-                    if (snapshot[i].tag === tag) snapshot[i]._cancel();
+                    if (snapshot[i].tag === tag) {
+                        snapshot[i]._cancel();
+                        // N69: a non-force kill exempts the protected
+                        // conductor, which would otherwise survive
+                        // invisibly to tail expiry after the cancel
+                        // already restored the sprite. Retire the
+                        // exact conductor particle; the shared-tag
+                        // visuals still die through origKill below.
+                        if (pc.killParticle && snapshot[i].conductor)
+                            pc.killParticle(snapshot[i].conductor);
+                    }
                 }
                 return origKill.call(pc, tag, force);
             };
@@ -2044,10 +2076,13 @@
         add({
             image: 'laser_cap', scaleStart: 1, scaleEnd: 1,
             onUpdate: function(p) {
+                // N66: arrival flash/ring clamp to the visible
+                // window like departure; at minimum duration the
+                // fixed 16f/18f tails outlasted sprite restore.
                 var flashDur = Math.min(16, visibleDuration);
                 var ft = dir === 'out'
                     ? (p.age - (visibleDuration - flashDur)) / flashDur
-                    : (p.age - effectOffset) / 16;
+                    : (p.age - effectOffset) / flashDur;
                 if (ft < 0 || ft > 1) { p.opacity = 0; return; }
                 var s = (radius * 2.4 / 64) * (0.45 + 1.15 * easeInOut(ft));
                 p.x = x; p.y = y; p.rotation = p.age * 0.06;
@@ -2064,7 +2099,7 @@
                 var ringDur = Math.min(18, visibleDuration);
                 var ft = dir === 'out'
                     ? (p.age - (visibleDuration - ringDur)) / ringDur
-                    : (p.age - effectOffset) / 18;
+                    : (p.age - effectOffset) / ringDur;
                 if (ft < 0 || ft > 1) { p.opacity = 0; return; }
                 var r = radius * (0.35 + 1.9 * easeInOut(ft));
                 p.x = x; p.y = y; p.rotation = 0;
@@ -2192,6 +2227,12 @@
                         try { opts.onMidpoint(); }
                         catch (e) { laserWarn('teleport onMidpoint threw: ' + e); }
                     }
+                    // N65: onMidpoint may reentrantly stop/kill this
+                    // teleport or start a new one on the same sprite
+                    // (overlap guard cancels this handle). Either way
+                    // the arrival must not spawn afterward and
+                    // re-hide the restored sprite.
+                    if (handle._tpCancelled || !p.active) return;
                     var inOpts = merge(opts, {tag: tag, duration: duration,
                         _tpCombined: true, _tpState: outOpts._tpState || null});
                     handle.into = spawnTeleportPhase(dest.x, dest.y, inOpts, 'in');
@@ -2236,13 +2277,54 @@
     // end trailing off through white to transparent snake-style;
     // at 120 the lines touch at (x, y-168), a soft chime sounds,
     // 24 motes burst radially, and both lines fade out completely
-    // over the first 16f of the explosion. Motes then fall 84px
-    // over 64f at full opacity before fading out over the final
-    // 32f (still sinking slowly), reaching zero by 216.
+    // over the first 16f of the explosion. Motes then fall ~84px
+    // (+-14px) at varying per-mote speeds (fall duration
+    // 0.62..1.00 of the 64f fall phase) at full opacity before
+    // fading out over their remaining burst frames (still
+    // sinking slowly), every mote reaching zero by 216.
     // opts.duration scales the whole timeline keeping the
     // 120/96 rise/explosion split.
     var _helixSeq = 0;
     var _helixHandles = [];
+    // N75: external kill / scene clear removes the protected
+    // conductor; cancel matching handles first so handle.active
+    // and the registry do not leak. Exact internal-tag match only.
+    // Scene clears also run inside ParticleCore (goto/push/
+    // terminate), bypassing the public clearSceneParticles
+    // wrapper, so a core clear listener cancels every live helix.
+    function helixCancelAll() {
+        var snapshot = _helixHandles.slice();
+        for (var i = snapshot.length - 1; i >= 0; i--) {
+            snapshot[i]._cancel();
+        }
+    }
+    function helixInstallKillGuard(pc) {
+        if (!pc || pc._helixKillGuard) return;
+        pc._helixKillGuard = true;
+        var origKill = pc.killByTag;
+        if (typeof origKill === 'function') {
+            pc.killByTag = function(tag, force) {
+                var snapshot = _helixHandles.slice();
+                for (var i = snapshot.length - 1; i >= 0; i--) {
+                    if (snapshot[i].tag === tag) {
+                        snapshot[i]._cancel();
+                        if (pc.killParticle && snapshot[i].conductor)
+                            pc.killParticle(snapshot[i].conductor);
+                    }
+                }
+                return origKill.call(pc, tag, force);
+            };
+        }
+        var origClear = pc.clearSceneParticles;
+        if (typeof origClear === 'function') {
+            pc.clearSceneParticles = function() {
+                helixCancelAll();
+                return origClear.apply(pc, arguments);
+            };
+        }
+        if (typeof pc.addClearListener === 'function')
+            pc.addClearListener(helixCancelAll);
+    }
     function helixMixTint(a, b, t) {
         t = Math.max(0, Math.min(1, t));
         var r = Math.round(((a >> 16) & 255) + (((b >> 16) & 255) - ((a >> 16) & 255)) * t);
@@ -2253,6 +2335,7 @@
     function spawnHelixRise(x, y, opts) {
         var pc = core(); if (!pc) return null;
         opts = opts || {};
+        helixInstallKillGuard(pc);
         if (!laserFinite(x) || !laserFinite(y)) {
             laserWarn('helix_rise spawn coordinates non-finite; spawn aborted.');
             return null;
@@ -2261,9 +2344,10 @@
         var duration = Math.round(laserClamp(opts.duration, 30, 600, 216));
         var rise = Math.max(10, Math.round(duration * 120 / 216));
         var burst = Math.max(10, duration - rise);
-        // Mote fall/fade split inside the burst phase: fall 84px
-        // at full opacity (64f of the default 96f burst), then
-        // fade out over the remainder (32f default).
+        // Nominal mote fall/fade split inside the burst phase:
+        // fall ~84px at full opacity over up to moteFall frames
+        // (64f of the default 96f burst; per-mote duration varies
+        // 0.62..1.00 of it), then fade over the remaining frames.
         var moteFall = Math.max(1, Math.round(burst * 2 / 3));
         var moteFade = Math.max(1, burst - moteFall);
         var height = laserClamp(opts.height, 48, 480, 168);
@@ -2280,9 +2364,22 @@
         var secondary = (opts.tint == null && opts.colorStart == null)
             ? 0xa7f070 : brightenTint(primary, 0.55);
         var white = 0xf4f4f4;
-        var tag = opts.tag || ('particlepreset:helix_rise:' + (++_helixSeq));
+        // Unique internal tag per instance (N89 class): a caller
+        // tag shared with another preset must not make stop()
+        // force-kill that preset. opts.tag is kept as handle.userTag
+        // and still selects this instance in ParticlePresets.stop.
+        var userTag = (typeof opts.tag === 'string' && opts.tag)
+            ? opts.tag : null;
+        if (opts.tag != null && !userTag)
+            laserWarn('helix_rise non-string/empty tag ignored.');
+        var tag = 'particlepreset:helix_rise:' + (++_helixSeq) +
+            ':' + Math.floor(Math.random() * 1000000000);
         var touchX = x, touchY = y - height;
-        var life = duration + 14;
+        // N76: no blanket +14f tail. Each particle class carries
+        // only its visible life (lines/flash below, motes and the
+        // conductor end exactly at duration; the core conductor
+        // catch-up fires completion on the death frame).
+        var life = duration;
         var particles = [];
         var seed = (opts.seed != null && isFinite(Number(opts.seed)))
             ? (Number(opts.seed) >>> 0) || 1 : 0;
@@ -2341,6 +2438,7 @@
                     var thick = 9 + (3 - 9) * s;
                     add({
                         image: 'helix_segment', blend: 'normal',
+                        life: rise + 17,
                         scaleStart: 1, scaleEnd: 1,
                         onUpdate: function(p) {
                             var head = headAt(p.age);
@@ -2387,6 +2485,7 @@
         // Touch flash: brief white-green glow at the meeting point.
         add({
             image: 'glow', scaleStart: 1, scaleEnd: 1,
+            life: rise + 19,
             onUpdate: function(p) {
                 var ft = (p.age - rise) / 18;
                 if (ft < 0 || ft > 1) { p.opacity = 0; return; }
@@ -2400,14 +2499,20 @@
             }
         });
         // Explosion: 24 motes burst radially from the touch point,
-        // fall ~84px over the fall phase at full opacity, then fade
-        // out over the fade phase while still sinking slowly.
-        // Analytic path from age, frame-rate independent. The
-        // radial y-offset decays to zero as the fall completes.
-        // Per-mote fall distance jitters +-14px around 84px, so
-        // motes start fading at varied heights, not one line.
+        // fall ~84px at full opacity, then fade out while still
+        // sinking slowly. Analytic path from age, frame-rate
+        // independent. The radial y-offset decays to zero as the
+        // fall completes. Per-mote fall distance jitters +-14px
+        // around 84px AND per-mote fall duration varies over
+        // 0.62..1.00 of the fall phase (OP doto order), so motes
+        // fall at genuinely varying speeds and start fading at
+        // varied times and heights, not one line. Total duration,
+        // handle and onComplete timing are unchanged: every mote
+        // finishes fading by the burst end (N76; the spawn delay
+        // no longer pushes the last motes past completion).
         var moteCount = Math.round(laserClamp(opts.motes, 4, 64, 24));
         var moteFallDistances = [];
+        var moteFallDurations = [];
         for (var m = 0; m < moteCount; m++) {
             (function(m) {
                 var ang = (m / moteCount) * Math.PI * 2 + rnd() * 0.5;
@@ -2419,7 +2524,11 @@
                     ((m % 2) ? primary : secondary);
                 var delay = Math.floor(rnd() * 4);
                 var fallDist = 84 + (rnd() * 28 - 14);
+                var fallDur = Math.max(1,
+                    moteFall * (0.62 + rnd() * 0.38));
+                var fadeDur = Math.max(1, burst - delay - fallDur);
                 moteFallDistances.push(fallDist);
+                moteFallDurations.push(fallDur);
                 add({
                     image: (m % 3 === 0) ? 'mote' :
                         ((m % 3 === 1) ? 'mote_a' : 'mote_b'),
@@ -2427,9 +2536,11 @@
                     scaleStart: size, scaleEnd: size,
                     onUpdate: function(p) {
                         var age = p.age - rise - delay;
-                        if (age < 0 || age > burst) { p.opacity = 0; return; }
-                        var fallT = clamp01(age / moteFall);
-                        var fadeT = clamp01((age - moteFall) / moteFade);
+                        if (age < 0 || age > burst - delay) {
+                            p.opacity = 0; return;
+                        }
+                        var fallT = clamp01(age / fallDur);
+                        var fadeT = clamp01((age - fallDur) / fadeDur);
                         // Damped radial travel; radial y decays out
                         // as the jittered ~84px fall (gravity-eased)
                         // completes.
@@ -2486,25 +2597,55 @@
                 }
             }
         });
+        var conductorLost = false;
+        var lostParticlesKilled = false;
         var handle = {
-            name: 'helix_rise', tag: tag, particles: particles,
+            name: 'helix_rise', tag: tag, userTag: userTag,
+            particles: particles,
             conductor: conductor, duration: duration, rise: rise,
             burst: burst, moteFall: moteFall, moteFade: moteFade,
             moteFallDistances: moteFallDistances,
+            moteFallDurations: moteFallDurations,
             height: height, width: width,
             touch: {x: touchX, y: touchY},
             getParticles: function() { return particles.slice(); },
-            stop: function() {
-                if (finished || cancelled) return false;
+            _cancel: function() {
+                if (finished || (cancelled && !conductorLost))
+                    return false;
                 cancelled = true;
                 var hi = _helixHandles.indexOf(handle);
                 if (hi >= 0) _helixHandles.splice(hi, 1);
+                return true;
+            },
+            stop: function() {
+                // Conductor lost at spawn: handle is already
+                // inactive, but stop() still kills the remaining
+                // line/mote particles once (N75).
+                if (conductorLost) {
+                    if (lostParticlesKilled) return false;
+                    lostParticlesKilled = true;
+                    handle._cancel();
+                    pc.killByTag(tag, true);
+                    return true;
+                }
+                if (!handle._cancel()) return false;
                 pc.killByTag(tag, true);
                 return true;
             }
         };
         Object.defineProperty(handle, 'active', {enumerable: true,
             get: function() { return !finished && !cancelled; }});
+        if (!conductor) {
+            // N75: conductor spawn refused (budget/container).
+            // Mark inactive instead of leaking active===true
+            // forever; the handle stays registered so stop()
+            // still kills the line/mote particles. No chime /
+            // onComplete in this failure path.
+            conductorLost = true;
+            cancelled = true;
+            laserWarn('helix_rise conductor dropped (pool ' +
+                'saturated); sequence inactive, no audio.');
+        }
         _helixHandles.push(handle);
         return handle;
     }
@@ -2579,12 +2720,17 @@
             Math.round(basePitch * pitches[n] / 100)));
         return cue;
     }
-    // N88: one-time anchor resolution. Battler/sprite anchors use
-    // the sprite frame center (same resolution BattleEngine uses
-    // for the $tri_slash hookup), screen space; character anchors
-    // use the map character point, world space. Returns undefined
-    // when no anchor was supplied, null when a supplied anchor
-    // cannot resolve (spawn aborts). No tracking after spawn.
+    // N88: anchor resolution + tracking. Battler/sprite anchors
+    // use the sprite frame center (same resolution BattleEngine
+    // uses for the $tri_slash hookup), screen space; character
+    // anchors use the map character point, world space. Returns
+    // undefined when no anchor was supplied, null when a supplied
+    // anchor cannot resolve (spawn aborts). The anchor ref is
+    // kept so spawnTriSlash can re-resolve the center each frame
+    // and offset the sequence by the delta from the spawn center
+    // (unless opts.track === false); a vanished anchor (battler
+    // sprite gone, sprite unparented after being parented, or
+    // non-finite coords) freezes the last delta.
     function triFrameCenter(spr) {
         if (!spr || !laserFinite(spr.x) || !laserFinite(spr.y))
             return null;
@@ -2615,18 +2761,39 @@
         var bt = opts.targetBattler || opts.battler;
         var spr = opts.targetSprite || opts.sprite;
         if (bt != null || spr != null) {
-            var center = triFrameCenter(spr || laserSpriteFor(bt));
+            var resolved = spr || laserSpriteFor(bt);
+            var center = triFrameCenter(resolved);
             return center
-                ? {x: center.x, y: center.y, space: 'screen'} : null;
+                ? {x: center.x, y: center.y, space: 'screen',
+                    kind: (spr != null ? 'sprite' : 'battler'),
+                    ref: (spr != null ? spr : bt),
+                    hadParent: !!(resolved && resolved.parent)}
+                : null;
         }
         var ch = opts.targetCharacter || opts.character;
         if (ch != null) {
             if (!laserFinite(ch._realX) || !laserFinite(ch._realY))
                 return null;
             var pt = laserCharacterPoint(ch);
-            return {x: pt.x, y: pt.y, space: 'world'};
+            return {x: pt.x, y: pt.y, space: 'world',
+                kind: 'character', ref: ch, hadParent: false};
         }
         return undefined;
+    }
+    // N88: current anchor center, or null when the anchor has
+    // vanished (caller then keeps the last tracking delta).
+    function triAnchorPoint(anchor) {
+        if (!anchor) return null;
+        if (anchor.kind === 'character') {
+            return (laserFinite(anchor.ref._realX) &&
+                    laserFinite(anchor.ref._realY))
+                ? laserCharacterPoint(anchor.ref) : null;
+        }
+        var spr = (anchor.kind === 'sprite')
+            ? anchor.ref : laserSpriteFor(anchor.ref);
+        if (!spr) return null;
+        if (anchor.hadParent && !spr.parent) return null;
+        return triFrameCenter(spr);
     }
     // N87: external force-kill / scene clear removes the protected
     // conductor; cancel matching handles first so the registry
@@ -2663,8 +2830,8 @@
         var pc = core(); if (!pc) return null;
         opts = opts || {};
         triInstallKillGuard(pc);
-        // Prune conductor-lost handles left registered (inactive)
-        // so stop() could still kill their slash particles.
+        // Prune any inactive handles left registered (defensive;
+        // finished/cancelled/aborted handles remove themselves).
         for (var pi = _triHandles.length - 1; pi >= 0; pi--) {
             if (!_triHandles[pi].active) _triHandles.splice(pi, 1);
         }
@@ -2683,7 +2850,12 @@
         var priority = triPriority(opts);
         var interval = Math.round(laserClamp(opts.interval, 8, 120, 24));
         var draw = Math.round(laserClamp(opts.draw, 4, interval, Math.min(12, interval)));
-        var fade = Math.round(laserClamp(opts.fade, 4, 60, 20));
+        // N92: fade clamps to the interval, so a slash never
+        // outlives the next slash's start by more than the
+        // sequence spacing allows; default 20 < interval 24 is
+        // unchanged, and a short interval caps the default too.
+        var fade = Math.round(laserClamp(opts.fade, 4, interval,
+            Math.min(20, interval)));
         var size = laserClamp(opts.size, 48, 384, 128);
         var space = opts.space;
         if (space != null && space !== 'world' && space !== 'screen') {
@@ -2694,8 +2866,37 @@
         var tint = parseTint(opts.tint != null ? opts.tint : opts.colorStart,
             0xf4f4f4) & 0xffffff;
         var baseAngle = laserFinite(opts.angle) ? Number(opts.angle) : 0;
-        var tag = opts.tag || ('particlepreset:tri_slash:' + (++_triSeq));
+        // N89: unique internal tag per instance. A caller tag
+        // shared with another preset previously made stop()
+        // force-kill that preset too; opts.tag is now kept as
+        // handle.userTag and still selects this instance in
+        // ParticlePresets.stop, but particles carry only the
+        // internal tag.
+        var userTag = (typeof opts.tag === 'string' && opts.tag)
+            ? opts.tag : null;
+        if (opts.tag != null && !userTag)
+            laserWarn('tri_slash non-string/empty tag ignored.');
+        var tag = 'particlepreset:tri_slash:' + (++_triSeq) +
+            ':' + Math.floor(Math.random() * 1000000000);
         var duration = interval * 2 + draw + fade;
+        // N91: keep the registered definition truthful for custom
+        // timing. The static definition describes the default
+        // instance; re-register duration/life/maxParticles with
+        // this instance's actual values (52 particles: 48
+        // segments + 3 impact stars + conductor) so validation /
+        // list consumers do not read stale defaults after a
+        // custom spawn. Concurrent differing instances: the
+        // definition reflects the most recent spawn; each handle
+        // carries its own duration/interval/draw/fade/hits.
+        if (pc.registerPreset && pc.getPreset) {
+            var triDef = pc.getPreset('particlepreset_tri_slash');
+            if (triDef) {
+                triDef.duration = duration;
+                triDef.life = duration + 8;
+                triDef.maxParticles = 52;
+                pc.registerPreset('particlepreset_tri_slash', triDef);
+            }
+        }
         var hits = [draw, interval + draw, interval * 2 + draw];
         var particles = [];
         function clamp01(v) { return Math.max(0, Math.min(1, v)); }
@@ -2709,6 +2910,22 @@
             }, cfg));
             if (p) particles.push(p);
             return p;
+        }
+        // N88: anchor tracking. Every segment/flash/conductor
+        // onUpdate refreshes the delta (cached per particle age,
+        // so the anchor re-resolves once per frame, not once per
+        // segment) and adds it to its spawn-time position. No
+        // anchor or opts.track === false pins the sequence at
+        // the spawn center; a vanished anchor freezes the last
+        // delta instead of snapping back.
+        var tracking = !!anchor && opts.track !== false;
+        var trackDx = 0, trackDy = 0, trackAge = null;
+        function refreshTrack(age) {
+            if (!tracking) return;
+            if (age != null && age === trackAge) return;
+            trackAge = age;
+            var pt = triAnchorPoint(anchor);
+            if (pt) { trackDx = pt.x - x; trackDy = pt.y - y; }
         }
         var angles = [-0.9, 0.6, -0.25];
         var offPerp = [-16, 12, 0];
@@ -2741,6 +2958,16 @@
                             frameIndex: seg,
                             scaleStart: sc, scaleEnd: sc,
                             onUpdate: function(p) {
+                                refreshTrack(p.age);
+                                // N93: segment center is anchored at
+                                // the fixed spawn-time sx0/sy0 (plus
+                                // the uniform N88 tracking delta).
+                                // Reveal/fade below touch opacity
+                                // and scaleY only, never the center
+                                // or scaleX, so the stroke tail does
+                                // not crawl as the fade front passes.
+                                p.x = sx0 + trackDx;
+                                p.y = sy0 + trackDy;
                                 var age = p.age - start;
                                 if (age < 0 ||
                                         age > draw + fade) {
@@ -2766,7 +2993,6 @@
                                     smooth(ft);
                                 var remain = (ft <= 0) ? 1 :
                                     smooth((u - front) / 0.22 + 0.5);
-                                p.x = sx0; p.y = sy0;
                                 p.rotation = ang;
                                 // Slight overlap hides segment seams
                                 // under rotation; thickness settles
@@ -2784,15 +3010,23 @@
                     })(seg);
                 }
                 // Small impact star flash at the hit frame.
+                // N94: centered on the spawn center (plus the
+                // N88 tracking delta), not the offset slash
+                // center, and its scale caps at size 192 so a
+                // size-384 slash does not get an oversized flash;
+                // default size 128 is unchanged.
                 add({
                     image: 'impact_star', blend: 'add',
                     scaleStart: 0.5, scaleEnd: 0.5,
                     onUpdate: function(p) {
+                        refreshTrack(p.age);
+                        p.x = x + trackDx; p.y = y + trackDy;
                         var age = p.age - hits[n];
                         if (age < 0 || age > 10) { p.opacity = 0; return; }
                         var t = age / 10;
-                        var s2 = (size / 128) * (0.34 + 0.3 * t);
-                        p.x = cx; p.y = cy; p.rotation = ang + t * 0.4;
+                        var s2 = (Math.min(size, 192) / 128) *
+                            (0.34 + 0.3 * t);
+                        p.rotation = ang + t * 0.4;
                         p.startScaleX = p.endScaleX = s2;
                         p.startScaleY = p.endScaleY = s2;
                         p.tint = tint;
@@ -2810,17 +3044,24 @@
             image: 'mote', scaleStart: 0.01, scaleEnd: 0.01,
             protected: true, priority: 'critical',
             onUpdate: function(p) {
-                p.opacity = 0; p.x = x; p.y = y;
+                refreshTrack(p.age);
+                p.opacity = 0;
+                p.x = x + trackDx; p.y = y + trackDy;
                 if (finished || cancelled) return;
                 for (var n = 0; n < 3; n++) {
                     if (!sounded[n] && p.age >= n * interval) {
                         sounded[n] = true;
                         if (opts.audio !== false && pc.playAudioCue) {
                             pc.playAudioCue(triAudioCue(opts, n),
-                                {x: x, y: y, space: space}, 'spawn');
+                                {x: x + trackDx, y: y + trackDy,
+                                    space: space}, 'spawn');
                         }
                     }
                 }
+                // onComplete fires exactly once: finished is set
+                // before the callback (reentrant stop() is a
+                // no-op), and a prior cancel / external force-kill
+                // returns above without completing.
                 if (p.age >= duration && !finished) {
                     finished = true;
                     var ti = _triHandles.indexOf(handle);
@@ -2833,23 +3074,23 @@
             }
         });
         var handle = {
-            name: 'tri_slash', tag: tag, particles: particles,
+            name: 'tri_slash', tag: tag, userTag: userTag,
+            particles: particles,
             conductor: conductor, duration: duration,
             interval: interval, draw: draw, fade: fade, hits: hits,
-            center: {x: x, y: y}, space: space,
+            center: {x: x, y: y}, space: space, tracking: tracking,
             getParticles: function() { return particles.slice(); },
             _cancel: function() {
-                if (finished || (cancelled && !conductorLost))
-                    return false;
+                if (finished || cancelled) return false;
                 cancelled = true;
                 var ti = _triHandles.indexOf(handle);
                 if (ti >= 0) _triHandles.splice(ti, 1);
                 return true;
             },
             stop: function() {
-                // Conductor lost at spawn: handle is already
-                // inactive, but stop() still kills the remaining
-                // slash particles once.
+                // Conductor lost at spawn: the abort already
+                // killed the slash particles and never registered
+                // the handle, so stop() is a no-op (false).
                 if (conductorLost) {
                     if (lostParticlesKilled) return false;
                     lostParticlesKilled = true;
@@ -2866,16 +3107,18 @@
             get: function() { return !finished && !cancelled; }});
         if (!conductor) {
             // N87: conductor spawn refused (budget/container).
-            // Mark inactive instead of leaking active===true
-            // forever; the handle stays registered (pruned on
-            // the next tri_slash spawn) so stop(name/tag/handle)
-            // still kills the slash particles. No SE sequence /
-            // onComplete in this failure path.
+            // Abort cleanly instead of leaking: kill the slash
+            // particles immediately by the unique internal tag,
+            // never register the handle, and report inactive.
+            // No SE sequence and no onComplete on abort (the
+            // completion callback is for a sequence that ran);
+            // stop() afterward is a no-op returning false.
             conductorLost = true;
             cancelled = true;
+            lostParticlesKilled = true;
             laserWarn('tri_slash conductor dropped (pool ' +
-                'saturated); sequence inactive, no audio.');
-            _triHandles.push(handle);
+                'saturated); sequence aborted, no audio.');
+            pc.killByTag(tag, true);
             return handle;
         }
         _triHandles.push(handle);
@@ -2982,6 +3225,7 @@
         for (var hi = helixSnapshot.length - 1; hi >= 0; hi--) {
             var hh = helixSnapshot[hi];
             if (hh === handleOrTag || hh.tag === handleOrTag ||
+                    (handleOrTag != null && hh.userTag === handleOrTag) ||
                     hh.name === handleOrTag) {
                 if (hh.stop()) stopped = true;
             }
@@ -2992,6 +3236,7 @@
         for (var qi = triSnapshot.length - 1; qi >= 0; qi--) {
             var qh = triSnapshot[qi];
             if (qh === handleOrTag || qh.tag === handleOrTag ||
+                    (handleOrTag != null && qh.userTag === handleOrTag) ||
                     qh.name === handleOrTag) {
                 if (qh.stop()) stopped = true;
             }

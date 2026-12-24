@@ -16,8 +16,9 @@ authored later.
 Automatic battle behavior currently retained:
 - $boss enemies receive boss ambience/aura.
 - $magical skills play magical_cast on the caster.
-- $helix_rise skills spawn helix_rise at each target's feet.
-- $beam_sequence skills spawn beam_sequence from caster to each target.
+- $helix_rise skills/items spawn helix_rise at each target's feet.
+- $beam_sequence skills/items spawn beam_sequence caster to target.
+- $tri_slash skills/items spawn tri_slash at each target's center.
 - Manual ParticleBattle effects are cleaned up at battle end.
 
 Everything else is started explicitly by:
@@ -169,12 +170,42 @@ segment texture is uniform along its length, so the flow is the
 wave, not texture scroll), origin and impact laser_cap glows,
 fade in/out, and splash sparks at the hit point every 6f while
 firing. continuous_laser is a manual preset only. Skill hookup:
-put $beam_sequence in a skill's note; BattleEngine spawns
-beam_sequence from the caster to each target (screen space,
-live-tracked battler endpoints, height-aware near frame center)
-when the action begins executing, one sequence per target on
-all-target skills. Default beams hit at frames 10/24/38/52/66
-from spawn, sharing the $multihit clock.
+put $beam_sequence in a skill's or item's note (no argument;
+a $beam_sequence:<anything> suffix warns and is ignored);
+BattleEngine spawns beam_sequence from the caster to each
+target (screen space, live-tracked battler endpoints,
+height-aware near frame center) when the action begins
+executing, one sequence per target on all-target actions
+(random-scope duplicate targets spawn one sequence but still
+take duplicate damage). Default beams hit at frames
+10/24/38/52/66 from spawn, sharing the $multihit clock:
+$multihit frames scale x4 into game frames and may be
+fractional (trigger = round(frame*4), so 2.5 = 10f), e.g.
+$multihit:[2.5:0.2, 6:0.2, 9.5:0.2, 13:0.2, 16.5:0.2] lands
+five 20% hits exactly on the beam impacts. With no valid
+$multihit on a damage/heal action that split is synthesized
+automatically, so resolution never lands at frame 0 under
+the preset. Battle hookup audio plays on the first spawned
+sequence only; the beam tint comes from the action element
+($element:<name> / $fire/$water/$earth/$air/$physical/
+$arcane note tag, else database elementId, else arcane),
+using the magical_cast shard palette tints. The same
+synthesis, item support and timing rules apply to
+$helix_rise (default $multihit:[30:1], touch at 120f) and
+$tri_slash (default $multihit:[3:0.34, 9:0.33, 15:0.33],
+hits 12/36/60f). Preset tags spawn only on damage/heal
+actions: on revive/buff/scope-0 actions the preset is
+suppressed with one console warning and resolution stays
+frame-0 with the database animation. Multiple preset tags
+spawn one preset only (beam > tri > helix;
+$helix_rise+$beam_sequence spawns beam only, warned once),
+because one $multihit split cannot align with two presets.
+A spawned preset is the animation: the database animation
+(including the default attack animation) is suppressed.
+Database effects, note statuses and $counterstance defer
+to the first queued $multihit hit and apply just before
+that hit's damage/healing (skipped only if the target has
+fled); single-hit actions apply them at frame 0 as before.
 
 TEXTURE INSTALL: laser_segment.png and laser_cap.png (and every
 other preset texture) live in img/particles/, which is git-ignored
@@ -344,10 +375,13 @@ Separate phases at the player position (out, then in):
 helix_rise is a sequenced preset, 216 frames total by default:
 two green lines (#38b764 and #a7f070) draw upward from opposite
 sides of the base as a narrowing double helix and touch at the
-top after 120f, bursting into 24 motes that fall ~84px over 64f
-at full opacity, then fade out over the final 32f while still
-sinking slowly. Each mote's fall distance jitters +-14px
-around 84px, so motes start fading at varied heights. x/y is
+top after 120f, bursting into 24 motes that fall ~84px at full
+opacity, then fade out over their remaining burst frames while
+still sinking slowly. Each mote's fall distance jitters +-14px
+around 84px and its fall duration varies over 0.62..1.00 of
+the 64f fall phase, so motes fall at varying speeds and start
+fading at varied times and heights; every mote still reaches
+zero by 216f and the total/handle/onComplete timing is fixed. x/y is
 the base center; the helix is 168px tall and 128px wide at the
 base by default, so the lines touch exactly at x, y-168. The
 rendered line core tapers from ~4.5px at the base to ~1.5px
@@ -358,20 +392,26 @@ bottom end of each line trails off snake-style as
 the lines lengthen, fading through white (#f4f4f4) to
 transparent; the touch explosion fades both lines out
 completely over its first 16f while the motes burst radially,
-then fall their jittered ~84px before any fading starts. A soft Ice5
+then fall their jittered ~84px at their own speed before any
+fading starts. A soft Ice5
 chime (pitch 100, volume 40, maxConcurrent 2, so an all-target
 touch plays at most 2 simultaneous chimes) marks the touch;
 audio:false silences it, an audio
 object overrides name/volume/pitch. Each instance carries a
-unique default tag; ParticlePresets.stop(handle), handle.stop()
-or stop(uniqueTag) cancels one instance, while
-stop('helix_rise') stops every live instance.
+unique internal tag per instance; ParticlePresets.stop(handle),
+handle.stop(), stop(handle.tag) or stop(opts.tag) cancels one
+instance (opts.tag is kept as handle.userTag; particles carry
+only the internal tag, so a shared caller tag cannot make
+stop() kill another preset), while stop('helix_rise') stops
+every live instance. Scene exit / external tag kill cancels
+the handle instead of leaking it.
 
-Skill hookup: put $helix_rise in a skill's note. BattleEngine
-spawns helix_rise at each target's feet (screen space) when the
-action begins executing: one per target on all-target skills,
-ally and enemy targets alike. Combined with $magical, the helix
-fires after the cast resolves. Untagged skills spawn nothing.
+Skill/item hookup: put $helix_rise in a skill's or item's
+note. BattleEngine spawns helix_rise at each target's feet
+(screen space) when the action begins executing: one per
+target on all-target actions, ally and enemy targets alike.
+Combined with $magical, the helix fires after the cast
+resolves. Untagged actions spawn nothing.
 
 Damage/healing timing (shared clock): the helix spawn and the
 $multihit elapsed counter share frame zero (both start in
@@ -383,15 +423,16 @@ hits at the touch (120f) and 60f into the mote fall (180f).
 The action wait cap extends past the latest queued trigger, so
 long triggers are never cleared early.
 
-Authoring constraints (current behavior, not yet retuned):
-- Sync needs $multihit. Without it (or with an invalid token),
-  and on revive/buff/self/heal-on-undead paths, damage/healing
-  resolves at frame 0 while the touch/chime land 120f later.
-  $helix_rise on an item is inert.
-- Database effects/statuses and the database animation apply
-  at frame 0, before the touch; the animation cannot be
-  authored away (animationId <= 0 defaults to the attack
-  animation).
+Authoring constraints:
+- Sync is automatic on damage/heal actions: without a valid
+  $multihit the default [30:1] split is synthesized (heal on
+  undead queues on the same clock). On revive/buff/scope-0
+  actions the preset is suppressed with a console warning
+  and resolution stays frame-0; $helix_rise on an item works
+  like on a skill.
+- Database effects/statuses/$counterstance defer to the
+  first queued hit (the touch, by default); the database
+  animation is suppressed while the preset spawns.
 - All-target cost: one helix spawns ~156 particles. Against
   the 240/frame spawn cap (quality 0) a second simultaneous
   helix is truncated and a third may spawn almost nothing
@@ -404,8 +445,8 @@ Authoring constraints (current behavior, not yet retuned):
 
 Options: duration 30..600f total (default 216; rise is 120/216
 and the mote burst 96/216 of it, motes falling ~84px (+-14px
-jitter) over the
-first 2/3 of the burst before fading), height 48..480px
+jitter) at varying speeds over 0.62..1.00 of the first 2/3 of
+the burst before fading), height 48..480px
 (default 168),
 width 24..384px base diameter (default 128), turns 0.5..6
 helix revolutions over the height (default 2), motes 4..64
@@ -455,28 +496,42 @@ Options: interval 8..120f (default 24), draw 4..interval
 space overrides anchor inference), tag, priority (critical,
 high default, normal, low, ambient or residue; invalid
 values warn and use high), onComplete. Handle exposes hits
-[12,36,60] default and center {x,y}. ParticlePresets.stop
-(handle), handle.stop() or stop(uniqueTag) cancels one
-instance; stop('tri_slash') stops every live instance.
-Force-killing the tag externally also cancels the handle.
-Skill hookup: put $tri_slash in a skill's note. BattleEngine
-spawns tri_slash at each target's frame center (screen space)
-when the action begins executing: one per target on all-target
-skills, ally and enemy targets alike. Combined with $magical,
-the slashes fire after the cast resolves. Untagged skills spawn
-nothing. The spawn center is resolved once at execution; a
-moving battler is not tracked during the 80f sequence.
+[12,36,60] default, duration (80f default; custom interval/
+draw/fade scale it, up to 420f) and center {x,y}; the
+registered definition describes the default instance
+(duration 80, life 88, maxParticles 52) and is re-registered
+with the actual timing after a custom spawn.
+ParticlePresets.stop(handle), handle.stop(), stop(handle.tag)
+or stop(opts.tag) cancels one instance (opts.tag is kept as
+handle.userTag; particles carry a unique internal tag, so a
+shared caller tag cannot make stop() kill another preset);
+stop('tri_slash') stops every live instance.
+Force-killing the internal tag externally also cancels the
+handle.
+Skill/item hookup: put $tri_slash in a skill's or item's
+note. BattleEngine spawns tri_slash at each target's frame
+center (screen space) when the action begins executing: one
+per target on all-target actions, ally and enemy targets
+alike. Combined with $magical, the slashes fire after the
+cast resolves. Untagged actions spawn nothing. The preset
+is anchored with battler: target, so it tracks a moving
+battler during the sequence; the spawn center coords are
+the initial fallback.
 
 Damage timing (shared clock): the tri_slash spawn and the
 $multihit elapsed counter share frame zero (both start in
 _beginAction), and $multihit frames scale x4 into game frames.
 Hit frames 12/36/60f = $multihit:[3:0.34, 9:0.33, 15:0.33], so
-a skill noted $tri_slash plus that $multihit lands its three
-damage splits exactly on the slash hit frames.
+an action noted $tri_slash plus that $multihit lands its three
+damage splits exactly on the slash hit frames; with no valid
+$multihit on a damage/heal action that split is synthesized
+automatically (revive/buff/scope-0 suppress the preset).
 New tintable textures: slash_straight 128x32, helix_segment
 64x8 (helix_rise line ribbon, graded alpha, rendered core
 ~4.5px -> ~1.5px over the rise, no pinch gaps),
 claw_rake 128x128, pierce_lance 128x32, impact_star 128x128.
+claw_rake/pierce_lance stay registered as known textures for
+future presets but are not preloaded while unused.
 Assets are git-ignored; install into img/particles/.
 
 Map event Script test:
@@ -1486,8 +1541,9 @@ Footprint decals:
 Automatic:
 - $boss ambience/aura.
 - $magical skills: magical_cast on the caster.
-- $helix_rise skills: helix_rise at each target's feet.
-- $beam_sequence skills: beam_sequence caster to each target.
+- $helix_rise skills/items: helix_rise at each target's feet.
+- $beam_sequence skills/items: beam_sequence caster to target.
+- $tri_slash skills/items: tri_slash at each target's center.
 
 Detached:
 - Other skill/item $tags do not spawn cast/projectile/impact/residue.
@@ -1681,8 +1737,8 @@ Audio repeats too much:
 
 Skill/status effect does not appear:
 - Expected under the current detached model.
-- Skill $tags other than $magical/$helix_rise/$beam_sequence and status effects
-  are not automatic particle triggers.
+- Skill/item $tags other than $magical/$helix_rise/$beam_sequence/$tri_slash
+  and status effects are not automatic particle triggers.
 - Use presets/manual APIs only when authoring that system later.
 - Boss aura remains automatic for $boss.
 
