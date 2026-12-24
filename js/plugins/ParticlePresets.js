@@ -91,6 +91,22 @@
  * pins it); a vanished anchor freezes the last delta.
  * See ParticlesTutorial.txt tri_slash section for options.
  *
+ * tidal_surge is a sequenced preset (manual, plus BattleEngine
+ * skill hookup via the $tidal_surge skill note tag, spawning
+ * at each target's feet in screen space): 180f total. A ground
+ * ring contracts and mist gathers while the wave_b body rises
+ * (0-30f); two wave_a crests travel in from opposite sides and
+ * collide at the center (hit 70f); a splash column and droplet
+ * arcs peak (hit 110f); the sheets collapse into an expanding
+ * puddle ring (110-150f) and residual foam motes drift up and
+ * fade (150-180f). $multihit:[17.5:0.5, 27.5:0.5] lands damage
+ * on the hit frames. Water2/Splash/Water4/Water1 cues mark the
+ * swell, collision, splash peak and recede; audio:false
+ * silences. x/y is the base center (feet); opts.battler /
+ * opts.sprite anchor at sprite feet (screen space), opts.character
+ * at map feet (world space), tracked unless opts.track is false.
+ * See ParticlesTutorial.txt tidal_surge section for options.
+ *
  * Presets: rain, snow, waterfall_mist, torch, chimney_smoke, pollen,
  * fireflies, dust_shaft, magic_ambience, magical_cast, leaf_drift, ember_rise,
  * frost_mist, poison_bubbles, holy_motes, shadow_smoke, heal_sparkle,
@@ -344,6 +360,16 @@
                 scaleStart:1,scaleEnd:1,opacityStart:255,opacityEnd:0,
                 colorStart:0xf4f4f4,colorEnd:0x73eff7,fieldResponse:0,
                 audio:{spawn:'Slash1',volume:60,pitch:100,cooldown:0,maxConcurrent:3}},
+            // Sequenced in spawnTidalSurge; 180f total, hits
+            // 70/110, 69 particles incl. conductor.
+            tidal_surge: {images:['wave_a','wave_b','ring_a','mote',
+                'bubble_a','droplet_a','droplet_b','splash_a','glow',
+                'smoke_a'],
+                layer:'overlay',space:'world',blend:'normal',interval:999,
+                burstCount:1,duration:180,maxParticles:69,life:188,
+                scaleStart:1,scaleEnd:1,opacityStart:200,opacityEnd:0,
+                colorStart:0x3b5dc9,colorEnd:0x73eff7,fieldResponse:0,
+                audio:{spawn:'Water2',volume:45,pitch:82,cooldown:0,maxConcurrent:2}},
             residue_fire: residue(['ember_a','ember_b','flame_a','smoke_b'],[0xf9c770,0xf65823,0x311309],{blend:'add'}),
             residue_water: residue(['droplet_a','bubble_a','splash_a','ring_a'],[0xe2f1fe,0x4fa8ee,0x104f81],{blend:'screen'}),
             residue_earth: residue(['dust_a','dust_b','shard_b','smoke_c'],[0xf2d196,0xbc5330,0x402117],{blend:'normal',gravityY:0.025}),
@@ -2806,7 +2832,7 @@
         if (typeof origKill === 'function') {
             pc.killByTag = function(tag, force) {
                 if (force) {
-                    var snapshot = _triHandles.slice();
+                    var snapshot = _triHandles.concat(_tidalHandles);
                     for (var i = snapshot.length - 1; i >= 0; i--) {
                         if (snapshot[i].tag === tag)
                             snapshot[i]._cancel();
@@ -2818,7 +2844,7 @@
         var origClear = pc.clearSceneParticles;
         if (typeof origClear === 'function') {
             pc.clearSceneParticles = function() {
-                var snapshot = _triHandles.slice();
+                var snapshot = _triHandles.concat(_tidalHandles);
                 for (var i = snapshot.length - 1; i >= 0; i--) {
                     snapshot[i]._cancel();
                 }
@@ -3125,6 +3151,494 @@
         return handle;
     }
 
+    // tidal_surge (sequenced preset; BattleEngine $tidal_surge
+    // hookup): 180f wave collision at the target's feet.
+    //   0-30    ground ring contracts, mist gathers, wave_b
+    //           body sheets rise behind the target
+    //   30-70   two wave_a crests travel in from opposite
+    //           sides (right crest delayed 12f, mirrored),
+    //           foam trail behind them; hit at 70 (collision)
+    //   70-110  splash column + droplet arcs rise ~96px;
+    //           hit at 110 (splash peak)
+    //   110-150 sheets collapse, droplets rain down, puddle
+    //           ring expands and thins
+    //   150-180 residual foam motes drift up, final ring
+    //           pulse, everything fades
+    // Palette: body #3b5dc9, crests #41a6f6 / #73eff7, foam
+    // #f4f4f4. 69 particles incl. conductor, so an all-target
+    // triple spawn (207) stays under the 240/frame spawn cap.
+    var _tidalSeq = 0;
+    var _tidalHandles = [];
+    function tidalAnchor(opts) {
+        var bt = opts.targetBattler || opts.battler;
+        var spr = opts.targetSprite || opts.sprite;
+        if (bt != null || spr != null) {
+            var resolved = spr || laserSpriteFor(bt);
+            if (!resolved || !laserFinite(resolved.x) ||
+                    !laserFinite(resolved.y)) return null;
+            return {x: Number(resolved.x), y: Number(resolved.y),
+                space: 'screen',
+                kind: (spr != null ? 'sprite' : 'battler'),
+                ref: (spr != null ? spr : bt),
+                hadParent: !!resolved.parent};
+        }
+        var ch = opts.targetCharacter || opts.character;
+        if (ch != null) {
+            if (!laserFinite(ch._realX) || !laserFinite(ch._realY))
+                return null;
+            var pt = laserCharacterPoint(ch);
+            return {x: pt.x, y: pt.y + 36, space: 'world',
+                kind: 'character', ref: ch, hadParent: false};
+        }
+        return undefined;
+    }
+    function tidalAnchorPoint(anchor) {
+        if (!anchor) return null;
+        if (anchor.kind === 'character') {
+            if (!laserFinite(anchor.ref._realX) ||
+                    !laserFinite(anchor.ref._realY)) return null;
+            var pt = laserCharacterPoint(anchor.ref);
+            return {x: pt.x, y: pt.y + 36};
+        }
+        var spr = (anchor.kind === 'sprite')
+            ? anchor.ref : laserSpriteFor(anchor.ref);
+        if (!spr || !laserFinite(spr.x) || !laserFinite(spr.y))
+            return null;
+        if (anchor.hadParent && !spr.parent) return null;
+        return {x: Number(spr.x), y: Number(spr.y)};
+    }
+    function spawnTidalSurge(x, y, opts) {
+        var pc = core(); if (!pc) return null;
+        opts = opts || {};
+        triInstallKillGuard(pc);
+        for (var pi = _tidalHandles.length - 1; pi >= 0; pi--) {
+            if (!_tidalHandles[pi].active)
+                _tidalHandles.splice(pi, 1);
+        }
+        var anchor = tidalAnchor(opts);
+        if (anchor === null) {
+            laserWarn('tidal_surge anchor unresolved in this ' +
+                'scene; spawn aborted.');
+            return null;
+        }
+        if (anchor) { x = anchor.x; y = anchor.y; }
+        if (!laserFinite(x) || !laserFinite(y)) {
+            laserWarn('tidal_surge spawn coordinates non-finite; ' +
+                'spawn aborted.');
+            return null;
+        }
+        x = Number(x); y = Number(y);
+        var priority = 'high';
+        if (opts.priority != null) {
+            var pr = String(opts.priority).toLowerCase();
+            if (['critical','high','normal','low','ambient',
+                    'residue'].indexOf(pr) < 0) {
+                laserWarn('tidal_surge invalid priority "' +
+                    opts.priority + '"; using high.');
+            } else priority = pr;
+        }
+        var duration = Math.round(laserClamp(opts.duration, 120, 360, 180));
+        var timeScale = duration / 180;
+        var hits = [Math.round(70 * timeScale),
+                    Math.round(110 * timeScale)];
+        var scale = laserClamp(opts.scale, 0.5, 2, 1);
+        var space = opts.space;
+        if (space != null && space !== 'world' && space !== 'screen') {
+            laserWarn('tidal_surge invalid space "' + space +
+                '"; using world.');
+            space = null;
+        }
+        space = space || (anchor ? anchor.space : 'world');
+        var tint = parseTint(opts.tint != null ? opts.tint :
+            opts.colorStart, 0x3b5dc9) & 0xffffff;
+        var userTag = (typeof opts.tag === 'string' && opts.tag)
+            ? opts.tag : null;
+        if (opts.tag != null && !userTag)
+            laserWarn('tidal_surge non-string/empty tag ignored.');
+        var tag = 'particlepreset:tidal_surge:' + (++_tidalSeq) +
+            ':' + Math.floor(Math.random() * 1000000000);
+        // Deterministic offsets when opts.seed is given.
+        var seedState = laserFinite(opts.seed)
+            ? (Math.floor(Math.abs(Number(opts.seed))) % 2147483646) + 1
+            : Math.floor(Math.random() * 2147483646) + 1;
+        function rnd() {
+            seedState = (seedState * 48271) % 2147483647;
+            return seedState / 2147483647;
+        }
+        var particles = [];
+        function clamp01(v) { return Math.max(0, Math.min(1, v)); }
+        function smooth(v) {
+            v = clamp01(v); return v * v * (3 - 2 * v);
+        }
+        function easeOut(v) { v = clamp01(v); return 1 - Math.pow(1 - v, 3); }
+        function easeIn(v) { v = clamp01(v); return v * v * v; }
+        function lerp(a, b, t) { return a + (b - a) * t; }
+        function phase(age, from, to) {
+            return clamp01((age - from) / (to - from));
+        }
+        function add(cfg) {
+            var p = pc.spawn(merge({
+                x: x, y: y, life: duration + 8, layer: 'overlay',
+                space: space, blend: 'normal', tag: tag,
+                priority: priority, fieldResponse: 0,
+                opacityStart: 0, opacityEnd: 0,
+                colorStart: tint, colorEnd: tint
+            }, cfg));
+            if (p) particles.push(p);
+            return p;
+        }
+        var tracking = !!anchor && opts.track !== false;
+        var trackDx = 0, trackDy = 0, trackAge = null;
+        function refreshTrack(age) {
+            if (!tracking) return;
+            if (age != null && age === trackAge) return;
+            trackAge = age;
+            var pt = tidalAnchorPoint(anchor);
+            if (pt) { trackDx = pt.x - x; trackDy = pt.y - y; }
+        }
+        // Ground ring: contracts 0-30, pulses at collision,
+        // then becomes the expanding puddle ring 110-180.
+        add({image: 'ring_a', blend: 'screen', protected: true,
+            priority: 'critical', onUpdate: function(p) {
+            refreshTrack(p.age);
+            var a = p.age / timeScale;
+            p.x = x + trackDx; p.y = y + 2 * scale + trackDy;
+            p.rotation = 0; p.tint = 0x73eff7;
+            var sx, op;
+            if (a < 30) {
+                var t = easeOut(phase(a, 0, 30));
+                sx = lerp(2.6, 1.5, t) * scale;
+                op = 170 * smooth(phase(a, 0, 8));
+            } else if (a < 110) {
+                sx = lerp(1.5, 1.9, phase(a, 30, 110)) * scale;
+                op = 120 - 50 * phase(a, 30, 110);
+                if (a >= 66 && a < 78)
+                    op += 90 * (1 - Math.abs(a - 70) / 8);
+            } else {
+                var t2 = easeOut(phase(a, 110, 180));
+                sx = lerp(1.9, 3.1, t2) * scale;
+                op = 150 * (1 - smooth(phase(a, 140, 180)));
+            }
+            p.startScaleX = p.endScaleX = sx;
+            p.startScaleY = p.endScaleY = sx * 0.26;
+            p.opacity = Math.round(Math.max(0, Math.min(255, op)));
+        }});
+        // Mist motes gather inward 0-30, disperse by 80.
+        for (var mi = 0; mi < 10; mi++) {
+            (function(mi) {
+                var ang = (mi / 10) * Math.PI * 2 + rnd() * 0.5;
+                var r0 = (62 + rnd() * 30) * scale;
+                var r1 = (18 + rnd() * 16) * scale;
+                var h0 = (4 + rnd() * 26) * scale;
+                add({image: mi % 2 ? 'bubble_a' : 'mote',
+                    blend: 'screen', onUpdate: function(p) {
+                    refreshTrack(p.age);
+                    var a = p.age / timeScale;
+                    if (a > 84) { p.opacity = 0; return; }
+                    var gather = easeOut(phase(a, 0, 30));
+                    var disperse = easeIn(phase(a, 42, 84));
+                    var r = lerp(r0, r1, gather) * (1 + disperse * 0.9);
+                    p.x = x + Math.cos(ang) * r + trackDx;
+                    p.y = y - h0 * (0.5 + gather * 0.5) -
+                        disperse * 18 * scale + trackDy;
+                    var s = (0.30 + gather * 0.22) * scale;
+                    p.startScaleX = p.endScaleX = s;
+                    p.startScaleY = p.endScaleY = s;
+                    p.tint = mi % 2 ? 0x73eff7 : 0xf4f4f4;
+                    p.opacity = Math.round(130 *
+                        smooth(phase(a, 0, 12)) *
+                        (1 - smooth(phase(a, 48, 84))));
+                }});
+            })(mi);
+        }
+        // wave_b body sheets: rise 0-30, hold with bob,
+        // collapse 110-150.
+        for (var bi = 0; bi < 2; bi++) {
+            (function(bi) {
+                var dir = bi === 0 ? -1 : 1;
+                add({image: 'wave_b', protected: true, priority: 'critical',
+                    onUpdate: function(p) {
+                    refreshTrack(p.age);
+                    var a = p.age / timeScale;
+                    if (a > 152) { p.opacity = 0; return; }
+                    var rise = easeOut(phase(a, 0, 30));
+                    var collapse = easeIn(phase(a, 110, 150));
+                    var sy = lerp(0.2, 1, rise) * (1 - collapse * 0.85);
+                    p.x = x + dir * 34 * scale *
+                        (1 + collapse * 0.35) + trackDx;
+                    p.y = y - 40 * scale * sy -
+                        Math.sin(a * 0.11 + bi * 2.1) * 2.5 * scale +
+                        trackDy;
+                    p.rotation = dir * 0.03 * Math.sin(a * 0.07);
+                    p.startScaleX = p.endScaleX =
+                        dir * 1.18 * scale * (1 + collapse * 0.18);
+                    p.startScaleY = p.endScaleY = Math.max(0.03, sy) * 1.55 * scale;
+                    p.tint = tint;
+                    p.opacity = Math.round(185 * smooth(phase(a, 0, 14)) *
+                        (1 - smooth(phase(a, 118, 152))));
+                }});
+            })(bi);
+        }
+        // wave_a crests: travel in 30-70 (right delayed 12f),
+        // collide at center, recoil and slide out 110-150.
+        for (var ci = 0; ci < 2; ci++) {
+            (function(ci) {
+                var dir = ci === 0 ? -1 : 1;
+                var startF = ci === 0 ? 30 : 42;
+                add({image: 'wave_a', protected: true, priority: 'critical',
+                    onUpdate: function(p) {
+                    refreshTrack(p.age);
+                    var a = p.age / timeScale;
+                    if (a < startF || a > 152) { p.opacity = 0; return; }
+                    var travel = easeOut(phase(a, startF, 70));
+                    var recoil = smooth(phase(a, 70, 110));
+                    var slide = easeIn(phase(a, 110, 150));
+                    var dist = lerp(118, 10, travel) +
+                        recoil * 16 + slide * 58;
+                    p.x = x + dir * dist * scale + trackDx;
+                    p.y = y - (40 + Math.sin((a - startF) * 0.22) * 5 -
+                        recoil * 12 + slide * 22) * scale + trackDy;
+                    p.rotation = dir * (-0.10 + travel * 0.16 -
+                        slide * 0.10);
+                    var sx = 1.28 * scale * (1 - slide * 0.25);
+                    p.startScaleX = p.endScaleX = dir < 0 ? sx : -sx;
+                    p.startScaleY = p.endScaleY =
+                        (1.1 + travel * 0.35 - slide * 0.55) * scale;
+                    p.tint = ci === 0 ? 0x41a6f6 : 0x73eff7;
+                    p.opacity = Math.round(235 *
+                        smooth(phase(a, startF, startF + 8)) *
+                        (1 - smooth(phase(a, 116, 152))));
+                }});
+            })(ci);
+        }
+        // Foam trail left behind the travelling crests.
+        for (var fi = 0; fi < 14; fi++) {
+            (function(fi) {
+                var dir = fi % 2 === 0 ? -1 : 1;
+                var u = (Math.floor(fi / 2) + 0.5) / 7;
+                var startF = dir < 0 ? 30 : 42;
+                var appear = startF + u * (70 - startF);
+                var fx = dir * lerp(118, 10, easeOut(u));
+                var fy = -(34 + rnd() * 16);
+                add({image: fi % 3 === 0 ? 'bubble_a' : 'mote',
+                    blend: 'screen', onUpdate: function(p) {
+                    refreshTrack(p.age);
+                    var a = p.age / timeScale;
+                    var age = a - appear;
+                    if (age < 0 || age > 34) { p.opacity = 0; return; }
+                    p.x = x + fx * scale + trackDx;
+                    p.y = y + (fy + age * 0.55) * scale + trackDy;
+                    var s = (0.22 + age * 0.008) * scale;
+                    p.startScaleX = p.endScaleX = s;
+                    p.startScaleY = p.endScaleY = s;
+                    p.tint = 0xf4f4f4;
+                    p.opacity = Math.round(190 *
+                        smooth(phase(age, 0, 4)) *
+                        (1 - smooth(phase(age, 16, 34))));
+                }});
+            })(fi);
+        }
+        // Splash column at collision, peaking at 110.
+        add({image: 'splash_a', blend: 'screen', protected: true,
+            priority: 'critical', onUpdate: function(p) {
+            refreshTrack(p.age);
+            var a = p.age / timeScale;
+            if (a < 66 || a > 140) { p.opacity = 0; return; }
+            var rise = easeOut(phase(a, 66, 110));
+            var fall = easeIn(phase(a, 110, 140));
+            p.x = x + trackDx;
+            p.y = y - (18 + rise * 34 - fall * 26) * scale + trackDy;
+            p.startScaleX = p.endScaleX =
+                (0.9 + rise * 0.7 + fall * 0.5) * scale;
+            p.startScaleY = p.endScaleY =
+                (0.5 + rise * 1.15 - fall * 0.9) * scale;
+            p.tint = 0x73eff7;
+            p.opacity = Math.round(220 * smooth(phase(a, 66, 76)) *
+                (1 - smooth(phase(a, 112, 140))));
+        }});
+        // Impact flashes at both hit frames.
+        for (var gi = 0; gi < 2; gi++) {
+            (function(gi) {
+                var hitF = gi === 0 ? 70 : 110;
+                add({image: 'glow', blend: 'add', onUpdate: function(p) {
+                    refreshTrack(p.age);
+                    var a = p.age / timeScale;
+                    var age = a - hitF;
+                    if (age < 0 || age > 16) { p.opacity = 0; return; }
+                    var t = age / 16;
+                    p.x = x + trackDx;
+                    p.y = y - (gi === 0 ? 42 : 62) * scale + trackDy;
+                    var s = (1.1 + t * 1.5) * scale;
+                    p.startScaleX = p.endScaleX = s;
+                    p.startScaleY = p.endScaleY = s * 0.72;
+                    p.tint = gi === 0 ? 0xf4f4f4 : 0x73eff7;
+                    p.opacity = Math.round(200 * Math.pow(1 - t, 1.4));
+                }});
+            })(gi);
+        }
+        // Droplet arcs from the collision, raining to 150.
+        for (var di = 0; di < 22; di++) {
+            (function(di) {
+                var spread = (di / 21 - 0.5) * 2;
+                var vx = spread * (1.1 + rnd() * 1.5);
+                var vy = -(3.4 + rnd() * 1.9) * (1 - Math.abs(spread) * 0.25);
+                var delay = rnd() * 8;
+                add({image: di % 2 ? 'droplet_b' : 'droplet_a',
+                    blend: 'screen', onUpdate: function(p) {
+                    refreshTrack(p.age);
+                    var a = p.age / timeScale;
+                    var age = a - 70 - delay;
+                    if (age < 0 || a > 152) { p.opacity = 0; return; }
+                    var px = vx * age;
+                    var py = -44 + vy * age + 0.085 * age * age;
+                    if (py > 2) py = 2;
+                    p.x = x + px * scale + trackDx;
+                    p.y = y + py * scale + trackDy;
+                    p.rotation = Math.atan2(vy + 0.17 * age, vx) +
+                        Math.PI / 2;
+                    p.startScaleX = p.endScaleX = 0.34 * scale;
+                    p.startScaleY = p.endScaleY = 0.42 * scale;
+                    p.tint = di % 3 === 0 ? 0xf4f4f4 : 0x41a6f6;
+                    p.opacity = Math.round(230 *
+                        smooth(phase(age, 0, 4)) *
+                        (1 - smooth(phase(a, 122, 152))));
+                }});
+            })(di);
+        }
+        // Residual foam motes drift up 140-180.
+        for (var ri = 0; ri < 14; ri++) {
+            (function(ri) {
+                var rx = (rnd() * 2 - 1) * 78;
+                var startF = 138 + rnd() * 18;
+                var drift = (rnd() * 2 - 1) * 12;
+                add({image: ri % 2 ? 'mote' : 'bubble_a',
+                    blend: 'screen', onUpdate: function(p) {
+                    refreshTrack(p.age);
+                    var a = p.age / timeScale;
+                    var age = a - startF;
+                    if (age < 0 || a > 180) { p.opacity = 0; return; }
+                    p.x = x + (rx + drift * phase(a, startF, 180)) *
+                        scale + trackDx;
+                    p.y = y - (4 + age * 0.55) * scale + trackDy;
+                    var s = 0.24 * scale;
+                    p.startScaleX = p.endScaleX = s;
+                    p.startScaleY = p.endScaleY = s;
+                    p.tint = ri % 2 ? 0x73eff7 : 0xf4f4f4;
+                    p.opacity = Math.round(165 *
+                        smooth(phase(age, 0, 8)) *
+                        (1 - smooth(phase(a, 158, 180))));
+                }});
+            })(ri);
+        }
+        var finished = false;
+        var cancelled = false;
+        var conductorLost = false;
+        var lostParticlesKilled = false;
+        var cues = [
+            {frame: 0, spawn: 'Water2', volume: 45, pitch: 82},
+            {frame: hits[0], spawn: 'Splash', volume: 58, pitch: 96},
+            {frame: hits[1], spawn: 'Water4', volume: 50, pitch: 112},
+            {frame: Math.round(150 * timeScale), spawn: 'Water1',
+                volume: 30, pitch: 76}
+        ];
+        var audioOpt = (opts.audio && typeof opts.audio === 'object' &&
+            Object.prototype.toString.call(opts.audio) !==
+                '[object Array]') ? opts.audio : null;
+        if (audioOpt) {
+            if (typeof audioOpt.spawn === 'string' && audioOpt.spawn)
+                cues[0].spawn = audioOpt.spawn;
+            else if (audioOpt.spawn === false) cues[0].spawn = false;
+            var volScale = laserFinite(audioOpt.volume)
+                ? Math.max(0, Math.min(100, Number(audioOpt.volume))) / 45
+                : 1;
+            var pitchScale = laserFinite(audioOpt.pitch)
+                ? Number(audioOpt.pitch) / 82 : 1;
+            for (var qi = 0; qi < cues.length; qi++) {
+                cues[qi].volume = Math.round(
+                    Math.max(0, Math.min(100, cues[qi].volume * volScale)));
+                cues[qi].pitch = Math.max(50, Math.min(150,
+                    Math.round(cues[qi].pitch * pitchScale)));
+            }
+        }
+        var sounded = [false, false, false, false];
+        var conductor = add({
+            image: 'mote', scaleStart: 0.01, scaleEnd: 0.01,
+            protected: true, priority: 'critical',
+            onUpdate: function(p) {
+                refreshTrack(p.age);
+                p.opacity = 0;
+                p.x = x + trackDx; p.y = y + trackDy;
+                if (finished || cancelled) return;
+                for (var n = 0; n < cues.length; n++) {
+                    if (!sounded[n] && p.age >= cues[n].frame) {
+                        sounded[n] = true;
+                        if (opts.audio !== false &&
+                                cues[n].spawn !== false &&
+                                pc.playAudioCue) {
+                            pc.playAudioCue({
+                                spawn: cues[n].spawn,
+                                volume: cues[n].volume,
+                                pitch: cues[n].pitch,
+                                cooldown: 0, maxConcurrent: 2
+                            }, {x: x + trackDx, y: y + trackDy,
+                                space: space}, 'spawn');
+                        }
+                    }
+                }
+                if (p.age >= duration && !finished) {
+                    finished = true;
+                    var ti = _tidalHandles.indexOf(handle);
+                    if (ti >= 0) _tidalHandles.splice(ti, 1);
+                    if (typeof opts.onComplete === 'function') {
+                        try { opts.onComplete(); }
+                        catch (e) {
+                            laserWarn('tidal_surge onComplete threw: ' + e);
+                        }
+                    }
+                }
+            }
+        });
+        var handle = {
+            name: 'tidal_surge', tag: tag, userTag: userTag,
+            particles: particles, conductor: conductor,
+            duration: duration, hits: hits,
+            center: {x: x, y: y}, space: space, tracking: tracking,
+            getParticles: function() { return particles.slice(); },
+            _cancel: function() {
+                if (finished || cancelled) return false;
+                cancelled = true;
+                var ti = _tidalHandles.indexOf(handle);
+                if (ti >= 0) _tidalHandles.splice(ti, 1);
+                return true;
+            },
+            stop: function() {
+                if (conductorLost) {
+                    if (lostParticlesKilled) return false;
+                    lostParticlesKilled = true;
+                    handle._cancel();
+                    pc.killByTag(tag, true);
+                    return true;
+                }
+                if (!handle._cancel()) return false;
+                pc.killByTag(tag, true);
+                return true;
+            }
+        };
+        Object.defineProperty(handle, 'active', {enumerable: true,
+            get: function() { return !finished && !cancelled; }});
+        if (!conductor) {
+            conductorLost = true;
+            cancelled = true;
+            lostParticlesKilled = true;
+            laserWarn('tidal_surge conductor dropped (pool ' +
+                'saturated); sequence aborted, no audio.');
+            pc.killByTag(tag, true);
+            return handle;
+        }
+        _tidalHandles.push(handle);
+        return handle;
+    }
+
     function registerAll(force) {
         var pc = core();
         if (!pc || (_registered && !force)) return false;
@@ -3173,6 +3687,9 @@
         }
         if (key === 'tri_slash') {
             return spawnTriSlash(x == null ? 0 : x, y == null ? 0 : y, opts || {});
+        }
+        if (key === 'tidal_surge') {
+            return spawnTidalSurge(x == null ? 0 : x, y == null ? 0 : y, opts || {});
         }
         if (key === 'magical_cast') {
             return spawnMagicalCast(Number(x || 0), Number(y || 0),
@@ -3239,6 +3756,17 @@
                     (handleOrTag != null && qh.userTag === handleOrTag) ||
                     qh.name === handleOrTag) {
                 if (qh.stop()) stopped = true;
+            }
+        }
+        if (stopped) return true;
+        // Tidal-surge instances: exact handle, unique tag, or name.
+        var tidalSnapshot = _tidalHandles.slice();
+        for (var wi = tidalSnapshot.length - 1; wi >= 0; wi--) {
+            var wh = tidalSnapshot[wi];
+            if (wh === handleOrTag || wh.tag === handleOrTag ||
+                    (handleOrTag != null && wh.userTag === handleOrTag) ||
+                    wh.name === handleOrTag) {
+                if (wh.stop()) stopped = true;
             }
         }
         if (stopped) return true;

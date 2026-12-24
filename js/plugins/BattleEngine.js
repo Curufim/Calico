@@ -77,11 +77,17 @@
  *                              Default hits land at frames 12/36/60;
  *                              $multihit:[3:0.34, 9:0.33, 15:0.33] matches
  *                              them and is synthesized when absent/invalid.
+ *   $tidal_surge             - Skill/item tag: spawns the tidal_surge preset
+ *                              at each target's feet (screen space), audio
+ *                              on the first spawned sequence only. Default
+ *                              hits land at frames 70/110;
+ *                              $multihit:[17.5:0.5, 27.5:0.5] matches them
+ *                              and is synthesized when absent/invalid.
  *   Preset tags spawn only for damage/heal actions: on revive/
  *   buff/scope-0 actions the preset is suppressed (console
  *   warning, once per action) and resolution stays frame-0 with
  *   the database animation. Multiple preset tags spawn one only
- *   (beam > tri > helix; $helix_rise+$beam_sequence = beam).
+ *   (beam > tri > tidal > helix; $helix_rise+$beam_sequence = beam).
  *   A spawned preset suppresses the database animation.
  *   $multihit:[f:m, ...]     - Skill/item tag: split damage/healing into
  *                              queued hits at round(f*4) game frames; f may
@@ -275,7 +281,7 @@
 
     // magical_cast alongside the 'casting' row: hexagram behind the
     // caster sprite, MP motes above it, element on the shard ring. This
-    // and $helix_rise/$beam_sequence/$tri_slash below are the only automatic skill particle
+    // and $helix_rise/$beam_sequence/$tri_slash/$tidal_surge below are the only automatic skill particle
     // hookups (OP order); the general skill/status detachment
     // otherwise stands.
     function spawnMagicalCastFx(scene, attacker, attackerSpr, action) {
@@ -292,7 +298,7 @@
         });
     }
 
-    // Preset hookup tags ($helix_rise/$beam_sequence/$tri_slash)
+    // Preset hookup tags ($helix_rise/$beam_sequence/$tri_slash/$tidal_surge)
     // and $multihit read the action's database note: skill note,
     // item note, or the basic-attack skill note (attack actions
     // carry no skillId). Items are first-class: a tagged item
@@ -323,6 +329,7 @@
             helix: /\$helix_rise(?![\w])/i.test(note),
             beam: /\$beam_sequence(?![\w])/i.test(note),
             tri: /\$tri_slash(?![\w])/i.test(note),
+            tidal: /\$tidal_surge(?![\w])/i.test(note),
             // $beam_sequence takes no argument; a colon suffix is
             // an authoring error (warned once in _beginAction).
             beamMalformed: /\$beam_sequence\s*:/i.test(note)
@@ -335,12 +342,13 @@
     // $multihit frames scale x4 into game frames (kept per OP
     // order) and may be fractional: trigger = round(frame * 4),
     // so 2.5 lands at 10f. Beam hits 10/24/38/52/66, tri_slash
-    // 12/36/60, helix touch 120.
+    // 12/36/60, tidal_surge 70/110, helix touch 120.
     var PRESET_DEFAULT_MULTIHIT = {
         helix: [[30, 1]],
         beam: [[2.5, 0.2], [6, 0.2], [9.5, 0.2], [13, 0.2],
                [16.5, 0.2]],
-        tri: [[3, 0.34], [9, 0.33], [15, 0.33]]
+        tri: [[3, 0.34], [9, 0.33], [15, 0.33]],
+        tidal: [[17.5, 0.5], [27.5, 0.5]]
     };
     function presetDefaultEntries(presetName) {
         var spec = PRESET_DEFAULT_MULTIHIT[presetName] || [];
@@ -531,6 +539,34 @@
                 battler: target,
                 space: 'screen'
             });
+        }
+    }
+
+    // tidal_surge at each target of a $tidal_surge action: base
+    // center at the target sprite's feet (anchor 0.5,1), screen
+    // space, anchored/tracked via battler: target. All-target
+    // spawns one per target (deduped, fled skipped); audio only
+    // on the first spawned sequence so cues do not stack.
+    // Shared clock with $multihit (Model 1): hits 70/110.
+    function spawnTidalSurgeFx(scene, action, targets) {
+        if (!scene || !targets || !targets.length) return;
+        if (!window.ParticlePresets || !window.ParticlePresets.spawn) return;
+        var seen = [];
+        var spawned = 0;
+        for (var i = 0; i < targets.length; i++) {
+            var target = targets[i];
+            if (!target || seen.indexOf(target) >= 0) continue;
+            seen.push(target);
+            if (target.hasFled && target.hasFled()) continue;
+            var spr = scene._spriteFor ? scene._spriteFor(target) : null;
+            if (!spr) continue;
+            var handle = window.ParticlePresets.spawn('tidal_surge',
+                spr.x, spr.y, {
+                    battler: target,
+                    space: 'screen',
+                    audio: spawned === 0
+                });
+            if (handle) spawned++;
         }
     }
 
@@ -3955,12 +3991,13 @@
         // preset is suppressed there (warned once) and the
         // database animation plays as normal. Multiple preset
         // tags cannot all align with one $multihit split, so
-        // only one spawns, priority beam > tri > helix (warned
+        // only one spawns, priority beam > tri > tidal > helix (warned
         // once; $helix_rise+$beam_sequence spawns beam only).
         var presetTags = actionPresetTags(action, attacker);
         var taggedPresets = [];
         if (presetTags.beam) taggedPresets.push('beam');
         if (presetTags.tri) taggedPresets.push('tri');
+        if (presetTags.tidal) taggedPresets.push('tidal');
         if (presetTags.helix) taggedPresets.push('helix');
         if (presetTags.beamMalformed) {
             console.warn('[BattleEngine] $beam_sequence takes no ' +
@@ -4017,6 +4054,8 @@
             spawnBeamSequenceFx(this, attacker, action, targets);
         } else if (spawnPreset === 'tri') {
             spawnTriSlashFx(this, action, targets);
+        } else if (spawnPreset === 'tidal') {
+            spawnTidalSurgeFx(this, action, targets);
         }
 
         // A spawned preset is the animation: suppress the

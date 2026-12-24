@@ -19,6 +19,7 @@ Automatic battle behavior currently retained:
 - $helix_rise skills/items spawn helix_rise at each target's feet.
 - $beam_sequence skills/items spawn beam_sequence caster to target.
 - $tri_slash skills/items spawn tri_slash at each target's center.
+- $tidal_surge skills/items spawn tidal_surge at each target's feet.
 - Manual ParticleBattle effects are cleaned up at battle end.
 
 Everything else is started explicitly by:
@@ -102,7 +103,7 @@ General presets:
   residue_fire, residue_water, residue_earth, residue_air,
   residue_holy, residue_shadow, residue_poison, residue_heal,
   residue_physical, soul_departure, beam_sequence, continuous_laser, teleport_out, teleport_in,
-  teleport, helix_rise, tri_slash.
+  teleport, helix_rise, tri_slash, tidal_surge.
 
 Rain and snow are screen weather. They always spawn from the top edge,
 regardless of the x/y supplied to start/spawn. Pass
@@ -193,11 +194,12 @@ using the magical_cast shard palette tints. The same
 synthesis, item support and timing rules apply to
 $helix_rise (default $multihit:[30:1], touch at 120f) and
 $tri_slash (default $multihit:[3:0.34, 9:0.33, 15:0.33],
-hits 12/36/60f). Preset tags spawn only on damage/heal
+hits 12/36/60f) and $tidal_surge (default
+$multihit:[17.5:0.5, 27.5:0.5], hits 70/110f). Preset tags spawn only on damage/heal
 actions: on revive/buff/scope-0 actions the preset is
 suppressed with one console warning and resolution stays
 frame-0 with the database animation. Multiple preset tags
-spawn one preset only (beam > tri > helix;
+spawn one preset only (beam > tri > tidal > helix;
 $helix_rise+$beam_sequence spawns beam only, warned once),
 because one $multihit split cannot align with two presets.
 A spawned preset is the animation: the database animation
@@ -546,6 +548,59 @@ Battle test (screen pixels, first enemy center):
   var spr = SceneManager._scene._spriteFor(e);
   ParticlePresets.spawn('tri_slash', spr.x, spr.y - 48,
       { space: 'screen' });
+
+tidal_surge is a sequenced preset, 180 frames total, using
+wave_a (128x64 crest) and wave_b (128x64 body), both tintable:
+0-30f a ground ring contracts and mist gathers while two
+wave_b body sheets (#3b5dc9) rise behind the target; 30-70f
+two wave_a crests (#41a6f6 left, #73eff7 right, right delayed
+12f and mirrored) travel in from opposite sides leaving a
+foam trail and collide at the center (hit frame 70); 70-110f
+a splash column and 22 droplet arcs rise ~96px to the splash
+peak (hit frame 110); 110-150f the sheets collapse, droplets
+rain down and a puddle ring expands and thins; 150-180f
+residual foam motes drift up and everything fades. Audio:
+Water2 swell at 0, Splash at the 70f collision, Water4 at
+the 110f peak, Water1 recede at 150f; audio:false silences,
+an audio object scales volume/pitch (spawn replaces the
+swell SE). x/y is the base center at the target's feet, or
+anchor with opts.targetBattler/battler or
+opts.targetSprite/sprite (sprite feet, screen space inferred)
+or opts.targetCharacter/character (map feet, world space
+inferred); an unresolved anchor aborts the spawn, and the
+sequence tracks a moving anchor unless opts.track is false.
+Options: duration 120..360f (default 180; phases and hit
+frames scale proportionally), scale 0.5..2 (default 1), tint
+hex for the wave_b body (default 0x3b5dc9), space, tag, seed,
+priority, onComplete. Handle exposes hits [70,110] default
+and duration. ParticlePresets.stop(handle), handle.stop(),
+stop(handle.tag) or stop(opts.tag) cancels one instance;
+stop('tidal_surge') stops every live instance. 69 particles
+per instance, so all-target triple spawns stay under the
+240/frame spawn cap; battle audio plays on the first spawned
+sequence only.
+Skill/item hookup: put $tidal_surge in a skill's or item's
+note. BattleEngine spawns tidal_surge at each target's feet
+(screen space) when the action begins executing: one per
+target on all-target actions, ally and enemy alike. Combined
+with $magical, the surge fires after the cast resolves.
+Damage timing (shared clock): hit frames 70/110f =
+$multihit:[17.5:0.5, 27.5:0.5], synthesized automatically
+when no valid $multihit exists (revive/buff/scope-0 suppress
+the preset).
+
+Map event Script test (surge at the player feet):
+
+  var px = $gamePlayer._realX * 48 + 24;
+  var py = $gamePlayer._realY * 48 + 48;
+  ParticlePresets.spawn('tidal_surge', px, py);
+
+Battle test (screen pixels, first enemy feet):
+
+  var e = $gameTroop.members()[0];
+  var spr = SceneManager._scene._spriteFor(e);
+  ParticlePresets.spawn('tidal_surge', spr.x, spr.y,
+      { space: 'screen', battler: e });
 
 Useful preset options:
 
@@ -1544,6 +1599,7 @@ Automatic:
 - $helix_rise skills/items: helix_rise at each target's feet.
 - $beam_sequence skills/items: beam_sequence caster to target.
 - $tri_slash skills/items: tri_slash at each target's center.
+- $tidal_surge skills/items: tidal_surge at each target's feet.
 
 Detached:
 - Other skill/item $tags do not spawn cast/projectile/impact/residue.
@@ -1737,7 +1793,7 @@ Audio repeats too much:
 
 Skill/status effect does not appear:
 - Expected under the current detached model.
-- Skill/item $tags other than $magical/$helix_rise/$beam_sequence/$tri_slash
+- Skill/item $tags other than $magical/$helix_rise/$beam_sequence/$tri_slash/$tidal_surge
   and status effects are not automatic particle triggers.
 - Use presets/manual APIs only when authoring that system later.
 - Boss aura remains automatic for $boss.
