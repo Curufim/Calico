@@ -23,6 +23,10 @@
  *     $immune   - Clears negative states immediately & blocks new negative states
  *     $haste    - Increases AGI by 30%
  *     $slow     - Decreases AGI by 20%
+ *     Haste and slow are mutually exclusive: only one can be
+ *     active at a time, last applied wins (applying one removes
+ *     the other, including its database state/icon). A slow
+ *     blocked by $immune does not remove an active haste.
  *     $counter:(?:full|partial)(?:,\d+)? - Marks counter stance state in database
  *
  * Skill / Item Notes (in Database -> Skills or Items):
@@ -107,6 +111,28 @@
     function isNegativeTag(tag) {
         var norm = String(tag || '').toLowerCase();
         return NEGATIVE_STATUS_TAGS.indexOf(norm) >= 0;
+    }
+
+    // Stock addState refuses a state listed in
+    // result.removedStates. Custom CTB flow does not clear
+    // results between actions the way stock battle does, so a
+    // removed tagged state (notably haste removed by slow)
+    // could never be re-added as a database state/icon even
+    // though its tag reactivated. A fresh application forgets
+    // that stale removal record first.
+    function forgetRemovedStateResult(battler, stateId) {
+        if (!battler || !stateId || !battler._result ||
+                !Array.isArray(battler._result.removedStates)) {
+            return;
+        }
+        var idx = battler._result.removedStates.indexOf(stateId);
+        if (idx >= 0) battler._result.removedStates.splice(idx, 1);
+    }
+
+    function oppositeSpeedTag(tag) {
+        if (tag === 'haste') return 'slow';
+        if (tag === 'slow') return 'haste';
+        return null;
     }
 
     function hasCounterNoteTag(state) {
@@ -206,6 +232,13 @@
             return false;
         }
 
+        // Haste/slow exclusivity, last applied wins. Removal
+        // syncs the database state/icon through removeSvStatus.
+        var opposite = oppositeSpeedTag(norm);
+        if (opposite && this.hasSvStatus(opposite)) {
+            this.removeSvStatus(opposite);
+        }
+
         this._ensureSvStatusData();
 
         this._svStatusTurns[norm] = duration;
@@ -217,6 +250,7 @@
 
         var stateId = getStateIdForTag(norm);
         if (stateId > 0 && !this.isStateAffected(stateId) && this.addState) {
+            forgetRemovedStateResult(this, stateId);
             this.addState(stateId);
         }
 
@@ -269,6 +303,19 @@
         this._svStatusOrder = [];
     };
 
+    var _BS_GB_addState = Game_Battler.prototype.addState;
+    Game_Battler.prototype.addState = function(stateId) {
+        var tag = getTagForStateId(stateId);
+        if (tag && !(isNegativeTag(tag) && this.hasSvStatus('immune'))) {
+            forgetRemovedStateResult(this, stateId);
+            var opposite = oppositeSpeedTag(tag);
+            if (opposite && this.hasSvStatus(opposite)) {
+                this.removeSvStatus(opposite);
+            }
+        }
+        _BS_GB_addState.call(this, stateId);
+    };
+
     var _BS_GB_addNewState = Game_Battler.prototype.addNewState;
     Game_Battler.prototype.addNewState = function(stateId) {
         var tag = getTagForStateId(stateId);
@@ -302,6 +349,12 @@
             if (tag === 'immune') {
                 this.clearAllNegativeSvStatuses();
             }
+            // Database-applied haste/slow (Add State effect,
+            // event) follows the same last-applied exclusivity.
+            var opposite = oppositeSpeedTag(tag);
+            if (opposite && this.hasSvStatus(opposite)) {
+                this.removeSvStatus(opposite);
+            }
         }
         if (stateId === this.deathStateId() && this.isActor && this.isActor()) {
             this.clearAllSvStatuses();
@@ -312,12 +365,21 @@
     Game_BattlerBase.prototype.param = function(paramId) {
         var value = _BS_GBB_param.call(this, paramId);
         if (paramId === 6) {
-            if (this.hasSvStatus('haste')) {
-                value *= HASTE_AGI_MULT;
+            var haste = this.hasSvStatus('haste');
+            var slow = this.hasSvStatus('slow');
+            if (haste && slow) {
+                // Exclusivity is enforced on application; a stale
+                // pair still resolves last-applied only.
+                this._ensureSvStatusData();
+                var order = this._svStatusOrder || [];
+                if (order.indexOf('slow') > order.indexOf('haste')) {
+                    haste = false;
+                } else {
+                    slow = false;
+                }
             }
-            if (this.hasSvStatus('slow')) {
-                value *= SLOW_AGI_MULT;
-            }
+            if (haste) value *= HASTE_AGI_MULT;
+            if (slow) value *= SLOW_AGI_MULT;
             return Math.max(1, Math.round(value));
         }
         return value;

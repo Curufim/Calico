@@ -89,10 +89,12 @@
  *                              hits land at frames 54/96;
  *                              $multihit:[13.5:0.5, 24:0.5] matches them
  *                              and is synthesized when absent/invalid.
- *   Preset tags spawn only for damage/heal actions: on revive/
- *   buff/scope-0 actions the preset is suppressed (console
- *   warning, once per action) and resolution stays frame-0 with
- *   the database animation. Multiple preset tags spawn one only
+ *   Preset tags spawn for damage/heal actions; $holy_wings also
+ *   spawns on revive actions (revive/heal split queued on its
+ *   hit frames). Other presets on revive, and every preset on
+ *   buff/scope-0 actions, are suppressed (console warning, once
+ *   per action) and resolution stays frame-0 with the database
+ *   animation. Multiple preset tags spawn one only
  *   (beam > tri > tidal > holy > helix; $helix_rise+$beam_sequence = beam).
  *   A spawned preset suppresses the database animation.
  *   $multihit:[f:m, ...]     - Skill/item tag: split damage/healing into
@@ -187,6 +189,18 @@
     var DAMAGE_SHAKE_DURATION  = 30;
     var DAMAGE_SHAKE_INTENSITY = 6;
     var MULTIHIT_SHAKE_DECAY   = 0.85;
+    // Screen shake moves the battle layer only (_battleField:
+    // background, battlers, enemy gauges, world particles). HUD
+    // scene children stay stable. Crit/all-target values are
+    // OP-approved; multihit middle hits use the fractions below.
+    var SCREEN_SHAKE_CRIT_INTENSITY       = 3;
+    var SCREEN_SHAKE_CRIT_DURATION        = 10;
+    var SCREEN_SHAKE_ALL_INTENSITY        = 2;
+    var SCREEN_SHAKE_ALL_DURATION         = 8;
+    var SCREEN_SHAKE_CRIT_ALL_INTENSITY   = 4;
+    var SCREEN_SHAKE_CRIT_ALL_DURATION    = 12;
+    var SCREEN_SHAKE_MULTIHIT_INTENSITY_FRACTION = 0.40;
+    var SCREEN_SHAKE_MULTIHIT_DURATION_FRACTION  = 0.50;
 
     var ELEMENT_GRADIENTS = {
         fire:     ['#c92745', '#e75e30'],
@@ -2068,6 +2082,12 @@
         this._multiHitElapsedFrames = 0;
         this._multiHitMaxFrames = MAX_ACTION_WAIT_FRAMES;
         this._hitStopFrames = 0;
+        this._screenShakeTimer = 0;
+        this._screenShakeDuration = 0;
+        this._screenShakeIntensity = 0;
+        this._screenShakeLastAction = null;
+        this._screenShakeLastHitIndex = -1;
+        this._screenShakeLastFrame = -1;
         this._activeBattleAnims = [];
         this._animFxJobs = [];
         this._magicalCastState = null;
@@ -2206,6 +2226,7 @@
 
         this._phase = 'start';
         this._hitStopFrames = 0;
+        this._resetScreenShake();
         this._resetActionState();
 
         this._battlerSprites.forEach(function(sprite) {
@@ -2267,6 +2288,7 @@
     Scene_Battle.prototype.update = function() {
         if (this._updateHitStop()) return;
 
+        this._updateScreenShake();
         Scene_Base.prototype.update.call(this);
         if ($gameTroop && $gameTroop.updateInterpreter) $gameTroop.updateInterpreter();
         if ($gameTroop && $gameTroop.setupBattleEvent) $gameTroop.setupBattleEvent();
@@ -3723,7 +3745,39 @@
         return Math.max(1, amount + Math.floor(Math.random() * (amp * 2 + 1)) - amp);
     }
 
-    Scene_Battle.prototype._resolveReviveTarget = function(attacker, action, target, animId) {
+    // One revive/heal amount. First queued hit revives a dead
+    // target; later queued hits only heal (a target dead again
+    // by then is not re-revived by the tail of the split).
+    Scene_Battle.prototype._applyReviveAmount = function(target, animId, healAmount, queuedTail) {
+        if (queuedTail && target.isDead()) return;
+        if (target.isDead() || target._wasDeadBeforeEffects) {
+            target._wasDeadBeforeEffects = false;
+            target.removeState(target.deathStateId());
+            target.setHp(1);
+            target.gainHp(healAmount);
+            target.refresh();
+            target._charge = 0;
+            var revSprite = this._spriteFor(target);
+            if (revSprite && revSprite.reviveFromDeath) {
+                revSprite.reviveFromDeath();
+            }
+            if (revSprite && revSprite._allyDimState) {
+                revSprite._allyDimState.wasDimmed = false;
+            }
+            if (window.BattleDamage && BattleDamage.spawnStatusPopup) {
+                BattleDamage.spawnStatusPopup(target, healAmount, true, 'revive');
+            }
+        } else {
+            target._wasDeadBeforeEffects = false;
+            target.gainHp(healAmount);
+            if (window.BattleDamage && BattleDamage.spawnStatusPopup) {
+                BattleDamage.spawnStatusPopup(target, healAmount, true, 'heal');
+            }
+        }
+        this._playBattlerAnimation(target, animId);
+    };
+
+    Scene_Battle.prototype._resolveReviveTarget = function(attacker, action, target, animId, multiHitEntries, frameStep, maxTriggerRef) {
         var reviveAction = new Game_Action(attacker);
         if (action.type === 'item' && action.itemId) {
             reviveAction.setItem(action.itemId);
@@ -3739,33 +3793,31 @@
         }
         healAmount = applyHealVariance(healAmount, getActionDatabaseObject(action, attacker));
 
-        if (target.isDead() || target._wasDeadBeforeEffects) {
-            target._wasDeadBeforeEffects = false;
-            target.removeState(target.deathStateId());
-            target.setHp(1);
-            target.gainHp(healAmount);
-            target.refresh();
-            target._charge = 0;
-
-            var revSprite = this._spriteFor(target);
-            if (revSprite && revSprite.reviveFromDeath) {
-                revSprite.reviveFromDeath();
+        // $holy_wings revive: queue the split on the preset hit
+        // frames (default 54 revive / 96 heal) instead of
+        // resolving frame-0 under the wings. Effects already
+        // defer to the first trigger and sort before this hit.
+        if (multiHitEntries && multiHitEntries.length > 0 && maxTriggerRef) {
+            for (var rIdx = 0; rIdx < multiHitEntries.length; rIdx++) {
+                var rEntry = multiHitEntries[rIdx];
+                var rTrig = multihitTriggerFrame(rEntry, frameStep);
+                if (rTrig > maxTriggerRef.value) maxTriggerRef.value = rTrig;
+                this._hitQueue.push({
+                    kind: 'revive',
+                    triggerFrame: rTrig,
+                    target: target,
+                    attacker: attacker,
+                    action: action,
+                    animId: animId,
+                    healAmount: Math.max(1,
+                        Math.floor(healAmount * rEntry.multiplier)),
+                    hitIndex: rEntry.hitIndex,
+                    totalHits: multiHitEntries.length
+                });
             }
-            if (revSprite && revSprite._allyDimState) {
-                revSprite._allyDimState.wasDimmed = false;
-            }
-
-            if (window.BattleDamage && BattleDamage.spawnStatusPopup) {
-                BattleDamage.spawnStatusPopup(target, healAmount, true, 'revive');
-            }
-        } else {
-            target._wasDeadBeforeEffects = false;
-            target.gainHp(healAmount);
-            if (window.BattleDamage && BattleDamage.spawnStatusPopup) {
-                BattleDamage.spawnStatusPopup(target, healAmount, true, 'heal');
-            }
+            return;
         }
-        this._playBattlerAnimation(target, animId);
+        this._applyReviveAmount(target, animId, healAmount, false);
     };
 
     Scene_Battle.prototype._resolveHealTarget = function(attacker, action, dbObj, target, animId, multiHitEntries, frameStep, maxTriggerRef) {
@@ -4022,10 +4074,12 @@
         var frameStep = getAnimationFrameStep(null);
 
         // Preset hookup decision, once per action. A preset only
-        // spawns when a queued damage/heal hit can align with
-        // it: revive/buff/scope-0 resolution is frame-0, so the
-        // preset is suppressed there (warned once) and the
-        // database animation plays as normal. Multiple preset
+        // spawns when a queued hit can align with it: damage/heal
+        // always, revive only for $holy_wings (its split queues
+        // revive/heal on the wing hit frames). Other presets on
+        // revive, and every preset on buff/scope-0, are
+        // suppressed there (warned once) and the database
+        // animation plays as normal. Multiple preset
         // tags cannot all align with one $multihit split, so
         // only one spawns, priority beam > tri > tidal > holy > helix (warned
         // once; $helix_rise+$beam_sequence spawns beam only).
@@ -4040,13 +4094,15 @@
             console.warn('[BattleEngine] $beam_sequence takes no ' +
                 'argument; ignoring the ":..." suffix.');
         }
-        var alignable = (category === 'damage' ||
-                category === 'heal') && scope !== 0;
+        var holyRevive = category === 'revive' && scope !== 0 &&
+            presetTags.holy;
+        var alignable = ((category === 'damage' ||
+                category === 'heal') && scope !== 0) || holyRevive;
         var spawnPreset = null;
         if (taggedPresets.length > 0 && alignable &&
                 window.ParticlePresets &&
                 window.ParticlePresets.spawn) {
-            spawnPreset = taggedPresets[0];
+            spawnPreset = holyRevive ? 'holy' : taggedPresets[0];
             if (taggedPresets.length > 1) {
                 console.warn('[BattleEngine] Multiple preset tags (' +
                     taggedPresets.join(', ') + ') cannot align with ' +
@@ -4060,8 +4116,9 @@
                 'no queued hit to align with; resolving at frame 0.');
         }
 
-        // $multihit (skill/item/attack note). Revive/buff/scope-0
-        // never queue hits, so their effects stay frame-0. A
+        // $multihit (skill/item/attack note). Buff/scope-0 and
+        // non-holy revive never queue hits, so their effects
+        // stay frame-0. A
         // spawned preset with no valid authored $multihit
         // synthesizes the preset default split so damage/healing
         // lands on the preset hit frames, not frame 0.
@@ -4071,6 +4128,11 @@
                 this._parseMultiHitEntries(action, attacker);
             if (!multiHitEntries && spawnPreset) {
                 multiHitEntries = presetDefaultEntries(spawnPreset);
+            }
+            // Revive queues only when holy_wings actually spawns;
+            // a missing preset runtime keeps frame-0 revive.
+            if (category === 'revive' && spawnPreset !== 'holy') {
+                multiHitEntries = null;
             }
         }
         var firstTriggerFrame = null;
@@ -4144,7 +4206,7 @@
             if (scope === 0) {
                 this._playBattlerAnimation(target, animId);
             } else if (category === 'revive') {
-                this._resolveReviveTarget(attacker, action, target, animId);
+                this._resolveReviveTarget(attacker, action, target, animId, multiHitEntries, frameStep, maxTriggerRef);
             } else if (category === 'heal' && (action.type === 'item' || action.type === 'skill')) {
                 this._resolveHealTarget(attacker, action, dbObj, target, animId, multiHitEntries, frameStep, maxTriggerRef);
             } else if (category === 'buff') {
@@ -4198,7 +4260,14 @@
                 hit.target, hit.dbObj);
             return;
         }
-        if (!hit.target.isAlive() || (hit.target.hasFled && hit.target.hasFled())) {
+        if (hit.target.hasFled && hit.target.hasFled()) return;
+        if (hit.kind === 'revive') {
+            // Dead target is the point: no isAlive guard here.
+            this._applyReviveAmount(hit.target, hit.animId,
+                hit.healAmount, hit.hitIndex > 0);
+            return;
+        }
+        if (!hit.target.isAlive()) {
             return;
         }
         if (hit.kind === 'heal') {
@@ -4248,6 +4317,117 @@
             originalAttacker: attacker,
             stance: stance
         }, true);
+    };
+
+
+    Scene_Battle.prototype._resetScreenShake = function() {
+        this._screenShakeTimer = 0;
+        this._screenShakeDuration = 0;
+        this._screenShakeIntensity = 0;
+        this._screenShakeLastAction = null;
+        this._screenShakeLastHitIndex = -1;
+        this._screenShakeLastFrame = -1;
+        if (this._battleField) {
+            this._battleField.x = 0;
+            this._battleField.y = 0;
+        }
+    };
+
+    Scene_Battle.prototype._triggerScreenShake = function(
+            intensity, duration, action, hitIndex) {
+        intensity = Math.max(0, Number(intensity) || 0);
+        duration = Math.max(0, Math.round(Number(duration) || 0));
+        if (intensity <= 0 || duration <= 0) return;
+        var frame = (typeof Graphics !== 'undefined' &&
+            Graphics.frameCount != null) ? Graphics.frameCount : -1;
+        var sameHit = action && this._screenShakeLastAction === action &&
+            this._screenShakeLastHitIndex === hitIndex &&
+            this._screenShakeLastFrame === frame;
+        if (sameHit) {
+            // All-target damage calls applyDamage once per target
+            // in the same hit. Coalesce to the strongest request
+            // (crit upgrades all-target to the crit-all cap);
+            // never add intensities or restart per target.
+            if (intensity > this._screenShakeIntensity) {
+                this._screenShakeIntensity = intensity;
+            }
+            if (duration > this._screenShakeDuration) {
+                this._screenShakeDuration = duration;
+                this._screenShakeTimer = Math.max(
+                    this._screenShakeTimer, duration);
+            }
+            return;
+        }
+        this._screenShakeIntensity = intensity;
+        this._screenShakeDuration = duration;
+        this._screenShakeTimer = duration;
+        this._screenShakeLastAction = action || null;
+        this._screenShakeLastHitIndex = hitIndex;
+        this._screenShakeLastFrame = frame;
+    };
+
+    Scene_Battle.prototype._updateScreenShake = function() {
+        if (!this._battleField) return;
+        if ((this._screenShakeTimer || 0) <= 0) {
+            this._battleField.x = 0;
+            this._battleField.y = 0;
+            return;
+        }
+        this._screenShakeTimer--;
+        var duration = Math.max(1, this._screenShakeDuration || 1);
+        var progress = Math.max(0, this._screenShakeTimer / duration);
+        var amp = (this._screenShakeIntensity || 0) * progress;
+        // Integer-snapped battle-layer offset (S13); HUD is not
+        // parented to _battleField and remains stable.
+        this._battleField.x = Math.round(
+            Math.sin(this._screenShakeTimer * 2.7) * amp);
+        this._battleField.y = Math.round(
+            Math.cos(this._screenShakeTimer * 3.4) * amp * 0.45);
+        if (this._screenShakeTimer <= 0) {
+            this._battleField.x = 0;
+            this._battleField.y = 0;
+            this._screenShakeIntensity = 0;
+            this._screenShakeDuration = 0;
+        }
+    };
+
+    Scene_Battle.prototype._applyScreenShakeForDamage = function(
+            attacker, target, damage, style, hitIndex, totalHits,
+            action) {
+        if (!target || damage == null || Number(damage) <= 0) return;
+        var act = action || this._pendingAction;
+        var scope = getActionScope(act, attacker);
+        var isCrit = style === 'crit';
+        var isAllTarget = isAllTargetScope(scope);
+        if (!isCrit && !isAllTarget) return;
+
+        var intensity;
+        var duration;
+        if (isCrit && isAllTarget) {
+            intensity = SCREEN_SHAKE_CRIT_ALL_INTENSITY;
+            duration = SCREEN_SHAKE_CRIT_ALL_DURATION;
+        } else if (isCrit) {
+            intensity = SCREEN_SHAKE_CRIT_INTENSITY;
+            duration = SCREEN_SHAKE_CRIT_DURATION;
+        } else {
+            intensity = SCREEN_SHAKE_ALL_INTENSITY;
+            duration = SCREEN_SHAKE_ALL_DURATION;
+        }
+
+        var hits = Math.max(1, Number(totalHits) || 1);
+        var hitIdx = Math.max(0, Number(hitIndex) || 0);
+        if (hits > 1) {
+            var critBookend = isCrit &&
+                (hitIdx === 0 || hitIdx >= hits - 1);
+            if (!critBookend) {
+                var decay = Math.pow(MULTIHIT_SHAKE_DECAY,
+                    Math.min(hitIdx, 6));
+                intensity *= SCREEN_SHAKE_MULTIHIT_INTENSITY_FRACTION *
+                    decay;
+                duration *= SCREEN_SHAKE_MULTIHIT_DURATION_FRACTION;
+            }
+        }
+        this._triggerScreenShake(intensity, duration, act, hitIdx);
     };
 
     Scene_Battle.prototype._applyDamageVisuals = function(target, hitIndex) {
@@ -4308,6 +4488,8 @@
                 attacker.gainMp(drained);
             }
             this._applyDamageVisuals(target, hitIndex);
+            this._applyScreenShakeForDamage(attacker, target, damage,
+                style, hitIndex, totalHits, act);
             this._applyHitStopForDamage(attacker, target, damage, style, hitIndex, totalHits);
             return;
         }
@@ -4338,6 +4520,8 @@
             }
         }
 
+        this._applyScreenShakeForDamage(attacker, target, damage,
+            style, hitIndex, totalHits, act);
         this._applyHitStopForDamage(attacker, target, damage, style, hitIndex, totalHits);
 
         if (dmgSource === 'action' || dmgSource === 'counter') {

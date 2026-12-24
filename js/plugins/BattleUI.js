@@ -510,6 +510,41 @@
     };
 
     window.BattleHUDSprites = BAR_ASSETS;
+
+    // HP segment overlays (damage preview, impact flash, gain
+    // edge) are tinted copies of health_bar_full.png alpha, not
+    // solid rectangles: most of the 144x17 sprite is transparent
+    // (visible fill is a thin band), so a rectangular segment
+    // paints far outside the gauge. Mask bitmaps are cached per
+    // color and rebuilt if the source bitmap object changes.
+    var _hpMaskCache = {};
+    function hpAlphaMaskBitmap(color) {
+        var source = BAR_ASSETS.hp.full;
+        if (!source || !source.isReady || !source.isReady() ||
+                source.width <= 0 || source.height <= 0) {
+            return null;
+        }
+        var cached = _hpMaskCache[color];
+        if (cached && cached.source === source) return cached.bitmap;
+        var bmp = new Bitmap(source.width, source.height);
+        var ctx = bmp._context;
+        if (!ctx) return null;
+        ctx.save();
+        ctx.fillStyle = color;
+        ctx.fillRect(0, 0, source.width, source.height);
+        ctx.globalCompositeOperation = 'destination-in';
+        var sourceImage = source._canvas || source._image;
+        if (!sourceImage) {
+            ctx.restore();
+            return null;
+        }
+        ctx.drawImage(sourceImage, 0, 0);
+        ctx.restore();
+        bmp._setDirty();
+        _hpMaskCache[color] = { source: source, bitmap: bmp };
+        return bmp;
+    }
+    window.BattleHUDHpAlphaMaskBitmap = hpAlphaMaskBitmap;
     var EMPTY_ICON_FRAME_BMP  = DoctrineCore.skin.load(BATTLE_SPRITE_DIR, EMPTY_FRAME_FILE);
     var ACTION_MENU_SHEET_BMP = DoctrineCore.skin.load(BATTLE_SPRITE_DIR, ACTION_MENU_FILE);
     var COMPASS_BMP           = DoctrineCore.skin.load(BATTLE_SPRITE_DIR, COMPASS_FILE);
@@ -613,10 +648,19 @@
     };
     function actionSpeedState(battler) {
         if (!battler || !battler.hasSvStatus) return 'normal';
-        var modifier = 1;
-        if (battler.hasSvStatus('haste')) modifier *= 1.3;
-        if (battler.hasSvStatus('slow')) modifier *= 0.8;
-        return modifier > 1.001 ? 'haste' : modifier < 0.999 ? 'slow' : 'normal';
+        var haste = battler.hasSvStatus('haste');
+        var slow = battler.hasSvStatus('slow');
+        if (haste && slow) {
+            // BattleStatus enforces exclusivity on application;
+            // if a stale pair ever reaches the HUD, last applied
+            // wins here exactly as in the AGI calculation.
+            var order = battler._svStatusOrder || [];
+            return order.indexOf('slow') > order.indexOf('haste')
+                ? 'slow' : 'haste';
+        }
+        if (haste) return 'haste';
+        if (slow) return 'slow';
+        return 'normal';
     }
     window.BattleHUDActionSpeedState = actionSpeedState;
     window.BattleHUDActionSpeedPalettes = ACTION_SPEED_PALETTES;
@@ -1705,6 +1749,30 @@
         return w;
     };
 
+    // Place an HP overlay segment clipped to health_bar_full.png
+    // visible alpha. The mask is full-gauge sized; setFrame
+    // reveals only the segment's x-range at native scale.
+    Sprite_AllyBar.prototype._placeHpSegment = function(
+            sprite, fromRatio, toRatio, color) {
+        var mask = hpAlphaMaskBitmap(color);
+        if (!mask) {
+            sprite.visible = false;
+            return 0;
+        }
+        var a = Math.max(0, Math.min(1, Math.min(fromRatio, toRatio)));
+        var b = Math.max(0, Math.min(1, Math.max(fromRatio, toRatio)));
+        var x = Math.round(a * this._barW);
+        var w = Math.max(0, Math.round((b - a) * this._barW));
+        sprite.bitmap = mask;
+        sprite.setFrame(x, 0, w, this._barH);
+        sprite.x = x;
+        sprite.y = 0;
+        sprite.scale.x = 1;
+        sprite.scale.y = 1;
+        sprite.visible = w > 0;
+        return w;
+    };
+
     Sprite_AllyBar.prototype.update = function() {
         Sprite.prototype.update.call(this);
         if (this._kind === 'action') {
@@ -1787,25 +1855,45 @@
         else this._previewDelta = 0;
         if (this._previewDelta !== 0) {
             var previewTo = Math.max(0, Math.min(1, targetRatio + this._previewDelta));
-            this._previewSprite.bitmap = DoctrineCore.gauge.solid(
-                this._previewDelta > 0 ? 'rgba(167,245,194,0.82)' :
-                'rgba(244,244,244,0.72)');
-            this._placeSegment(this._previewSprite, targetRatio, previewTo, 2);
+            if (this._kind === 'hp') {
+                this._placeHpSegment(this._previewSprite, targetRatio,
+                    previewTo, this._previewDelta > 0
+                        ? 'rgba(167,245,194,0.82)'
+                        : 'rgba(244,244,244,0.72)');
+            } else {
+                this._previewSprite.bitmap = DoctrineCore.gauge.solid(
+                    this._previewDelta > 0 ? 'rgba(167,245,194,0.82)' :
+                    'rgba(244,244,244,0.72)');
+                this._placeSegment(this._previewSprite, targetRatio,
+                    previewTo, 2);
+            }
             this._previewSprite.opacity = 255;
         } else this._previewSprite.visible = false;
 
         if (this._impactTimer > 0) {
             this._impactTimer--;
-            this._placeSegment(this._impactSprite, this._impactTo, this._impactFrom, 2);
+            if (this._kind === 'hp') {
+                this._placeHpSegment(this._impactSprite, this._impactTo,
+                    this._impactFrom, '#f4f4f4');
+            } else {
+                this._placeSegment(this._impactSprite, this._impactTo,
+                    this._impactFrom, 2);
+            }
             this._impactSprite.opacity = Math.round(255 * this._impactTimer / 12);
         } else this._impactSprite.visible = false;
 
         if (this._gainTimer > 0) {
             this._gainTimer--;
             var gainEdge = Math.max(this._gainFrom, this._displayRatio);
-            this._placeSegment(this._gainSprite, Math.max(0, gainEdge - 0.018), gainEdge, 1);
-            this._gainSprite.bitmap = DoctrineCore.gauge.solid(
-                '#cef9dd');
+            if (this._kind === 'hp') {
+                this._placeHpSegment(this._gainSprite,
+                    Math.max(0, gainEdge - 0.018), gainEdge, '#cef9dd');
+            } else {
+                this._placeSegment(this._gainSprite,
+                    Math.max(0, gainEdge - 0.018), gainEdge, 1);
+                this._gainSprite.bitmap = DoctrineCore.gauge.solid(
+                    '#cef9dd');
+            }
             this._gainSprite.opacity = Math.round(255 * this._gainTimer / 12);
         } else this._gainSprite.visible = false;
 
@@ -1820,7 +1908,7 @@
         if (lowHp) {
             // Borderless gauge: low-HP warning pulses fill opacity
             // instead of drawing an outline (S10; the portrait
-            // low-HP frame/heart marker also remains).
+            // icon pulses red as the paired marker).
             this._pulseFrame++;
             var wave = (Math.sin(this._pulseFrame * LOW_HP_PULSE_SPEED * 1.8) + 1) * 0.5;
             this._fillSprite.opacity = 255 - Math.round(LOW_HP_OPACITY_DELTA * wave);
@@ -2271,27 +2359,6 @@
             corner(6, FRAME_H + 2, 1, -1, '#71ee9c');
             corner(FRAME_W + 2, FRAME_H + 2, -1, -1, '#71ee9c');
         }
-        if (lowHp && !dead) {
-            var pulse = 0.55 + Math.sin(Graphics.frameCount * 0.22) * 0.35;
-            ctx.strokeStyle = 'rgba(233,86,113,' + pulse + ')';
-            ctx.lineWidth = 2;
-            ctx.strokeRect(5, 5, FRAME_W - 2, FRAME_H - 2);
-            ctx.fillStyle = '#e95671';
-            ctx.beginPath();
-            ctx.moveTo(10, 13);
-            ctx.lineTo(7, 9);
-            ctx.lineTo(4, 11);
-            ctx.lineTo(4, 15);
-            ctx.lineTo(10, 20);
-            ctx.lineTo(16, 15);
-            ctx.lineTo(16, 11);
-            ctx.lineTo(13, 9);
-            ctx.closePath();
-            ctx.fill();
-            ctx.strokeStyle = '#262b44';
-            ctx.lineWidth = 1;
-            ctx.stroke();
-        }
         if (dead) {
             ctx.strokeStyle = '#e95671';
             ctx.lineWidth = 4;
@@ -2379,8 +2446,11 @@
             this._faceSprite.tint = 0x777777;
             this._faceSprite.opacity = 150;
         } else if (lowHp) {
-            var desat = Math.round(255 - (LOW_HP_THRESHOLD - hpRatio) / LOW_HP_THRESHOLD * 70);
-            this._faceSprite.tint = (desat << 16) | (desat << 8) | desat;
+            // Low-HP marker: portrait icon pulses red (frame keeps
+            // authored colors; no red outline, no heart badge).
+            var pulse = (Math.sin(Graphics.frameCount * 0.18) + 1) * 0.5;
+            var channel = Math.round(105 + 95 * pulse);
+            this._faceSprite.tint = (255 << 16) | (channel << 8) | channel;
             this._faceSprite.opacity = 255;
         } else {
             this._faceSprite.tint = 0xffffff;

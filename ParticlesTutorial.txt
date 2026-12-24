@@ -197,8 +197,10 @@ $helix_rise (default $multihit:[30:1], touch at 120f) and
 $tri_slash (default $multihit:[3:0.34, 9:0.33, 15:0.33],
 hits 12/36/60f) and $tidal_surge (default
 $multihit:[17.5:0.5, 27.5:0.5], hits 70/110f) and $holy_wings (default
-$multihit:[13.5:0.5, 24:0.5], hits 54/96f). Preset tags spawn only on damage/heal
-actions: on revive/buff/scope-0 actions the preset is
+$multihit:[13.5:0.5, 24:0.5], hits 54/96f). Preset tags spawn on damage/heal
+actions; $holy_wings also spawns on revive actions, queueing
+the revive/heal split on its hit frames. Other presets on
+revive, and every preset on buff/scope-0 actions, are
 suppressed with one console warning and resolution stays
 frame-0 with the database animation. Multiple preset tags
 spawn one preset only (beam > tri > tidal > holy > helix;
@@ -588,8 +590,9 @@ target on all-target actions, ally and enemy alike. Combined
 with $magical, the surge fires after the cast resolves.
 Damage timing (shared clock): hit frames 70/110f =
 $multihit:[17.5:0.5, 27.5:0.5], synthesized automatically
-when no valid $multihit exists (revive/buff/scope-0 suppress
-the preset).
+when no valid $multihit exists. Revive actions spawn the
+preset and revive on the first hit frame, healing on later
+hit frames; buff/scope-0 suppress the preset.
 
 Map event Script test (surge at the player feet):
 
@@ -604,32 +607,36 @@ Battle test (screen pixels, first enemy feet):
   ParticlePresets.spawn('tidal_surge', spr.x, spr.y,
       { space: 'screen', battler: e });
 
-holy_wings is a sequenced preset, 150 frames total, using
-wing_left/wing_right (160x96 feathered wings), feather_ray
-(32x128 segmented ray) and cross_sparkle (64x64 four-point
-sparkle), all white and tintable: 0-12f a seed cross sparkle
-at wing-root height; 8-54f the golden wings (#ffcd75) unfold
-outward from the center root with a slight flap settle and
-flare white at the 54f hit; 42-96f fourteen feather rays
-lengthen downward from the wing undersides fanning outward
-(hit frame 96, rays full length); 60-150f cross sparkles and
-motes disperse outward and fall while wings and rays fade.
-Audio: Saint1 at 0, Bell2 at the 54f flare, Heal2 at 96f;
-audio:false silences, an audio object scales volume/pitch
-(spawn replaces the Saint1 SE). x/y is the base center at the
-target's feet (wings unfold ~80px above), or anchor with
+holy_wings is a sequenced preset, 150 frames total at 60%
+of its original size, using wing_left/wing_right (160x96
+feathered wings), feather_ray (32x128 single feather) and
+cross_sparkle (64x64 four-point sparkle), all white and
+tintable, with no aura ring: 0-54f the golden wings
+(#ffcd75) fade in partially closed and spread smoothly
+(root-pinned crop bands, rotation and scaleX, root band
+first) while rising, flaring soft white at full spread
+(hit frame 54); during the spread six loosened feathers
+detach from the wing undersides and fall gently with sway,
+each fading out at its own height, while cross sparkles
+and motes drift at wing height (hit frame 96); 96-150f
+everything dissolves. Audio: Saint1 at 0, Bell2 at the 54f
+flare, Heal2 at 96f; audio:false silences, an audio object
+scales volume/pitch (spawn replaces the Saint1 SE). x/y is
+the base center at the target's feet (wings spread ~48px
+above at default scale), or anchor with
 opts.targetBattler/battler or opts.targetSprite/sprite
 (sprite feet, screen space inferred) or
 opts.targetCharacter/character (map feet, world space
 inferred); an unresolved anchor aborts the spawn, and the
 sequence tracks a moving anchor unless opts.track is false.
 Options: duration 90..300f (default 150; phases and hit
-frames scale proportionally), scale 0.5..2 (default 1), tint
-hex for wings/rays (default 0xffcd75), space, tag, seed,
-priority, onComplete. Handle exposes hits [54,96] default
-and duration. ParticlePresets.stop(handle), handle.stop(),
+frames scale proportionally), scale 0.5..2 relative to the
+60% settled size (default 1), tint hex for wings/feathers
+(default 0xffcd75), space, tag, seed, priority,
+onComplete. Handle exposes hits [54,96] default and
+duration. ParticlePresets.stop(handle), handle.stop(),
 stop(handle.tag) or stop(opts.tag) cancels one instance;
-stop('holy_wings') stops every live instance. 53 particles
+stop('holy_wings') stops every live instance. 36 particles
 per instance; battle audio plays on the first spawned
 sequence only.
 Skill/item hookup: put $holy_wings in a skill's or item's
@@ -639,8 +646,9 @@ target on all-target actions, ally and enemy alike. Combined
 with $magical, the wings fire after the cast resolves.
 Damage/healing timing (shared clock): hit frames 54/96f =
 $multihit:[13.5:0.5, 24:0.5], synthesized automatically
-when no valid $multihit exists (revive/buff/scope-0 suppress
-the preset).
+when no valid $multihit exists. Revive actions spawn the
+preset and revive on the first hit frame, healing on later
+hit frames; buff/scope-0 suppress the preset.
 
 Map event Script test (wings at the player feet):
 

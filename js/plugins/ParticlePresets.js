@@ -108,11 +108,12 @@
  * See ParticlesTutorial.txt tidal_surge section for options.
  *
  * holy_wings is a sequenced preset (manual, plus BattleEngine
- * $holy_wings hookup at each target's feet): 150f total,
- * following the reference sheet - a seed sparkle, golden wings
- * unfold and flare white (hit 54f), feather rays lengthen
- * downward (hit 96f), cross sparkles disperse and fall while
- * the wings fade (150f). $multihit:[13.5:0.5, 24:0.5] lands
+ * $holy_wings hookup at each target's feet): 150f total at
+ * 60% of the original size. Golden wings fade in partially
+ * closed and spread smoothly while rising (hit 54f, full
+ * spread); a few loosened feathers and wing-height sparkles
+ * drift/fall gently (hit 96f), then all fades by 150f.
+ * $multihit:[13.5:0.5, 24:0.5] lands
  * damage/healing on the hit frames. Saint1/Bell2/Heal2 cues;
  * audio:false silences. See ParticlesTutorial.txt holy_wings.
  *
@@ -381,13 +382,12 @@
                 colorStart:0x3b5dc9,colorEnd:0x73eff7,fieldResponse:0,
                 audio:{spawn:'Water2',volume:45,pitch:82,cooldown:0,maxConcurrent:2}},
             // Sequenced in spawnHolyWings; 150f total, hits
-            // 54/96, 53 particles incl. conductor.
+            // 54/96, 36 particles incl. conductor.
             holy_wings: {images:['wing_left','wing_right',
-                'feather_ray','cross_sparkle','glow','halo_a',
-                'mote'],
+                'feather_ray','cross_sparkle','mote'],
                 layer:'overlay',space:'world',blend:'normal',
                 interval:999,burstCount:1,duration:150,
-                maxParticles:53,life:158,scaleStart:1,scaleEnd:1,
+                maxParticles:36,life:158,scaleStart:1,scaleEnd:1,
                 opacityStart:235,opacityEnd:0,
                 colorStart:0xffcd75,colorEnd:0xf4f4f4,
                 fieldResponse:0,
@@ -3663,18 +3663,18 @@
     }
 
     // holy_wings (sequenced preset; BattleEngine $holy_wings
-    // hookup): 150f golden wings following the reference sheet.
-    //   0-12    seed cross sparkle at wing root height
-    //   8-54    wing_left/wing_right unfold outward from the
-    //           center root, slight flap settle; hit at 54
-    //           (white flare, sheet's bright frame)
-    //   42-96   feather_ray streaks lengthen downward from
-    //           the wing undersides, fanning outward;
-    //           hit at 96 (rays full length)
-    //   60-150  cross sparkles + motes disperse and fall,
-    //           wings/rays fade root-to-tip by opacity
-    // Palette: gold #ffcd75, orange #ef7d57 ray tips, white
-    // #f4f4f4 flare/sparkles. 53 particles incl. conductor.
+    // hookup): 150f, 60% of the original size, no aura ring.
+    //   0-54    wings fade in partially closed, root-pinned
+    //           crop bands spread root-to-tip with rotation
+    //           and scaleX while the pair rises; hit at 54
+    //           (full spread, soft white flare)
+    //   24-96   six loosened feathers detach during the
+    //           spread and fall gently with sway; sparkles
+    //           and motes stay at wing height; hit at 96
+    //   96-150  feathers fade out at staggered heights,
+    //           wings/sparkles dissolve smoothly
+    // Palette: gold #ffcd75, white #f4f4f4 flare/sparkles.
+    // 36 particles incl. conductor.
     var _holySeq = 0;
     var _holyHandles = [];
     function spawnHolyWings(x, y, opts) {
@@ -3711,7 +3711,9 @@
         var timeScale = duration / 150;
         var hits = [Math.round(54 * timeScale),
                     Math.round(96 * timeScale)];
-        var scale = laserClamp(opts.scale, 0.5, 2, 1);
+        // OP-ordered 60% whole-preset size; opts.scale remains
+        // a relative multiplier around that settled size.
+        var scale = laserClamp(opts.scale, 0.5, 2, 1) * 0.6;
         var space = opts.space;
         if (space != null && space !== 'world' && space !== 'screen') {
             laserWarn('holy_wings invalid space "' + space +
@@ -3739,7 +3741,10 @@
         function smooth(v) {
             v = clamp01(v); return v * v * (3 - 2 * v);
         }
-        function easeOut(v) { v = clamp01(v); return 1 - Math.pow(1 - v, 3); }
+        function smoother(v) {
+            v = clamp01(v);
+            return v * v * v * (v * (v * 6 - 15) + 10);
+        }
         function lerp(a, b, t) { return a + (b - a) * t; }
         function phase(age, from, to) {
             return clamp01((age - from) / (to - from));
@@ -3764,113 +3769,134 @@
             var pt = tidalAnchorPoint(anchor);
             if (pt) { trackDx = pt.x - x; trackDy = pt.y - y; }
         }
-        var rootY = -80; // wing root height above feet/base
-        // Halo behind wings.
-        add({image: 'halo_a', blend: 'add', protected: true,
-            priority: 'critical', onUpdate: function(p) {
-            refreshTrack(p.age);
-            var a = p.age / timeScale;
-            p.x = x + trackDx;
-            p.y = y + (rootY + 6) * scale + trackDy;
-            var grow = easeOut(phase(a, 4, 54));
-            var s = lerp(0.5, 2.5, grow) * scale;
-            p.startScaleX = p.endScaleX = s;
-            p.startScaleY = p.endScaleY = s * 0.72;
-            p.tint = tint;
-            p.opacity = Math.round(120 * smooth(phase(a, 4, 30)) *
-                (1 - smooth(phase(a, 104, 150))));
-        }});
-        // Wings unfold: root pinned at center, tips travel out.
-        for (var wi = 0; wi < 2; wi++) {
-            (function(wi) {
-                var dir = wi === 0 ? -1 : 1;
-                add({image: wi === 0 ? 'wing_left' : 'wing_right',
-                    protected: true, priority: 'critical',
-                    onUpdate: function(p) {
-                    refreshTrack(p.age);
-                    var a = p.age / timeScale;
-                    var unfold = easeOut(phase(a, 8, 54));
-                    var sx = lerp(0.16, 1, unfold) * scale;
-                    var sy = lerp(0.42, 1, unfold) * scale;
-                    // Texture root sits 68px from center toward
-                    // the middle; offset keeps root at x +/- 6.
-                    p.x = x + dir * (2 + 68 * sx) + trackDx;
-                    var flap = Math.sin(phase(a, 54, 120) *
-                        Math.PI * 2) * 3 * phase(a, 54, 84) *
-                        (1 - phase(a, 104, 140));
-                    p.y = y + (rootY + 10 + flap) * scale + trackDy;
-                    p.rotation = dir * lerp(0.34, 0.03, unfold) -
-                        dir * flap * 0.006;
-                    p.startScaleX = p.endScaleX = sx;
-                    p.startScaleY = p.endScaleY = sy;
-                    // White flare at hit 54, gold otherwise.
-                    var flare = Math.max(0, 1 -
-                        Math.abs(a - 54) / 12);
-                    p.tint = flare > 0.55 ? 0xf4f4f4 : tint;
-                    p.opacity = Math.round(245 *
-                        smooth(phase(a, 8, 24)) *
-                        (1 - smooth(phase(a, 108, 150))));
-                }});
-            })(wi);
+        // Wing root height above feet/base, before the 60%
+        // scale. The pair rises 22px (authored) as it spreads.
+        function rootYAt(a) {
+            return lerp(-58, -80, smoother(phase(a, 0, 72))) +
+                Math.sin(phase(a, 72, 150) * Math.PI) * -2;
         }
-        // Center seed/flare cross sparkle.
+        // Wings: four root-to-tip crop bands per wing
+        // (frameCols 4 over the 160px sheet = exact 40px
+        // bands). Closed state compresses band centers toward
+        // the pinned root, narrows scaleX, rotates the tips
+        // down/inward and hides outer bands; spread reverses
+        // all four smoothly, root band first.
+        for (var wi = 0; wi < 2; wi++) {
+            for (var bi = 0; bi < 4; bi++) {
+                (function(wi, bi) {
+                    var dir = wi === 0 ? -1 : 1;
+                    // bi 0 = root band, 3 = tip band.
+                    var frameIndex = wi === 0 ? 3 - bi : bi;
+                    // Settled band center distance from root:
+                    // root sits 68px from texture center, bands
+                    // are 40px wide.
+                    var settled = 8 + bi * 40;
+                    add({image: wi === 0 ? 'wing_left' : 'wing_right',
+                        frameCols: 4, frameRows: 1,
+                        frameIndex: frameIndex,
+                        protected: true, priority: 'critical',
+                        onUpdate: function(p) {
+                        refreshTrack(p.age);
+                        var a = p.age / timeScale;
+                        var spread = smoother(phase(a,
+                            4 + bi * 5, 54));
+                        var dist = lerp(5 + bi * 7, settled, spread);
+                        var sx = lerp(0.40, 1.06, spread) * scale;
+                        var sy = lerp(0.68, 1, spread) * scale;
+                        p.x = x + dir * (4 + dist * scale) + trackDx;
+                        var settle = Math.sin(phase(a, 54, 118) *
+                            Math.PI * 2) * 1.6 * phase(a, 54, 78) *
+                            (1 - phase(a, 112, 146));
+                        p.y = y + (rootYAt(a) + 10 +
+                            bi * lerp(7, 0, spread) + settle) *
+                            scale + trackDy;
+                        p.rotation = dir * lerp(0.46, 0.02, spread) -
+                            dir * settle * 0.004;
+                        p.startScaleX = p.endScaleX = sx;
+                        p.startScaleY = p.endScaleY = sy;
+                        var flare = Math.max(0, 1 -
+                            Math.abs(a - 54) / 14);
+                        p.tint = flare > 0.6 ? 0xf4f4f4 : tint;
+                        p.opacity = Math.round(245 *
+                            smooth(phase(a, 2 + bi * 4, 30 + bi * 4)) *
+                            (1 - smooth(phase(a, 112, 150))));
+                    }});
+                })(wi, bi);
+            }
+        }
+        // Soft center flare at full spread only; no aura ring.
         add({image: 'cross_sparkle', blend: 'add', protected: true,
             priority: 'critical', onUpdate: function(p) {
             refreshTrack(p.age);
             var a = p.age / timeScale;
             p.x = x + trackDx;
-            p.y = y + (rootY + 2) * scale + trackDy;
-            var seed = 1 - phase(a, 0, 16);
+            p.y = y + (rootYAt(a) + 2) * scale + trackDy;
             var flareAge = a - 54;
-            var flare = (flareAge >= 0 && flareAge <= 22)
-                ? 1 - flareAge / 22 : 0;
-            var s = Math.max(seed * 0.55, flare * 1.25) * scale;
-            p.startScaleX = p.endScaleX = Math.max(0.01, s);
-            p.startScaleY = p.endScaleY = Math.max(0.01, s);
-            p.rotation = a * 0.012;
+            var flare = (flareAge >= 0 && flareAge <= 24)
+                ? 1 - flareAge / 24 : 0;
+            var s = Math.max(0.01, flare * 1.1) * scale;
+            p.startScaleX = p.endScaleX = s;
+            p.startScaleY = p.endScaleY = s;
+            p.rotation = a * 0.008;
             p.tint = 0xf4f4f4;
-            p.opacity = Math.round(255 *
-                Math.max(seed, Math.pow(flare, 1.3)));
+            p.opacity = Math.round(230 * Math.pow(flare, 1.4));
         }});
-        // Feather rays lengthen downward from wing undersides.
-        for (var ri = 0; ri < 14; ri++) {
-            (function(ri) {
-                var dir = ri < 7 ? -1 : 1;
-                var k = ri % 7;
-                var ox = dir * (22 + k * 19);
-                var oy = rootY + 30 + k * 3;
-                var delay = 42 + k * 4;
-                add({image: 'feather_ray', blend: 'add',
-                    protected: k < 3, onUpdate: function(p) {
+        // Six loosened feathers: detach from the wing
+        // undersides during the spread, fall gently with
+        // sway, and fade out at staggered heights.
+        for (var fi = 0; fi < 6; fi++) {
+            (function(fi) {
+                var dir = fi < 3 ? -1 : 1;
+                var k = fi % 3;
+                var ox = dir * (34 + k * 38 + rnd() * 14);
+                var detach = 26 + k * 13 + rnd() * 8;
+                var fallDist = 46 + rnd() * 34;
+                var swayAmp = 5 + rnd() * 6;
+                var swayFreq = 0.055 + rnd() * 0.035;
+                var rot0 = dir * (0.25 + rnd() * 0.3);
+                var size = 0.46 + rnd() * 0.14;
+                add({image: 'feather_ray', blend: 'normal',
+                    protected: k === 0, onUpdate: function(p) {
                     refreshTrack(p.age);
                     var a = p.age / timeScale;
-                    var grow = easeOut(phase(a, delay, 96));
-                    var len = lerp(0.08, 0.78 - k * 0.045, grow);
-                    p.x = x + ox * scale + trackDx;
-                    // Ray texture hangs below its center; offset
-                    // keeps its head at the wing underside.
-                    p.y = y + (oy + 64 * len) * scale + trackDy;
-                    p.rotation = dir * (0.10 + k * 0.055) * grow;
-                    p.startScaleX = p.endScaleX =
-                        lerp(0.3, 0.58, grow) * scale;
-                    p.startScaleY = p.endScaleY = len * scale;
-                    p.tint = k % 3 === 2 ? 0xef7d57 : tint;
-                    p.opacity = Math.round(195 *
-                        smooth(phase(a, delay, delay + 14)) *
-                        (1 - smooth(phase(a, 112, 150))));
+                    var age = a - detach;
+                    if (age < 0) { p.opacity = 0; return; }
+                    // Gentle fall: eased start, near-constant
+                    // drift, no acceleration spike.
+                    var fall = fallDist *
+                        smoother(phase(age, 0, 96));
+                    var startY = rootYAt(detach) + 26 + k * 4;
+                    p.x = x + (ox + dir * age * 0.10 +
+                        Math.sin(age * swayFreq + fi * 1.7) *
+                        swayAmp * phase(age, 0, 30)) * scale + trackDx;
+                    p.y = y + (startY + fall) * scale + trackDy;
+                    p.rotation = rot0 +
+                        Math.sin(age * swayFreq + fi) * 0.38 *
+                        phase(age, 0, 26);
+                    p.startScaleX = p.endScaleX = size * scale;
+                    p.startScaleY = p.endScaleY = size * scale;
+                    p.tint = tint;
+                    // Fade keyed to fall progress, so each
+                    // feather vanishes at its own height.
+                    var fade = 1 - smooth(phase(fall,
+                        fallDist * 0.55, fallDist));
+                    p.opacity = Math.round(225 *
+                        smooth(phase(age, 0, 9)) * fade *
+                        (1 - smooth(phase(a, 134, 150))));
                 }});
-            })(ri);
+            })(fi);
         }
-        // Cross sparkles disperse outward and fall.
-        for (var si = 0; si < 18; si++) {
+        // Sparkles at wing height: appear around the wings
+        // during the spread, drift slowly, twinkle, dissolve.
+        for (var si = 0; si < 12; si++) {
             (function(si) {
                 var dir = si % 2 ? 1 : -1;
-                var ox = dir * (14 + rnd() * 118);
-                var oy = rootY + 16 + rnd() * 42;
-                var startF = 56 + rnd() * 30;
-                var vx = dir * (0.25 + rnd() * 0.75);
-                var vy = 0.35 + rnd() * 0.8;
-                var size = 0.22 + rnd() * 0.3;
+                var ox = dir * (16 + rnd() * 128);
+                var oyOff = -24 + rnd() * 52;
+                var startF = 16 + rnd() * 44;
+                var vx = dir * (0.06 + rnd() * 0.16);
+                var vy = 0.05 + rnd() * 0.14;
+                var size = 0.20 + rnd() * 0.26;
                 add({image: 'cross_sparkle', blend: 'add',
                     onUpdate: function(p) {
                     refreshTrack(p.age);
@@ -3878,26 +3904,27 @@
                     var age = a - startF;
                     if (age < 0 || a > 150) { p.opacity = 0; return; }
                     p.x = x + (ox + vx * age) * scale + trackDx;
-                    p.y = y + (oy + vy * age +
-                        0.004 * age * age) * scale + trackDy;
-                    var tw = 0.75 + 0.25 * Math.sin(age * 0.55 + si);
+                    p.y = y + (rootYAt(a) + oyOff + vy * age) *
+                        scale + trackDy;
+                    var tw = 0.78 + 0.22 *
+                        Math.sin(age * 0.32 + si * 1.3);
                     p.startScaleX = p.endScaleX = size * tw * scale;
                     p.startScaleY = p.endScaleY = size * tw * scale;
-                    p.rotation = age * 0.02 * dir;
+                    p.rotation = age * 0.012 * dir;
                     p.tint = si % 3 === 0 ? 0xf4f4f4 : tint;
-                    p.opacity = Math.round(235 *
-                        smooth(phase(age, 0, 7)) *
-                        (1 - smooth(phase(a, 118, 150))));
+                    p.opacity = Math.round(225 *
+                        smooth(phase(age, 0, 10)) *
+                        (1 - smooth(phase(a, 116, 150))));
                 }});
             })(si);
         }
-        // Fine motes fall through the ray field.
-        for (var mi = 0; mi < 16; mi++) {
+        // Fine motes, also held at wing height.
+        for (var mi = 0; mi < 8; mi++) {
             (function(mi) {
-                var ox = (rnd() * 2 - 1) * 126;
-                var oy = rootY + 22 + rnd() * 50;
-                var startF = 48 + rnd() * 36;
-                var drift = (rnd() * 2 - 1) * 16;
+                var ox = (rnd() * 2 - 1) * 132;
+                var oyOff = -18 + rnd() * 46;
+                var startF = 20 + rnd() * 40;
+                var drift = (rnd() * 2 - 1) * 12;
                 add({image: 'mote', blend: 'add',
                     onUpdate: function(p) {
                     refreshTrack(p.age);
@@ -3906,14 +3933,15 @@
                     if (age < 0 || a > 150) { p.opacity = 0; return; }
                     p.x = x + (ox + drift *
                         phase(a, startF, 150)) * scale + trackDx;
-                    p.y = y + (oy + age * 0.85) * scale + trackDy;
-                    var s = 0.26 * scale;
+                    p.y = y + (rootYAt(a) + oyOff + age * 0.16) *
+                        scale + trackDy;
+                    var s = 0.24 * scale;
                     p.startScaleX = p.endScaleX = s;
                     p.startScaleY = p.endScaleY = s;
                     p.tint = mi % 4 === 0 ? 0xf4f4f4 : tint;
-                    p.opacity = Math.round(180 *
-                        smooth(phase(age, 0, 8)) *
-                        (1 - smooth(phase(a, 122, 150))));
+                    p.opacity = Math.round(170 *
+                        smooth(phase(age, 0, 10)) *
+                        (1 - smooth(phase(a, 120, 150))));
                 }});
             })(mi);
         }
