@@ -431,7 +431,7 @@
             // Pixie victory: one firework burst, 64f, spawned
             // exactly once by PixieBattle during the mote's
             // rightward strip travel, tinted by dominant element.
-            pixie_fireworks: {images:['spark_a','spark_b','spark_c','star_b','mote_a'],
+            pixie_fireworks: {images:['spark_a','spark_b','spark_c','star_b','mote_a','mote','glow'],
                 layer:'overlay',space:'screen',blend:'add',
                 interval:999,burstCount:34,duration:2,maxParticles:44,
                 shape:'circle',radius:4,lifeMin:30,lifeMax:64,
@@ -4096,6 +4096,122 @@
     }
 
 
+    var _pixieFireworkSeq = 0;
+    // Pixie victory fireworks: explicit sequenced bursts with
+    // guaranteed-visible glow/mote cores. The generic emitter
+    // burst depended on spark/star textures that do not travel
+    // with git pushes, so native copies released nothing.
+    function spawnPixieFireworks(x, y, opts) {
+        var pc = core(); if (!pc) return null;
+        opts = opts || {};
+        var space = opts.space || 'screen';
+        var tag = opts.tag || ('particlepreset:pixie_fireworks:' +
+            (++_pixieFireworkSeq));
+        var main = opts.colorStart != null ? opts.colorStart :
+            0xffcd75;
+        var palette = [main, 0xffcd75, 0xef7d57, 0x73eff7,
+            0xa7f070, 0xf4f4f4];
+        var particles = [];
+        function add(image, bx, by, start, life, peak, size, move) {
+            if (pc.loadBitmap) {
+                var bmp = pc.loadBitmap(image);
+                if (bmp && bmp.isError && bmp.isError()) {
+                    image = 'mote';
+                }
+            }
+            var particle = pc.spawn({
+                image:image, x:bx, y:by, life:start + life,
+                layer:'overlay', space:space, blend:'add', tag:tag,
+                priority:'high', fieldResponse:0,
+                scaleStart:size, scaleEnd:size,
+                opacityStart:0, opacityEnd:0,
+                colorStart:main, colorEnd:main,
+                onUpdate:function(pp) {
+                    var age = pp.age - start;
+                    if (age < 0) { pp.opacity = 0; return; }
+                    var tt = Math.min(1, age / life);
+                    var pos = move(tt, age);
+                    pp.x = pos.x; pp.y = pos.y;
+                    pp.opacity = Math.round(peak *
+                        Math.min(1, age / 3) *
+                        Math.pow(1 - tt, 1.2));
+                    var sc = size * (pos.scale || 1);
+                    pp.scaleX = sc; pp.scaleY = sc;
+                    if (pos.rotation != null) {
+                        pp.rotation = pos.rotation;
+                    }
+                    pp.tint = pos.tint != null ? pos.tint : main;
+                }
+            });
+            if (particle) particles.push(particle);
+            return particle;
+        }
+        var bursts = [
+            {start:0, dx:0, dy:0, count:30, speed:92},
+            {start:15, dx:64, dy:-42, count:24, speed:76},
+            {start:30, dx:-52, dy:-64, count:24, speed:70}
+        ];
+        for (var b = 0; b < bursts.length; b++) {
+            (function(burst, burstIndex) {
+                var bx = x + burst.dx, by = y + burst.dy;
+                add('glow', bx, by, burst.start, 26, 245, 1.25,
+                    function(tt) {
+                        return {x:bx, y:by,
+                            scale:0.4 + 1.5 * tt,
+                            tint:burstIndex === 0 ? main :
+                                palette[burstIndex + 2]};
+                    });
+                add('mote', bx, by, burst.start, 30, 255, 0.85,
+                    function(tt) {
+                        return {x:bx, y:by,
+                            scale:0.8 + 0.7 * tt,
+                            tint:0xf4f4f4};
+                    });
+                for (var i = 0; i < burst.count; i++) {
+                    (function(i) {
+                        var angle = i / burst.count *
+                            Math.PI * 2 +
+                            (Math.random() - 0.5) * 0.22;
+                        var dist = burst.speed *
+                            (0.55 + Math.random() * 0.65);
+                        var life = 42 +
+                            Math.round(Math.random() * 24);
+                        var tint = palette[(i + burstIndex) %
+                            palette.length];
+                        add(['spark_a','spark_b','spark_c',
+                            'star_b','mote_a','mote'][i % 6],
+                            bx, by, burst.start, life, 245,
+                            0.34 + Math.random() * 0.20,
+                            function(tt) {
+                                var e = 1 -
+                                    Math.pow(1 - tt, 2.2);
+                                return {
+                                    x:bx + Math.cos(angle) *
+                                        dist * e,
+                                    y:by + Math.sin(angle) *
+                                        dist * 0.82 * e +
+                                        34 * tt * tt,
+                                    scale:1 - tt * 0.72,
+                                    rotation:angle * 180 /
+                                        Math.PI,
+                                    tint:tint
+                                };
+                            });
+                    })(i);
+                }
+            })(bursts[b], b);
+        }
+        if (opts.audio !== false && pc.playAudioCue) {
+            pc.playAudioCue(opts.audio || {spawn:'Explosion1',
+                volume:34, pitch:122, cooldown:0,
+                maxConcurrent:3}, {x:x, y:y, space:space},
+                'spawn');
+        }
+        return {name:'pixie_fireworks', tag:tag,
+            particles:particles, duration:96, active:true};
+    }
+
+
     function registerAll(force) {
         var pc = core();
         if (!pc || (_registered && !force)) return false;
@@ -4151,6 +4267,10 @@
         if (key === 'impact_spark' || key === 'heal_motes' ||
                 key === 'guard_spark' || key === 'death_residue') {
             return spawnSecondaryFx(key, Number(x || 0),
+                Number(y || 0), opts || {});
+        }
+        if (key === 'pixie_fireworks') {
+            return spawnPixieFireworks(Number(x || 0),
                 Number(y || 0), opts || {});
         }
         if (key === 'pixie_beneficial_dash' ||

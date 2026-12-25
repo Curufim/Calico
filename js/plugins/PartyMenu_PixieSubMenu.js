@@ -11,8 +11,8 @@
  * only here.
  *
  * Layout: 760x500 centered window, large three-slice circle with
- * the pixie floating in the center, side panel with point pool,
- * element summaries, Reset, and Exit/Save. Every point is one
+ * the pixie floating in the center, Points:#/#, point pool,
+ * Reset, and Exit/Save beside the screen-centered circle. Every point is one
  * slot: tier 1 has 1 triangle slot, tier 2 has 2 square slots,
  * tier 3 has 3 five-point-diamond slots. Slots fill sequentially
  * from the center outward, so a later ring stays locked until the
@@ -22,7 +22,7 @@
  * drag a pool point into it, drag the outermost allocated gem out
  * to remove one point, drag it to another element's next socket
  * to move one point, or fast double-click an allocated removable
- * socket to remove one point. Reset stages the base water point.
+ * socket to remove one point. Reset stages the default water point; that point is freely reallocatable.
  * Exit becomes Save after any staged change. Cancel/Esc discards
  * staged changes and returns to Scene_PartyMenu. Like the relic
  * grid subview, opening hides the main PartyMenu content, snake,
@@ -56,14 +56,14 @@
     var PANEL_H = 500;
     var PANEL_X = Math.floor(((Graphics.width || 960) - PANEL_W) / 2);
     var PANEL_Y = Math.floor(((Graphics.height || 540) - PANEL_H) / 2);
-    var CENTER_X = 282;
+    var CENTER_X = 380; // panel center = screen center
     var CENTER_Y = 250;
     var CIRCLE_RADIUS = 236;
     var RING_RADII = [108, 172, CIRCLE_RADIUS];
     var SOCKET_RADII = [0, 76, 140, 204];
     var SOCKET_SIZES = [0, 21, 22, 22];
-    var SIDE_X = 532;
-    var SIDE_W = 196;
+    var SIDE_X = 584;
+    var SIDE_W = 160;
     var DOUBLE_CLICK_FRAMES = 18;
     var OPEN_FRAMES = DC.motion.STANDARD || 12;
     var CLOSE_FRAMES = DC.motion.FAST || 6;
@@ -135,12 +135,12 @@
         this._rootLayer.addChild(this.dragSprite);
 
         this.resetButton = this._makeButton('Reset');
-        this.resetButton.setBasePos(PANEL_X + SIDE_X + 18,
+        this.resetButton.setBasePos(PANEL_X + SIDE_X,
             PANEL_Y + 386);
         this._rootLayer.addChild(this.resetButton);
 
         this.exitButton = this._makeButton('Exit');
-        this.exitButton.setBasePos(PANEL_X + SIDE_X + 18,
+        this.exitButton.setBasePos(PANEL_X + SIDE_X,
             PANEL_Y + 430);
         this._rootLayer.addChild(this.exitButton);
 
@@ -265,7 +265,7 @@
         var slotPoint = PM.TIER_COSTS[tier - 1] + slot + 1;
         return PC.isUnlocked() &&
             slotPoint === this.stagedPoints[element] &&
-            this.stagedPoints[element] > (element === 'water' ? 1 : 0);
+            this.stagedPoints[element] > 0;
     };
 
     PixieSubMenuController.prototype.refresh = function() {
@@ -283,7 +283,9 @@
             this.exitButton._redraw();
         }
         this.resetButton.setEnabled(PC.isUnlocked() &&
-            (dirty || PM.spentFor(this.stagedPoints) > 1));
+            (dirty || this.stagedPoints.water !== 1 ||
+            this.stagedPoints.earth !== 0 ||
+            this.stagedPoints.fire !== 0));
         this.exitButton.setEnabled(true);
     };
 
@@ -294,25 +296,8 @@
         bmp.clear();
         ctx.save();
 
-        bmp.fontSize = 22;
-        bmp.textColor = unlocked ? '#f4f4f4' : '#94b0c2';
-        bmp.outlineColor = 'rgba(38,43,68,0.92)';
-        bmp.outlineWidth = 3;
-        bmp.drawText(unlocked ? 'Pixie' : '???', 28, 18, 180, 30,
-            'left');
-
-        // Side panel backing.
-        ctx.globalAlpha = 0.20;
-        ctx.fillStyle = '#262b44';
-        ctx.fillRect(SIDE_X, 28, SIDE_W, 444);
-        ctx.globalAlpha = 0.55;
-        ctx.strokeStyle = '#94b0c2';
-        ctx.lineWidth = 1;
-        ctx.strokeRect(SIDE_X + 0.5, 28.5, SIDE_W - 1, 443);
-        ctx.globalAlpha = 1;
-
         PM.drawCircle(ctx, CENTER_X, CENTER_Y, CIRCLE_RADIUS,
-            RING_RADII, unlocked, false, 38);
+            RING_RADII, unlocked, false, 38, this.stagedPoints);
         if (unlocked) {
             var highlight = this.drag && this.drag.target &&
                     this.drag.target.kind === 'socket' ?
@@ -345,87 +330,41 @@
         var col = index % 5;
         var row = Math.floor(index / 5);
         return {
-            x: SIDE_X + 34 + col * 32,
-            y: 92 + row * 34
+            x: SIDE_X + 14 + col * 32,
+            y: 76 + row * 34
         };
     };
 
     PixieSubMenuController.prototype._drawSidePanel = function(bmp, ctx,
             unlocked) {
+        // Only Points:#/# remains beside the centered circle;
+        // element/tier labels and instructions are removed.
+        // Buttons are separate sprites below the point pool.
         bmp.fontSize = 16;
-        bmp.textColor = unlocked ? '#f4f4f4' : '#94b0c2';
+        bmp.textColor = unlocked ? '#ffcd75' : '#94b0c2';
         bmp.outlineColor = 'rgba(38,43,68,0.92)';
         bmp.outlineWidth = 3;
-        bmp.drawText(unlocked ? 'Points' : '???', SIDE_X + 16, 42,
-            SIDE_W - 32, 24, 'left');
-        if (unlocked) {
-            bmp.fontSize = 15;
-            bmp.textColor = '#ffcd75';
-            bmp.drawText(this.pointsAvailable() + ' / ' +
-                PC.pointsEarned(), SIDE_X + 16, 42, SIDE_W - 32, 24,
-                'right');
-
-            var earned = PC.pointsEarned();
-            var available = this.pointsAvailable();
-            for (var i = 0; i < earned; i++) {
-                var pos = this._poolPosition(i);
-                var isAvailable = i < available;
-                var hovered = this.hoverTarget &&
-                    this.hoverTarget.kind === 'pool';
-                ctx.save();
-                ctx.globalAlpha = isAvailable ? 1 : 0.30;
-                PM.shapePath(ctx, 3, pos.x, pos.y,
-                    hovered && isAvailable ? 13 : 11);
-                ctx.fillStyle = isAvailable ? '#ffcd75' : '#566c86';
-                ctx.fill();
-                ctx.lineWidth = 1;
-                ctx.strokeStyle = '#262b44';
-                ctx.stroke();
-                ctx.restore();
-            }
-        } else {
-            bmp.fontSize = 14;
-            bmp.textColor = '#94b0c2';
-            bmp.drawText('A companion yet', SIDE_X + 16, 82,
-                SIDE_W - 32, 22, 'left');
-            bmp.drawText('to be found.', SIDE_X + 16, 106,
-                SIDE_W - 32, 22, 'left');
-        }
-
-        var y = 176;
-        for (var e = 0; e < ELEMENTS.length; e++) {
-            var element = ELEMENTS[e];
-            var info = ELEMENT_INFO[element];
-            var points = unlocked ? this.stagedPoints[element] : 0;
-            var tier = PM.tierForPoints(points);
+        bmp.drawText(unlocked ? ('Points: ' +
+            this.pointsAvailable() + '/' + PC.pointsEarned()) :
+            '???', SIDE_X, 24, SIDE_W, 24, 'right');
+        if (!unlocked) return;
+        var earned = PC.pointsEarned();
+        var available = this.pointsAvailable();
+        for (var i = 0; i < earned; i++) {
+            var pos = this._poolPosition(i);
+            var isAvailable = i < available;
+            var hovered = this.hoverTarget &&
+                this.hoverTarget.kind === 'pool';
             ctx.save();
-            ctx.globalAlpha = unlocked ? 0.92 : 0.35;
-            PM.shapePath(ctx, Math.max(1, tier), SIDE_X + 24, y + 12,
-                10);
-            ctx.fillStyle = unlocked && points > 0 ? info.color :
-                '#566c86';
+            ctx.globalAlpha = isAvailable ? 1 : 0.30;
+            PM.shapePath(ctx, 3, pos.x, pos.y,
+                hovered && isAvailable ? 13 : 11);
+            ctx.fillStyle = isAvailable ? '#ffcd75' : '#566c86';
             ctx.fill();
-            ctx.strokeStyle = info.light;
+            ctx.lineWidth = 1;
+            ctx.strokeStyle = '#262b44';
             ctx.stroke();
             ctx.restore();
-            bmp.fontSize = 15;
-            bmp.textColor = unlocked ? info.light : '#566c86';
-            bmp.drawText(unlocked ? info.label : '???',
-                SIDE_X + 42, y, 82, 24, 'left');
-            bmp.textColor = unlocked ? '#f4f4f4' : '#566c86';
-            bmp.drawText(unlocked ? ('Tier ' + tier + ' · ' +
-                points + '/6') : 'Locked', SIDE_X + 42, y + 22,
-                SIDE_W - 58, 22, 'left');
-            y += 58;
-        }
-
-        if (unlocked) {
-            bmp.fontSize = 13;
-            bmp.textColor = '#94b0c2';
-            bmp.drawText('Click / drag points', SIDE_X + 16, 356,
-                SIDE_W - 32, 20, 'left');
-            bmp.drawText('Double-click removes', SIDE_X + 16, 374,
-                SIDE_W - 32, 20, 'left');
         }
     };
 
@@ -458,9 +397,9 @@
         }
         var buttons = [
             { kind: 'reset', sprite: this.resetButton,
-                x: SIDE_X + 18, y: 386 },
+                x: SIDE_X, y: 386 },
             { kind: 'exit', sprite: this.exitButton,
-                x: SIDE_X + 18, y: 430 }
+                x: SIDE_X, y: 430 }
         ];
         for (var b = 0; b < buttons.length; b++) {
             var button = buttons[b];
@@ -495,8 +434,8 @@
             }
         }
         if (nearest) return nearest;
-        if (PC.isUnlocked() && local.x >= SIDE_X && local.y >= 66 &&
-                local.y <= 154) {
+        if (PC.isUnlocked() && local.x >= SIDE_X - 8 &&
+                local.y >= 54 && local.y <= 126) {
             for (var i = 0; i < PC.pointsEarned(); i++) {
                 var pool = this._poolPosition(i);
                 if (Math.abs(local.x - pool.x) <= 16 &&
@@ -551,7 +490,7 @@
                 TIER_SLOT_COUNTS[target.tier] + ' · ' +
                 info.descriptions[target.tier - 1];
             if (target.element === 'water' && target.tier === 1) {
-                text += ' · Base point';
+                text += ' · Default point, freely reallocatable';
             } else if (state === 'available') {
                 text += ' · Click or drop a point';
             } else if (state === 'allocated') {
@@ -621,8 +560,7 @@
 
     PixieSubMenuController.prototype._deallocateStaged = function(element) {
         if (!PC.isUnlocked() ||
-                this.stagedPoints[element] <=
-                    (element === 'water' ? 1 : 0)) return false;
+                this.stagedPoints[element] <= 0) return false;
         this.stagedPoints[element]--;
         this.refresh();
         DC.audio.cancel();

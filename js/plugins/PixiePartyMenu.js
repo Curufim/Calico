@@ -174,21 +174,41 @@
     }
 
     function drawCircle(ctx, cx, cy, radius, ringRadii, unlocked,
-            hovered, centerRadius) {
+            hovered, centerRadius, points) {
         var i, element, info, start, end;
+        var centerR = centerRadius ||
+            Math.max(12, radius * 0.20);
+        var bandInner = [centerR, ringRadii[0], ringRadii[1]];
         for (i = 0; i < ELEMENTS.length; i++) {
             element = ELEMENTS[i];
             info = ELEMENT_INFO[element];
             start = info.angle - Math.PI / 3;
             end = info.angle + Math.PI / 3;
+            var allocated = points ?
+                clonePoints(points)[element] : 6;
+            for (var tier = 1; tier <= 3; tier++) {
+                // A tier band stays dim until the previous tier
+                // is fully allocated (tier2 needs 1 point,
+                // tier3 needs 3 points in this element).
+                var tierOpen = tier === 1 ||
+                    allocated >= TIER_COSTS[tier - 1];
+                ctx.save();
+                ctx.beginPath();
+                ctx.arc(cx, cy, ringRadii[tier - 1], start, end);
+                ctx.arc(cx, cy, bandInner[tier - 1], end, start,
+                    true);
+                ctx.closePath();
+                ctx.globalAlpha = !unlocked ? 0.08 :
+                    tierOpen ? (hovered ? 0.42 : 0.34) : 0.10;
+                ctx.fillStyle = info.color;
+                ctx.fill();
+                ctx.restore();
+            }
             ctx.save();
             ctx.beginPath();
             ctx.moveTo(cx, cy);
             ctx.arc(cx, cy, radius, start, end);
             ctx.closePath();
-            ctx.globalAlpha = unlocked ? (hovered ? 0.42 : 0.34) : 0.16;
-            ctx.fillStyle = info.color;
-            ctx.fill();
             ctx.globalAlpha = unlocked ? 0.82 : 0.40;
             ctx.lineWidth = hovered ? 2 : 1;
             ctx.strokeStyle = info.light;
@@ -207,8 +227,7 @@
         }
         ctx.save();
         ctx.beginPath();
-        ctx.arc(cx, cy, centerRadius || Math.max(12, radius * 0.20),
-            0, Math.PI * 2);
+        ctx.arc(cx, cy, centerR, 0, Math.PI * 2);
         ctx.fillStyle = unlocked ? 'rgba(38,43,68,0.72)' :
             'rgba(38,43,68,0.88)';
         ctx.fill();
@@ -231,7 +250,7 @@
             ctx.fill();
         }
         shapePath(ctx, tier, x, y, radius + Math.max(2, radius * 0.16));
-        ctx.globalAlpha = state === 'locked' ? 0.58 : 0.94;
+        ctx.globalAlpha = state === 'locked' ? 0.34 : 0.94;
         ctx.fillStyle = '#262b44';
         ctx.fill();
         ctx.lineWidth = state === 'available' ? 2 : 1;
@@ -310,7 +329,7 @@
         this._unlocked = false;
 
         this.root = new Sprite();
-        this.fallback = new Sprite(new Bitmap(44, 44));
+        this.fallback = new Sprite(new Bitmap(52, 44));
         this.fallback.anchor.x = 0.5;
         this.fallback.anchor.y = 0.5;
         this.fallback.scale.x = this.scale;
@@ -355,7 +374,7 @@
         var info = ELEMENT_INFO[element] || ELEMENT_INFO.water;
         bmp.clear();
         ctx.save();
-        ctx.translate(22, 22);
+        ctx.translate(26, 22);
         ctx.globalAlpha = unlocked ? 0.88 : 0.96;
         ctx.fillStyle = unlocked ? info.light : '#333c57';
         ctx.strokeStyle = unlocked ? info.dark : '#566c86';
@@ -417,6 +436,13 @@
             this._spriteReady = true;
             var frameW, frameH, frameX = 0, frameY = 0;
             if (bmp.width === 32 && bmp.height === 32) {
+                frameW = 32; frameH = 32;
+            } else if (bmp.width >= 192 && bmp.height >= 288 &&
+                    bmp.width % 32 === 0 && bmp.height % 32 === 0) {
+                // Pixie sheet contract: 32x32 cells, 6x9. This
+                // must precede the legacy MV-sheet test, whose
+                // 12x8 division also matches 192x288 and sliced
+                // the sprite into a cut-off 16x36 frame.
                 frameW = 32; frameH = 32;
             } else if (bmp.width >= 96 && bmp.height >= 128 &&
                     bmp.width % 12 === 0 && bmp.height % 8 === 0) {
@@ -534,7 +560,7 @@
                 this.width - 52, 5, 40, 20, 'right');
         }
         drawCircle(ctx, this.centerX, this.centerY, this.circleRadius,
-            [32, 50, 62], unlocked, this.hovered);
+            [32, 50, 62], unlocked, this.hovered, null, this.points);
         if (unlocked) {
             drawSockets(ctx, this.centerX, this.centerY,
                 this.socketRadii, this.socketSizes, this.points,

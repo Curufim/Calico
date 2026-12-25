@@ -180,9 +180,8 @@
             // to its cumulative filled point slots.
             state.points[element] = rawPoints ?
                 clampInt(rawPoints[element], 0, MAX_ELEMENT_POINTS,
-                    element === 'water' ? 1 : 0) :
-                TIER_COSTS[clampInt(rawTiers[element], 0, 3,
-                    element === 'water' ? 1 : 0)];
+                    0) :
+                TIER_COSTS[clampInt(rawTiers[element], 0, 3, 0)];
             state.charges[element] = clampInt(charges[element], 0,
                 MAX_CHARGE, 0);
             state.cooldowns[element] = clampInt(cooldowns[element], 0, 99, 0);
@@ -193,16 +192,22 @@
                 state.cooldownFresh[element] = false;
             }
         }
-        if (state.points.water < 1) state.points.water = 1;
+        // Default first point is water, but it is freely
+        // reallocatable: only a wholly empty allocation (corrupt
+        // or pre-unlock state) restores the water default.
+        if (spentForPoints(state.points) < 1) {
+            state.points.water = 1;
+            state.lastAllocatedElement = 'water';
+        }
         // Corrupt/overspent saves degrade deterministically: remove
         // lowest-priority removable points until allocation fits
-        // earned points. Base water point always remains.
+        // earned points.
         var removalOrder = ['fire', 'earth', 'water'];
         while (spentForPoints(state.points) > state.pointsEarned) {
             var removed = false;
             for (var r = 0; r < removalOrder.length; r++) {
                 var candidate = removalOrder[r];
-                var floor = candidate === 'water' ? 1 : 0;
+                var floor = 0;
                 if (state.points[candidate] > floor) {
                     state.points[candidate]--;
                     removed = true;
@@ -420,7 +425,9 @@
         canDeallocate: function(element) {
             var key = normalizeElement(element);
             if (!key || inBattle()) return false;
-            return _state.points[key] > (key === 'water' ? 1 : 0);
+            // At least one point must stay allocated overall;
+            // the default water point itself may move.
+            return _state.points[key] > 0 && pointsSpent() > 1;
         },
         deallocate: function(element) {
             var key = normalizeElement(element);
@@ -449,7 +456,7 @@
                 earth: clampInt(points.earth, 0, MAX_ELEMENT_POINTS, 0),
                 fire: clampInt(points.fire, 0, MAX_ELEMENT_POINTS, 0)
             };
-            if (next.water < 1 ||
+            if (spentForPoints(next) < 1 ||
                     spentForPoints(next) > _state.pointsEarned) {
                 return false;
             }

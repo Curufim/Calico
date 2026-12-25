@@ -1130,10 +1130,31 @@
                     var dashTarget = lowestHp(action.targets || []);
                     var tspr = dashTarget && this._spriteFor ?
                         this._spriteFor(dashTarget) : null;
-                    spr.startCastMotion(action._pixieElement ||
-                        dominant(),
-                        tspr ? tspr.x : spr.x,
-                        tspr ? tspr.y : spr.y);
+                    var element = action._pixieElement || dominant();
+                    var goalX = tspr ? tspr.x : spr.x;
+                    var goalY = tspr ? tspr.y : spr.y;
+                    if (tspr && element !== 'fire') {
+                        // Beneficial dash impact is the target
+                        // sprite's visible center, not its feet.
+                        // Pixie root is feet-anchored and her body
+                        // center sits 34px above root, so place
+                        // root 34px below target center; preset
+                        // targetY (goalY - 34) then lands exactly
+                        // on the visible center too.
+                        var bounds = window.DoctrineCore &&
+                            DoctrineCore.anchor &&
+                            DoctrineCore.anchor.battlerBounds ?
+                            DoctrineCore.anchor.battlerBounds(tspr) :
+                            null;
+                        if (bounds) {
+                            goalX = bounds.centerX;
+                            goalY = bounds.centerY + 34;
+                        } else {
+                            goalY = tspr.y -
+                                ((tspr.height || 128) / 2) + 34;
+                        }
+                    }
+                    spr.startCastMotion(element, goalX, goalY);
                 }
                 if (action._pixieFallback &&
                         !(action.targets || []).length) {

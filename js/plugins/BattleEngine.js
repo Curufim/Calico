@@ -4205,12 +4205,20 @@
     // first queued multihit trigger (kind:'effects' queue entry
     // fired by _fireHit before that hit's damage/healing).
     Scene_Battle.prototype._applyActionEffects = function(attacker, action, target, dbObj) {
+        var wasAsleep = !!(target && target.hasSvStatus &&
+            target.hasSvStatus('sleep'));
         this._applyDatabaseEffects(attacker, action, target, dbObj);
         if (window.BattleStatus && BattleStatus.applyActionStatuses && dbObj) {
             BattleStatus.applyActionStatuses(dbObj, target,
                 pixieCharge(action));
         }
         if (dbObj) applyCounterStanceFromAction(dbObj, attacker, target, action);
+        // Sleep newly applied by this action survives this
+        // action's own direct hits; pre-existing sleep does not.
+        if (!wasAsleep && target && target.hasSvStatus &&
+                target.hasSvStatus('sleep')) {
+            target._sleepGraceAction = action;
+        }
     };
 
     Scene_Battle.prototype._beginAction = function(action) {
@@ -4678,6 +4686,16 @@
         var dmgSource = (act && act.source) ? act.source : 'action';
         var dmgTypeObj = act ? getActionDatabaseObject(act, attacker) : null;
         var dmgType = (dmgTypeObj && dmgTypeObj.damage) ? dmgTypeObj.damage.type : 1;
+        // Any direct damage instance wakes the target:
+        // targeted skills/items, counters and AoE all funnel
+        // through applyDamage. Indirect status damage (poison
+        // turn-start) bypasses this path and never wakes.
+        if ((dmgType === 1 || dmgType === 2 || dmgType === 5 ||
+                dmgType === 6) && target && target.hasSvStatus &&
+                target.hasSvStatus('sleep') &&
+                target._sleepGraceAction !== act) {
+            target.removeSvStatus('sleep');
+        }
         if (dmgType === 2 || dmgType === 6) {
             // M2: MP damage (type 2) / MP drain (type 6). Drains MP, not
             // HP; type 6 transfers the drained amount to the attacker.
