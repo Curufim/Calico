@@ -52,17 +52,23 @@
  *   priorityQueue(), chooseAction(), and beginTurn().
  *   commitAction(element, cooldownTurns, options) consumes that
  *   element charge (effect multiplier 1 + charge, +100% per
- *   charge) and grants +1 charge (cap 2) to every other
- *   allocated element except any listed in
- *   options.noChargeElements (water full-HP skip). Cooldown is
- *   per ability in PixieAI, never per element: PixieAI passes
+ *   charge). Charge gain is an explicit allowlist:
+ *   options.chargeElements names the only elements granted +1
+ *   charge (cap 2); options.noChargeElements can still deny an
+ *   element. PixieAI fills chargeElements with allocated
+ *   elements that had a valid off-cooldown ability but were not
+ *   used because priority selected another element. Elements
+ *   whose abilities are cooling down, restricted, targetless,
+ *   or otherwise invalid gain nothing. Cooldown is per ability
+ *   in PixieAI, never per element: PixieAI passes
  *   invalidElements for elements with no available ability, so
  *   priorityQueue() applies no element cooldown gate. The
  *   cooldownTurns argument is legacy state only. If every
  *   allocated action is cooling down or invalid,
  *   chooseAction() returns the fallback descriptor;
- *   commitFallback(options) grants +1 charge to allocated
- *   elements except options.noChargeElements. Call beginTurn()
+ *   commitFallback(options) grants charge only to an explicit
+ *   options.chargeElements allowlist (PixieAI passes none, so
+ *   fallback grants no elemental charge). Call beginTurn()
  *   once before choosing each pixie action.
  *
  * Script API:
@@ -326,11 +332,18 @@
         return queue;
     }
 
-    function grantChargeToOthers(exceptElement, noChargeElements) {
-        var noCharge = elementSet(noChargeElements);
+    function grantChargeToOthers(exceptElement, options) {
+        options = options || {};
+        // Strict allowlist: PixieAI proves an element had a
+        // valid off-cooldown ability and lost only to priority.
+        // No allowlist means no charge gain; cooldown, invalid,
+        // restricted, and fallback turns never grant charge.
+        var chargeOnly = elementSet(options.chargeElements);
+        var noCharge = elementSet(options.noChargeElements);
         for (var i = 0; i < ELEMENTS.length; i++) {
             var element = ELEMENTS[i];
-            if (element !== exceptElement && !noCharge[element] &&
+            if (element !== exceptElement && chargeOnly[element] &&
+                    !noCharge[element] &&
                     _state.points[element] > 0) {
                 _state.charges[element] = Math.min(MAX_CHARGE,
                     _state.charges[element] + 1);
@@ -544,24 +557,48 @@
             _state.charges[key] = 0;
             _state.cooldowns[key] = clampInt(cooldownTurns, 0, 99, 0);
             _state.cooldownFresh[key] = _state.cooldowns[key] > 0;
-            grantChargeToOthers(key,
-                options && options.noChargeElements);
+            grantChargeToOthers(key, options);
             _state.lastAction = key;
             return descriptor;
         },
         commitFallback: function(options) {
             if (!_state.unlocked) return null;
-            grantChargeToOthers(null,
-                options && options.noChargeElements);
+            grantChargeToOthers(null, options);
             _state.lastAction = 'fallback';
             return actionDescriptor(null);
         },
         nextAction: function(options) {
             var choice = this.chooseAction(options);
             if (!choice) return null;
-            return choice.element ?
-                this.commitAction(choice.element, 0, options) :
-                this.commitFallback(options);
+            if (!choice.element) {
+                return this.commitFallback(options);
+            }
+            // Standalone priority path: queue members are the
+            // valid candidates supplied by the caller through
+            // invalidElements, so queue losers are exactly the
+            // elements passed over by priority.
+            var commitOptions = {};
+            var key;
+            options = options || {};
+            for (key in options) {
+                if (Object.prototype.hasOwnProperty.call(
+                        options, key)) {
+                    commitOptions[key] = options[key];
+                }
+            }
+            if (!Object.prototype.hasOwnProperty.call(
+                    commitOptions, 'chargeElements')) {
+                var queue = priorityQueue(options);
+                commitOptions.chargeElements = [];
+                for (var i = 0; i < queue.length; i++) {
+                    if (queue[i].element !== choice.element) {
+                        commitOptions.chargeElements.push(
+                            queue[i].element);
+                    }
+                }
+            }
+            return this.commitAction(choice.element, 0,
+                commitOptions);
         },
 
         setTutorialFlag: function(key, value) {

@@ -84,8 +84,12 @@
  * while its higher tier cools down, and vice versa. Charge is
  * per element (PixieCore): the selected ability consumes the
  * element charge, +100% effect per charge, status duration
- * +1 turn per charge. Fallback consumes no element charge and
- * grants charge like the old Sparkle fallback.
+ * +1 turn per charge. An element gains +1 charge only when it
+ * had a valid off-cooldown ability available and was not used
+ * because priority selected another element. Cooling-down,
+ * restricted, targetless, unconfigured, and otherwise invalid
+ * elements gain nothing. Fallback consumes no element charge
+ * and grants no elemental charge.
  *
  * Restrictions are authored in the skill note. All listed
  * restrictions must pass. Unknown $pixie_ tags fail closed
@@ -112,8 +116,8 @@
  *   $pixie_no_dead_ally        no dead ally exists
  * Intrinsic restrictions: none/self scopes never target Pixie
  * and are invalid; a healing skill (damage type 3/4) is invalid
- * while every living ally is at full HP, and water then gains
- * no charge that turn (preserved full-HP skip).
+ * while every living ally is at full HP. Such an element was
+ * not passed over by priority, so it gains no charge.
  *
  * Targeting: all-target and dead-ally scopes read the database
  * scope. Single-target fire strikes the lowest-HP troop member;
@@ -486,24 +490,6 @@
         }
     }
 
-    // Water full-HP skip charge denial: water gains no charge
-    // when it could not act because every usable water ability
-    // is a heal into a full-HP party. A valid non-heal water
-    // ability, or water fully on cooldown, keeps normal gain.
-    function waterNoCharge(context) {
-        if (context.tiers.water <= 0 || !allAlliesFullHp(context)) {
-            return false;
-        }
-        var blockedByFullHp = false;
-        for (var tier = context.tiers.water; tier >= 1; tier--) {
-            var evaluated = evaluateAbility('water', tier,
-                skillIdFor('water', tier), context);
-            if (evaluated.valid) return false;
-            if (evaluated.reason === 'full-hp') blockedByFullHp = true;
-        }
-        return blockedByFullHp;
-    }
-
     // Full Pixie turn decision. Ticks per-ability cooldowns and
     // PixieCore legacy state exactly once; call once per turn.
     function chooseDecision() {
@@ -514,21 +500,50 @@
                 targets: [], charge: 0, multiplier: 1,
                 cooldownTurns: 0, fallback: true,
                 fallbackValid: false, fallbackReason: 'locked',
+                chargeElements: [],
                 noChargeElements: []
             };
         }
         tickCooldowns();
         PixieCore.beginTurn();
         var context = buildContext();
-        var noChargeElements = waterNoCharge(context) ? ['water'] : [];
+
+        // Snapshot every allocated element before priority runs.
+        // A non-null ability is valid and off cooldown (highest
+        // usable tier, restrictions and target included). Only
+        // valid elements that priority then passes over may gain
+        // charge; evaluating lazily inside the priority loop
+        // would miss valid lower-priority elements entirely.
+        var abilities = {};
+        var validElements = [];
+        var allocatedElements = [];
+        for (var i = 0; i < ELEMENTS.length; i++) {
+            var element = ELEMENTS[i];
+            if (context.tiers[element] <= 0) continue;
+            allocatedElements.push(element);
+            abilities[element] = chooseAbility(element, context);
+            if (abilities[element]) validElements.push(element);
+        }
+
         var invalidElements = [];
         while (true) {
             var descriptor = PixieCore.chooseAction({
                 invalidElements: invalidElements
             });
             if (!descriptor || !descriptor.element) break;
-            var ability = chooseAbility(descriptor.element, context);
+            var ability = abilities[descriptor.element];
             if (ability) {
+                var chargeElements = [];
+                var noChargeElements = [];
+                for (var j = 0; j < allocatedElements.length; j++) {
+                    var other = allocatedElements[j];
+                    if (other === descriptor.element) continue;
+                    if (validElements.indexOf(other) >= 0) {
+                        chargeElements.push(other);
+                    } else {
+                        noChargeElements.push(other);
+                    }
+                }
                 return {
                     element: descriptor.element,
                     tier: ability.tier,
@@ -539,6 +554,7 @@
                     multiplier: descriptor.multiplier,
                     cooldownTurns: ability.cooldownTurns,
                     fallback: false,
+                    chargeElements: chargeElements,
                     noChargeElements: noChargeElements
                 };
             }
@@ -558,16 +574,22 @@
             fallback: true,
             fallbackValid: fallback.valid,
             fallbackReason: fallback.reason,
-            noChargeElements: noChargeElements
+            // No elemental ability was valid, so none was passed
+            // over by priority and none gains charge.
+            chargeElements: [],
+            noChargeElements: allocatedElements
         };
     }
 
     // Commit at action begin: selected ability starts its own
-    // cooldown; element charge consumption / other-element gain
-    // stays in PixieCore. Fallback grants charge, consumes none.
+    // cooldown; element charge consumption / priority-loser gain
+    // stays in PixieCore. Fallback grants no charge, consumes
+    // none. Decisions without a chargeElements snapshot grant
+    // nothing rather than assuming off-cooldown losers.
     function commitDecision(decision) {
         if (!decision) return null;
         var options = {
+            chargeElements: decision.chargeElements || [],
             noChargeElements: decision.noChargeElements || []
         };
         if (decision.cooldownTurns > 0 && decision.skillId > 0 &&

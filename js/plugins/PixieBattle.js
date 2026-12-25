@@ -15,8 +15,9 @@
  *   - cannot be targeted by allies or enemies (target pools,
  *     all-target scopes and counters never include Pixie);
  *   - no HP/DEF/MP, cannot die, no party status panel;
- *   - ATK/AGI/LUK are the simple average of the other party
- *     battle members; AGI drives Pixie's internal CTB charge
+ *   - ATK/AGI/LUK and secondary xparam/sparam rates (hit, cri,
+ *     etc.) are the simple average of the other party battle
+ *     members; AGI drives Pixie's internal CTB charge
  *     (no visible action gauge, no upcoming-turn diamond,
  *     no snake highlight);
  *   - one AI action per Pixie turn by PixieCore priority
@@ -36,8 +37,10 @@
  *     unlocked ability with a cooldown starts the battle on a
  *     1-turn cooldown. No valid elemental ability produces the
  *     fallback skill 32; if that is also invalid, a no-effect
- *     mote sparkle. Fallback grants charge, except water
- *     skipped because every ally is at full HP gains none.
+ *     mote sparkle. Charge is gained only by an element with a
+ *     valid off-cooldown ability that priority passed over for
+ *     another element; cooldown/invalid elements and fallback
+ *     turns grant no elemental charge.
  *   - charge empowers the action by +100% per charge
  *     (multiplier 1 + charge) on damage/heal/revive amounts;
  *     status effects instead gain +1 duration turn per charge
@@ -123,6 +126,22 @@
         }
         return Math.max(1, Math.round(total / members.length));
     }
+    // Secondary rates are trait-derived on real battlers. Pixie
+    // has no actor/class/equipment trait objects, so inherited
+    // xparam() returned 0 for hit/cri/etc.; BattleEngine then
+    // classified every non-critical Pixie hit as a 0.75x graze.
+    // Average the party's live rates like ATK/AGI/LUK instead.
+    function averageRate(method, id, fallback) {
+        var members = partyMembers();
+        if (!members.length) return fallback;
+        var total = 0;
+        for (var i = 0; i < members.length; i++) {
+            var value = members[i][method] ?
+                Number(members[i][method](id)) : NaN;
+            total += isFinite(value) ? value : fallback;
+        }
+        return total / members.length;
+    }
     function anyAllyAlive() {
         var members = partyMembers();
         for (var i = 0; i < members.length; i++) {
@@ -189,6 +208,12 @@
     };
     Game_PixieBattler.prototype.param = function(paramId) {
         return this.paramBase(paramId);
+    };
+    Game_PixieBattler.prototype.xparam = function(xparamId) {
+        return averageRate('xparam', xparamId, 0);
+    };
+    Game_PixieBattler.prototype.sparam = function(sparamId) {
+        return averageRate('sparam', sparamId, 1);
     };
     Game_PixieBattler.prototype.isAlive = function() { return isActive(); };
     Game_PixieBattler.prototype.isDead = function() { return false; };
@@ -1058,6 +1083,7 @@
             _pixieFallback: decision.fallback,
             _pixieFallbackValid: decision.fallbackValid,
             _pixieDecision: decision,
+            _pixieChargeElements: decision.chargeElements,
             _pixieNoChargeElements: decision.noChargeElements,
             _dimParticipants: true
         };
