@@ -23,6 +23,7 @@
  *   status_window.png - 96x96 px (32x32 corners)
  *   grid_window.png   - 144x144 px border (32x32 nine-slice corners)
  *   grid_window_in.png - 121x109 px solid inner, centered/stretched
+ *   pixie_window.png  - 96x96 px placeholder copy of status_window
  *   item_window.png   - 96x96 px (32x32 corners)
  *   button.png        - 42x36 px (12px left, 17px repeated middle, 12px right)
  *   arrow.png         - 22x16 px (left-pointing; mirrored for right arrow)
@@ -45,6 +46,7 @@
  *   Q / E or Left/Right Edge Arrows (or click) : Cycle party member tabs
  *   Up / Down / Left / Right or Mouse Hover   : Move selection between windows, buttons & arrows
  *   Enter / Left-Click                        : Activate/focus selected window, button, or arrow
+ *   Pixie block                               : Click/drag elemental point sockets; Reset stages base allocation
  *   Formation block                           : Drag actor rows to reorder formation slots
  *                                               (top = slot I, most targetable); click selects tab
  *   Esc / Cancel or Right-Click               : Return from sub-panel to main page, or exit to Map
@@ -131,6 +133,9 @@
     var FORMATION_H     = 248;
     var ITEM_W          = STATUS_W + PANEL_GAP_X + FORMATION_W +
         PANEL_GAP_X + GRID_W; // 844, unchanged total row width
+    var PIXIE_W         = 150; // square, same height as item block
+    var PIXIE_H         = 150;
+    var ITEM_PANEL_W    = ITEM_W - PIXIE_W - PANEL_GAP_X; // 684
     // Formation skin reuses status_window, tinted teal-green: between
     // the blue status block (left) and yellow/orange grid block
     // (right) on the hue wheel, so it converses with both (S14).
@@ -193,6 +198,7 @@
         'status',
         'formation',
         'grid',
+        'pixie',
         'item',
         'btn_skills',
         'btn_config',
@@ -290,6 +296,7 @@
         this._lastFocusBySubPanel = {
             status: 'status',
             grid: 'grid',
+            pixie: 'pixie',
             item: 'item',
             skills: 'btn_skills',
             formation: 'formation',
@@ -313,6 +320,7 @@
             status: 0,
             formation: 0,
             grid: 0,
+            pixie: 0,
             item: 0,
             btn_skills: 0,
             btn_config: 0,
@@ -504,21 +512,53 @@
         this._gridPreviewSpr.y = TOP_Y + 18;
         this._contentRoot.addChild(this._gridPreviewSpr);
 
-        // Item Window (middle full-width, uses item_window.png)
+        // Pixie Window (below Status, square 1:1, placeholder
+        // pixie_window.png copied from status_window.png).
         var itemY = TOP_Y + STATUS_H + SECTION_GAP_Y;
-        this._itemPanel = DC.skin.createNineSlice(IMG_DIR, 'item_window', { fallbackKind: 'item', corner: NINE_CORNER_SIZE, width: ITEM_W, height: ITEM_H });
-        this._itemPanel._anchorX = rowLeft;
+        this._pixiePanel = DC.skin.createNineSlice(IMG_DIR, 'pixie_window', { fallbackKind: 'status', corner: NINE_CORNER_SIZE, width: PIXIE_W, height: PIXIE_H });
+        this._pixiePanel._anchorX = rowLeft;
+        this._pixiePanel._anchorY = itemY;
+        this._pixiePanel.x = rowLeft;
+        this._pixiePanel.y = itemY;
+        this._pixiePanel.setSize(PIXIE_W, PIXIE_H);
+        this._contentRoot.addChild(this._pixiePanel);
+
+        var self = this;
+        this._pixieBlock = window.PixiePartyMenu ?
+            window.PixiePartyMenu.createBlock({
+                x: rowLeft, y: itemY, width: PIXIE_W, height: PIXIE_H,
+                imgDir: IMG_DIR,
+                onExit: function() {
+                    DC.audio.cancel();
+                    self.popScene();
+                },
+                onSave: function() { self.popScene(); }
+            }) : null;
+        this._pixieContent = this._pixieBlock ? this._pixieBlock.root :
+            new Sprite();
+        if (!this._pixieBlock) {
+            this._pixieContent._anchorX = rowLeft;
+            this._pixieContent._anchorY = itemY;
+            this._pixieContent.x = rowLeft;
+            this._pixieContent.y = itemY;
+        }
+        this._contentRoot.addChild(this._pixieContent);
+
+        // Item Window (beside Pixie, remaining row width).
+        var itemLeft = rowLeft + PIXIE_W + PANEL_GAP_X;
+        this._itemPanel = DC.skin.createNineSlice(IMG_DIR, 'item_window', { fallbackKind: 'item', corner: NINE_CORNER_SIZE, width: ITEM_PANEL_W, height: ITEM_H });
+        this._itemPanel._anchorX = itemLeft;
         this._itemPanel._anchorY = itemY;
-        this._itemPanel.x = rowLeft;
+        this._itemPanel.x = itemLeft;
         this._itemPanel.y = itemY;
-        this._itemPanel.setSize(ITEM_W, ITEM_H);
+        this._itemPanel.setSize(ITEM_PANEL_W, ITEM_H);
         this._contentRoot.addChild(this._itemPanel);
 
-        this._itemPreviewBmp = new Bitmap(ITEM_W - 24, ITEM_H - 24);
+        this._itemPreviewBmp = new Bitmap(ITEM_PANEL_W - 24, ITEM_H - 24);
         this._itemPreviewSpr = new Sprite(this._itemPreviewBmp);
-        this._itemPreviewSpr._anchorX = rowLeft + 12;
+        this._itemPreviewSpr._anchorX = itemLeft + 12;
         this._itemPreviewSpr._anchorY = itemY + 12;
-        this._itemPreviewSpr.x = rowLeft + 12;
+        this._itemPreviewSpr.x = itemLeft + 12;
         this._itemPreviewSpr.y = itemY + 12;
         this._contentRoot.addChild(this._itemPreviewSpr);
         // Gold preview cells are live iconCell sprites over the
@@ -533,7 +573,8 @@
             status: { x: rowLeft, y: TOP_Y, w: STATUS_W, h: STATUS_H },
             formation: { x: formationLeft, y: TOP_Y, w: FORMATION_W, h: FORMATION_H },
             grid:   { x: gridLeft, y: TOP_Y, w: GRID_W, h: GRID_H },
-            item:   { x: rowLeft, y: itemY, w: ITEM_W, h: ITEM_H }
+            pixie:  { x: rowLeft, y: itemY, w: PIXIE_W, h: PIXIE_H },
+            item:   { x: itemLeft, y: itemY, w: ITEM_PANEL_W, h: ITEM_H }
         };
     };
 
@@ -745,6 +786,7 @@
             { key: 'status', group: 0, panel: this._statusPanel, content: this._statusContentSpr },
             { key: 'formation', group: 1, panel: this._formationPanel, content: this._formationContent },
             { key: 'grid',   group: 2, panel: this._gridPanel,   content: this._gridPreviewSpr },
+            { key: 'pixie',  group: 3, panel: this._pixiePanel,  content: this._pixieContent },
             { key: 'item',   group: 3, panel: this._itemPanel,   content: this._itemPreviewSpr }
         ];
         for (var i = 0; i < panelDefs.length; i++) {
@@ -825,7 +867,7 @@
             if (focusKey === 'status') snakeGroup = 0;
             else if (focusKey === 'formation') snakeGroup = 1;
             else if (focusKey === 'grid') snakeGroup = 2;
-            else if (focusKey === 'item') snakeGroup = 3;
+            else if (focusKey === 'pixie' || focusKey === 'item') snakeGroup = 3;
             else if (focusKey.indexOf('btn_') === 0) snakeGroup = 4;
             var snakeState = this._openGroupState(snakeGroup);
             this._snakeSprite.y = this._snakeSprite._targetY +
@@ -1016,6 +1058,7 @@
         this._refreshStatusWindow();
         this._refreshFormation();
         this._refreshGridPreview();
+        if (this._pixieBlock) this._pixieBlock.syncFromCore(false);
         this._refreshItemPreview();
         this._refreshSubPanelBanner();
     };
@@ -1814,13 +1857,17 @@
         if (key === 'status') {
             this._pendingLeftFromConfig = false;
             if (dir === 'down') {
-                this._setFocusKey('item');
+                this._setFocusKey('pixie');
             } else if (dir === 'right') {
                 this._setFocusKey('formation');
             }
             return;
         }
 
+        if (key === 'pixie') {
+            this._setFocusKey('pixie', true);
+            return;
+        }
         if (key === 'formation') {
             this._pendingLeftFromConfig = false;
             var count = Math.max(1, this._formationOrder.length);
@@ -1864,9 +1911,19 @@
             return;
         }
 
+        if (key === 'pixie') {
+            this._pendingLeftFromConfig = false;
+            if (dir === 'up') this._setFocusKey('status');
+            else if (dir === 'right') this._setFocusKey('item');
+            else if (dir === 'down') this._setFocusKey('btn_skills');
+            return;
+        }
+
         if (key === 'item') {
             this._pendingLeftFromConfig = false;
-            if (dir === 'up') {
+            if (dir === 'left') {
+                this._setFocusKey('pixie');
+            } else if (dir === 'up') {
                 var cx = this._snakeRect ? this._snakeRect.x +
                     this._snakeRect.w * 0.5 : 0;
                 var fb = this._panelBounds.formation;
@@ -1888,7 +1945,7 @@
             if (dir === 'right') {
                 this._setFocusKey('status');
             } else if (dir === 'down') {
-                this._setFocusKey('item');
+                this._setFocusKey('pixie');
             }
             return;
         }
@@ -2003,6 +2060,15 @@
 
     Scene_PartyMenu.prototype._handleCancel = function() {
         this._resetHoverTooltip();
+        if (this._pixieBlock && this._pixieBlock.cancelPointer()) {
+            DC.audio.cancel();
+            return;
+        }
+        if (!this._activeSubPanel && this._pixieBlock &&
+                this._pixieBlock.discardStaged()) {
+            DC.audio.cancel();
+            return;
+        }
         if (this._activeSubPanel) {
             var returnTarget = this._lastFocusBySubPanel[this._activeSubPanel] || 'status';
             this._activeSubPanel = null;
@@ -2027,6 +2093,7 @@
         if (key === 'status') return this._panelBounds.status;
         if (key === 'formation') return this._panelBounds.formation;
         if (key === 'grid')   return this._panelBounds.grid;
+        if (key === 'pixie')  return this._panelBounds.pixie;
         if (key === 'item')   return this._panelBounds.item;
 
         if (key === 'arrow_left') {
@@ -2083,7 +2150,7 @@
             }
         }
 
-        var panelKeys = ['status', 'formation', 'grid', 'item'];
+        var panelKeys = ['status', 'formation', 'grid', 'pixie', 'item'];
         for (var p = 0; p < panelKeys.length; p++) {
             var pk = panelKeys[p];
             if (this._isTargetPoppedOut(pk)) continue;
@@ -2103,6 +2170,7 @@
         if (key === 'status') return name + ' · Party Status';
         if (key === 'formation') return 'Formation · Drag to reorder';
         if (key === 'grid') return name + ' · Relic Grid';
+        if (key === 'pixie') return 'Pixie · Elemental Allocation';
         if (key === 'item') return 'Inventory · Items';
         if (key === 'arrow_left') return 'Previous Member';
         if (key === 'arrow_right') return 'Next Member';
@@ -2142,6 +2210,34 @@
             return;
         }
         var hovered = this._hitTestAt(pos.x, pos.y);
+        if (hovered === 'pixie' && this._pixieBlock) {
+            var pixieTarget = this._pixieBlock.hitAt(pos.x, pos.y);
+            this._pixieBlock.setHoverTarget(pixieTarget);
+            if (this._pixieBlock.drag) {
+                this._resetHoverTooltip();
+                return;
+            }
+            var pixieKey = 'pixie_' + (pixieTarget ? pixieTarget.kind +
+                '_' + (pixieTarget.element || '') + '_' +
+                (pixieTarget.tier || '') : 'block');
+            if (DC.pointer.consumeMoved()) {
+                this._hoverKey = pixieKey;
+                this._resetHoverTooltip();
+                return;
+            }
+            this._hoverKey = pixieKey;
+            var pixieShown = this._tooltipSpr.updateHover(pixieKey,
+                this._pixieBlock.tooltipFor(pixieTarget), pos.x, pos.y);
+            if (pixieShown) {
+                this._tooltipOpacity = Math.min(255,
+                    this._tooltipOpacity + 255 / TIME_FAST_FRAMES);
+                this._tooltipSpr.opacity =
+                    Math.round(this._tooltipOpacity);
+            }
+            return;
+        } else if (this._pixieBlock && !this._pixieBlock.drag) {
+            this._pixieBlock.setHoverTarget(null);
+        }
         if (!hovered) {
             this._hoverKey = '';
             this._resetHoverTooltip();
@@ -2178,6 +2274,16 @@
             this._updateFormationDrag(mx, my);
             return;
         }
+        if (this._pixieBlock && this._pixieBlock.pressTarget) {
+            this._pixieBlock.updatePointer(mx, my);
+            if (TouchInput.isReleased && TouchInput.isReleased()) {
+                if (TouchInput._released !== undefined) {
+                    TouchInput._released = false;
+                }
+                this._pixieBlock.endPointer(mx, my);
+            }
+            return;
+        }
         // Gesture exclusivity (audit 4.4): keyboard carry owns input;
         // mouse hover/click cannot move focus or open subviews.
         if (this._formationCarry != null) return;
@@ -2198,6 +2304,12 @@
                 // change above already played it.
                 DC.audio.hover();
             }
+            if (hovered === 'pixie' && this._pixieBlock) {
+                this._pixieBlock.setHoverTarget(
+                    this._pixieBlock.hitAt(mx, my));
+            } else if (this._pixieBlock) {
+                this._pixieBlock.setHoverTarget(null);
+            }
             if (hovered === 'formation') {
                 var rowIdx = this._formationRowAt(mx, my);
                 if (rowIdx >= 0 && rowIdx !== this._formationCursor) {
@@ -2210,6 +2322,12 @@
         if (TouchInput.isTriggered()) {
             this._resetHoverTooltip();
             var clicked = this._hitTestAt(mx, my);
+            if (clicked === 'pixie' && this._pixieBlock) {
+                if (TouchInput._triggered !== undefined) TouchInput._triggered = false;
+                this._setFocusKey('pixie', true);
+                this._pixieBlock.beginPointer(mx, my);
+                return;
+            }
             if (clicked === 'formation') {
                 if (TouchInput._triggered !== undefined) TouchInput._triggered = false;
                 if (TouchInput._released !== undefined) TouchInput._released = false;
@@ -2455,7 +2573,7 @@
         if (!active && amount <= 0 && this._subViewGrayWasActive) {
             this._subViewGrayWasActive = false;
             var panels = [this._statusPanel, this._formationPanel,
-                this._gridPanel, this._itemPanel,
+                this._gridPanel, this._pixiePanel, this._itemPanel,
                 this._leftArrow, this._rightArrow];
             for (var pi = 0; pi < panels.length; pi++) {
                 if (panels[pi]) panels[pi]._lastDoctrineTone = null;
@@ -2540,6 +2658,7 @@
             }
         }
 
+        if (this._pixieBlock) this._pixieBlock.update();
         this._updateWindowPopoutsAndDimming();
         this._updateFormationRows();
         this._updateArrowsAndButtons();

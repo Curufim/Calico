@@ -1110,14 +1110,18 @@
     // Boss stack at the sprite feet (OP order 2026-12-24),
     // mirroring regular enemies: status row (24px, cap 4,
     // paging; BattleEnemyHealth) above the hidden hearts row,
-    // boss name (15px) 2px above the status row, ??/?? always
-    // beside the name on the right (exact HP stays hidden).
+    // boss name (15px) below the status row and above the
+    // enemy action gauge, ??/?? always beside the name on the
+    // right (exact HP stays hidden).
     // Hearts row top = feet + BattleEnemyHealth 'Hearts Y
     // Offset' (plugins.js 3 at head; code fallback -4 mirrors
-    // BattleEnemyHealth). Status top = hearts top - 26
-    // (24 icon + 2 gap); name top = status top - 17 (15 + 2).
-    // Shipped geometry: name feet-40..-25, status feet-23..+1,
-    // hearts (hidden) feet+3..+15, action gauge feet+18: no
+    // BattleEnemyHealth). Status bottom = hearts top - 2
+    // (24 icon + 2 gap above hearts). Action gauge top = feet
+    // + BattleEngine 'Gauge Offset Y' (plugins.js 18 at head;
+    // code fallback 11 mirrors BattleEngine). The 15px name
+    // row centers in the status-to-action gap. Shipped
+    // geometry: status feet-23..+1, name feet+2..+17, action
+    // gauge feet+18, hearts (hidden) feet+3..+15: no visible
     // overlap. Supersedes the N42 name-below-sprite placement.
     var _bossHeartsOffsetRaw = (typeof PluginManager !== 'undefined')
         ? PluginManager.parameters('BattleEnemyHealth')['Hearts Y Offset']
@@ -1125,7 +1129,15 @@
     var BOSS_HEARTS_OFFSET_Y = _bossHeartsOffsetRaw
         ? Number(_bossHeartsOffsetRaw) : -4;
     if (isNaN(BOSS_HEARTS_OFFSET_Y)) BOSS_HEARTS_OFFSET_Y = -4;
-    var BOSS_NAME_Y_OFFSET = BOSS_HEARTS_OFFSET_Y - 43;
+    var _bossActionOffsetRaw = (typeof PluginManager !== 'undefined')
+        ? PluginManager.parameters('BattleEngine')['Gauge Offset Y']
+        : null;
+    var BOSS_ACTION_OFFSET_Y = _bossActionOffsetRaw
+        ? Number(_bossActionOffsetRaw) : 11;
+    if (isNaN(BOSS_ACTION_OFFSET_Y)) BOSS_ACTION_OFFSET_Y = 11;
+    var BOSS_STATUS_BOTTOM_Y = BOSS_HEARTS_OFFSET_Y - 2;
+    var BOSS_NAME_Y_OFFSET = BOSS_STATUS_BOTTOM_Y + Math.max(0,
+        (BOSS_ACTION_OFFSET_Y - BOSS_STATUS_BOTTOM_Y - 15) / 2);
     var BOSS_NAME_NUMERIC_GAP = 6;
 
     function Sprite_BossHpGauge() { this.initialize.apply(this, arguments); }
@@ -1361,11 +1373,11 @@
             var groupLeft = Math.round(bossSprite.x - groupW / 2);
             groupLeft = Math.max(4,
                 Math.min(SCREEN_W - groupW - 4, groupLeft));
-            // Entrance slide comes from above (-6) so the name
-            // row never dips into the status row while fading
-            // in; it settles down into BOSS_NAME_Y_OFFSET.
+            // Entrance slide is limited to the 1px clearance
+            // above the settled name row so it never overlaps
+            // the status row or action gauge while fading in.
             var nameY = Math.round(bossSprite.y +
-                BOSS_NAME_Y_OFFSET - this.y - (1 - nameEase) * 6);
+                BOSS_NAME_Y_OFFSET - this.y - (1 - nameEase));
             this._nameSprite.visible = nameEase > 0;
             this._nameSprite.opacity = Math.round(255 * nameEase);
             // Name text is centered in its 220px bitmap; offset
