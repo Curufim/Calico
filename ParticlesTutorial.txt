@@ -1833,9 +1833,11 @@ Pixie defeat waits 20f in PixieBattle, collapses to a mote, then
 this preset evaporates it upward. Escape reuses it immediately.
 Manual: ParticlePresets.spawn('pixie_mote_evaporate', x, y,
   {space:'screen', colorStart:0x41a6f6});
-pixie_fireworks (64f per burst, overlay/screen, add): victory
-arcs the Pixie mote across the battlefield spawning staggered
-bursts. Manual: ParticlePresets.spawn('pixie_fireworks', x, y,
+pixie_fireworks (64f single burst, overlay/screen, add):
+victory travels the Pixie mote rightward in small arcs along a
+strip slightly above screen middle toward the troop, spawns
+this preset exactly once, and fades near the right edge.
+Manual: ParticlePresets.spawn('pixie_fireworks', x, y,
   {space:'screen', colorStart:0xffcd75});
 audio:false silences fireworks. No skill hookup; PixieBattle
 battle-end event only.

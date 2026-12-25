@@ -700,6 +700,7 @@
     // Battle HUD shared helpers
     // ================================================================
     function hudQueueRank(battler) {
+        if (!battler || battler._isPixie) return 0;
         if (window.BattleEngine && BattleEngine.queueRank) {
             return BattleEngine.queueRank(battler);
         }
@@ -767,6 +768,7 @@
             !window.Sprite_ChargeGauge.prototype._battleUiQueueNormalized) {
         window.Sprite_ChargeGauge.prototype._battleUiQueueNormalized = true;
         window.Sprite_ChargeGauge.prototype._drawQueuePip = function(rank) {
+            if (this._battler && this._battler._isPixie) rank = 0;
             if (this._lastQueueRank === rank) return;
             this._lastQueueRank = rank;
             if (!this._queueSprite) return;
@@ -4336,7 +4338,8 @@
         var isAllyTurn = !!(actor && actor.isActor && actor.isActor() && actor.isAlive());
         var inSelectionPhase = this._isAllySelectionActive();
         var activeHighlightAlly = (isAllyTurn && inSelectionPhase) ? actor : null;
-        var turnBattler = (actor && this._phase !== 'end' &&
+        var turnBattler = (actor && !actor._isPixie &&
+            this._phase !== 'end' &&
             (!actor.isAlive || actor.isAlive()) &&
             (!actor.hasFled || !actor.hasFled())) ? actor : null;
 

@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.0 PixieBattle: untargetable fourth party member, CTB gauge, database elemental skills, charge dots, defeat/victory mote sequences.
+ * @plugindesc v1.1 PixieBattle: untargetable fourth party member, hidden CTB gauge, database elemental skills, charge dots, defeat/victory mote sequences.
  * @author
  *
  * @param Fire Skill ID
@@ -33,8 +33,9 @@
  *     all-target scopes and counters never include Pixie);
  *   - no HP/DEF/MP, cannot die, no party status panel;
  *   - ATK/AGI/LUK are the simple average of the other party
- *     battle members; AGI drives Pixie's own CTB action gauge
- *     under the sprite;
+ *     battle members; AGI drives Pixie's internal CTB charge
+ *     (no visible action gauge, no upcoming-turn diamond,
+ *     no snake highlight);
  *   - one AI action per Pixie turn by PixieCore priority
  *     (points + charge, tie water > earth > fire), telegraphed
  *     with the enemy fake-thinking target line (one 48f pulse +
@@ -60,10 +61,16 @@
  * row 8 (retreat). Missing art falls back to a procedural
  * four-wing pixie tinted by dominant element.
  *
+ * Casting motion: water/earth spiral upward then settle slowly
+ * back; fire loops in a loose half-ellipse toward the troop and
+ * back. Targeting: water/earth pick the lowest-HP party member,
+ * fire the lowest-HP troop member; Pixie never targets herself.
+ *
  * Battle end: defeat waits 20f, then Pixie turns into a mote
  * and evaporates (pixie_mote_evaporate preset). Victory turns
- * Pixie into a mote that arcs across the battlefield shooting
- * fireworks (pixie_fireworks preset). Escape evaporates fast.
+ * Pixie into a mote that travels rightward in small arcs along
+ * a strip slightly above screen middle, plays pixie_fireworks
+ * once, and fades near the right edge. Escape evaporates fast.
  *
  * Script API:
  *   PixieBattle.battler() / isActive() / skillId(element)
@@ -105,7 +112,7 @@
     };
     var DEFEAT_WAIT_FRAMES = 20;
     var EVAPORATE_FRAMES = 84;
-    var FIREWORKS_FRAMES = 168;
+    var FIREWORKS_FRAMES = 150;
 
     function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
     function dominant() { return PixieCore.dominantElement() || 'water'; }
@@ -404,6 +411,12 @@
         this._moteFrame = 0;
         this._fireworkTimer = 0;
         this._fireworkIndex = 0;
+        this._fireworkPlayed = false;
+        this._castElement = null;
+        this._castTimer = 0;
+        this._castDuration = 1;
+        this._castOffsetX = 0;
+        this._castOffsetY = 0;
 
         this._shadow = new Sprite(glowBitmap('earth', 28));
         this._shadow.anchor.x = 0.5;
@@ -541,7 +554,64 @@
         this._dashPhase = null;
         this._dashOffsetX = 0;
         this._dashOffsetY = 0;
+        this._castElement = null;
+        this._castTimer = 0;
+        this._castOffsetX = 0;
+        this._castOffsetY = 0;
         this.setIdleState();
+    };
+    // Casting motion, independent of dash offsets so charge dots
+    // and anchors ride the root. Water/earth: small spiral up,
+    // slow settle. Fire: loose half-ellipse toward the troop.
+    Sprite_PixieBattle.prototype.startCastMotion = function(element) {
+        if (element !== 'water' && element !== 'earth' &&
+                element !== 'fire') return;
+        this._castElement = element;
+        this._castTimer = 0;
+        this._castDuration = element === 'fire' ? 72 : 84;
+        this._castOffsetX = 0;
+        this._castOffsetY = 0;
+    };
+    Sprite_PixieBattle.prototype._updateCastMotion = function() {
+        if (!this._castElement) {
+            this._castOffsetX = 0;
+            this._castOffsetY = 0;
+            return;
+        }
+        this._castTimer++;
+        var t = clamp(this._castTimer / this._castDuration, 0, 1);
+        if (this._castElement === 'fire') {
+            // Sine-eased half-ellipse: slow departure/return,
+            // loose vertical wobble on the outbound arc.
+            var e = 0.5 - Math.cos(t * Math.PI) * 0.5;
+            var arc = Math.sin(e * Math.PI);
+            this._castOffsetX = arc * 150;
+            this._castOffsetY = -arc * 58 -
+                Math.sin(e * Math.PI * 2) * 7 * arc;
+        } else {
+            // Spiral: radius opens then closes while height
+            // peaks early (40%) and settles over the long tail.
+            var angle = -Math.PI * 0.5 + t * Math.PI * 3;
+            var radius = Math.sin(t * Math.PI) * 24;
+            this._castOffsetX = Math.cos(angle) * radius;
+            var height;
+            if (t < 0.4) {
+                var rise = t / 0.4;
+                height = 1 - Math.pow(1 - rise, 3);
+            } else {
+                var settle = (t - 0.4) / 0.6;
+                height = Math.pow(Math.cos(settle * Math.PI * 0.5),
+                    1.35);
+            }
+            this._castOffsetY = -height * 64 +
+                Math.sin(angle) * radius * 0.28;
+        }
+        if (t >= 1) {
+            this._castElement = null;
+            this._castTimer = 0;
+            this._castOffsetX = 0;
+            this._castOffsetY = 0;
+        }
     };
     Sprite_PixieBattle.prototype._updateDash = function() {
         if (this._dashPhase !== 'dash_out' &&
@@ -613,6 +683,10 @@
         this._moteFrame = 0;
         this._fireworkTimer = 0;
         this._fireworkIndex = 0;
+        this._fireworkPlayed = false;
+        this._castElement = null;
+        this._castOffsetX = 0;
+        this._castOffsetY = 0;
         this.setIdleState();
         if (result === 'defeat') {
             this._moteMode = 0; // 20f wait, then evaporate
@@ -658,32 +732,39 @@
             return;
         }
         if (this._endState === 'victory') {
-            // Mote arcs across the battlefield, bursting fireworks
-            // at staggered points; body already collapsed to mote.
+            // Mote travels rightward toward the troop in small
+            // arcs along a strip slightly above screen middle,
+            // plays the firework preset exactly once, then fades
+            // out close to the right screen edge.
             var t = clamp(this._moteFrame / FIREWORKS_FRAMES, 0, 1);
             var gw = (typeof Graphics !== 'undefined' && Graphics.width) || 960;
+            var gh = (typeof Graphics !== 'undefined' && Graphics.height) || 624;
             var startX = this._targetX;
-            var travelX = startX + (gw * 0.78 - startX) *
-                (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
+            var endX = gw - 34;
+            // Ease in gently, keep travelling, ease into the fade.
+            var eased = t * t * (3 - 2 * t);
+            var travelX = startX + (endX - startX) * eased;
+            // Root anchor sits 34px below the mote center; aim
+            // the mote at 47.5% of screen height (above middle),
+            // rising from formation height into the strip.
+            var stripRootY = gh * 0.475 + 34;
+            var rise = clamp(t / 0.22, 0, 1);
+            rise = 1 - Math.pow(1 - rise, 3);
+            var baseY = this._targetY +
+                (stripRootY - this._targetY) * rise;
             this._dashOffsetX = travelX - this._targetX;
-            this._dashOffsetY = -Math.sin(t * Math.PI) * 150 -
-                Math.sin(t * Math.PI * 3) * 22;
-            this._fireworkTimer--;
-            if (this._moteFrame > 18 && this._fireworkTimer <= 0 &&
-                    this._moteFrame < FIREWORKS_FRAMES - 24) {
-                this._fireworkTimer = 20;
-                this._fireworkIndex++;
-                var colors = [0xef7d57, 0x41a6f6, 0x38b764, 0xffcd75,
-                    0x73eff7, 0xa7f070];
-                this._spawnPreset('pixie_fireworks',
-                    this.x + (Math.random() - 0.5) * 90,
-                    this.y - 60 - Math.random() * 90, {
+            this._dashOffsetY = baseY - this._targetY -
+                Math.abs(Math.sin(t * Math.PI * 3)) * 20 * rise;
+            if (!this._fireworkPlayed && this._moteFrame >= 54) {
+                this._fireworkPlayed = true;
+                this._fireworkIndex = 1;
+                this._spawnPreset('pixie_fireworks', this.x,
+                    this.y - 34, {
                         space: 'screen',
-                        colorStart: colors[this._fireworkIndex %
-                            colors.length],
+                        colorStart: ELEMENT_COLORS[el].tint,
                         audio: { spawn: 'Explosion1', volume: 34,
-                            pitch: 118 + (this._fireworkIndex % 4) * 8,
-                            cooldown: 0, maxConcurrent: 3 }
+                            pitch: 122, cooldown: 0,
+                            maxConcurrent: 1 }
                     });
             }
             return;
@@ -700,6 +781,7 @@
         Sprite.prototype.update.call(this);
         this._tick++;
         this._updateDash();
+        this._updateCastMotion();
         this._updateEndSequence();
 
         var el = dominant();
@@ -776,8 +858,8 @@
                 this._mote.y = -34 - fadeT * 46;
             } else if (this._endState === 'victory' &&
                     this._moteFrame > FIREWORKS_FRAMES - 24) {
-                this._mote.opacity = Math.round(255 *
-                    (FIREWORKS_FRAMES - this._moteFrame) / 24);
+                this._mote.opacity = Math.max(0, Math.round(255 *
+                    (FIREWORKS_FRAMES - this._moteFrame) / 24));
                 this._mote.y = -34 + bob;
             } else {
                 this._mote.opacity = 255;
@@ -812,9 +894,11 @@
             }
         }
         this.x = this._targetX + this._dashOffsetX +
-            this._shakeOffsetX + this._recoilOffsetX;
+            this._castOffsetX + this._shakeOffsetX +
+            this._recoilOffsetX;
         this.y = this._targetY + this._dashOffsetY +
-            this._shakeOffsetY + this._recoilOffsetY;
+            this._castOffsetY + this._shakeOffsetY +
+            this._recoilOffsetY;
 
         // Participant dimming (BattleUI context): Pixie dims like
         // every non-participant; full when caster/target.
@@ -839,10 +923,10 @@
     };
 
     //-----------------------------------------------------------------
-    // AI action choice. Scope/targeting read from the database
-    // skill; single-target picks are deterministic and readable:
-    // fire/earth-enemy finish the weakest enemy, water/earth-ally
-    // support the most hurt ally, dead-ally scope revives.
+    // AI action choice. All-target/dead scopes read from the
+    // database skill; single-target picks are deterministic:
+    // water/earth lowest-HP party member, fire lowest-HP troop
+    // member. Pixie never targets herself.
     //-----------------------------------------------------------------
     function skillFor(element) {
         var id = SKILL_IDS[element];
@@ -855,26 +939,25 @@
             return e && e.isAlive() && (!e.hasFled || !e.hasFled());
         });
     }
-    function weakest(list) {
+    function lowestHp(list) {
         var best = null;
         for (var i = 0; i < list.length; i++) {
             var b = list[i];
-            var ratio = b.mhp > 0 ? b.hp / b.mhp : 1;
-            if (!best || ratio < best.ratio ||
-                    (ratio === best.ratio && b.hp < best.battler.hp)) {
-                best = { battler: b, ratio: ratio };
+            if (!b || b._isPixie) continue;
+            if (!best || b.hp < best.hp ||
+                    (b.hp === best.hp &&
+                     (b.mhp || 0) < (best.mhp || 0))) {
+                best = b;
             }
         }
-        return best ? best.battler : null;
+        return best;
     }
     function chooseTargets(element, skill) {
         var scope = skill ? skill.scope : 1;
-        if (scope === 0) return [];
-        if (scope === 11) return [battler()];
-        if (scope === 2 || scope === 3 || scope === 4 ||
-                scope === 5 || scope === 6) {
-            return aliveEnemies();
-        }
+        // Pixie never targets herself: none/self scopes have no
+        // valid target and fall back to the sparkle.
+        if (scope === 0 || scope === 11) return [];
+        if (scope === 2) return aliveEnemies();
         if (scope === 8 || scope === 10) {
             return partyMembers().filter(function(m) {
                 return scope === 10 ? m.isDead() : m.isAlive();
@@ -884,17 +967,21 @@
             var dead = partyMembers().filter(function(m) {
                 return m.isDead();
             });
-            return dead.length ? [dead[0]] : [];
+            var revivePick = lowestHp(dead);
+            return revivePick ? [revivePick] : [];
         }
-        if (scope === 7) {
-            var allies = partyMembers().filter(function(m) {
-                return m.isAlive();
-            });
-            var pick = weakest(allies);
-            return pick ? [pick] : [];
+        // Single-target (incl. random-count scopes): element
+        // decides the side. Water/earth support the lowest-HP
+        // party member; fire strikes the lowest-HP troop member.
+        if (element === 'fire') {
+            var enemy = lowestHp(aliveEnemies());
+            return enemy ? [enemy] : [];
         }
-        var enemy = weakest(aliveEnemies());
-        return enemy ? [enemy] : [];
+        var allies = partyMembers().filter(function(m) {
+            return m.isAlive();
+        });
+        var pick = lowestHp(allies);
+        return pick ? [pick] : [];
     }
     // Called by BattleEngine at Pixie think start. Returns the
     // action object executed after the telegraph window.
@@ -907,7 +994,7 @@
                 label: 'Sparkle',
                 source: 'action',
                 attacker: battler(),
-                targets: [battler()],
+                targets: [],
                 mpCost: 0,
                 tpCost: 0,
                 _pixieFallback: true,
@@ -926,7 +1013,7 @@
                 label: 'Sparkle',
                 source: 'action',
                 attacker: battler(),
-                targets: [battler()],
+                targets: [],
                 mpCost: 0,
                 tpCost: 0,
                 _pixieFallback: true,
@@ -979,6 +1066,10 @@
                 var spr = this._spriteFor ? this._spriteFor(attacker) : null;
                 if (spr && spr.setActionState) {
                     spr.setActionState(action._pixieElement || dominant());
+                }
+                if (spr && spr.startCastMotion &&
+                        action._pixieElement) {
+                    spr.startCastMotion(action._pixieElement);
                 }
                 if (action._pixieFallback) {
                     BattleManager.announce('Pixie', 'Sparkle');

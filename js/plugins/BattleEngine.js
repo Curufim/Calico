@@ -1744,16 +1744,16 @@
     var _enemyActionBmpCache = {};
 
     function battleHudQueueRank(battler) {
-        if (!battler || !battler.isAlive || !battler.isAlive()) return 0;
+        // Pixie has no visible gauge and never appears in the
+        // upcoming-turn diamond queue.
+        if (!battler || battler._isPixie || !battler.isAlive ||
+                !battler.isAlive()) return 0;
         var all = [];
         if (typeof $gameParty !== 'undefined' && $gameParty.battleMembers) {
             all = all.concat($gameParty.battleMembers());
         }
         if (typeof $gameTroop !== 'undefined' && $gameTroop.members) {
             all = all.concat($gameTroop.members());
-        }
-        if (window.PixieBattle && PixieBattle.isActive()) {
-            all.push(PixieBattle.battler());
         }
         all = all.filter(function(b) {
             return b && b.isAlive && b.isAlive() && (!b.hasFled || !b.hasFled());
@@ -2206,9 +2206,8 @@
             var pixiePos = formationPos(true, 3, 4, true);
             var pixieSprite = PixieBattle.createSprite(pixiePos);
             self._battlerSprites.push(pixieSprite);
-            // Pixie's own CTB action gauge under the sprite.
-            self._gaugeSprites.push(new Sprite_ChargeGauge(
-                PixieBattle.battler(), pixieSprite));
+            // No Pixie action gauge / upcoming-turn diamond:
+            // CTB charge still drives her turn internally.
         }
         this._battlerSprites.forEach(function(s) { self._battleField.addChild(s); });
         this._gaugeSprites.forEach(function(g) { self._battleField.addChild(g); });

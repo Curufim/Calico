@@ -148,8 +148,12 @@
         }
         var sprites = [];
         for (var i = 0; i < targets.length; i++) {
+            // Pixie never receives a snake highlight.
+            if (targets[i] && targets[i]._isPixie) continue;
             var sp = spriteLookupFn(targets[i]);
-            if (sp && sprites.indexOf(sp) < 0) sprites.push(sp);
+            if (sp && !sp._isPixieSprite && sprites.indexOf(sp) < 0) {
+                sprites.push(sp);
+            }
         }
         if (sprites.length === 0) {
             this.hideAll();

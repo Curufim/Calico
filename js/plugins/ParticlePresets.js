@@ -109,8 +109,9 @@
  * pixie_fireworks. The pixie presets are battle-end residue:
  * defeat waits 20f in PixieBattle, then the sprite collapses
  * to a mote and pixie_mote_evaporate (84f) carries it upward;
- * victory arcs the mote across the battlefield spawning
- * pixie_fireworks bursts (64f each). Manual spawn:
+ * victory travels the mote rightward in small arcs along a
+ * strip slightly above screen middle, spawning pixie_fireworks
+ * exactly once (64f), fading near the right edge. Manual spawn:
  * ParticlePresets.spawn('pixie_mote_evaporate', x, y,
  *   {space:'screen'}); ParticlePresets.spawn('pixie_fireworks',
  *   x, y, {space:'screen', colorStart:0x41a6f6});
@@ -383,9 +384,9 @@
                 opacityStart:210,opacityEnd:0,
                 colorStart:0x73eff7,colorMid:0x41a6f6,colorEnd:0x29366f,
                 priority:'low',fieldResponse:0},
-            // Pixie victory: one firework burst, 64f. PixieBattle
-            // arcs the mote across the battlefield spawning these
-            // at staggered points with element/palette tints.
+            // Pixie victory: one firework burst, 64f, spawned
+            // exactly once by PixieBattle during the mote's
+            // rightward strip travel, tinted by dominant element.
             pixie_fireworks: {images:['spark_a','spark_b','spark_c','star_b','mote_a'],
                 layer:'overlay',space:'screen',blend:'add',
                 interval:999,burstCount:34,duration:2,maxParticles:44,
