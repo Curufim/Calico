@@ -3889,6 +3889,16 @@
         var ux = dx / dist, uy = dy / dist;
         var px = -uy, py = ux;
         function add(image, start, life, peak, size, move, blend) {
+            // Native copies can lack git-ignored fire-only
+            // textures. Fall back to widely installed mote/dust
+            // art instead of rendering the fire dash invisible.
+            if (pc.loadBitmap) {
+                var bmp = pc.loadBitmap(image);
+                if (bmp && bmp.isError && bmp.isError()) {
+                    image = image.indexOf('smoke') === 0 ?
+                        'dust_a' : 'mote';
+                }
+            }
             var p = pc.spawn({
                 image:image, x:x, y:y, life:start + life,
                 layer:'overlay', space:space, blend:blend || 'add', tag:tag,
@@ -3956,6 +3966,28 @@
             })(i);
         }
         if (fire) {
+            // Guaranteed visible fireball core, independent of
+            // ember/smoke texture installation.
+            add('glow', 22, 24, 255, 0.85, function(t) {
+                var e = Math.pow(t, 0.72);
+                return {x:x - ux * 26 +
+                        (tx - (x - ux * 26)) * e,
+                    y:y - uy * 26 +
+                        (ty - (y - uy * 26)) * e -
+                        Math.sin(t * Math.PI) * 22,
+                    scale:0.75 + Math.sin(t * Math.PI) * 0.45,
+                    tint:t < 0.35 ? 0xf4f4f4 : light};
+            });
+            add('mote', 22, 24, 255, 0.72, function(t) {
+                var e = Math.pow(t, 0.72);
+                return {x:x - ux * 26 +
+                        (tx - (x - ux * 26)) * e,
+                    y:y - uy * 26 +
+                        (ty - (y - uy * 26)) * e -
+                        Math.sin(t * Math.PI) * 22,
+                    scale:0.8 + Math.sin(t * Math.PI) * 0.35,
+                    tint:main};
+            });
             // Smoke trail behind the fireball, normal blend,
             // slate gray, expanding and drifting upward.
             for (i = 0; i < 14; i++) {

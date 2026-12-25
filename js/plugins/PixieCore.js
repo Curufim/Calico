@@ -2,8 +2,8 @@
  * @plugindesc v1.1 PixieCore: companion state, elemental point slots/tiers, charge/cooldown action priority, tutorial flags, save persistence.
  * @author
  *
- * Action cooldowns are supplied by PixieBattle from each
- * database skill MP cost (1 MP = 1 unavailable pixie turn).
+ * Ability cooldowns are per database skill and owned by
+ * PixieAI (MP cost = unavailable pixie turns).
  *
  * @help
  * PixieCore.js
@@ -41,18 +41,29 @@
  *   Sprite names are pixie (base) and pixie_<element> (variant).
  *
  * Action priority:
- *   Only allocated elements (points > 0) can act. Score is allocated
- *   points + current charge. Ties resolve water > earth > fire.
- *   commitAction(element, cooldownTurns) consumes that element
- *   charge (effect multiplier 1 + charge, +100% per charge),
- *   starts its cooldown, and grants +1 charge (cap 2) to every
- *   other allocated element. PixieBattle passes the database
- *   skill MP cost as cooldownTurns: 1 MP = 1 unavailable pixie
- *   turn, counting from the next pixie turn after use. If every
- *   allocated action is cooling down, chooseAction() returns the
- *   fallback descriptor; commitFallback() grants +1 charge to
- *   allocated elements. Call beginTurn() once before choosing
- *   each pixie action.
+ *   Only allocated elements (points > 0) can act. Power and
+ *   frequency are separate: score is tier weight (1/2/3) +
+ *   charge x2, never spent points (1/3/6). Ties resolve
+ *   water > earth > fire. Anti-repeat removes the previous
+ *   element when another valid allocated action is available;
+ *   it may repeat when it is the only allocated element or all
+ *   alternatives are cooling down / invalid. Invalid elements
+ *   may be passed as { invalidElements: [...] } to
+ *   priorityQueue(), chooseAction(), and beginTurn().
+ *   commitAction(element, cooldownTurns, options) consumes that
+ *   element charge (effect multiplier 1 + charge, +100% per
+ *   charge) and grants +1 charge (cap 2) to every other
+ *   allocated element except any listed in
+ *   options.noChargeElements (water full-HP skip). Cooldown is
+ *   per ability in PixieAI, never per element: PixieAI passes
+ *   invalidElements for elements with no available ability, so
+ *   priorityQueue() applies no element cooldown gate. The
+ *   cooldownTurns argument is legacy state only. If every
+ *   allocated action is cooling down or invalid,
+ *   chooseAction() returns the fallback descriptor;
+ *   commitFallback(options) grants +1 charge to allocated
+ *   elements except options.noChargeElements. Call beginTurn()
+ *   once before choosing each pixie action.
  *
  * Script API:
  *   PixieCore.unlock() / lock() / isUnlocked()
@@ -270,16 +281,40 @@
             charge: charge,
             empowered: charge > 0,
             multiplier: 1 + charge,
-            score: allocatedPoints(element) + charge
+            tierWeight: tierForPoints(_state.points[element]),
+            score: tierForPoints(_state.points[element]) + charge * 2
         };
     }
 
-    function priorityQueue() {
+    function elementSet(list) {
+        var set = {};
+        if (!list) return set;
+        if (typeof list === 'string') list = [list];
+        if (Object.prototype.toString.call(list) === '[object Array]') {
+            for (var i = 0; i < list.length; i++) {
+                var key = normalizeElement(list[i]);
+                if (key) set[key] = true;
+            }
+        } else if (typeof list === 'object') {
+            for (var element in list) {
+                if (Object.prototype.hasOwnProperty.call(list, element) &&
+                        list[element]) {
+                    var normalized = normalizeElement(element);
+                    if (normalized) set[normalized] = true;
+                }
+            }
+        }
+        return set;
+    }
+
+    function priorityQueue(options) {
+        options = options || {};
+        var invalid = elementSet(options.invalidElements ||
+            options.excludeElements);
         var queue = [];
         for (var i = 0; i < ELEMENTS.length; i++) {
             var element = ELEMENTS[i];
-            if (_state.points[element] > 0 &&
-                    _state.cooldowns[element] <= 0) {
+            if (_state.points[element] > 0 && !invalid[element]) {
                 queue.push(actionDescriptor(element));
             }
         }
@@ -291,10 +326,12 @@
         return queue;
     }
 
-    function grantChargeToOthers(exceptElement) {
+    function grantChargeToOthers(exceptElement, noChargeElements) {
+        var noCharge = elementSet(noChargeElements);
         for (var i = 0; i < ELEMENTS.length; i++) {
             var element = ELEMENTS[i];
-            if (element !== exceptElement && _state.points[element] > 0) {
+            if (element !== exceptElement && !noCharge[element] &&
+                    _state.points[element] > 0) {
                 _state.charges[element] = Math.min(MAX_CHARGE,
                     _state.charges[element] + 1);
             }
@@ -450,11 +487,9 @@
             _state.lastAction = null;
             return true;
         },
-        // Battle start: charges reset; PixieBattle supplies a
-        // 1-turn initial cooldown for every allocated ability
-        // whose database skill has a cooldown (MP cost > 0).
-        // Fresh flag makes that first Pixie turn unavailable;
-        // beginTurn() on the following turn ticks it to zero.
+        // Battle start: charges reset. Per-ability initial
+        // cooldowns live in PixieAI.startBattleState(); the
+        // initialCooldowns argument is legacy element state.
         startBattleState: function(initialCooldowns) {
             this.resetBattleState();
             initialCooldowns = initialCooldowns || {};
@@ -468,7 +503,7 @@
             }
             return true;
         },
-        beginTurn: function() {
+        beginTurn: function(options) {
             for (var i = 0; i < ELEMENTS.length; i++) {
                 var element = ELEMENTS[i];
                 if (_state.cooldownFresh[element]) {
@@ -479,39 +514,54 @@
                     _state.cooldowns[element]--;
                 }
             }
-            return this.chooseAction();
+            return this.chooseAction(options);
         },
         priorityQueue: priorityQueue,
-        chooseAction: function() {
+        chooseAction: function(options) {
             if (!_state.unlocked) return null;
-            var queue = priorityQueue();
-            return queue.length ? queue[0] : actionDescriptor(null);
+            var queue = priorityQueue(options);
+            if (!queue.length) return actionDescriptor(null);
+            // Anti-repeat: previous element yields whenever any
+            // other valid action is available. Single-element,
+            // cooldown-only, and invalid-only alternatives still
+            // permit the repeat because queue then contains only it.
+            if (queue.length > 1 &&
+                    normalizeElement(_state.lastAction)) {
+                for (var i = 0; i < queue.length; i++) {
+                    if (queue[i].element !== _state.lastAction) {
+                        return queue[i];
+                    }
+                }
+            }
+            return queue[0];
         },
-        commitAction: function(element, cooldownTurns) {
+        commitAction: function(element, cooldownTurns, options) {
             var key = normalizeElement(element);
-            if (!_state.unlocked || !key || _state.points[key] <= 0 ||
-                    _state.cooldowns[key] > 0) {
+            if (!_state.unlocked || !key || _state.points[key] <= 0) {
                 return null;
             }
             var descriptor = actionDescriptor(key);
             _state.charges[key] = 0;
             _state.cooldowns[key] = clampInt(cooldownTurns, 0, 99, 0);
             _state.cooldownFresh[key] = _state.cooldowns[key] > 0;
-            grantChargeToOthers(key);
+            grantChargeToOthers(key,
+                options && options.noChargeElements);
             _state.lastAction = key;
             return descriptor;
         },
-        commitFallback: function() {
+        commitFallback: function(options) {
             if (!_state.unlocked) return null;
-            grantChargeToOthers(null);
+            grantChargeToOthers(null,
+                options && options.noChargeElements);
             _state.lastAction = 'fallback';
             return actionDescriptor(null);
         },
-        nextAction: function() {
-            var choice = this.chooseAction();
+        nextAction: function(options) {
+            var choice = this.chooseAction(options);
             if (!choice) return null;
-            return choice.element ? this.commitAction(choice.element) :
-                this.commitFallback();
+            return choice.element ?
+                this.commitAction(choice.element, 0, options) :
+                this.commitFallback(options);
         },
 
         setTutorialFlag: function(key, value) {

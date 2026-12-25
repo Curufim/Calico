@@ -1,29 +1,12 @@
 /*:
- * @plugindesc v1.1 PixieBattle: untargetable fourth party member, hidden CTB gauge, database elemental skills, charge dots, defeat/victory mote sequences.
+ * @plugindesc v1.2 PixieBattle: untargetable fourth party member, hidden CTB gauge, PixieAI database skills, charge dots, defeat/victory mote sequences.
  * @author
  *
- * @param Fire Skill ID
- * @type number
- * @min 1
- * @desc Database skill used by the fire (offensive) action. Its MP cost is the cooldown in pixie turns.
- * @default 33
- *
- * @param Water Skill ID
- * @type number
- * @min 1
- * @desc Database skill used by the water (healing) action. Its MP cost is the cooldown in pixie turns.
- * @default 34
- *
- * @param Earth Skill ID
- * @type number
- * @min 1
- * @desc Database skill used by the earth (utility) action. Its MP cost is the cooldown in pixie turns.
- * @default 35
  *
  * @help
  * PixieBattle.js
  * ==============
- * Phase 04 battle presence. Load after PixieCore and PixieMap;
+ * Phase 04 battle presence. Load after PixieCore, PixieAI and PixieMap;
  * BattleEngine supplies the formation slot (PARTY_FORMATIONS.pixie,
  * adjust Pixie's battle position there), CTB roster entry, action
  * execution, announcement banner and database animation/particles.
@@ -37,19 +20,24 @@
  *     (no visible action gauge, no upcoming-turn diamond,
  *     no snake highlight);
  *   - one AI action per Pixie turn by PixieCore priority
- *     (points + charge, tie water > earth > fire), telegraphed
+ *     (tier weight + charge x2, tie water > earth > fire,
+ *     anti-repeat unless no other valid action is available), telegraphed
  *     with the enemy fake-thinking target line (one 48f pulse +
  *     32f delay) and the announcement banner, then executed as
- *     the database skill (fire 33 / water 34 / earth 35,
- *     editable above) with its full animation, particles, audio
- *     and note-tag hookups ($magical, $fx, presets, $multihit).
- *   - database MP cost is not deducted: it is the cooldown in
- *     pixie turns (1 MP = 1 unavailable turn), counting from
- *     the next Pixie turn after use. Every allocated ability
- *     with a cooldown starts the battle on a 1-turn cooldown.
- *     All allocated actions on
- *     cooldown produces a fallback mote sparkle (no effect) and
- *     still grants charge.
+ *     the database skill chosen by PixieAI (highest unlocked
+ *     tier first: fire 33/36/39, water 34/37/40, earth
+ *     35/38/41; restriction/cooldown/target failure falls back
+ *     to the previous tier) with its full animation, particles,
+ *     audio and note-tag hookups ($magical, $fx, presets,
+ *     $multihit).
+ *   - database MP cost is not deducted: it is the per-ability
+ *     cooldown in pixie turns (1 MP = 1 unavailable turn),
+ *     counting from the next Pixie turn after use. Every
+ *     unlocked ability with a cooldown starts the battle on a
+ *     1-turn cooldown. No valid elemental ability produces the
+ *     fallback skill 32; if that is also invalid, a no-effect
+ *     mote sparkle. Fallback grants charge, except water
+ *     skipped because every ally is at full HP gains none.
  *   - charge empowers the action by +100% per charge
  *     (multiplier 1 + charge) on damage/heal/revive amounts;
  *     status effects instead gain +1 duration turn per charge
@@ -83,7 +71,7 @@
  * once, and fades near the right edge. Escape evaporates fast.
  *
  * Script API:
- *   PixieBattle.battler() / isActive() / skillId(element)
+ *   PixieBattle.battler() / isActive() / skillId(element, tier)
  *   PixieBattle.stats() average ATK/AGI/LUK diagnostic
  *   PixieBattle.state() diagnostic copy
  */
@@ -94,18 +82,10 @@
     if (typeof PixieCore === 'undefined') {
         throw new Error('PixieBattle requires PixieCore (load PixieCore.js first)');
     }
-
-    var params = (typeof PluginManager !== 'undefined' &&
-        PluginManager.parameters) ? PluginManager.parameters('PixieBattle') : {};
-    function skillParam(name, fallback) {
-        var v = Math.floor(Number(params[name]));
-        return (isFinite(v) && v > 0) ? v : fallback;
+    if (typeof PixieAI === 'undefined') {
+        throw new Error('PixieBattle requires PixieAI (load PixieAI.js first)');
     }
-    var SKILL_IDS = {
-        fire: skillParam('Fire Skill ID', 33),
-        water: skillParam('Water Skill ID', 34),
-        earth: skillParam('Earth Skill ID', 35)
-    };
+
     var CELL = 32;
     var ROWS = { battleIdle: 4, fire: 5, water: 6, earth: 7, retreat: 8 };
     var FRAME_COUNTS = { battleIdle: 4, fire: 6, water: 6, earth: 6, retreat: 4 };
@@ -194,7 +174,8 @@
     Game_PixieBattler.prototype.svRows = function() { return 9; };
     Game_PixieBattler.prototype.svCols = function() { return 6; };
     Game_PixieBattler.prototype.attackSkillId = function() {
-        return SKILL_IDS.fire;
+        return PixieAI.skillId('fire', PixieCore.tier('fire')) ||
+            PixieAI.FALLBACK_SKILL_ID;
     };
     Game_PixieBattler.prototype.friendsUnit = function() { return $gameParty; };
     Game_PixieBattler.prototype.opponentsUnit = function() { return $gameTroop; };
@@ -1034,22 +1015,12 @@
     };
 
     //-----------------------------------------------------------------
-    // AI action choice. All-target/dead scopes read from the
-    // database skill; single-target picks are deterministic:
-    // water/earth lowest-HP party member, fire lowest-HP troop
-    // member. Pixie never targets herself.
+    // AI action choice lives in PixieAI: element priority from
+    // PixieCore, highest unlocked tier ability first with
+    // restriction/cooldown/target fallback to previous tiers,
+    // per-ability cooldowns, fallback skill 32. This plugin
+    // only wraps the decision in the BattleEngine action shape.
     //-----------------------------------------------------------------
-    function skillFor(element) {
-        var id = SKILL_IDS[element];
-        return (typeof $dataSkills !== 'undefined' && $dataSkills[id]) ?
-            $dataSkills[id] : null;
-    }
-    function aliveEnemies() {
-        if (typeof $gameTroop === 'undefined' || !$gameTroop) return [];
-        return $gameTroop.members().filter(function(e) {
-            return e && e.isAlive() && (!e.hasFled || !e.hasFled());
-        });
-    }
     function lowestHp(list) {
         var best = null;
         for (var i = 0; i < list.length; i++) {
@@ -1063,144 +1034,47 @@
         }
         return best;
     }
-    function chooseTargets(element, skill) {
-        var scope = skill ? skill.scope : 1;
-        // Pixie never targets herself: none/self scopes have no
-        // valid target and fall back to the sparkle.
-        if (scope === 0 || scope === 11) return [];
-        if (scope === 2) return aliveEnemies();
-        if (scope === 8 || scope === 10) {
-            return partyMembers().filter(function(m) {
-                return scope === 10 ? m.isDead() : m.isAlive();
-            });
-        }
-        if (scope === 9) {
-            var dead = partyMembers().filter(function(m) {
-                return m.isDead();
-            });
-            var revivePick = lowestHp(dead);
-            return revivePick ? [revivePick] : [];
-        }
-        // Single-target (incl. random-count scopes): element
-        // decides the side. Water/earth support the lowest-HP
-        // party member; fire strikes the lowest-HP troop member.
-        if (element === 'fire') {
-            var enemy = lowestHp(aliveEnemies());
-            return enemy ? [enemy] : [];
-        }
-        var allies = partyMembers().filter(function(m) {
-            return m.isAlive();
-        });
-        var pick = lowestHp(allies);
-        return pick ? [pick] : [];
-    }
     // Called by BattleEngine at Pixie think start. Returns the
     // action object executed after the telegraph window.
-    function allAlliesFullHp() {
-        var members = partyMembers();
-        if (!members.length) return false;
-        for (var i = 0; i < members.length; i++) {
-            if (members[i].hp < members[i].mhp) return false;
-        }
-        return true;
-    }
     function chooseAction(scene) {
-        var descriptor = PixieCore.beginTurn();
-        // Water never fires into a full-HP party: take the next
-        // available element by priority, else fallback sparkle.
-        // Water charge/cooldown are untouched by the skip; the
-        // chosen action grants it charge as usual.
-        if (descriptor && descriptor.element === 'water' &&
-                allAlliesFullHp()) {
-            var queue = PixieCore.priorityQueue();
-            descriptor = null;
-            for (var qi = 0; qi < queue.length; qi++) {
-                if (queue[qi].element !== 'water') {
-                    descriptor = queue[qi];
-                    break;
-                }
-            }
-        }
-        if (!descriptor || !descriptor.element) {
-            return {
-                type: 'skill',
-                skillId: 0,
-                label: 'Sparkle',
-                source: 'action',
-                attacker: battler(),
-                targets: [],
-                mpCost: 0,
-                tpCost: 0,
-                _pixieFallback: true,
-                _dimParticipants: true
-            };
-        }
-        var element = descriptor.element;
-        var skill = skillFor(element);
-        var targets = chooseTargets(element, skill);
-        if (!skill || targets.length === 0) {
-            // Missing database skill or no valid target: fallback
-            // sparkle instead of a dead turn; charge still grants.
-            return {
-                type: 'skill',
-                skillId: 0,
-                label: 'Sparkle',
-                source: 'action',
-                attacker: battler(),
-                targets: [],
-                mpCost: 0,
-                tpCost: 0,
-                _pixieFallback: true,
-                _pixieElement: element,
-                _dimParticipants: true
-            };
-        }
+        var decision = PixieAI.chooseDecision();
+        var skill = decision.skill;
         return {
             type: 'skill',
-            skillId: skill.id,
-            label: skill.name,
+            skillId: decision.skillId,
+            label: (skill && String(skill.name || '').trim()) ||
+                'Sparkle',
             source: 'action',
             attacker: battler(),
-            targets: targets,
+            targets: decision.targets,
             mpCost: 0, // MP cost is cooldown, never deducted
             tpCost: 0,
-            _pixieElement: element,
-            _pixieCharge: descriptor.charge,
-            _pixieMultiplier: descriptor.multiplier,
-            _pixieCooldown: Math.max(0,
-                Math.floor(Number(skill.mpCost) || 0)),
+            _pixieElement: decision.element,
+            _pixieTier: decision.tier,
+            _pixieSkillId: decision.skillId,
+            _pixieCharge: decision.charge,
+            _pixieMultiplier: decision.multiplier,
+            _pixieCooldown: decision.cooldownTurns,
+            _pixieFallback: decision.fallback,
+            _pixieFallbackValid: decision.fallbackValid,
+            _pixieDecision: decision,
+            _pixieNoChargeElements: decision.noChargeElements,
             _dimParticipants: true
         };
     }
     // Called by BattleEngine when the action actually begins:
-    // consume charge, start cooldown (counting next Pixie turn),
-    // grant charge to the other allocated elements.
+    // PixieAI starts the selected ability cooldown and commits
+    // element charge through PixieCore.
     function commitAction(action) {
-        if (!action) return null;
-        if (action._pixieFallback) {
-            return PixieCore.commitFallback();
-        }
-        if (action._pixieElement) {
-            return PixieCore.commitAction(action._pixieElement,
-                action._pixieCooldown || 0);
-        }
-        return null;
+        if (!action || !action._pixieDecision) return null;
+        return PixieAI.commitDecision(action._pixieDecision);
     }
 
-    // Battle start: allocated abilities with a cooldown
-    // (database skill MP cost > 0) begin on a 1-turn cooldown.
+    // Battle start: PixieAI resets charges and applies the
+    // 1-turn initial cooldown to every unlocked ability whose
+    // database skill has a cooldown (MP cost > 0).
     function startBattleState() {
-        var initial = {};
-        var elements = ['water', 'earth', 'fire'];
-        for (var i = 0; i < elements.length; i++) {
-            var el = elements[i];
-            var skill = skillFor(el);
-            var cd = skill ? Math.max(0,
-                Math.floor(Number(skill.mpCost) || 0)) : 0;
-            initial[el] = (PixieCore.points(el) > 0 && cd > 0) ?
-                1 : 0;
-        }
-        return PixieCore.startBattleState(initial);
+        return PixieAI.startBattleState();
     }
 
     //-----------------------------------------------------------------
@@ -1226,15 +1100,19 @@
                     spr.setActionState(action._pixieElement || dominant());
                 }
                 if (spr && spr.startCastMotion &&
-                        action._pixieElement) {
+                        (action.targets || []).length > 0) {
                     var dashTarget = lowestHp(action.targets || []);
                     var tspr = dashTarget && this._spriteFor ?
                         this._spriteFor(dashTarget) : null;
-                    spr.startCastMotion(action._pixieElement,
+                    spr.startCastMotion(action._pixieElement ||
+                        dominant(),
                         tspr ? tspr.x : spr.x,
                         tspr ? tspr.y : spr.y);
                 }
-                if (action._pixieFallback) {
+                if (action._pixieFallback &&
+                        !(action.targets || []).length) {
+                    // Fallback skill 32 invalid/targetless:
+                    // no-effect Sparkle.
                     BattleManager.announce('Pixie', 'Sparkle');
                     if (spr && window.ParticlePresets) {
                         ParticlePresets.spawn('heal_motes', spr.x,
@@ -1248,7 +1126,7 @@
                 _PB_beginAction.call(this, action);
             }
             if (attacker && attacker._isPixie &&
-                    action._pixieElement) {
+                    (action.targets || []).length > 0) {
                 // Hold resolution through reform + settle (120f).
                 this._resolveTimer = Math.max(
                     this._resolveTimer || 0, 124);
@@ -1294,6 +1172,7 @@
 
         var _PB_terminate = Scene_Battle.prototype.terminate;
         Scene_Battle.prototype.terminate = function() {
+            PixieAI.resetBattleState();
             PixieCore.resetBattleState();
             if (typeof _PB_terminate === 'function') {
                 _PB_terminate.call(this);
@@ -1302,10 +1181,14 @@
     }
 
     window.PixieBattle = {
-        SKILL_IDS: SKILL_IDS,
+        SKILL_IDS: PixieAI.SKILL_IDS,
+        FALLBACK_SKILL_ID: PixieAI.FALLBACK_SKILL_ID,
         battler: battler,
         isActive: isActive,
-        skillId: function(element) { return SKILL_IDS[element] || 0; },
+        skillId: function(element, tier) {
+            return PixieAI.skillId(element,
+                tier || PixieCore.tier(element));
+        },
         chooseAction: chooseAction,
         commitAction: commitAction,
         startBattleState: startBattleState,
@@ -1331,10 +1214,14 @@
                     fire: PixieCore.charge('fire')
                 },
                 cooldowns: {
-                    water: PixieCore.cooldown('water'),
-                    earth: PixieCore.cooldown('earth'),
-                    fire: PixieCore.cooldown('fire')
-                }
+                    water: PixieAI.cooldownFor('water',
+                        PixieCore.tier('water')),
+                    earth: PixieAI.cooldownFor('earth',
+                        PixieCore.tier('earth')),
+                    fire: PixieAI.cooldownFor('fire',
+                        PixieCore.tier('fire'))
+                },
+                abilityCooldowns: PixieAI.state().cooldowns
             };
         }
     };

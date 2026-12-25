@@ -1,0 +1,649 @@
+/*:
+ * @plugindesc v1.0 PixieAI: elemental ability decisioning, tier fallback, restrictions, per-ability cooldowns.
+ * @author
+ *
+ * @param Fallback Skill ID
+ * @type number
+ * @min 1
+ * @default 32
+ *
+ * @param Fire Tier 1 Skill ID
+ * @type number
+ * @min 1
+ * @default 33
+ *
+ * @param Water Tier 1 Skill ID
+ * @type number
+ * @min 1
+ * @default 34
+ *
+ * @param Earth Tier 1 Skill ID
+ * @type number
+ * @min 1
+ * @default 35
+ *
+ * @param Fire Tier 2 Skill ID
+ * @type number
+ * @min 1
+ * @default 36
+ *
+ * @param Water Tier 2 Skill ID
+ * @type number
+ * @min 1
+ * @default 37
+ *
+ * @param Earth Tier 2 Skill ID
+ * @type number
+ * @min 1
+ * @default 38
+ *
+ * @param Fire Tier 3 Skill ID
+ * @type number
+ * @min 1
+ * @default 39
+ *
+ * @param Water Tier 3 Skill ID
+ * @type number
+ * @min 1
+ * @default 40
+ *
+ * @param Earth Tier 3 Skill ID
+ * @type number
+ * @min 1
+ * @default 41
+ *
+ * @help
+ * PixieAI.js
+ * ==========
+ * Load after PixieCore, before PixieBattle. PixieCore owns
+ * allocation, element charge and element priority (tier weight
+ * + charge x2, tie water > earth > fire, anti-repeat). PixieAI
+ * owns which ability inside the chosen element is used.
+ *
+ * Ability table (database skill IDs, editable in parameters):
+ *   fallback 32
+ *   fire  tier 1/2/3 = 33 / 36 / 39
+ *   water tier 1/2/3 = 34 / 37 / 40
+ *   earth tier 1/2/3 = 35 / 38 / 41
+ * The highest unlocked tier is always tried first. If it is
+ * restricted, cooling down, unconfigured (missing/blank-name
+ * database skill), not usable in battle, or has no valid
+ * target, decisioning falls back to the previous tier. If no
+ * allocated element has a valid ability, fallback skill 32 is
+ * tried; if that is also restricted/cooling/targetless, Pixie
+ * performs the no-effect Sparkle.
+ *
+ * Cooldown is per ability, never per element: database MP cost
+ * is the cooldown in Pixie turns (1 MP = 1 unavailable turn),
+ * counting from the next Pixie turn after use. Every unlocked
+ * ability with MP cost > 0 (fallback included) starts battle
+ * on a 1-turn cooldown. A lower tier therefore remains usable
+ * while its higher tier cools down, and vice versa. Charge is
+ * per element (PixieCore): the selected ability consumes the
+ * element charge, +100% effect per charge, status duration
+ * +1 turn per charge. Fallback consumes no element charge and
+ * grants charge like the old Sparkle fallback.
+ *
+ * Restrictions are authored in the skill note. All listed
+ * restrictions must pass. Unknown $pixie_ tags fail closed
+ * (ability skipped, previous tier tried) so typos cannot make
+ * a restricted ability fire unconditionally.
+ *   $pixie_min_charge:N        element charge >= N
+ *   $pixie_max_charge:N        element charge <= N
+ *   $pixie_charge:N            element charge == N
+ *   $pixie_ally_hp_below:P     any living ally HP% <= P
+ *   $pixie_ally_hp_above:P     any living ally HP% >= P
+ *   $pixie_enemy_hp_below:P    any living enemy HP% <= P
+ *   $pixie_enemy_hp_above:P    any living enemy HP% >= P
+ *   $pixie_enemies_at_least:N  living enemy count >= N
+ *   $pixie_enemies_at_most:N   living enemy count <= N
+ *   $pixie_allies_at_least:N   living ally count >= N
+ *   $pixie_allies_at_most:N    living ally count <= N
+ *   $pixie_boss                a living $boss enemy is present
+ *   $pixie_no_boss             no living $boss enemy
+ *   $pixie_ally_status:ID      any living ally has state ID
+ *   $pixie_no_ally_status:ID   no living ally has state ID
+ *   $pixie_enemy_status:ID     any living enemy has state ID
+ *   $pixie_no_enemy_status:ID  no living enemy has state ID
+ *   $pixie_dead_ally           a dead ally exists
+ *   $pixie_no_dead_ally        no dead ally exists
+ * Intrinsic restrictions: none/self scopes never target Pixie
+ * and are invalid; a healing skill (damage type 3/4) is invalid
+ * while every living ally is at full HP, and water then gains
+ * no charge that turn (preserved full-HP skip).
+ *
+ * Targeting: all-target and dead-ally scopes read the database
+ * scope. Single-target fire strikes the lowest-HP troop member;
+ * water/earth support the lowest-HP party member (dead-ally
+ * scope: lowest-HP dead member). Fallback targeting follows
+ * its database scope side. Pixie is never in any target pool.
+ *
+ * Script API:
+ *   PixieAI.SKILL_IDS / FALLBACK_SKILL_ID
+ *   PixieAI.skillId(element, tier) / skill(element, tier)
+ *   PixieAI.abilities(element) unlocked ability descriptors
+ *   PixieAI.cooldown(skillId) / cooldownFor(element, tier)
+ *   PixieAI.context() decision context snapshot
+ *   PixieAI.restrictions(skill) parsed note restrictions
+ *   PixieAI.evaluate(element, tier, context) validity + reason
+ *   PixieAI.chooseAbility(element, context)
+ *   PixieAI.chooseDecision() full turn decision (ticks cooldowns)
+ *   PixieAI.commitDecision(decision)
+ *   PixieAI.startBattleState() / resetBattleState() / state()
+ */
+
+(function() {
+    'use strict';
+
+    if (typeof PixieCore === 'undefined') {
+        throw new Error('PixieAI requires PixieCore (load PixieCore.js first)');
+    }
+
+    var params = (typeof PluginManager !== 'undefined' &&
+        PluginManager.parameters) ? PluginManager.parameters('PixieAI') : {};
+    function skillParam(name, fallback) {
+        var v = Math.floor(Number(params[name]));
+        return (isFinite(v) && v > 0) ? v : fallback;
+    }
+
+    var FALLBACK_SKILL_ID = skillParam('Fallback Skill ID', 32);
+    var SKILL_IDS = {
+        fire: [skillParam('Fire Tier 1 Skill ID', 33),
+            skillParam('Fire Tier 2 Skill ID', 36),
+            skillParam('Fire Tier 3 Skill ID', 39)],
+        water: [skillParam('Water Tier 1 Skill ID', 34),
+            skillParam('Water Tier 2 Skill ID', 37),
+            skillParam('Water Tier 3 Skill ID', 40)],
+        earth: [skillParam('Earth Tier 1 Skill ID', 35),
+            skillParam('Earth Tier 2 Skill ID', 38),
+            skillParam('Earth Tier 3 Skill ID', 41)]
+    };
+    var ELEMENTS = ['water', 'earth', 'fire'];
+
+    // Per-ability cooldown state, battle-scoped. Keyed by skill
+    // ID so tiers of one element cool down independently.
+    var _cooldowns = {};
+    var _cooldownFresh = {};
+
+    function normalizeElement(element) {
+        var key = String(element || '').toLowerCase();
+        return ELEMENTS.indexOf(key) >= 0 ? key : null;
+    }
+    function clampTier(tier) {
+        var t = Math.floor(Number(tier) || 0);
+        return Math.max(0, Math.min(3, t));
+    }
+    function skillIdFor(element, tier) {
+        var key = normalizeElement(element);
+        var t = clampTier(tier);
+        if (!key || t <= 0) return 0;
+        return SKILL_IDS[key][t - 1] || 0;
+    }
+    function skillById(id) {
+        return (typeof $dataSkills !== 'undefined' && $dataSkills &&
+            $dataSkills[id]) ? $dataSkills[id] : null;
+    }
+    function skillFor(element, tier) {
+        return skillById(skillIdFor(element, tier));
+    }
+    function cooldownTurnsOf(skill) {
+        return skill ? Math.max(0,
+            Math.floor(Number(skill.mpCost) || 0)) : 0;
+    }
+    function cooldownOf(skillId) {
+        return Math.max(0, Math.floor(Number(_cooldowns[skillId]) || 0));
+    }
+
+    function partyMembers() {
+        if (typeof $gameParty === 'undefined' || !$gameParty ||
+                !$gameParty.battleMembers) return [];
+        return $gameParty.battleMembers().filter(function(m) {
+            return m && !m._isPixie;
+        });
+    }
+    function alive(list) {
+        return list.filter(function(b) {
+            return b && b.isAlive && b.isAlive() &&
+                (!b.hasFled || !b.hasFled());
+        });
+    }
+    function aliveEnemies() {
+        if (typeof $gameTroop === 'undefined' || !$gameTroop ||
+                !$gameTroop.members) return [];
+        return alive($gameTroop.members());
+    }
+    function isBoss(enemy) {
+        var note = (enemy && enemy.enemy && enemy.enemy() &&
+            enemy.enemy().note) || '';
+        return /\$boss\b/i.test(note);
+    }
+    function hpPercent(battler) {
+        if (!battler || !(battler.mhp > 0)) return 100;
+        return battler.hp * 100 / battler.mhp;
+    }
+    function hasStatus(list, stateId) {
+        for (var i = 0; i < list.length; i++) {
+            if (list[i].isStateAffected &&
+                    list[i].isStateAffected(stateId)) return true;
+        }
+        return false;
+    }
+    function anyHp(list, value, below) {
+        for (var i = 0; i < list.length; i++) {
+            var pct = hpPercent(list[i]);
+            if (below ? pct <= value : pct >= value) return true;
+        }
+        return false;
+    }
+
+    function buildContext() {
+        var allies = partyMembers();
+        var livingAllies = alive(allies);
+        var enemies = aliveEnemies();
+        var bossPresent = false;
+        for (var i = 0; i < enemies.length; i++) {
+            if (isBoss(enemies[i])) bossPresent = true;
+        }
+        return {
+            allies: allies,
+            livingAllies: livingAllies,
+            deadAllies: allies.filter(function(m) {
+                return m.isDead && m.isDead();
+            }),
+            enemies: enemies,
+            bossPresent: bossPresent,
+            charges: {
+                water: PixieCore.charge('water'),
+                earth: PixieCore.charge('earth'),
+                fire: PixieCore.charge('fire')
+            },
+            tiers: {
+                water: PixieCore.tier('water'),
+                earth: PixieCore.tier('earth'),
+                fire: PixieCore.tier('fire')
+            }
+        };
+    }
+
+    var RESTRICTION_TAGS = {
+        pixie_min_charge: 'minCharge',
+        pixie_max_charge: 'maxCharge',
+        pixie_charge: 'charge',
+        pixie_ally_hp_below: 'allyHpBelow',
+        pixie_ally_hp_above: 'allyHpAbove',
+        pixie_enemy_hp_below: 'enemyHpBelow',
+        pixie_enemy_hp_above: 'enemyHpAbove',
+        pixie_enemies_at_least: 'enemiesAtLeast',
+        pixie_enemies_at_most: 'enemiesAtMost',
+        pixie_allies_at_least: 'alliesAtLeast',
+        pixie_allies_at_most: 'alliesAtMost',
+        pixie_ally_status: 'allyStatus',
+        pixie_no_ally_status: 'noAllyStatus',
+        pixie_enemy_status: 'enemyStatus',
+        pixie_no_enemy_status: 'noEnemyStatus'
+    };
+    var FLAG_TAGS = {
+        pixie_boss: 'boss',
+        pixie_no_boss: 'noBoss',
+        pixie_dead_ally: 'deadAlly',
+        pixie_no_dead_ally: 'noDeadAlly'
+    };
+
+    function parseRestrictions(skill) {
+        var note = (skill && skill.note) || '';
+        var restrictions = [];
+        var re = /\$(pixie_[a-z_]+)(?::(-?\d+(?:\.\d+)?))?/gi;
+        var match;
+        while ((match = re.exec(note)) !== null) {
+            var tag = match[1].toLowerCase();
+            if (FLAG_TAGS[tag]) {
+                restrictions.push({ key: FLAG_TAGS[tag], value: true });
+            } else if (RESTRICTION_TAGS[tag]) {
+                restrictions.push({
+                    key: RESTRICTION_TAGS[tag],
+                    value: Number(match[2])
+                });
+            } else {
+                restrictions.push({ key: 'unknown', value: tag });
+            }
+        }
+        return restrictions;
+    }
+
+    function restrictionPasses(restriction, element, context) {
+        var charge = element ? context.charges[element] : 0;
+        var value = restriction.value;
+        switch (restriction.key) {
+        case 'minCharge': return charge >= value;
+        case 'maxCharge': return charge <= value;
+        case 'charge': return charge === value;
+        case 'allyHpBelow':
+            return anyHp(context.livingAllies, value, true);
+        case 'allyHpAbove':
+            return anyHp(context.livingAllies, value, false);
+        case 'enemyHpBelow':
+            return anyHp(context.enemies, value, true);
+        case 'enemyHpAbove':
+            return anyHp(context.enemies, value, false);
+        case 'enemiesAtLeast': return context.enemies.length >= value;
+        case 'enemiesAtMost': return context.enemies.length <= value;
+        case 'alliesAtLeast':
+            return context.livingAllies.length >= value;
+        case 'alliesAtMost':
+            return context.livingAllies.length <= value;
+        case 'boss': return context.bossPresent;
+        case 'noBoss': return !context.bossPresent;
+        case 'allyStatus':
+            return hasStatus(context.livingAllies, value);
+        case 'noAllyStatus':
+            return !hasStatus(context.livingAllies, value);
+        case 'enemyStatus':
+            return hasStatus(context.enemies, value);
+        case 'noEnemyStatus':
+            return !hasStatus(context.enemies, value);
+        case 'deadAlly': return context.deadAllies.length > 0;
+        case 'noDeadAlly': return context.deadAllies.length === 0;
+        default: return false; // unknown $pixie_ tag: fail closed
+        }
+    }
+
+    function lowestHp(list) {
+        var best = null;
+        for (var i = 0; i < list.length; i++) {
+            var b = list[i];
+            if (!b || b._isPixie) continue;
+            if (!best || b.hp < best.hp ||
+                    (b.hp === best.hp &&
+                     (b.mhp || 0) < (best.mhp || 0))) {
+                best = b;
+            }
+        }
+        return best;
+    }
+
+    // Target pool for one ability. Element decides the single-
+    // target side (fire troop, water/earth party); fallback
+    // (element null) follows its database scope side. All-target
+    // and dead-ally scopes always read the database scope.
+    function targetsFor(element, skill, context) {
+        var scope = skill ? skill.scope : 1;
+        if (scope === 0 || scope === 11) return []; // never self
+        if (scope === 2) return context.enemies.slice();
+        if (scope === 8) return context.livingAllies.slice();
+        if (scope === 10) return context.deadAllies.slice();
+        if (scope === 9) {
+            var revivePick = lowestHp(context.deadAllies);
+            return revivePick ? [revivePick] : [];
+        }
+        var enemySide = element ? element === 'fire' : scope <= 6;
+        var pick = lowestHp(enemySide ? context.enemies :
+            context.livingAllies);
+        return pick ? [pick] : [];
+    }
+
+    function allAlliesFullHp(context) {
+        if (!context.livingAllies.length) return false;
+        for (var i = 0; i < context.livingAllies.length; i++) {
+            if (context.livingAllies[i].hp <
+                    context.livingAllies[i].mhp) return false;
+        }
+        return true;
+    }
+    function isHealingSkill(skill) {
+        var type = skill && skill.damage ? skill.damage.type : 0;
+        return type === 3 || type === 4;
+    }
+
+    // Validity of one ability. Returns { valid, reason, ... } so
+    // decisioning and diagnostics share one rule set.
+    function evaluateAbility(element, tier, skillId, context) {
+        var skill = skillById(skillId);
+        var result = {
+            element: element,
+            tier: tier,
+            skillId: skillId,
+            skill: skill,
+            targets: [],
+            cooldown: cooldownOf(skillId),
+            cooldownTurns: cooldownTurnsOf(skill),
+            valid: false,
+            reason: null
+        };
+        if (!skill || !String(skill.name || '').trim()) {
+            result.reason = 'unconfigured';
+            return result;
+        }
+        if (skill.occasion === 2 || skill.occasion === 3) {
+            result.reason = 'occasion';
+            return result;
+        }
+        if (result.cooldown > 0) {
+            result.reason = 'cooldown';
+            return result;
+        }
+        var restrictions = parseRestrictions(skill);
+        for (var i = 0; i < restrictions.length; i++) {
+            if (!restrictionPasses(restrictions[i], element, context)) {
+                result.reason = 'restriction:' + restrictions[i].key;
+                return result;
+            }
+        }
+        if (isHealingSkill(skill) &&
+                skill.scope !== 9 && skill.scope !== 10 &&
+                allAlliesFullHp(context)) {
+            result.reason = 'full-hp';
+            return result;
+        }
+        result.targets = targetsFor(element, skill, context);
+        if (!result.targets.length) {
+            result.reason = 'no-target';
+            return result;
+        }
+        result.valid = true;
+        return result;
+    }
+
+    // Highest unlocked tier first, previous tier on any failure.
+    function chooseAbility(element, context) {
+        var key = normalizeElement(element);
+        if (!key) return null;
+        context = context || buildContext();
+        var unlockedTier = context.tiers[key];
+        for (var tier = unlockedTier; tier >= 1; tier--) {
+            var evaluated = evaluateAbility(key, tier,
+                skillIdFor(key, tier), context);
+            if (evaluated.valid) return evaluated;
+        }
+        return null;
+    }
+
+    function tickCooldowns() {
+        for (var id in _cooldowns) {
+            if (!Object.prototype.hasOwnProperty.call(_cooldowns, id)) {
+                continue;
+            }
+            if (_cooldownFresh[id]) {
+                // Cooldown starts counting on the next Pixie turn:
+                // that turn is unavailable, no tick yet.
+                _cooldownFresh[id] = false;
+            } else if (_cooldowns[id] > 0) {
+                _cooldowns[id]--;
+            }
+        }
+    }
+
+    // Water full-HP skip charge denial: water gains no charge
+    // when it could not act because every usable water ability
+    // is a heal into a full-HP party. A valid non-heal water
+    // ability, or water fully on cooldown, keeps normal gain.
+    function waterNoCharge(context) {
+        if (context.tiers.water <= 0 || !allAlliesFullHp(context)) {
+            return false;
+        }
+        var blockedByFullHp = false;
+        for (var tier = context.tiers.water; tier >= 1; tier--) {
+            var evaluated = evaluateAbility('water', tier,
+                skillIdFor('water', tier), context);
+            if (evaluated.valid) return false;
+            if (evaluated.reason === 'full-hp') blockedByFullHp = true;
+        }
+        return blockedByFullHp;
+    }
+
+    // Full Pixie turn decision. Ticks per-ability cooldowns and
+    // PixieCore legacy state exactly once; call once per turn.
+    function chooseDecision() {
+        if (!PixieCore.isUnlocked()) {
+            return {
+                element: null, tier: 0,
+                skillId: FALLBACK_SKILL_ID, skill: null,
+                targets: [], charge: 0, multiplier: 1,
+                cooldownTurns: 0, fallback: true,
+                fallbackValid: false, fallbackReason: 'locked',
+                noChargeElements: []
+            };
+        }
+        tickCooldowns();
+        PixieCore.beginTurn();
+        var context = buildContext();
+        var noChargeElements = waterNoCharge(context) ? ['water'] : [];
+        var invalidElements = [];
+        while (true) {
+            var descriptor = PixieCore.chooseAction({
+                invalidElements: invalidElements
+            });
+            if (!descriptor || !descriptor.element) break;
+            var ability = chooseAbility(descriptor.element, context);
+            if (ability) {
+                return {
+                    element: descriptor.element,
+                    tier: ability.tier,
+                    skillId: ability.skillId,
+                    skill: ability.skill,
+                    targets: ability.targets,
+                    charge: descriptor.charge,
+                    multiplier: descriptor.multiplier,
+                    cooldownTurns: ability.cooldownTurns,
+                    fallback: false,
+                    noChargeElements: noChargeElements
+                };
+            }
+            invalidElements.push(descriptor.element);
+        }
+        var fallback = evaluateAbility(null, 0,
+            FALLBACK_SKILL_ID, context);
+        return {
+            element: null,
+            tier: 0,
+            skillId: FALLBACK_SKILL_ID,
+            skill: fallback.skill,
+            targets: fallback.valid ? fallback.targets : [],
+            charge: 0,
+            multiplier: 1,
+            cooldownTurns: fallback.valid ? fallback.cooldownTurns : 0,
+            fallback: true,
+            fallbackValid: fallback.valid,
+            fallbackReason: fallback.reason,
+            noChargeElements: noChargeElements
+        };
+    }
+
+    // Commit at action begin: selected ability starts its own
+    // cooldown; element charge consumption / other-element gain
+    // stays in PixieCore. Fallback grants charge, consumes none.
+    function commitDecision(decision) {
+        if (!decision) return null;
+        var options = {
+            noChargeElements: decision.noChargeElements || []
+        };
+        if (decision.cooldownTurns > 0 && decision.skillId > 0 &&
+                (decision.element || decision.fallbackValid)) {
+            _cooldowns[decision.skillId] = decision.cooldownTurns;
+            _cooldownFresh[decision.skillId] = true;
+        }
+        if (decision.element) {
+            return PixieCore.commitAction(decision.element, 0, options);
+        }
+        return PixieCore.commitFallback(options);
+    }
+
+    function resetBattleState() {
+        _cooldowns = {};
+        _cooldownFresh = {};
+        return true;
+    }
+
+    // Battle start: every unlocked ability with a cooldown
+    // (database MP cost > 0) begins on a 1-turn cooldown.
+    function startBattleState() {
+        resetBattleState();
+        PixieCore.startBattleState({});
+        var context = buildContext();
+        for (var i = 0; i < ELEMENTS.length; i++) {
+            var element = ELEMENTS[i];
+            for (var tier = 1; tier <= context.tiers[element]; tier++) {
+                var id = skillIdFor(element, tier);
+                if (cooldownTurnsOf(skillById(id)) > 0) {
+                    _cooldowns[id] = 1;
+                    _cooldownFresh[id] = true;
+                }
+            }
+        }
+        if (cooldownTurnsOf(skillById(FALLBACK_SKILL_ID)) > 0) {
+            _cooldowns[FALLBACK_SKILL_ID] = 1;
+            _cooldownFresh[FALLBACK_SKILL_ID] = true;
+        }
+        return true;
+    }
+
+    window.PixieAI = {
+        SKILL_IDS: SKILL_IDS,
+        FALLBACK_SKILL_ID: FALLBACK_SKILL_ID,
+        skillId: skillIdFor,
+        skill: skillFor,
+        fallbackSkill: function() {
+            return skillById(FALLBACK_SKILL_ID);
+        },
+        abilities: function(element) {
+            var key = normalizeElement(element);
+            if (!key) return [];
+            var context = buildContext();
+            var list = [];
+            for (var tier = 1; tier <= context.tiers[key]; tier++) {
+                list.push(evaluateAbility(key, tier,
+                    skillIdFor(key, tier), context));
+            }
+            return list;
+        },
+        cooldown: cooldownOf,
+        cooldownFor: function(element, tier) {
+            return cooldownOf(skillIdFor(element, tier));
+        },
+        context: buildContext,
+        restrictions: parseRestrictions,
+        evaluate: function(element, tier, context) {
+            var key = normalizeElement(element);
+            return evaluateAbility(key, clampTier(tier),
+                skillIdFor(key, tier), context || buildContext());
+        },
+        chooseAbility: chooseAbility,
+        chooseDecision: chooseDecision,
+        commitDecision: commitDecision,
+        startBattleState: startBattleState,
+        resetBattleState: resetBattleState,
+        state: function() {
+            var cooldowns = {};
+            for (var id in _cooldowns) {
+                if (Object.prototype.hasOwnProperty.call(
+                        _cooldowns, id)) {
+                    cooldowns[id] = _cooldowns[id];
+                }
+            }
+            return {
+                skillIds: SKILL_IDS,
+                fallbackSkillId: FALLBACK_SKILL_ID,
+                cooldowns: cooldowns
+            };
+        }
+    };
+})();
