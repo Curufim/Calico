@@ -340,9 +340,9 @@
     // Target selection: caster + preselected/hovered target(s) stay
     // full; every other battler on both sides takes the strong dim
     // formerly applied only to non-selected enemies.
-    var TARGET_DIM_FACTOR   = 0.55;
-    var TARGET_DIM_OPACITY  = Math.round(255 * TARGET_DIM_FACTOR);
-    var TARGET_DIM_DESAT    = 0.72;
+    var TARGET_DIM_FACTOR   = 170 / 255;
+    var TARGET_DIM_OPACITY  = 170;
+    var TARGET_DIM_DESAT    = 0.80;
     var TARGET_DIM_TINT     = 0x8a8a8a;
 
     function isEnemyBattler(battler) {
@@ -1270,13 +1270,13 @@
             this._resetEntrance();
             return;
         }
-        // Dramatic entrance, 54 frames staged (OP order: slower than
-        // the S19 emphasis scale): center diamond flash + hairline,
-        // frame draws outward from center, fill sweeps in behind a
-        // bright leading edge, name fades/slides in, gauge settles.
+        // Dramatic entrance, 180 frames / 3 seconds staged (OP
+        // order): center diamond flash + hairline, frame draws
+        // outward from center, fill sweeps in behind a bright
+        // leading edge, name fades/slides in, gauge settles.
         // Purely presentational: battle flow and input never wait on
         // it, and boss death / battle end resets it with no residue.
-        var ENTRANCE_FRAMES = 54;
+        var ENTRANCE_FRAMES = 180;
         if (this._entranceFrame < ENTRANCE_FRAMES) this._entranceFrame++;
         var ef = this._entranceFrame;
         this._entrance = Math.min(1, ef / ENTRANCE_FRAMES);
@@ -1288,11 +1288,11 @@
             var t = (ef - start) / len;
             return t < 0 ? 0 : t > 1 ? 1 : t;
         }
-        var frameEase = DoctrineCore.motion.easeOutCubic(stageT(6, 30));
-        var sweepEase = DoctrineCore.motion.easeOutCubic(stageT(24, 24));
-        var nameEase = DoctrineCore.motion.easeOutCubic(stageT(32, 20));
-        var settleY = ef >= 44 && ef < ENTRANCE_FRAMES
-            ? Math.sin((ef - 44) / 10 * Math.PI) * 1.5 : 0;
+        var frameEase = DoctrineCore.motion.easeOutCubic(stageT(20, 100));
+        var sweepEase = DoctrineCore.motion.easeOutCubic(stageT(80, 80));
+        var nameEase = DoctrineCore.motion.easeOutCubic(stageT(107, 67));
+        var settleY = ef >= 147 && ef < ENTRANCE_FRAMES
+            ? Math.sin((ef - 147) / 33 * Math.PI) * 1.5 : 0;
         this.visible = true;
         this.opacity = hudAlpha;
         this.y = TP_TOP_MARGIN + TP_BAR_H + 2 + settleY;
@@ -1397,7 +1397,8 @@
             this._nameSprite.visible = false;
             this._numericSprite.visible = false;
         }
-        this._drawEntranceFx(ef, clipLeft, clipRight, sweepW);
+        this._drawEntranceFx(ef * 54 / ENTRANCE_FRAMES,
+            clipLeft, clipRight, sweepW);
     };
 
     Sprite_BossHpGauge.prototype._drawEntranceFx = function(ef, clipLeft, clipRight, sweepW) {

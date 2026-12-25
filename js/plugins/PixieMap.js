@@ -58,10 +58,10 @@
  *   slingshot into the actor sprite center, burst into motes
  *   that scatter slightly, gather back into a small pulsating
  *   orb at the actor, and fade out after a delay.
- *   pixie_show (180f): the pulsating orb fades in at the actor
+ *   pixie_show (240f): the pulsating orb fades in at the actor
  *   center, sends motes out in a noisy circle, Pixie bursts
- *   out and rides a long ellipse around the actor, then
- *   settles smoothly into follower position.
+ *   out and rides a slightly larger, slower spiral around the
+ *   actor, then settles smoothly into follower position.
  *   pixie_loop (270f): three circles over the player head
  *   showering small stars, then settle into follower position.
  *
@@ -140,7 +140,7 @@
     var _lastRoamType = '';
     var _lastRoamPath = -1;
     var _lastIdleKind = '';   // 'roam' | 'loop', alternates
-    var SEQUENCE_FRAMES = { hide: 150, show: 180, loop: 270 };
+    var SEQUENCE_FRAMES = { hide: 150, show: 240, loop: 270 };
 
     function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 
@@ -665,35 +665,30 @@
             return { x: seq.actorX, y: seq.actorY };
         }
         if (seq.kind === 'show') {
-            if (frame < 60) {
+            if (frame < 72) {
                 return { x: seq.actorX, y: seq.actorY };
             }
-            var t = (frame - 60) / 120;
-            var rx = 105 / $gameMap.tileWidth();
-            var ry = 58 / $gameMap.tileHeight();
+            // Slightly larger than the former 105x58 ellipse and
+            // slower: 168f of travel inside the 240f sequence.
+            // Radius grows from the actor, holds at full spiral
+            // width, then eases inward as the path blends home.
+            var t = clamp((frame - 72) / 168, 0, 1);
+            var rx = 122 / $gameMap.tileWidth();
+            var ry = 68 / $gameMap.tileHeight();
             var homeAngle = Math.atan2(
                 (seq.homeY - seq.actorY) / ry,
                 (seq.homeX - seq.actorX) / rx);
-            var startAngle = homeAngle - Math.PI * 1.65;
-            if (t < 0.16) {
-                var e3 = smooth(t / 0.16);
-                return { x: seq.actorX +
-                        Math.cos(startAngle) * rx * e3,
-                    y: seq.actorY +
-                        Math.sin(startAngle) * ry * e3 };
-            }
-            if (t < 0.82) {
-                var e4 = smooth((t - 0.16) / 0.66);
-                var ang = startAngle +
-                    (homeAngle - startAngle) * e4;
-                return { x: seq.actorX + Math.cos(ang) * rx,
-                    y: seq.actorY + Math.sin(ang) * ry };
-            }
-            var e5 = smooth((t - 0.82) / 0.18);
-            var ex = seq.actorX + Math.cos(homeAngle) * rx;
-            var ey = seq.actorY + Math.sin(homeAngle) * ry;
-            return { x: ex + (seq.homeX - ex) * e5,
-                y: ey + (seq.homeY - ey) * e5 };
+            var angleEase = smooth(t);
+            var ang = homeAngle - Math.PI * 2.5 *
+                (1 - angleEase);
+            var radius = t < 0.38 ? smooth(t / 0.38) :
+                1 - smooth((t - 0.38) / 0.62) * 0.18;
+            var sx = seq.actorX + Math.cos(ang) * rx * radius;
+            var sy = seq.actorY + Math.sin(ang) * ry * radius;
+            if (t < 0.78) return { x: sx, y: sy };
+            var homeEase = smooth((t - 0.78) / 0.22);
+            return { x: sx + (seq.homeX - sx) * homeEase,
+                y: sy + (seq.homeY - sy) * homeEase };
         }
         // loop: approach, three head circles, settle home.
         var lrx = 52 / $gameMap.tileWidth();
@@ -752,18 +747,18 @@
                 this._seqScale = 0.25;
             }
         } else if (seq.kind === 'show') {
-            if (seq.frame < 60) {
+            if (seq.frame < 72) {
                 this._seqOpacity = 0;
                 this._seqScale = 0.4;
-            } else if (seq.frame < 78) {
-                var st = (seq.frame - 60) / 18;
+            } else if (seq.frame < 92) {
+                var st = (seq.frame - 72) / 20;
                 this._seqOpacity = st;
                 this._seqScale = 0.4 +
                     Math.sin(st * Math.PI * 0.5) * 0.75;
             } else {
                 this._seqOpacity = 1;
                 this._seqScale = 1 +
-                    Math.max(0, 1 - (seq.frame - 78) / 24) * 0.12;
+                    Math.max(0, 1 - (seq.frame - 92) / 28) * 0.12;
             }
         } else {
             this._seqOpacity = 1;

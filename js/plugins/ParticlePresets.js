@@ -138,12 +138,12 @@
  * silences. BattleEngine queues Pixie skill effects at
  * 10.5 authored frames (42f) for all three dash presets.
  * pixie_hide / pixie_show / pixie_loop are map sequences
- * (150f / 180f / 270f), sequenced with the PixieMap sprite:
+ * (150f / 240f / 270f), sequenced with the PixieMap sprite:
  * hide backtracks away from the actor, slingshots into the
  * actor sprite center, bursts into motes that scatter, gather
  * back into a pulsating orb, then fade; show fades that orb in
  * at the actor center, sends motes out in a noisy circle,
- * bursts Pixie out on a long ellipse around the actor, and
+ * bursts Pixie out on a slightly larger, slower spiral, and
  * settles at the follower home; loop flies three circles over
  * the actor head showering stars, then settles home. Manual:
  * ParticlePresets.spawn('pixie_hide', followerX, followerY,
@@ -473,11 +473,11 @@
                 audio:{spawn:'Wind1',volume:30,pitch:118,
                     cooldown:0,maxConcurrent:2}},
             // Pixie map show: sequenced in spawnPixieMapSequence;
-            // 180f orb / noisy circle / burst / ellipse / settle.
+            // 240f orb / noisy circle / burst / spiral / settle.
             pixie_show: {images:['mote','mote_a','mote_b','star_b','spark_a','ring_a','glow'],
                 layer:'overlay',space:'world',blend:'add',
-                interval:999,burstCount:1,duration:180,
-                maxParticles:88,life:180,scaleStart:0.4,scaleEnd:0.1,
+                interval:999,burstCount:1,duration:240,
+                maxParticles:96,life:240,scaleStart:0.4,scaleEnd:0.1,
                 opacityStart:220,opacityEnd:0,
                 colorStart:0x41a6f6,colorMid:0x73eff7,
                 colorEnd:0x3b5dc9,priority:'high',fieldResponse:0,
@@ -4271,10 +4271,10 @@
     // hide 150f: backtrack 0-28, slingshot 28-48 into actor
     // center, mote explosion/scatter 48-84, gather 72-114 into
     // a pulsating orb at the actor, orb fades 114-150.
-    // show 180f: orb fades in/pulses 0-66 at actor center,
-    // motes spiral out with noise 18-72, burst at 60, Pixie
-    // rides a long ellipse around the actor 60-150, settles
-    // home 150-180. loop 270f: approach 0-36, three circles
+    // show 240f: orb fades in/pulses 0-84 at actor center,
+    // motes spiral out with noise 20-84, burst at 72, Pixie
+    // rides a slightly larger spiral around the actor 72-240,
+    // settling home over its final frames. loop 270f: approach 0-36, three circles
     // over the actor head 36-216 showering stars, settle
     // 216-270.
     function spawnPixieMapSequence(kind, x, y, opts) {
@@ -4336,7 +4336,7 @@
         function smooth(t) { return t * t * (3 - 2 * t); }
         var i;
         var duration = kind === 'hide' ? 150 :
-            kind === 'show' ? 180 : 270;
+            kind === 'show' ? 240 : 270;
         if (kind === 'hide') {
             var awayX = x - ax, awayY = y - ay;
             var awayLen = Math.sqrt(awayX * awayX +
@@ -4448,14 +4448,14 @@
             });
         } else if (kind === 'show') {
             // Pulsating orb fades in at actor center.
-            add('glow', 0, 72, 235, 0.72, function(t, age) {
+            add('glow', 0, 84, 235, 0.72, function(t, age) {
                 var pulse = 0.82 + Math.sin(age * 0.32) * 0.18;
                 var fade = Math.min(1, age / 24) *
                     (t > 0.78 ? Math.pow(1 - (t - 0.78) / 0.22, 1.2) : 1);
                 return {x:ax, y:ay, scale:pulse * (0.55 + t * 0.6),
                     opacityScale:fade, tint:light};
             });
-            add('mote', 0, 72, 255, 0.62, function(t, age) {
+            add('mote', 0, 84, 255, 0.62, function(t, age) {
                 var pulse = 0.85 + Math.sin(age * 0.32 + 0.7) * 0.22;
                 var fade = Math.min(1, age / 24) *
                     (t > 0.78 ? Math.pow(1 - (t - 0.78) / 0.22, 1.2) : 1);
@@ -4469,7 +4469,7 @@
                     var noise = (Math.random() - 0.5) * 0.9;
                     var r = 52 + Math.random() * 34;
                     add(['mote','mote_a','star_b'][i % 3],
-                        18 + (i % 8), 56, 215,
+                        20 + (i % 8), 64, 215,
                         0.32 + Math.random() * 0.14, function(t) {
                             var e = 1 - Math.pow(1 - t, 2.4);
                             var ang = a + noise * t +
@@ -4483,11 +4483,11 @@
                 })(i);
             }
             // Burst as Pixie appears.
-            add('glow', 60, 34, 245, 1.1, function(t) {
+            add('glow', 72, 38, 245, 1.1, function(t) {
                 return {x:ax, y:ay, scale:0.4 + 1.35 * t,
                     tint:t < 0.3 ? 0xf4f4f4 : light};
             });
-            add('ring_a', 60, 42, 190, 0.85, function(t) {
+            add('ring_a', 72, 46, 190, 0.85, function(t) {
                 var e = 1 - Math.pow(1 - t, 3);
                 return {x:ax, y:ay + 6,
                     scale:0.3 + 1.25 * e, tint:light};
@@ -4498,7 +4498,7 @@
                         (Math.random() - 0.5) * 0.35;
                     var d = 34 + Math.random() * 42;
                     add(['spark_a','star_b','mote_a','mote'][i % 4],
-                        60, 40 + Math.round(Math.random() * 14),
+                        72, 44 + Math.round(Math.random() * 14),
                         230, 0.32 + Math.random() * 0.16,
                         function(t) {
                             var e = 1 - Math.pow(1 - t, 3);
@@ -4512,35 +4512,31 @@
                         });
                 })(i);
             }
-            // Trail along the long ellipse and settle home.
-            var homeAngle = Math.atan2((hy - ay) / 58,
-                (hx - ax) / 105);
-            var startAngle = homeAngle - Math.PI * 1.65;
+            // Trail along the slightly larger spiral and settle
+            // home. This mirrors PixieMap._sequencePoint exactly:
+            // radius grows from the actor to 122x68, holds, then
+            // eases inward while the final segment blends home.
+            var homeAngle = Math.atan2((hy - ay) / 68,
+                (hx - ax) / 122);
             function showPoint(t) {
-                if (t < 0.16) {
-                    var e1 = smooth(t / 0.16);
-                    return {x:ax + (ax + Math.cos(startAngle) * 105 - ax) * e1,
-                        y:ay + (ay + Math.sin(startAngle) * 58 - ay) * e1};
-                }
-                if (t < 0.82) {
-                    var e2 = smooth((t - 0.16) / 0.66);
-                    var ang = startAngle +
-                        (homeAngle - startAngle) * e2;
-                    return {x:ax + Math.cos(ang) * 105,
-                        y:ay + Math.sin(ang) * 58};
-                }
-                var e3 = smooth((t - 0.82) / 0.18);
-                var ex = ax + Math.cos(homeAngle) * 105;
-                var ey = ay + Math.sin(homeAngle) * 58;
-                return {x:ex + (hx - ex) * e3,
-                    y:ey + (hy - ey) * e3};
+                t = Math.max(0, Math.min(1, t));
+                var ang = homeAngle - Math.PI * 2.5 *
+                    (1 - smooth(t));
+                var radius = t < 0.38 ? smooth(t / 0.38) :
+                    1 - smooth((t - 0.38) / 0.62) * 0.18;
+                var sx = ax + Math.cos(ang) * 122 * radius;
+                var sy = ay + Math.sin(ang) * 68 * radius;
+                if (t < 0.78) return {x:sx, y:sy};
+                var homeEase = smooth((t - 0.78) / 0.22);
+                return {x:sx + (hx - sx) * homeEase,
+                    y:sy + (hy - sy) * homeEase};
             }
-            for (i = 0; i < 28; i++) {
+            for (i = 0; i < 32; i++) {
                 (function(i) {
-                    var at = i / 27;
+                    var at = i / 31;
                     var jitter = (Math.random() - 0.5) * 10;
                     add(['mote','mote_a','star_b'][i % 3],
-                        62 + Math.round(at * 104), 26, 205,
+                        74 + Math.round(at * 150), 30, 205,
                         0.34 + Math.random() * 0.16, function(t) {
                             var pos = showPoint(at);
                             return {x:pos.x + jitter * (1 - t),

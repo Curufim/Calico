@@ -183,7 +183,7 @@
 
     // FFXII-style target lines: shallow arc, 4px core + faint glow
     // decaying perpendicular from the centerline,
-    // 8px endpoint dot (10px self dot, no line), white center with
+    // 10px endpoint/self dot (self: no line), white center with
     // color-coded border, always visible while targeting (including
     // pulse delay). Pulse travels
     // caster -> target over 48f, then 32f delay; party selection
@@ -380,7 +380,7 @@
                 gfx.lineTo(coreSeg.x2, coreSeg.y2);
             }
             // Endpoint dot ignores pulse/delay alpha.
-            this._drawTargetDot(ep.x, ep.y, 4, color);
+            this._drawTargetDot(ep.x, ep.y, 5, color);
         }
     };
 
