@@ -100,7 +100,7 @@ A pooled particle engine built in phases, designed for zero leaks across scene t
 - **DynamicLightning** *(present, not currently enabled)* — dynamic lighting, character shadows, and region-based occlusion (`$sun`, `$night`, `$dark`, `$light`).
 - **DevFastStart** — development helper: skip title, instant fades, auto-continue. For testing only.
 
-The repository also carries a few stock/third-party plugins flagged with a `[legacy]` filename prefix ([legacy]AltMenuScreen, [legacy]AltSaveScreen, [legacy]EnemyBook, [legacy]ItemBook, [legacy]TitleCommandPosition, [legacy]WeaponSkill, [legacy]SimpleMsgSideView, [legacy]TDDP_PixelPerfect, [legacy]TallCharacters, [legacy]BattleCamera) that are not part of the active plugin list; CrispPixelArt and DynamicLightning are registered disabled and flagged [legacy] in their descriptions.
+The repository also carries a few stock/third-party plugins flagged with a `[legacy]` filename prefix ([legacy]AltMenuScreen, [legacy]AltSaveScreen, [legacy]EnemyBook, [legacy]ItemBook, [legacy]TitleCommandPosition, [legacy]WeaponSkill, [legacy]SimpleMsgSideView, [legacy]TDDP_PixelPerfect, [legacy]TallCharacters, [legacy]BattleCamera) that are not part of the active plugin list; DynamicLightning is registered disabled and flagged [legacy] in its description; CalicoPixelGrid is the active pixel-grid plugin.
 
 ---
 

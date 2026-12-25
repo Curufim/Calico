@@ -70,7 +70,7 @@
  * offset, easing and zoom. The former CameraControl plugin is folded
  * in; its plugin commands and CameraControl script API are preserved
  * and backed by the same camera state ($gameCamera). Load order:
- * below resolution/pixel plugins (CustomResolution, CrispPixelArt),
+ * below resolution/pixel plugins (CustomResolution, CalicoPixelGrid),
  * above TopMessageStrip (cutscene dialogue requests focus through
  * this API; no other plugin may write display position). Register
  * once only. Wrapper contract: captured previous methods are called
