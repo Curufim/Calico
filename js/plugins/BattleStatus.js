@@ -423,11 +423,13 @@
         return results;
     }
 
-    function applyActionStatuses(dbObj, target) {
+    function applyActionStatuses(dbObj, target, extraTurns) {
         if (!dbObj || !target || !target.isAlive()) return;
+        var bonus = Math.max(0, Math.floor(Number(extraTurns) || 0));
         var entries = extractNoteStatusTags(dbObj);
         for (var i = 0; i < entries.length; i++) {
-            target.applySvStatus(entries[i].tag, entries[i].turns);
+            target.applySvStatus(entries[i].tag,
+                entries[i].turns + bonus);
         }
     }
 

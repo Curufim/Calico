@@ -1828,18 +1828,32 @@ Before keeping an effect:
 
 26. PIXIE PRESETS
 ----------------------------
-pixie_beneficial_dash (96f, impact 34f, overlay/screen, add):
+pixie_beneficial_dash (120f, impact 42f, overlay/screen, add):
 Pixie water/earth support. Sprite backs away facing opposite
-the lowest-HP ally 0-18f, shoots rapidly to that ally 18-34f,
+the lowest-HP ally 0-22f, shoots rapidly to that ally 22-42f,
 bursts in a blue (water) or green (earth) beneficial explosion
-at 34f (skill effect lands here), waits as mote residue
-34-58f, reforms from a mote at the original position 58-82f,
-settles by 96f. Water is skipped while all allies are full HP.
+at 42f (skill effect lands here), waits as mote residue
+42-72f, reforms from a mote at the original position
+72-102f, settles by 120f. Water is skipped while all allies
+are full HP.
 Manual: ParticlePresets.spawn('pixie_beneficial_dash', homeX,
 homeY, {space:'screen', element:'water', targetX:x,
 targetY:y}); element:'earth' for green. audio:false silences.
+pixie_fire_dash (120f, impact 42f, overlay/screen, add):
+Pixie fire action. Sprite backtracks facing opposite the
+lowest-HP troop member 0-22f, becomes a small fireball
+leaving an ember + smoke trail 22-42f, small explosion on
+target at 42f (skill effect lands here), smoke/ember residue
+42-72f, reforms from a mote at home 72-102f, settles 120f.
+Manual: ParticlePresets.spawn('pixie_fire_dash', homeX,
+homeY, {space:'screen', targetX:x, targetY:y});
+audio:false silences.
 No $multihit authoring needed; BattleEngine queues the Pixie
-skill effect at 8.5 authored frames (34f) automatically.
+skill effect at 10.5 authored frames (42f) automatically.
+Pixie charge: damage/heal +100% per charge; status effects
+gain +1 duration turn per charge. Allocated abilities with
+a cooldown (skill MP cost > 0) start battle on 1-turn
+cooldown.
 pixie_mote_evaporate (84f particle life, overlay/screen, add):
 Pixie defeat waits 20f in PixieBattle, collapses to a mote, then
 this preset evaporates it upward. Escape reuses it immediately.

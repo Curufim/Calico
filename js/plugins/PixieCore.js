@@ -71,6 +71,7 @@
  *   PixieCore.beginTurn() / priorityQueue() / chooseAction()
  *   PixieCore.commitAction(element) / commitFallback() / nextAction()
  *   PixieCore.resetBattleState()
+   PixieCore.startBattleState(initialCooldowns)
  *   PixieCore.setTutorialFlag(key, value) / tutorialFlag(key)
  *   PixieCore.state() returns a defensive copy.
  */
@@ -447,6 +448,24 @@
                 _state.cooldownFresh[ELEMENTS[i]] = false;
             }
             _state.lastAction = null;
+            return true;
+        },
+        // Battle start: charges reset; PixieBattle supplies a
+        // 1-turn initial cooldown for every allocated ability
+        // whose database skill has a cooldown (MP cost > 0).
+        // Fresh flag makes that first Pixie turn unavailable;
+        // beginTurn() on the following turn ticks it to zero.
+        startBattleState: function(initialCooldowns) {
+            this.resetBattleState();
+            initialCooldowns = initialCooldowns || {};
+            for (var i = 0; i < ELEMENTS.length; i++) {
+                var element = ELEMENTS[i];
+                if (_state.points[element] <= 0) continue;
+                _state.cooldowns[element] = clampInt(
+                    initialCooldowns[element], 0, 99, 0);
+                _state.cooldownFresh[element] =
+                    _state.cooldowns[element] > 0;
+            }
             return true;
         },
         beginTurn: function() {

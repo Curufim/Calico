@@ -3846,6 +3846,33 @@
         var m = action && Number(action._pixieMultiplier);
         return (isFinite(m) && m > 1) ? m : 1;
     }
+    function pixieCharge(action) {
+        var c = action && Number(action._pixieCharge);
+        return isFinite(c) ? Math.max(0, Math.floor(c)) : 0;
+    }
+    // Pixie status charge: +1 duration turn per charge on every
+    // status the action applies (note tags handled through
+    // BattleStatus.applyActionStatuses extraTurns).
+    function extendPixieStateDuration(target, stateId, charge) {
+        if (!target || !stateId || charge <= 0) return;
+        if (!target.isStateAffected ||
+                !target.isStateAffected(stateId)) return;
+        var st = (typeof $dataStates !== 'undefined') ?
+            $dataStates[stateId] : null;
+        if (st && st.autoRemovalTiming === 0) return;
+        if (target._stateTurns &&
+                isFinite(Number(target._stateTurns[stateId]))) {
+            target._stateTurns[stateId] += charge;
+        }
+        if (window.BattleStatus &&
+                BattleStatus.getTagForStateId && target._svStatusTurns) {
+            var tag = BattleStatus.getTagForStateId(stateId);
+            if (tag && target._svStatusTurns[tag] > 0 &&
+                    target._svStatusTurns[tag] < 9999) {
+                target._svStatusTurns[tag] += charge;
+            }
+        }
+    }
 
     // One revive/heal amount. First queued hit revives a dead
     // target; later queued hits only heal (a target dead again
@@ -4093,7 +4120,7 @@
         }
     };
 
-    function applyCounterStanceFromAction(dbObj, attacker, target) {
+    function applyCounterStanceFromAction(dbObj, attacker, target, action) {
         if (!dbObj || !dbObj.note) return;
         var m = normalizeNoteText(dbObj.note).match(/\$counterstance:\s*(\d+)(?:\s*,\s*(\d+))?/i);
         if (!m) return;
@@ -4108,7 +4135,8 @@
         }
         recipient._ensureSvStatusData && recipient._ensureSvStatusData();
         if (recipient._svStatusTurns) {
-            recipient._svStatusTurns['counter_stance_' + stateId] = turns;
+            recipient._svStatusTurns['counter_stance_' + stateId] =
+                turns + pixieCharge(action);
         }
     }
 
@@ -4118,20 +4146,51 @@
         var ga = new Game_Action(attacker);
         if (action.type === 'item') ga.setItem(action.itemId); else ga.setSkill(action.skillId);
         var pixieMult = pixieEffectMultiplier(action);
+        var charge = pixieCharge(action);
         for (var i = 0; i < dbObj.effects.length; i++) {
             var eff = dbObj.effects[i];
             if (eff.code === Game_Action.EFFECT_COMMON_EVENT) continue;
-            if (pixieMult > 1 && (eff.code === 11 || eff.code === 12 ||
-                    eff.code === 31 || eff.code === 32)) {
-                // Recover/buff/debuff values scale with charge;
-                // state-add chance (21) deliberately does not.
+            if (pixieMult > 1 && (eff.code === 11 || eff.code === 12)) {
+                // Recover values scale +100% per charge.
                 eff = {
                     code: eff.code, dataId: eff.dataId,
                     value1: eff.value1 * pixieMult,
                     value2: eff.value2 * pixieMult
                 };
+            } else if (charge > 0 &&
+                    (eff.code === 31 || eff.code === 32)) {
+                // Buff/debuff value1 is duration in turns:
+                // +1 turn per charge, never multiplied.
+                eff = {
+                    code: eff.code, dataId: eff.dataId,
+                    value1: Math.max(1,
+                        Math.floor(Number(eff.value1) || 1)) + charge,
+                    value2: eff.value2
+                };
             }
+            var addedBefore = (target._result &&
+                Array.isArray(target._result.addedStates)) ?
+                target._result.addedStates.length : 0;
+            var turnsBefore = (eff.code === 21 && eff.dataId > 0 &&
+                target._stateTurns) ?
+                target._stateTurns[eff.dataId] : null;
             try { ga.applyItemEffect(target, eff); } catch (e) {}
+            if (charge > 0 && eff.code === 21) {
+                // State-add chance does not scale; duration does.
+                var added = (target._result &&
+                    Array.isArray(target._result.addedStates)) ?
+                    target._result.addedStates.slice(addedBefore) : [];
+                if (eff.dataId > 0 && added.indexOf(eff.dataId) < 0 &&
+                        target.isStateAffected &&
+                        target.isStateAffected(eff.dataId) &&
+                        target._stateTurns &&
+                        target._stateTurns[eff.dataId] !== turnsBefore) {
+                    added.push(eff.dataId);
+                }
+                for (var ai = 0; ai < added.length; ai++) {
+                    extendPixieStateDuration(target, added[ai], charge);
+                }
+            }
         }
         if (!action._globalEffectsApplied) {
             action._globalEffectsApplied = true;
@@ -4148,9 +4207,10 @@
     Scene_Battle.prototype._applyActionEffects = function(attacker, action, target, dbObj) {
         this._applyDatabaseEffects(attacker, action, target, dbObj);
         if (window.BattleStatus && BattleStatus.applyActionStatuses && dbObj) {
-            BattleStatus.applyActionStatuses(dbObj, target);
+            BattleStatus.applyActionStatuses(dbObj, target,
+                pixieCharge(action));
         }
-        if (dbObj) applyCounterStanceFromAction(dbObj, attacker, target);
+        if (dbObj) applyCounterStanceFromAction(dbObj, attacker, target, action);
     };
 
     Scene_Battle.prototype._beginAction = function(action) {
@@ -4219,12 +4279,13 @@
         }
         var holyRevive = category === 'revive' && scope !== 0 &&
             presetTags.holy;
-        // Pixie water/earth pixie_beneficial_dash impact is
-        // frame 34: effects/healing queue there even for buff
+        // Pixie dash presets impact frame 42 (120f sequence):
+        // effects/damage/healing queue there even for buff
         // category (earth utility), never frame 0.
         var pixieBeneficial = !!(attacker && attacker._isPixie &&
             action && (action._pixieElement === 'water' ||
-            action._pixieElement === 'earth') && scope !== 0);
+            action._pixieElement === 'earth' ||
+            action._pixieElement === 'fire') && scope !== 0);
         var alignable = ((category === 'damage' ||
                 category === 'heal') && scope !== 0) || holyRevive ||
             pixieBeneficial;
@@ -4260,8 +4321,8 @@
                 multiHitEntries = presetDefaultEntries(spawnPreset);
             }
             if (!multiHitEntries && pixieBeneficial) {
-                // 8.5 authored frames x4 = impact frame 34.
-                multiHitEntries = [{animFrame: 8.5,
+                // 10.5 authored frames x4 = impact frame 42.
+                multiHitEntries = [{animFrame: 10.5,
                     multiplier: 1, hitIndex: 0}];
             }
             // Revive queues only when holy_wings actually spawns;
