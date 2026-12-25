@@ -115,15 +115,18 @@
  *   $pixie_dead_ally           a dead ally exists
  *   $pixie_no_dead_ally        no dead ally exists
  * Intrinsic restrictions: none/self scopes never target Pixie
- * and are invalid; a healing skill (damage type 3/4) is invalid
- * while every living ally is at full HP. Such an element was
+ * and are invalid; an HP-healing skill (damage type 3) is
+ * invalid while every living ally is at full HP. MP recovery
+ * (damage type 4) has no full-HP gate. Such an element was
  * not passed over by priority, so it gains no charge.
  *
  * Targeting: all-target and dead-ally scopes read the database
  * scope. Single-target fire strikes the lowest-HP troop member;
  * water/earth support the lowest-HP party member (dead-ally
- * scope: lowest-HP dead member). Fallback targeting follows
- * its database scope side. Pixie is never in any target pool.
+ * scope: lowest-HP dead member). Default/fallback skill 32
+ * targets the living party member with the lowest current MP;
+ * ties are chosen uniformly at random. Pixie is never in any
+ * target pool.
  *
  * Script API:
  *   PixieAI.SKILL_IDS / FALLBACK_SKILL_ID
@@ -379,13 +382,37 @@
         return best;
     }
 
+    function lowestMp(list) {
+        var lowest = null;
+        var tied = [];
+        for (var i = 0; i < list.length; i++) {
+            var b = list[i];
+            if (!b || b._isPixie) continue;
+            var mp = Number(b.mp);
+            if (!isFinite(mp)) mp = 0;
+            if (lowest === null || mp < lowest) {
+                lowest = mp;
+                tied = [b];
+            } else if (mp === lowest) {
+                tied.push(b);
+            }
+        }
+        if (!tied.length) return null;
+        return tied[Math.floor(Math.random() * tied.length)];
+    }
+
     // Target pool for one ability. Element decides the single-
-    // target side (fire troop, water/earth party); fallback
-    // (element null) follows its database scope side. All-target
-    // and dead-ally scopes always read the database scope.
+    // target side (fire troop, water/earth party). Default /
+    // fallback skill 32 always supports the lowest-current-MP
+    // living party member, random among ties. Elemental
+    // all-target and dead-ally scopes read the database scope.
     function targetsFor(element, skill, context) {
         var scope = skill ? skill.scope : 1;
         if (scope === 0 || scope === 11) return []; // never self
+        if (!element) {
+            var fallbackPick = lowestMp(context.livingAllies);
+            return fallbackPick ? [fallbackPick] : [];
+        }
         if (scope === 2) return context.enemies.slice();
         if (scope === 8) return context.livingAllies.slice();
         if (scope === 10) return context.deadAllies.slice();
@@ -393,8 +420,7 @@
             var revivePick = lowestHp(context.deadAllies);
             return revivePick ? [revivePick] : [];
         }
-        var enemySide = element ? element === 'fire' : scope <= 6;
-        var pick = lowestHp(enemySide ? context.enemies :
+        var pick = lowestHp(element === 'fire' ? context.enemies :
             context.livingAllies);
         return pick ? [pick] : [];
     }
@@ -407,9 +433,9 @@
         }
         return true;
     }
-    function isHealingSkill(skill) {
+    function isHpHealingSkill(skill) {
         var type = skill && skill.damage ? skill.damage.type : 0;
-        return type === 3 || type === 4;
+        return type === 3;
     }
 
     // Validity of one ability. Returns { valid, reason, ... } so
@@ -446,7 +472,7 @@
                 return result;
             }
         }
-        if (isHealingSkill(skill) &&
+        if (isHpHealingSkill(skill) &&
                 skill.scope !== 9 && skill.scope !== 10 &&
                 allAlliesFullHp(context)) {
             result.reason = 'full-hp';

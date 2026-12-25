@@ -22,7 +22,7 @@
  * drag a pool point into it, drag the outermost allocated gem out
  * to remove one point, drag it to another element's next socket
  * to move one point, or fast double-click an allocated removable
- * socket to remove one point. Reset stages the default water point; that point is freely reallocatable.
+ * socket to remove one point. Reset stages zero allocated points, leaving Pixie with no elemental skills until points are reassigned and saved.
  * Exit becomes Save after any staged change. Cancel/Esc discards
  * staged changes and returns to Scene_PartyMenu. Like the relic
  * grid subview, opening hides the main PartyMenu content, snake,
@@ -283,9 +283,7 @@
             this.exitButton._redraw();
         }
         this.resetButton.setEnabled(PC.isUnlocked() &&
-            (dirty || this.stagedPoints.water !== 1 ||
-            this.stagedPoints.earth !== 0 ||
-            this.stagedPoints.fire !== 0));
+            PM.spentFor(this.stagedPoints) > 0);
         this.exitButton.setEnabled(true);
     };
 
@@ -569,8 +567,7 @@
 
     PixieSubMenuController.prototype._resetStaged = function() {
         if (!PC.isUnlocked()) return false;
-        this.stagedPoints = { water: 1, earth: 0, fire: 0 };
-        this.stagedLast = 'water';
+        this.stagedPoints = { water: 0, earth: 0, fire: 0 };
         this.refresh();
         DC.audio.confirm();
         return true;

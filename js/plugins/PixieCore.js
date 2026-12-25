@@ -31,9 +31,12 @@
  *   when its ring is full, at cumulative points 1 / 3 / 6; partial
  *   points in the next ring still count as allocated points.
  *   Earned points start at 1, cap at 10, and cannot fill every
- *   slot. Default allocation is the single water tier 1 point.
- *   That base point cannot be removed; reset returns to it.
- *   Allocation changes are rejected during battle.
+ *   slot. Default allocation is the single water tier 1 point,
+ *   freely reallocatable. Reset removes every allocated point,
+ *   leaving Pixie with no elemental skills (default skill 32
+ *   only) until points are reassigned. Zero allocation persists
+ *   through save/load. Allocation changes are rejected during
+ *   battle.
  *
  * Dominant element / sprite variant:
  *   Highest allocated points wins. On a tie, the element whose
@@ -192,13 +195,10 @@
                 state.cooldownFresh[element] = false;
             }
         }
-        // Default first point is water, but it is freely
-        // reallocatable: only a wholly empty allocation (corrupt
-        // or pre-unlock state) restores the water default.
-        if (spentForPoints(state.points) < 1) {
-            state.points.water = 1;
-            state.lastAllocatedElement = 'water';
-        }
+        // A wholly empty allocation is valid deliberate state:
+        // Reset removes all points and Pixie keeps only default
+        // skill 32 until reassignment. Do not restore water here;
+        // the water point is only the new-game default.
         // Corrupt/overspent saves degrade deterministically: remove
         // lowest-priority removable points until allocation fits
         // earned points.
@@ -425,9 +425,9 @@
         canDeallocate: function(element) {
             var key = normalizeElement(element);
             if (!key || inBattle()) return false;
-            // At least one point must stay allocated overall;
-            // the default water point itself may move.
-            return _state.points[key] > 0 && pointsSpent() > 1;
+            // The final point may also be removed; zero
+            // allocation means no elemental skills.
+            return _state.points[key] > 0;
         },
         deallocate: function(element) {
             var key = normalizeElement(element);
@@ -442,8 +442,7 @@
         },
         resetAllocation: function() {
             if (inBattle()) return false;
-            _state.points = { water: 1, earth: 0, fire: 0 };
-            _state.lastAllocatedElement = 'water';
+            _state.points = { water: 0, earth: 0, fire: 0 };
             this.resetBattleState();
             return true;
         },
@@ -456,8 +455,7 @@
                 earth: clampInt(points.earth, 0, MAX_ELEMENT_POINTS, 0),
                 fire: clampInt(points.fire, 0, MAX_ELEMENT_POINTS, 0)
             };
-            if (spentForPoints(next) < 1 ||
-                    spentForPoints(next) > _state.pointsEarned) {
+            if (spentForPoints(next) > _state.pointsEarned) {
                 return false;
             }
             for (var i = 0; i < ELEMENTS.length; i++) {

@@ -2785,24 +2785,13 @@
             return;
         }
         if (battler._isPixie && window.PixieBattle) {
-            // Pixie AI: decide at think start, telegraph with the
-            // enemy fake-thinking target line + announcement, then
-            // execute the database skill. No command menu.
-            if (step.thinkTimer == null) {
-                step._chosenAction = PixieBattle.chooseAction(this);
-                step.thinkTimer = enemyThinkFrames();
-                showThinkTargetLines(this, battler,
-                    step._chosenAction.targets);
-                BattleManager.announce(battler.name(),
-                    step._chosenAction.label || 'Sparkle');
-            }
-            if (step.thinkTimer > 0) {
-                step.thinkTimer--;
-                return;
-            }
+            // Pixie AI: no fake-thinking window and no target
+            // lines; both are troop-exclusive telegraphs. Decide
+            // and queue execution in the same update so party /
+            // troop turn transitions stay fast and fluid. The
+            // announcement fires once in _beginAction.
             hideThinkTargetLines(this);
-            var pixieAction = step._chosenAction;
-            step._chosenAction = null;
+            var pixieAction = PixieBattle.chooseAction(this);
             this._activeStep = null;
             this._insertNextStep({
                 kind: 'action_execute',

@@ -22,10 +22,9 @@
  *     no snake highlight);
  *   - one AI action per Pixie turn by PixieCore priority
  *     (tier weight + charge x2, tie water > earth > fire,
- *     anti-repeat unless no other valid action is available), telegraphed
- *     with the enemy fake-thinking target line (one 48f pulse +
- *     32f delay) and the announcement banner, then executed as
- *     the database skill chosen by PixieAI (highest unlocked
+ *     anti-repeat unless no other valid action is available), then
+ *     executed immediately as the database skill chosen by
+ *     PixieAI (highest unlocked
  *     tier first: fire 33/36/39, water 34/37/40, earth
  *     35/38/41; restriction/cooldown/target failure falls back
  *     to the previous tier) with its full animation, particles,
@@ -35,8 +34,10 @@
  *     cooldown in pixie turns (1 MP = 1 unavailable turn),
  *     counting from the next Pixie turn after use. Every
  *     unlocked ability with a cooldown starts the battle on a
- *     1-turn cooldown. No valid elemental ability produces the
- *     fallback skill 32; if that is also invalid, a no-effect
+ *     1-turn cooldown. No valid elemental ability (including
+ *     zero allocation after Reset) produces default skill 32,
+ *     targeted at the lowest-current-MP living party member
+ *     (random tie); if that is also invalid, a no-effect
  *     mote sparkle. Charge is gained only by an element with a
  *     valid off-cooldown ability that priority passed over for
  *     another element; cooldown/invalid elements and fallback
@@ -62,10 +63,12 @@
  * the target (fire: as a small fireball leaving an ember and
  * smoke trail), bursts in a small element explosion, waits
  * as residue, then reforms from a mote at her original
- * position. Water is
- * skipped while every ally is at full HP. Targeting:
- * water/earth lowest-HP party member, fire lowest-HP troop
- * member; Pixie never targets herself.
+ * position. Water HP healing is skipped while every ally
+ * is at full HP. Targeting: water/earth lowest-HP party
+ * member, fire lowest-HP troop member, default skill 32
+ * lowest-current-MP party member (random tie); Pixie never
+ * targets herself. Pixie has no fake-thinking delay and no
+ * target lines; both telegraphs are troop-exclusive.
  *
  * Battle end: defeat waits 20f, then Pixie turns into a mote
  * and evaporates (pixie_mote_evaporate preset). Victory turns
@@ -1086,8 +1089,8 @@
         }
         return best;
     }
-    // Called by BattleEngine at Pixie think start. Returns the
-    // action object executed after the telegraph window.
+    // Called by BattleEngine on Pixie's turn. Returns the
+    // action object queued for immediate execution.
     function chooseAction(scene) {
         var decision = PixieAI.chooseDecision();
         var skill = decision.skill;
@@ -1132,7 +1135,7 @@
 
     //-----------------------------------------------------------------
     // Scene hooks: action-row state, end sequences. BattleEngine
-    // owns roster/formation/think/execution integration.
+    // owns roster/formation/execution integration.
     //-----------------------------------------------------------------
     if (typeof Scene_Battle !== 'undefined' && Scene_Battle.prototype) {
         var _PB_start = Scene_Battle.prototype.start;
