@@ -73,10 +73,13 @@
  * tried; if that is also restricted/cooling/targetless, Pixie
  * performs the no-effect Sparkle.
  *
- * Cooldown is per ability, never per element: database MP cost
- * is the cooldown in Pixie turns (1 MP = 1 unavailable turn),
- * counting from the next Pixie turn after use. Every unlocked
- * ability with MP cost > 0 (fallback included) starts battle
+ * Cooldown is per ability, never per element. Author it with
+ * database MP cost (1 MP = 1 unavailable Pixie turn), or with
+ * a $cooldown:N / $pixie_cooldown:N skill note tag, which
+ * overrides MP cost. If MP cost is 0, TP cost is read as the
+ * cooldown instead. Counting starts from the next Pixie turn
+ * after use. Every unlocked ability with cooldown > 0
+ * (fallback included) starts battle
  * on a 1-turn cooldown. A lower tier therefore remains usable
  * while its higher tier cools down, and vice versa. Charge is
  * per element (PixieCore): the selected ability consumes the
@@ -187,8 +190,17 @@
         return skillById(skillIdFor(element, tier));
     }
     function cooldownTurnsOf(skill) {
-        return skill ? Math.max(0,
-            Math.floor(Number(skill.mpCost) || 0)) : 0;
+        if (!skill) return 0;
+        var note = String(skill.note || '');
+        var tagged = note.match(
+            /\$(?:pixie_)?cooldown\s*:\s*(-?\d+(?:\.\d+)?)/i);
+        if (tagged) {
+            return Math.max(0, Math.floor(Number(tagged[1]) || 0));
+        }
+        var mpCost = Math.max(0,
+            Math.floor(Number(skill.mpCost) || 0));
+        if (mpCost > 0) return mpCost;
+        return Math.max(0, Math.floor(Number(skill.tpCost) || 0));
     }
     function cooldownOf(skillId) {
         return Math.max(0, Math.floor(Number(_cooldowns[skillId]) || 0));
@@ -296,7 +308,9 @@
         var match;
         while ((match = re.exec(note)) !== null) {
             var tag = match[1].toLowerCase();
-            if (FLAG_TAGS[tag]) {
+            if (tag === 'pixie_cooldown') {
+                continue; // cooldown authoring, not a restriction
+            } else if (FLAG_TAGS[tag]) {
                 restrictions.push({ key: FLAG_TAGS[tag], value: true });
             } else if (RESTRICTION_TAGS[tag]) {
                 restrictions.push({
@@ -616,6 +630,9 @@
             return list;
         },
         cooldown: cooldownOf,
+        cooldownTurns: function(skillId) {
+            return cooldownTurnsOf(skillById(skillId));
+        },
         cooldownFor: function(element, tier) {
             return cooldownOf(skillIdFor(element, tier));
         },
@@ -639,9 +656,19 @@
                     cooldowns[id] = _cooldowns[id];
                 }
             }
+            var configuredCooldowns = {};
+            var allIds = [FALLBACK_SKILL_ID];
+            for (var e = 0; e < ELEMENTS.length; e++) {
+                allIds = allIds.concat(SKILL_IDS[ELEMENTS[e]]);
+            }
+            for (var i = 0; i < allIds.length; i++) {
+                configuredCooldowns[allIds[i]] =
+                    cooldownTurnsOf(skillById(allIds[i]));
+            }
             return {
                 skillIds: SKILL_IDS,
                 fallbackSkillId: FALLBACK_SKILL_ID,
+                configuredCooldowns: configuredCooldowns,
                 cooldowns: cooldowns
             };
         }
