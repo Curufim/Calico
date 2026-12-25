@@ -105,7 +105,16 @@
  * fireflies, dust_shaft, dust_puff, magical_cast, leaf_drift,
  * poison_bubbles, shadow_smoke, ground_splash, impact_sparks,
  * impact_spark, heal_motes, guard_spark, death_residue,
- * residue_heal, soul_departure.
+ * residue_heal, soul_departure, pixie_mote_evaporate,
+ * pixie_fireworks. The pixie presets are battle-end residue:
+ * defeat waits 20f in PixieBattle, then the sprite collapses
+ * to a mote and pixie_mote_evaporate (84f) carries it upward;
+ * victory arcs the mote across the battlefield spawning
+ * pixie_fireworks bursts (64f each). Manual spawn:
+ * ParticlePresets.spawn('pixie_mote_evaporate', x, y,
+ *   {space:'screen'}); ParticlePresets.spawn('pixie_fireworks',
+ *   x, y, {space:'screen', colorStart:0x41a6f6});
+ * audio:false silences fireworks.
  * soul_departure is a sequenced soul-release burst for defeated
  * enemies: all three mote variations spawn inside a central 16x16px
  * area around one bright core light, normal blend, each mote keeping
@@ -361,6 +370,36 @@
                 fieldResponse:0,
                 audio:{spawn:'Saint1',volume:45,pitch:100,
                     cooldown:0,maxConcurrent:2}},
+            // Pixie defeat/escape: mote evaporates upward, 84f.
+            // Sequenced sprite collapse lives in PixieBattle;
+            // this preset is the particle evaporation itself.
+            pixie_mote_evaporate: {images:['mote','mote_a','mote_b','glow'],
+                layer:'overlay',space:'screen',blend:'add',
+                interval:2,burstCount:3,duration:54,maxParticles:42,
+                shape:'circle',radius:14,lifeMin:42,lifeMax:84,
+                vxMin:-0.35,vxMax:0.35,vyMin:-1.15,vyMax:-0.45,
+                waveAmp:9,waveFreq:0.035,damping:0.985,
+                scaleStart:0.42,scaleEnd:0.08,
+                opacityStart:210,opacityEnd:0,
+                colorStart:0x73eff7,colorMid:0x41a6f6,colorEnd:0x29366f,
+                priority:'low',fieldResponse:0},
+            // Pixie victory: one firework burst, 64f. PixieBattle
+            // arcs the mote across the battlefield spawning these
+            // at staggered points with element/palette tints.
+            pixie_fireworks: {images:['spark_a','spark_b','spark_c','star_b','mote_a'],
+                layer:'overlay',space:'screen',blend:'add',
+                interval:999,burstCount:34,duration:2,maxParticles:44,
+                shape:'circle',radius:4,lifeMin:30,lifeMax:64,
+                speedMin:1.4,speedMax:4.2,angleMin:0,angleMax:360,
+                gravityY:0.055,damping:0.972,
+                scaleStart:0.5,scaleEnd:0.08,
+                opacityStart:245,opacityEnd:0,
+                colorStart:0xffcd75,colorMid:0xef7d57,colorEnd:0xb13e53,
+                trail:{interval:2,life:12,opacityStart:120,opacityEnd:0,
+                    scaleStart:0.3,scaleEnd:0.05},
+                priority:'low',fieldResponse:0,
+                audio:{spawn:'Explosion1',volume:34,pitch:122,
+                    cooldown:0,maxConcurrent:3}},
             residue_heal: residue(['petal_a','petal_b','star_b','mote'],[0xf4f4f4,0xb2eec7,0x247941],{blend:'add'})
         };
     }

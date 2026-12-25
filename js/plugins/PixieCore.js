@@ -2,12 +2,8 @@
  * @plugindesc v1.1 PixieCore: companion state, elemental point slots/tiers, charge/cooldown action priority, tutorial flags, save persistence.
  * @author
  *
- * @param Action Cooldown Turns
- * @type number
- * @min 0
- * @max 9
- * @desc Pixie turns an element action stays unavailable after use. beginTurn() ticks cooldowns.
- * @default 2
+ * Action cooldowns are supplied by PixieBattle from each
+ * database skill MP cost (1 MP = 1 unavailable pixie turn).
  *
  * @help
  * PixieCore.js
@@ -47,12 +43,16 @@
  * Action priority:
  *   Only allocated elements (points > 0) can act. Score is allocated
  *   points + current charge. Ties resolve water > earth > fire.
- *   commitAction(element) consumes that element charge, starts its
- *   cooldown, and grants +1 charge (cap 2) to every other allocated
- *   element. If every allocated action is cooling down, chooseAction()
- *   returns the fallback descriptor; commitFallback() grants +1 charge
- *   to allocated elements. Call beginTurn() once before choosing each
- *   pixie action to tick cooldowns down by one turn.
+ *   commitAction(element, cooldownTurns) consumes that element
+ *   charge (effect multiplier 1 + charge, +100% per charge),
+ *   starts its cooldown, and grants +1 charge (cap 2) to every
+ *   other allocated element. PixieBattle passes the database
+ *   skill MP cost as cooldownTurns: 1 MP = 1 unavailable pixie
+ *   turn, counting from the next pixie turn after use. If every
+ *   allocated action is cooling down, chooseAction() returns the
+ *   fallback descriptor; commitFallback() grants +1 charge to
+ *   allocated elements. Call beginTurn() once before choosing
+ *   each pixie action.
  *
  * Script API:
  *   PixieCore.unlock() / lock() / isUnlocked()
@@ -81,9 +81,7 @@
     var PLUGIN_NAME = 'PixieCore';
     var params = (typeof PluginManager !== 'undefined' &&
         PluginManager.parameters) ? PluginManager.parameters(PLUGIN_NAME) : {};
-    var ACTION_COOLDOWN_TURNS = Math.max(0, Math.min(9,
-        Math.round(Number(params['Action Cooldown Turns'] != null ?
-            params['Action Cooldown Turns'] : 2)) || 0));
+    var ACTION_COOLDOWN_TURNS = 0; // legacy descriptor only
 
     var ELEMENTS = ['water', 'earth', 'fire'];
     var TIER_COSTS = [0, 1, 3, 6];
@@ -116,6 +114,7 @@
             points: { water: 1, earth: 0, fire: 0 },
             charges: { water: 0, earth: 0, fire: 0 },
             cooldowns: { water: 0, earth: 0, fire: 0 },
+            cooldownFresh: { water: false, earth: false, fire: false },
             tutorialFlags: {},
             lastAllocatedElement: 'water',
             lastAction: null
@@ -156,6 +155,7 @@
         var rawTiers = raw.tiers || {};
         var charges = raw.charges || {};
         var cooldowns = raw.cooldowns || {};
+        var cooldownFresh = raw.cooldownFresh || {};
         for (var i = 0; i < ELEMENTS.length; i++) {
             var element = ELEMENTS[i];
             // Version 1 saves stored whole tiers; migrate each tier
@@ -168,9 +168,11 @@
             state.charges[element] = clampInt(charges[element], 0,
                 MAX_CHARGE, 0);
             state.cooldowns[element] = clampInt(cooldowns[element], 0, 99, 0);
+            state.cooldownFresh[element] = !!cooldownFresh[element] && state.cooldowns[element] > 0;
             if (state.points[element] <= 0) {
                 state.charges[element] = 0;
                 state.cooldowns[element] = 0;
+                state.cooldownFresh[element] = false;
             }
         }
         if (state.points.water < 1) state.points.water = 1;
@@ -266,6 +268,7 @@
                 points: _state.points[element],
             charge: charge,
             empowered: charge > 0,
+            multiplier: 1 + charge,
             score: allocatedPoints(element) + charge
         };
     }
@@ -375,6 +378,7 @@
             if (_state.points[key] <= 0) {
                 _state.charges[key] = 0;
                 _state.cooldowns[key] = 0;
+                _state.cooldownFresh[key] = false;
             }
             return true;
         },
@@ -403,6 +407,7 @@
                 if (next[element] <= 0) {
                     _state.charges[element] = 0;
                     _state.cooldowns[element] = 0;
+                    _state.cooldownFresh[element] = false;
                 }
             }
             _state.points = next;
@@ -439,6 +444,7 @@
             for (var i = 0; i < ELEMENTS.length; i++) {
                 _state.charges[ELEMENTS[i]] = 0;
                 _state.cooldowns[ELEMENTS[i]] = 0;
+                _state.cooldownFresh[ELEMENTS[i]] = false;
             }
             _state.lastAction = null;
             return true;
@@ -446,7 +452,11 @@
         beginTurn: function() {
             for (var i = 0; i < ELEMENTS.length; i++) {
                 var element = ELEMENTS[i];
-                if (_state.cooldowns[element] > 0) {
+                if (_state.cooldownFresh[element]) {
+                    // Cooldown starts counting on the next pixie
+                    // turn: that turn is unavailable, no tick yet.
+                    _state.cooldownFresh[element] = false;
+                } else if (_state.cooldowns[element] > 0) {
                     _state.cooldowns[element]--;
                 }
             }
@@ -458,7 +468,7 @@
             var queue = priorityQueue();
             return queue.length ? queue[0] : actionDescriptor(null);
         },
-        commitAction: function(element) {
+        commitAction: function(element, cooldownTurns) {
             var key = normalizeElement(element);
             if (!_state.unlocked || !key || _state.points[key] <= 0 ||
                     _state.cooldowns[key] > 0) {
@@ -466,7 +476,8 @@
             }
             var descriptor = actionDescriptor(key);
             _state.charges[key] = 0;
-            _state.cooldowns[key] = ACTION_COOLDOWN_TURNS;
+            _state.cooldowns[key] = clampInt(cooldownTurns, 0, 99, 0);
+            _state.cooldownFresh[key] = _state.cooldowns[key] > 0;
             grantChargeToOthers(key);
             _state.lastAction = key;
             return descriptor;

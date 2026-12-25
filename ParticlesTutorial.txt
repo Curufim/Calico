@@ -1825,3 +1825,17 @@ Before keeping an effect:
 [ ] Map005 or in-game visual check completed in motion.
 [ ] Native MV frame rate checked under worst expected load.
 [ ] Skill/status timing not assumed automatic; authoring route is explicit.
+
+26. PIXIE BATTLE-END PRESETS
+----------------------------
+pixie_mote_evaporate (84f particle life, overlay/screen, add):
+Pixie defeat waits 20f in PixieBattle, collapses to a mote, then
+this preset evaporates it upward. Escape reuses it immediately.
+Manual: ParticlePresets.spawn('pixie_mote_evaporate', x, y,
+  {space:'screen', colorStart:0x41a6f6});
+pixie_fireworks (64f per burst, overlay/screen, add): victory
+arcs the Pixie mote across the battlefield spawning staggered
+bursts. Manual: ParticlePresets.spawn('pixie_fireworks', x, y,
+  {space:'screen', colorStart:0xffcd75});
+audio:false silences fireworks. No skill hookup; PixieBattle
+battle-end event only.

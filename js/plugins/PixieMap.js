@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.0 PixieMap: particle-like map follower, directional state sheet, Y-sorted layer, glow/trail, cutscene visibility, discovery hooks.
+ * @plugindesc v1.2 PixieMap: elastic arc-following map pixie, idle roaming, directional state sheet, Y-sorted layer, glow/trail, cutscene visibility, discovery hooks.
  * @author
  *
  * @help
@@ -30,12 +30,30 @@
  * crossfade. Bitmap.load is used directly so missing optional art
  * never poisons ImageManager readiness.
  *
+ * Movement:
+ *   Pixie trails behind with momentum: the shoulder anchor itself
+ *   swings slowly around the player, velocity turns in arcs rather
+ *   than snapping to a new heading, and arrival uses a long, soft
+ *   deceleration with a slight elastic settle. The resting position
+ *   is tentative, drifting a few pixels around its slot instead of
+ *   locking to it. Speed and turning stretch/lean the sprite.
+ *
  * Visibility:
  *   Locked pixie never shows. Default mode is auto: visible on map,
  *   hidden while a map event/cutscene is running. Scripted scenes
  *   may force show/hide; auto restores event-driven behavior.
  *
+ * Idle roaming:
+ *   After 10-14s of player idleness Pixie may roam for a few
+ *   seconds, at most once every 30s, inspect either an empty
+ *   nearby tile or a nearby visible event, then return. Events
+ *   whose note contains $nocursor are ignored. Arc, S-curve,
+ *   loop, and zigzag paths
+ *   vary between trips. Player movement, an event/cutscene,
+ *   hiding, discovery, or retreat cancels roaming into follow.
+ *
  * Plugin commands:
+ *   PixieRoam [empty|event] start roaming now (authoring/test)
  *   PixieMapShow       force visible (even during cutscene)
  *   PixieMapHide       force hidden
  *   PixieMapAuto       restore auto cutscene behavior
@@ -44,6 +62,7 @@
  *
  * Script API:
  *   PixieMap.show() / hide() / auto() / mode() / isVisible()
+ *   PixieMap.roamNow('empty'|'event') / cancelRoam()
  *   PixieMap.discovery(key, options) -> bool fired
  *     options: { once: true|false } default once per key, stored
  *     as PixieCore tutorial flag "discovery:<key>".
@@ -74,12 +93,23 @@
     var HOVER_Y = 34;          // px above ground anchor
     var FOLLOW_BACK = 0.72;    // tiles behind player facing
     var FOLLOW_SIDE = 0.38;    // tiles perpendicular offset
-    var SPRING = 0.045;
-    var DAMPING = 0.82;
+    var FOLLOW_MAX_SPEED = 0.108;  // tiles/frame, catch-up ceiling
+    var FOLLOW_BRAKE_RADIUS = 0.62; // long soft arrival
+    var FOLLOW_ACCEL = 0.0020;     // tiles/frame^2, gentle start
+    var FOLLOW_DECEL = 0.0022;     // long glide, still controlled
+    var FOLLOW_TURN = 0.050;       // radians/frame at speed
+    var ANCHOR_SWING = 0.016;      // shoulder anchor arc rate
     var SNAP_TILES = 6;
     var TRAIL_MAX = 18;
     var TRAIL_LIFE = 26;
     var FADE_FRAMES = 14;
+    var ROAM_IDLE_MIN = 600;       // 10s at 60fps
+    var ROAM_IDLE_VARIANCE = 240;  // +0-4s noise
+    var ROAM_MIN_INTERVAL = 1800;  // start-to-start, 30s at 60fps
+    var ROAM_SPEED = 0.030;        // tiles/frame, ~1.4px/frame
+    var ROAM_INSPECT_MIN = 90;
+    var ROAM_INSPECT_VARIANCE = 60;
+    var ROAM_PATHS = ['arc', 's-curve', 'loop', 'zigzag'];
 
     var _mode = 'auto';        // auto | show | hide
     var _discoveryHandlers = [];
@@ -89,6 +119,9 @@
     var _glowBitmaps = {};
     var _moteBitmaps = {};
     var _shadowBitmap = null;
+    var _activeSprite = null;
+    var _lastRoamType = '';
+    var _lastRoamPath = -1;
 
     function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 
@@ -256,6 +289,21 @@
         bmp._setDirty();
     }
 
+    function eventNote(ev) {
+        var data = ev && ev.event ? ev.event() : null;
+        return data && data.note ? String(data.note) : '';
+    }
+
+    function eventInspectable(ev) {
+        if (!ev || ev._erased) return false;
+        if (eventNote(ev).indexOf('$nocursor') >= 0) return false;
+        var page = ev.page ? ev.page() : null;
+        if (!page) return false;
+        var image = page.image || {};
+        // Invisible trigger/autorun helpers are not sights to inspect.
+        return !!(image.characterName || image.tileId > 0);
+    }
+
     function desiredVisible() {
         if (!PixieCore.isUnlocked()) return false;
         if (_retreat) return true;
@@ -286,6 +334,20 @@
         this._worldY = null;
         this._velX = 0;
         this._velY = 0;
+        this._offsetX = null;  // smoothed shoulder anchor offset
+        this._offsetY = null;
+        this._headingX = 0;    // smoothed travel heading (unit)
+        this._headingY = 1;
+        this._playerVelX = 0;
+        this._playerVelY = 0;
+        this._motionPrevPlayerX = null;
+        this._motionPrevPlayerY = null;
+        this._stretch = 0;
+        this._stretchVel = 0;
+        this._lean = 0;
+        this._leanVel = 0;
+        this._motionAccel = 0;
+        this._turnAmount = 0;
         this._facing = 'south';
         this._opacity = 0;
         this._artName = '';
@@ -293,6 +355,15 @@
         this._ghostFrame = 0;
         this._trailTimer = 0;
         this._mapId = -1;
+        this._idleFrames = 0;
+        this._idleThreshold = ROAM_IDLE_MIN +
+            Math.floor(Math.random() * ROAM_IDLE_VARIANCE);
+        this._roamCooldown = 0;
+        this._roam = null;
+        this._lastPlayerX = null;
+        this._lastPlayerY = null;
+        this._lastPlayerDir = 0;
+        _activeSprite = this;
 
         this._shadow = new Sprite(shadowBitmap());
         this._shadow.anchor.x = 0.5;
@@ -345,7 +416,7 @@
         }
     };
 
-    Sprite_PixieMap.prototype._target = function() {
+    Sprite_PixieMap.prototype._desiredOffset = function() {
         var p = $gamePlayer;
         var dir = p.direction ? p.direction() : 2;
         var dx = 0, dy = 0;
@@ -356,8 +427,36 @@
         // Behind facing, offset to one shoulder so Pixie stays
         // visible beside the player instead of under the sprite.
         return {
-            x: p._realX - dx * FOLLOW_BACK - dy * FOLLOW_SIDE,
-            y: p._realY - dy * FOLLOW_BACK + dx * FOLLOW_SIDE - 0.25
+            x: -dx * FOLLOW_BACK - dy * FOLLOW_SIDE,
+            y: -dy * FOLLOW_BACK + dx * FOLLOW_SIDE - 0.25
+        };
+    };
+
+    Sprite_PixieMap.prototype._target = function() {
+        var o = this._desiredOffset();
+        return { x: $gamePlayer._realX + o.x,
+                 y: $gamePlayer._realY + o.y };
+    };
+
+    // Tentative resting slot: the shoulder offset swings slowly
+    // around the player on turns (arc, not teleport), and the slot
+    // itself drifts a few pixels so Pixie never locks rigidly.
+    Sprite_PixieMap.prototype._tentativeTarget = function(playerSpeed) {
+        var desired = this._desiredOffset();
+        if (this._offsetX === null) {
+            this._offsetX = desired.x;
+            this._offsetY = desired.y;
+        }
+        var rate = ANCHOR_SWING * (playerSpeed > 0.01 ? 1.35 : 0.8);
+        this._offsetX += (desired.x - this._offsetX) * rate;
+        this._offsetY += (desired.y - this._offsetY) * rate;
+        var drift = playerSpeed > 0.01 ? 0.035 : 0.075;
+        return {
+            x: $gamePlayer._realX + this._offsetX +
+                Math.sin(this._tick * 0.011) * drift +
+                Math.sin(this._tick * 0.0047 + 1.7) * drift * 0.6,
+            y: $gamePlayer._realY + this._offsetY +
+                Math.cos(this._tick * 0.0093 + 0.6) * drift * 0.72
         };
     };
 
@@ -367,6 +466,373 @@
         this._worldY = t.y;
         this._velX = 0;
         this._velY = 0;
+        var o = this._desiredOffset();
+        this._offsetX = o.x;
+        this._offsetY = o.y;
+        this._playerVelX = 0;
+        this._playerVelY = 0;
+        this._motionPrevPlayerX = $gamePlayer._realX;
+        this._motionPrevPlayerY = $gamePlayer._realY;
+        this._stretch = 0;
+        this._stretchVel = 0;
+        this._lean = 0;
+        this._leanVel = 0;
+    };
+
+
+    Sprite_PixieMap.prototype._cancelRoam = function(resetIdle) {
+        this._roam = null;
+        if (resetIdle) {
+            this._idleFrames = 0;
+            this._idleThreshold = ROAM_IDLE_MIN +
+                Math.floor(Math.random() * ROAM_IDLE_VARIANCE);
+        }
+    };
+
+    Sprite_PixieMap.prototype._emptyTileTarget = function() {
+        var px = Math.round($gamePlayer._realX);
+        var py = Math.round($gamePlayer._realY);
+        var candidates = [];
+        for (var dy = -4; dy <= 4; dy++) {
+            for (var dx = -4; dx <= 4; dx++) {
+                var dist = Math.sqrt(dx * dx + dy * dy);
+                if (dist < 2 || dist > 4.25) continue;
+                var x = px + dx, y = py + dy;
+                if (!$gameMap.isValid(x, y)) continue;
+                if ($gameMap.eventsXy(x, y).length > 0) continue;
+                var passable = $gameMap.isPassable(x, y, 2) ||
+                    $gameMap.isPassable(x, y, 4) ||
+                    $gameMap.isPassable(x, y, 6) ||
+                    $gameMap.isPassable(x, y, 8);
+                if (!passable) continue;
+                candidates.push({ x: x, y: y - 0.12, tileX: x, tileY: y,
+                    focusX: x, focusY: y, dist: dist });
+            }
+        }
+        if (!candidates.length) return null;
+        return candidates[Math.floor(Math.random() * candidates.length)];
+    };
+
+    Sprite_PixieMap.prototype._eventTarget = function() {
+        var events = $gameMap.events ? $gameMap.events() : [];
+        var candidates = [];
+        for (var i = 0; i < events.length; i++) {
+            var ev = events[i];
+            if (!eventInspectable(ev)) continue;
+            var dx = ev._realX - $gamePlayer._realX;
+            var dy = ev._realY - $gamePlayer._realY;
+            var dist = Math.sqrt(dx * dx + dy * dy);
+            if (dist < 1.2 || dist > 5.25) continue;
+            candidates.push({ event: ev, dist: dist });
+        }
+        if (!candidates.length) return null;
+        candidates.sort(function(a, b) { return a.dist - b.dist; });
+        // Prefer nearby sights without always choosing the nearest.
+        var pool = candidates.slice(0, Math.min(4, candidates.length));
+        var chosen = pool[Math.floor(Math.random() * pool.length)];
+        return this._eventHoverPoint(chosen.event);
+    };
+
+    Sprite_PixieMap.prototype._eventHoverPoint = function(ev) {
+        // Hover on the player-facing side, clear of the event sprite.
+        var dx = $gamePlayer._realX - ev._realX;
+        var dy = $gamePlayer._realY - ev._realY;
+        var len = Math.sqrt(dx * dx + dy * dy) || 1;
+        return {
+            x: ev._realX + dx / len * 0.62,
+            y: ev._realY + dy / len * 0.42 - 0.38,
+            focusX: ev._realX,
+            focusY: ev._realY,
+            event: ev,
+            eventId: ev.eventId ? ev.eventId() : 0
+        };
+    };
+
+    Sprite_PixieMap.prototype._roamWaypoints = function(from, to, path) {
+        var dx = to.x - from.x, dy = to.y - from.y;
+        var len = Math.sqrt(dx * dx + dy * dy) || 1;
+        var px = -dy / len, py = dx / len;
+        var side = Math.random() < 0.5 ? -1 : 1;
+        function point(t, offset) {
+            return { x: from.x + dx * t + px * offset * side,
+                     y: from.y + dy * t + py * offset * side };
+        }
+        var points;
+        if (path === 1) {          // S-curve
+            points = [point(0.32, 0.55), point(0.68, -0.55)];
+        } else if (path === 2) {   // loose loop / overshoot arc
+            points = [point(0.28, 0.85), point(0.62, 0.95),
+                      point(0.92, 0.28)];
+        } else if (path === 3) {   // gentle zigzag
+            points = [point(0.25, 0.45), point(0.5, -0.45),
+                      point(0.75, 0.35)];
+        } else {                   // arc
+            points = [point(0.5, 0.72)];
+        }
+        points.push({ x: to.x, y: to.y });
+        return points;
+    };
+
+    Sprite_PixieMap.prototype.startRoam = function(type) {
+        if (!desiredVisible() || _retreat || _reaction > 0 ||
+                this._worldX === null) return false;
+        var empty = null, event = null;
+        if (type !== 'event') empty = this._emptyTileTarget();
+        if (type !== 'empty') event = this._eventTarget();
+        var chosenType = type;
+        if (type !== 'empty' && type !== 'event') {
+            if (empty && event) {
+                // Alternate when possible so both curiosities show.
+                if (_lastRoamType === 'empty') chosenType = 'event';
+                else if (_lastRoamType === 'event') chosenType = 'empty';
+                else chosenType = Math.random() < 0.55 ? 'event' : 'empty';
+            } else {
+                chosenType = event ? 'event' : 'empty';
+            }
+        }
+        var target = chosenType === 'event' ? event : empty;
+        if (!target) {
+            target = event || empty;
+            chosenType = event ? 'event' : 'empty';
+        }
+        if (!target) return false;
+        var path = Math.floor(Math.random() * ROAM_PATHS.length);
+        if (path === _lastRoamPath) path = (path + 1) % ROAM_PATHS.length;
+        _lastRoamPath = path;
+        _lastRoamType = chosenType;
+        this._roam = {
+            type: chosenType,
+            phase: 'out',
+            path: ROAM_PATHS[path],
+            pathIndex: path,
+            target: target,
+            waypoints: this._roamWaypoints(
+                { x: this._worldX, y: this._worldY }, target, path),
+            waypoint: 0,
+            inspectFrames: ROAM_INSPECT_MIN +
+                Math.floor(Math.random() * ROAM_INSPECT_VARIANCE),
+            inspectTick: 0,
+            frames: 0
+        };
+        this._idleFrames = 0;
+        this._roamCooldown = ROAM_MIN_INTERVAL;
+        return true;
+    };
+
+    // Momentum steering: velocity direction rotates toward the
+    // desired direction at a capped rate (wide arcs at speed,
+    // tighter when slow) and speed changes under separate gentle
+    // acceleration / slower deceleration caps. Returns nothing;
+    // records accel/turn for elastic stretch.
+    Sprite_PixieMap.prototype._steerVelocity = function(
+            desiredX, desiredY, accel, decel, turnRate) {
+        var speed = Math.sqrt(this._velX * this._velX +
+            this._velY * this._velY);
+        var desiredSpeed = Math.sqrt(desiredX * desiredX +
+            desiredY * desiredY);
+        var oldSpeed = speed;
+        var alignment = 1;
+        this._turnAmount = 0;
+        if (desiredSpeed > 0.0001) {
+            var targetAngle = Math.atan2(desiredY, desiredX);
+            if (speed > 0.0001) {
+                var angle = Math.atan2(this._velY, this._velX);
+                var diff = targetAngle - angle;
+                while (diff > Math.PI) diff -= Math.PI * 2;
+                while (diff < -Math.PI) diff += Math.PI * 2;
+                alignment = Math.cos(diff);
+                // Faster travel turns wider; near-hover can pivot.
+                var maxTurn = turnRate *
+                    clamp(0.055 / Math.max(speed, 0.02), 0.55, 2.2);
+                var turn = clamp(diff, -maxTurn, maxTurn);
+                angle += turn;
+                this._turnAmount = Math.abs(turn);
+                this._velX = Math.cos(angle) * speed;
+                this._velY = Math.sin(angle) * speed;
+            } else {
+                this._velX = desiredX / desiredSpeed * 0.0001;
+                this._velY = desiredY / desiredSpeed * 0.0001;
+                speed = 0.0001;
+            }
+        }
+        // Brake into turns: thrusting at full speed while the
+        // heading is still swinging wide would slingshot Pixie
+        // into a growing orbit instead of an arc back.
+        var effectiveSpeed = desiredSpeed;
+        if (speed > 0.012) {
+            effectiveSpeed = desiredSpeed * (alignment < 0 ? 0.20 :
+                0.45 + 0.55 * alignment);
+        }
+        var rate = effectiveSpeed > speed ? accel : decel;
+        var newSpeed = speed + clamp(effectiveSpeed - speed, -rate, rate);
+        if (newSpeed < 0.0001) {
+            this._velX = 0;
+            this._velY = 0;
+        } else if (speed > 0.0001) {
+            var scale = newSpeed / speed;
+            this._velX *= scale;
+            this._velY *= scale;
+        }
+        this._motionAccel = Math.abs(newSpeed - oldSpeed);
+        var finalSpeed = Math.sqrt(this._velX * this._velX +
+            this._velY * this._velY);
+        if (finalSpeed > 0.004) {
+            // Heading trails velocity, so facing changes lag turns.
+            var hx = this._headingX + (this._velX / finalSpeed -
+                this._headingX) * 0.045;
+            var hy = this._headingY + (this._velY / finalSpeed -
+                this._headingY) * 0.045;
+            var hLen = Math.sqrt(hx * hx + hy * hy) || 1;
+            this._headingX = hx / hLen;
+            this._headingY = hy / hLen;
+            this._updateFacing();
+        }
+    };
+
+    // Facing hysteresis: the current axis holds until the other
+    // clearly dominates, preventing diagonal flicker mid-arc.
+    Sprite_PixieMap.prototype._updateFacing = function() {
+        var ax = Math.abs(this._headingX);
+        var ay = Math.abs(this._headingY);
+        var horizontal = this._facing === 'west' ||
+            this._facing === 'east';
+        if (horizontal && ay > ax * 1.35) {
+            this._facing = this._headingY < 0 ? 'north' : 'south';
+        } else if (!horizontal && ax > ay * 1.35) {
+            this._facing = this._headingX < 0 ? 'west' : 'east';
+        } else if (horizontal && ax > 0.2) {
+            this._facing = this._headingX < 0 ? 'west' : 'east';
+        } else if (!horizontal && ay > 0.2) {
+            this._facing = this._headingY < 0 ? 'north' : 'south';
+        }
+    };
+
+    Sprite_PixieMap.prototype._steerTo = function(point, speedScale) {
+        var dx = point.x - this._worldX;
+        var dy = point.y - this._worldY;
+        var dist = Math.sqrt(dx * dx + dy * dy);
+        // Long braking curve: speed eases down well before arrival.
+        var speed = ROAM_SPEED * (speedScale || 1) *
+            (1 - Math.exp(-dist / 0.72));
+        if (dist > 0.16) speed = Math.max(speed, 0.007);
+        var desiredX = dist > 0.001 ? dx / dist * speed : 0;
+        var desiredY = dist > 0.001 ? dy / dist * speed : 0;
+        this._steerVelocity(desiredX, desiredY,
+            0.0011, 0.0014, 0.042);
+        this._worldX += this._velX;
+        this._worldY += this._velY;
+        return dist;
+    };
+
+    Sprite_PixieMap.prototype._faceToward = function(x, y) {
+        // Inspect focus only nudges heading; facing follows with lag.
+        var dx = x - this._worldX, dy = y - this._worldY;
+        var len = Math.sqrt(dx * dx + dy * dy);
+        if (len < 0.01) return;
+        var hx = this._headingX + (dx / len - this._headingX) * 0.03;
+        var hy = this._headingY + (dy / len - this._headingY) * 0.03;
+        var hLen = Math.sqrt(hx * hx + hy * hy) || 1;
+        this._headingX = hx / hLen;
+        this._headingY = hy / hLen;
+        this._updateFacing();
+    };
+
+    Sprite_PixieMap.prototype._updateRoam = function() {
+        var roam = this._roam;
+        if (!roam) return false;
+        roam.frames++;
+        if (roam.type === 'event') {
+            if (!eventInspectable(roam.target.event)) {
+                this._cancelRoam(true);
+                return false;
+            }
+            var hover = this._eventHoverPoint(roam.target.event);
+            roam.target.x = hover.x;
+            roam.target.y = hover.y;
+            roam.target.focusX = hover.focusX;
+            roam.target.focusY = hover.focusY;
+            if (roam.phase === 'out') {
+                var last = roam.waypoints[roam.waypoints.length - 1];
+                last.x = hover.x;
+                last.y = hover.y;
+            }
+        }
+        if (roam.phase === 'inspect') {
+            roam.inspectTick++;
+            var orbit = roam.inspectTick * 0.045;
+            var point = {
+                x: roam.target.x + Math.cos(orbit) * 0.13,
+                y: roam.target.y + Math.sin(orbit) * 0.07
+            };
+            this._steerTo(point, 0.42);
+            this._faceToward(roam.target.focusX, roam.target.focusY);
+            if (roam.inspectTick >= roam.inspectFrames) {
+                var home = this._target();
+                var returnPath = (roam.pathIndex + 1 +
+                    Math.floor(Math.random() * (ROAM_PATHS.length - 1))) %
+                    ROAM_PATHS.length;
+                roam.phase = 'return';
+                roam.returnPath = ROAM_PATHS[returnPath];
+                roam.waypoints = this._roamWaypoints(
+                    { x: this._worldX, y: this._worldY }, home, returnPath);
+                roam.waypoint = 0;
+            }
+            return true;
+        }
+        var waypoint = roam.waypoints[roam.waypoint];
+        if (!waypoint) {
+            if (roam.phase === 'out') {
+                roam.phase = 'inspect';
+                roam.inspectTick = 0;
+            } else {
+                this._roam = null;
+                this._idleFrames = 0;
+                this._idleThreshold = ROAM_IDLE_MIN +
+                    Math.floor(Math.random() * ROAM_IDLE_VARIANCE);
+            }
+            return true;
+        }
+        var dist = this._steerTo(waypoint, roam.phase === 'return' ? 1.12 : 1);
+        var isFinal = roam.waypoint === roam.waypoints.length - 1;
+        // Generous acceptance rounds waypoint corners into arcs.
+        if (dist < (isFinal ? 0.17 : 0.34)) roam.waypoint++;
+        return true;
+    };
+
+    Sprite_PixieMap.prototype._updateIdleRoam = function(want) {
+        var p = $gamePlayer;
+        var moved = this._lastPlayerX !== null &&
+            (Math.abs(p._realX - this._lastPlayerX) > 0.001 ||
+             Math.abs(p._realY - this._lastPlayerY) > 0.001);
+        var turned = this._lastPlayerDir !== 0 &&
+            p.direction && p.direction() !== this._lastPlayerDir;
+        this._lastPlayerX = p._realX;
+        this._lastPlayerY = p._realY;
+        this._lastPlayerDir = p.direction ? p.direction() : 0;
+        if (this._roamCooldown > 0) this._roamCooldown--;
+        if (!want || _retreat || _reaction > 0 ||
+                ($gameMap.isEventRunning && $gameMap.isEventRunning()) ||
+                (typeof $gameMessage !== 'undefined' && $gameMessage &&
+                 $gameMessage.isBusy && $gameMessage.isBusy())) {
+            this._cancelRoam(true);
+            return;
+        }
+        if (moved || turned) {
+            // Input interrupts roaming immediately into normal follow.
+            this._cancelRoam(true);
+            return;
+        }
+        if (this._roam) return;
+        if (this._idleFrames < this._idleThreshold) {
+            this._idleFrames++;
+        }
+        if (this._roamCooldown <= 0 &&
+                this._idleFrames >= this._idleThreshold) {
+            if (!this.startRoam()) {
+                // No suitable sight: retry after a shorter pause.
+                this._idleFrames = Math.max(0, this._idleThreshold - 240);
+            }
+        }
     };
 
     Sprite_PixieMap.prototype._updateMotion = function() {
@@ -376,24 +842,98 @@
                 Math.abs(t.x - this._worldX) > SNAP_TILES ||
                 Math.abs(t.y - this._worldY) > SNAP_TILES) {
             this._mapId = mapId;
+            this._cancelRoam(true);
             this._snapToTarget();
             return;
         }
         this._mapId = mapId;
-        // Spring toward target; velocity retained for facing/trail.
-        this._velX = (this._velX + (t.x - this._worldX) * SPRING) * DAMPING;
-        this._velY = (this._velY + (t.y - this._worldY) * SPRING) * DAMPING;
+        // Smoothed player velocity: partial feed-forward keeps Pixie
+        // trailing smoothly instead of chasing a jumping slot.
+        if (this._motionPrevPlayerX !== null) {
+            var pvx = $gamePlayer._realX - this._motionPrevPlayerX;
+            var pvy = $gamePlayer._realY - this._motionPrevPlayerY;
+            if (Math.abs(pvx) > 1 || Math.abs(pvy) > 1) {
+                pvx = 0; pvy = 0;
+            }
+            this._playerVelX += (pvx - this._playerVelX) * 0.10;
+            this._playerVelY += (pvy - this._playerVelY) * 0.10;
+        }
+        this._motionPrevPlayerX = $gamePlayer._realX;
+        this._motionPrevPlayerY = $gamePlayer._realY;
+        if (this._updateRoam()) return;
+
+        var playerSpeed = Math.sqrt(this._playerVelX * this._playerVelX +
+            this._playerVelY * this._playerVelY);
+        var slot = this._tentativeTarget(playerSpeed);
+        var dx = slot.x - this._worldX;
+        var dy = slot.y - this._worldY;
+        var dist = Math.sqrt(dx * dx + dy * dy);
+        // Desired speed rises gently with distance (lag while the
+        // player moves), then brakes over a long radius so stopping
+        // is a slow glide into the slot, with momentum overshoot
+        // absorbed by the elastic settle below.
+        var maxSpeed = FOLLOW_MAX_SPEED *
+            (1 + clamp((dist - 1.4) * 0.22, 0, 0.45));
+        var desiredSpeed = maxSpeed *
+            (1 - Math.exp(-dist / FOLLOW_BRAKE_RADIUS));
+        var desiredX = 0, desiredY = 0;
+        if (dist > 0.001) {
+            desiredX = dx / dist * desiredSpeed;
+            desiredY = dy / dist * desiredSpeed;
+        }
+        desiredX += this._playerVelX * 0.38;
+        desiredY += this._playerVelY * 0.38;
+        var desiredLen = Math.sqrt(desiredX * desiredX +
+            desiredY * desiredY);
+        if (desiredLen > maxSpeed) {
+            desiredX *= maxSpeed / desiredLen;
+            desiredY *= maxSpeed / desiredLen;
+        }
+        if (playerSpeed < 0.004 && dist < 0.30) {
+            // Elastic settle: weak spring lets Pixie drift past the
+            // tentative slot and ease back instead of parking dead.
+            desiredX = dx * 0.045;
+            desiredY = dy * 0.045;
+        }
+        this._steerVelocity(desiredX, desiredY,
+            FOLLOW_ACCEL, FOLLOW_DECEL, FOLLOW_TURN);
         this._worldX += this._velX;
         this._worldY += this._velY;
+    };
+
+    // Elastic body language: stretch along travel, squash across,
+    // lean into lateral motion/turns. Both run on under-damped
+    // springs so changes overshoot slightly and settle.
+    Sprite_PixieMap.prototype._updateElastic = function() {
         var speed = Math.sqrt(this._velX * this._velX +
             this._velY * this._velY);
-        if (speed > 0.012) {
-            if (Math.abs(this._velX) > Math.abs(this._velY)) {
-                this._facing = this._velX < 0 ? 'west' : 'east';
-            } else {
-                this._facing = this._velY < 0 ? 'north' : 'south';
-            }
+        var targetStretch = clamp(speed * 1.15 +
+            this._motionAccel * 26 + this._turnAmount * 0.55, 0, 0.17);
+        this._stretchVel += (targetStretch - this._stretch) * 0.055;
+        this._stretchVel *= 0.80;
+        this._stretch += this._stretchVel;
+        var targetLean = clamp(this._velX * 1.55, -0.17, 0.17);
+        this._leanVel += (targetLean - this._lean) * 0.045;
+        this._leanVel *= 0.82;
+        this._lean += this._leanVel;
+        var stretch = clamp(this._stretch, -0.05, 0.20);
+        var sx, sy;
+        if (Math.abs(this._velX) >= Math.abs(this._velY)) {
+            sx = 1 + stretch;
+            sy = 1 - stretch * 0.55;
+        } else {
+            sx = 1 - stretch * 0.55;
+            sy = 1 + stretch;
         }
+        var sprites = [this._body, this._ghost, this._fallback];
+        for (var i = 0; i < sprites.length; i++) {
+            sprites[i].scale.x = sx;
+            sprites[i].scale.y = sy;
+            sprites[i].rotation = this._lean;
+        }
+        this._shadow.scale.x = 1 + stretch * 0.55;
+        this._shadow.scale.y = 1 - stretch * 0.20;
+        return stretch;
     };
 
     Sprite_PixieMap.prototype._spawnTrail = function(el) {
@@ -416,10 +956,12 @@
         var speed = Math.sqrt(this._velX * this._velX +
             this._velY * this._velY);
         this._trailTimer--;
+        var inspecting = !!(this._roam &&
+            this._roam.phase === 'inspect');
         if (visible && this._opacity > 160 && this._trailTimer <= 0 &&
-                (speed > 0.008 || _reaction > 0)) {
+                (speed > 0.008 || _reaction > 0 || inspecting)) {
             this._spawnTrail(el);
-            this._trailTimer = _reaction > 0 ? 2 : 4;
+            this._trailTimer = _reaction > 0 ? 2 : (inspecting ? 7 : 4);
         }
         for (var i = 0; i < this._trail.length; i++) {
             var s = this._trail[i];
@@ -488,9 +1030,11 @@
         this._opacity = clamp(this._opacity + (want ? step : -step), 0, 255);
         this.visible = this._opacity > 0;
         if (!this.visible) {
+            this._cancelRoam(true);
             this._updateTrail(false, el);
             return;
         }
+        this._updateIdleRoam(want);
         this._updateMotion();
 
         var tw = $gameMap.tileWidth();
@@ -525,6 +1069,7 @@
         var frameCount = FRAME_COUNTS[row] || 4;
         var frame = Math.floor(this._tick / 6) % frameCount;
         this._applyArt(el, row, frame);
+        var stretch = this._updateElastic();
         this._body.y = bodyY;
         this._ghost.y = bodyY;
         this._fallback.y = bodyY + 22; // anchor bottom of 44px canvas
@@ -534,9 +1079,11 @@
         this._glow.bitmap = glowBitmap(el);
         this._glow.y = bodyY - 14;
         var pulse = 0.82 + Math.sin(this._tick * 0.09) * 0.14;
-        this._glow.scale.x = pulse;
-        this._glow.scale.y = pulse;
-        this._glow.opacity = Math.round(88 + (_reaction > 0 ? 70 : 0));
+        this._glow.scale.x = pulse * (1 + stretch * 0.45);
+        this._glow.scale.y = pulse * (1 + stretch * 0.20);
+        this._glow.rotation = this._lean * 0.6;
+        this._glow.opacity = Math.round(88 + (_reaction > 0 ? 70 :
+            (this._roam && this._roam.phase === 'inspect' ? 34 : 0)));
         this._updateTrail(true, el);
     };
 
@@ -570,6 +1117,7 @@
         var flag = 'discovery:' + key;
         if (once && PixieCore.tutorialFlag(flag)) return false;
         if (once) PixieCore.setTutorialFlag(flag, true);
+        if (_activeSprite) _activeSprite._cancelRoam(true);
         _reaction = 48;
         var handlers = _discoveryHandlers.slice();
         for (var i = 0; i < handlers.length; i++) {
@@ -588,10 +1136,22 @@
             files: ['pixie', 'pixie_water', 'pixie_earth', 'pixie_fire']
         },
         show: function() { _mode = 'show'; _retreat = null; },
-        hide: function() { _mode = 'hide'; },
+        hide: function() { _mode = 'hide'; if (_activeSprite) _activeSprite._cancelRoam(true); },
         auto: function() { _mode = 'auto'; _retreat = null; },
         mode: function() { return _mode; },
         isVisible: desiredVisible,
+        roamNow: function(type) {
+            var scene = typeof SceneManager !== 'undefined' ?
+                SceneManager._scene : null;
+            if (!scene || !scene._spriteset ||
+                    scene._spriteset._pixieSprite !== _activeSprite) {
+                return false;
+            }
+            return !!(_activeSprite && _activeSprite.startRoam(type));
+        },
+        cancelRoam: function() {
+            if (_activeSprite) _activeSprite._cancelRoam(true);
+        },
         discovery: discovery,
         onDiscovery: function(handler) {
             if (typeof handler !== 'function') return function() {};
@@ -606,6 +1166,7 @@
                 if (onDone) onDone();
                 return;
             }
+            if (_activeSprite) _activeSprite._cancelRoam(true);
             _retreat = { frame: 0, onDone: onDone || null };
         },
         cancelRetreat: function() { _retreat = null; },
@@ -617,7 +1178,29 @@
                 element: element(),
                 spriteName: PixieCore.spriteName(),
                 retreating: !!_retreat,
-                reaction: _reaction
+                reaction: _reaction,
+                speed: _activeSprite ? Math.sqrt(
+                    _activeSprite._velX * _activeSprite._velX +
+                    _activeSprite._velY * _activeSprite._velY) : 0,
+                stretch: _activeSprite ? _activeSprite._stretch : 0,
+                lean: _activeSprite ? _activeSprite._lean : 0,
+                facing: _activeSprite ? _activeSprite._facing : '',
+                idleFrames: _activeSprite ?
+                    _activeSprite._idleFrames : 0,
+                idleThreshold: _activeSprite ?
+                    _activeSprite._idleThreshold : 0,
+                roamCooldown: _activeSprite ?
+                    _activeSprite._roamCooldown : 0,
+                roam: _activeSprite && _activeSprite._roam ? {
+                    type: _activeSprite._roam.type,
+                    phase: _activeSprite._roam.phase,
+                    path: _activeSprite._roam.path,
+                    returnPath: _activeSprite._roam.returnPath || '',
+                    eventId: _activeSprite._roam.target.eventId || 0,
+                    tileX: _activeSprite._roam.target.tileX,
+                    tileY: _activeSprite._roam.target.tileY,
+                    frames: _activeSprite._roam.frames
+                } : null
             };
         }
     };
@@ -630,7 +1213,8 @@
         Game_Interpreter.prototype.pluginCommand = function(command, args) {
             _Game_Interpreter_pluginCommand.call(this, command, args);
             args = args || [];
-            if (command === 'PixieMapShow') window.PixieMap.show();
+            if (command === 'PixieRoam') window.PixieMap.roamNow(args[0]);
+            else if (command === 'PixieMapShow') window.PixieMap.show();
             else if (command === 'PixieMapHide') window.PixieMap.hide();
             else if (command === 'PixieMapAuto') window.PixieMap.auto();
             else if (command === 'PixieDiscovery') {

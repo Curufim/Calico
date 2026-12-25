@@ -1,0 +1,1080 @@
+/*:
+ * @plugindesc v1.0 PixieBattle: untargetable fourth party member, CTB gauge, database elemental skills, charge dots, defeat/victory mote sequences.
+ * @author
+ *
+ * @param Fire Skill ID
+ * @type number
+ * @min 1
+ * @desc Database skill used by the fire (offensive) action. Its MP cost is the cooldown in pixie turns.
+ * @default 33
+ *
+ * @param Water Skill ID
+ * @type number
+ * @min 1
+ * @desc Database skill used by the water (healing) action. Its MP cost is the cooldown in pixie turns.
+ * @default 34
+ *
+ * @param Earth Skill ID
+ * @type number
+ * @min 1
+ * @desc Database skill used by the earth (utility) action. Its MP cost is the cooldown in pixie turns.
+ * @default 35
+ *
+ * @help
+ * PixieBattle.js
+ * ==============
+ * Phase 04 battle presence. Load after PixieCore and PixieMap;
+ * BattleEngine supplies the formation slot (PARTY_FORMATIONS.pixie,
+ * adjust Pixie's battle position there), CTB roster entry, action
+ * execution, announcement banner and database animation/particles.
+ *
+ * Pixie is a pseudo-battler, never a $gameParty battle member:
+ *   - cannot be targeted by allies or enemies (target pools,
+ *     all-target scopes and counters never include Pixie);
+ *   - no HP/DEF/MP, cannot die, no party status panel;
+ *   - ATK/AGI/LUK are the simple average of the other party
+ *     battle members; AGI drives Pixie's own CTB action gauge
+ *     under the sprite;
+ *   - one AI action per Pixie turn by PixieCore priority
+ *     (points + charge, tie water > earth > fire), telegraphed
+ *     with the enemy fake-thinking target line (one 48f pulse +
+ *     32f delay) and the announcement banner, then executed as
+ *     the database skill (fire 33 / water 34 / earth 35,
+ *     editable above) with its full animation, particles, audio
+ *     and note-tag hookups ($magical, $fx, presets, $multihit).
+ *   - database MP cost is not deducted: it is the cooldown in
+ *     pixie turns (1 MP = 1 unavailable turn), counting from
+ *     the next Pixie turn after use. All allocated actions on
+ *     cooldown produces a fallback mote sparkle (no effect) and
+ *     still grants charge.
+ *   - charge empowers the action by +100% per charge
+ *     (multiplier 1 + charge) on damage/heal/revive amounts and
+ *     database effect values. Charge dots burn in a triangle
+ *     around the sprite (water top, earth left, fire right),
+ *     one dot per element, brighter/larger/faster with charge;
+ *     no charge, no dot. Dots follow the battler sprite.
+ *
+ * Sprite sheet contract is PixieMap's: img/characters/pixie.png
+ * and pixie_<element>.png, 32x32 cells, 6x9. Battle uses row 4
+ * (battle idle side), rows 5/6/7 (fire/water/earth action) and
+ * row 8 (retreat). Missing art falls back to a procedural
+ * four-wing pixie tinted by dominant element.
+ *
+ * Battle end: defeat waits 20f, then Pixie turns into a mote
+ * and evaporates (pixie_mote_evaporate preset). Victory turns
+ * Pixie into a mote that arcs across the battlefield shooting
+ * fireworks (pixie_fireworks preset). Escape evaporates fast.
+ *
+ * Script API:
+ *   PixieBattle.battler() / isActive() / skillId(element)
+ *   PixieBattle.stats() average ATK/AGI/LUK diagnostic
+ *   PixieBattle.state() diagnostic copy
+ */
+
+(function() {
+    'use strict';
+
+    if (typeof PixieCore === 'undefined') {
+        throw new Error('PixieBattle requires PixieCore (load PixieCore.js first)');
+    }
+
+    var params = (typeof PluginManager !== 'undefined' &&
+        PluginManager.parameters) ? PluginManager.parameters('PixieBattle') : {};
+    function skillParam(name, fallback) {
+        var v = Math.floor(Number(params[name]));
+        return (isFinite(v) && v > 0) ? v : fallback;
+    }
+    var SKILL_IDS = {
+        fire: skillParam('Fire Skill ID', 33),
+        water: skillParam('Water Skill ID', 34),
+        earth: skillParam('Earth Skill ID', 35)
+    };
+    var CELL = 32;
+    var ROWS = { battleIdle: 4, fire: 5, water: 6, earth: 7, retreat: 8 };
+    var FRAME_COUNTS = { battleIdle: 4, fire: 6, water: 6, earth: 6, retreat: 4 };
+    var ELEMENT_COLORS = {
+        water: { main: '#41a6f6', light: '#73eff7', dark: '#3b5dc9', tint: 0x41a6f6 },
+        earth: { main: '#38b764', light: '#a7f070', dark: '#257179', tint: 0x38b764 },
+        fire:  { main: '#ef7d57', light: '#ffcd75', dark: '#b13e53', tint: 0xef7d57 }
+    };
+    // Triangle around the sprite body (root = feet anchor).
+    var DOT_POS = {
+        water: { x: 0, y: -72 },
+        earth: { x: -36, y: -34 },
+        fire:  { x: 36, y: -34 }
+    };
+    var DEFEAT_WAIT_FRAMES = 20;
+    var EVAPORATE_FRAMES = 84;
+    var FIREWORKS_FRAMES = 168;
+
+    function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+    function dominant() { return PixieCore.dominantElement() || 'water'; }
+
+    function partyMembers() {
+        if (typeof $gameParty === 'undefined' || !$gameParty ||
+                !$gameParty.battleMembers) return [];
+        return $gameParty.battleMembers().filter(function(m) {
+            return m && !m._isPixie;
+        });
+    }
+    function averageStat(key) {
+        var members = partyMembers();
+        if (!members.length) return 1;
+        var total = 0;
+        for (var i = 0; i < members.length; i++) {
+            total += Number(members[i][key]) || 0;
+        }
+        return Math.max(1, Math.round(total / members.length));
+    }
+    function anyAllyAlive() {
+        var members = partyMembers();
+        for (var i = 0; i < members.length; i++) {
+            if (members[i].isAlive && members[i].isAlive() &&
+                    (!members[i].hasFled || !members[i].hasFled())) {
+                return true;
+            }
+        }
+        return false;
+    }
+    function isActive() {
+        return PixieCore.isUnlocked() && partyMembers().length > 0 &&
+            anyAllyAlive();
+    }
+
+    //-----------------------------------------------------------------
+    // Pseudo-battler. Inherits Game_BattlerBase result/trait plumbing;
+    // every damage/death/state entry point is a no-op so Pixie can
+    // never be hurt, killed, or statused even if a stray effect
+    // resolves onto it.
+    //-----------------------------------------------------------------
+    function Game_PixieBattler() { this.initialize.apply(this, arguments); }
+    Game_PixieBattler.prototype = Object.create(Game_BattlerBase.prototype);
+    Game_PixieBattler.prototype.constructor = Game_PixieBattler;
+
+    Game_PixieBattler.prototype.initialize = function() {
+        Game_BattlerBase.prototype.initialize.call(this);
+        this._isPixie = true;
+        this._actorId = 0;
+        this._hp = 1;
+        this._mp = 0;
+        this._tp = 0;
+        this._charge = 0;
+        this._fled = false;
+        this._battleTurnCount = 0;
+        this._itemUsedThisTurn = false;
+    };
+    Game_PixieBattler.prototype.isActor = function() { return true; };
+    Game_PixieBattler.prototype.isEnemy = function() { return false; };
+    Game_PixieBattler.prototype.isPixie = function() { return true; };
+    Game_PixieBattler.prototype.actorId = function() { return 0; };
+    Game_PixieBattler.prototype.index = function() {
+        return partyMembers().length;
+    };
+    Game_PixieBattler.prototype.name = function() { return 'Pixie'; };
+    Game_PixieBattler.prototype.battlerName = function() {
+        return PixieCore.spriteName();
+    };
+    Game_PixieBattler.prototype.svRows = function() { return 9; };
+    Game_PixieBattler.prototype.svCols = function() { return 6; };
+    Game_PixieBattler.prototype.attackSkillId = function() {
+        return SKILL_IDS.fire;
+    };
+    Game_PixieBattler.prototype.friendsUnit = function() { return $gameParty; };
+    Game_PixieBattler.prototype.opponentsUnit = function() { return $gameTroop; };
+    // Param ids: 0 MHP, 1 MMP, 2 ATK, 3 DEF, 4 MAT, 5 MDF, 6 AGI, 7 LUK.
+    // Only ATK/AGI/LUK exist, as the party average; the rest are 0.
+    Game_PixieBattler.prototype.paramBase = function(paramId) {
+        if (paramId === 2) return averageStat('atk');
+        if (paramId === 6) return averageStat('agi');
+        if (paramId === 7) return averageStat('luk');
+        return 0;
+    };
+    Game_PixieBattler.prototype.param = function(paramId) {
+        return this.paramBase(paramId);
+    };
+    Game_PixieBattler.prototype.isAlive = function() { return isActive(); };
+    Game_PixieBattler.prototype.isDead = function() { return false; };
+    Game_PixieBattler.prototype.isActiveCombatant = function() {
+        return isActive() && !this._fled;
+    };
+    Game_PixieBattler.prototype.hasFled = function() { return !!this._fled; };
+    Game_PixieBattler.prototype.hpRate = function() { return 1; };
+    Game_PixieBattler.prototype.mpRate = function() { return 0; };
+    Game_PixieBattler.prototype.gainHp = function() {};
+    Game_PixieBattler.prototype.gainMp = function() {};
+    Game_PixieBattler.prototype.gainTp = function() {};
+    Game_PixieBattler.prototype.gainSilentTp = function() {};
+    Game_PixieBattler.prototype.setHp = function() { this._hp = 1; };
+    Game_PixieBattler.prototype.setMp = function() { this._mp = 0; };
+    Game_PixieBattler.prototype.setTp = function() { this._tp = 0; };
+    Game_PixieBattler.prototype.refresh = function() { this._hp = 1; };
+    Game_PixieBattler.prototype.states = function() { return []; };
+    Game_PixieBattler.prototype.isStateAffected = function() { return false; };
+    Game_PixieBattler.prototype.addState = function() {};
+    Game_PixieBattler.prototype.addNewState = function() {};
+    Game_PixieBattler.prototype.removeState = function() {};
+    Game_PixieBattler.prototype.clearStates = function() {};
+    Game_PixieBattler.prototype.restriction = function() { return 0; };
+    Game_PixieBattler.prototype.isGuard = function() { return false; };
+    Game_PixieBattler.prototype.elementRate = function() { return 1; };
+    Game_PixieBattler.prototype.attackElements = function() { return [0]; };
+    Game_PixieBattler.prototype.attackStates = function() { return []; };
+    Game_PixieBattler.prototype.attackStatesRate = function() { return 0; };
+    Game_PixieBattler.prototype.canUse = function() { return true; };
+    Game_PixieBattler.prototype.isUndead = function() { return false; };
+
+    var _battler = null;
+    function battler() {
+        if (!_battler) _battler = new Game_PixieBattler();
+        return _battler;
+    }
+
+    //-----------------------------------------------------------------
+    // Art resolution (same contract/fallback order as PixieMap).
+    //-----------------------------------------------------------------
+    var _bitmapCache = {};
+    var _glowBitmaps = {};
+    var _dotBitmaps = {};
+    function sheetBitmap(name) {
+        if (!_bitmapCache[name]) {
+            var bmp = Bitmap.load('img/characters/' +
+                encodeURIComponent(name) + '.png');
+            bmp.smooth = false;
+            _bitmapCache[name] = bmp;
+        }
+        return _bitmapCache[name];
+    }
+    function bitmapUsable(bmp) {
+        return !!(bmp && bmp.isReady && bmp.isReady() &&
+            bmp.width > 0 && bmp.height > 0 &&
+            !(bmp.isError && bmp.isError()));
+    }
+    function resolveArt() {
+        var names = [PixieCore.spriteName(), 'pixie'];
+        for (var i = 0; i < names.length; i++) {
+            var bmp = sheetBitmap(names[i]);
+            if (!bitmapUsable(bmp)) continue;
+            var kind = 'single';
+            if (bmp.width >= CELL * 6 && bmp.height >= CELL * 9 &&
+                    bmp.width % CELL === 0 && bmp.height % CELL === 0) {
+                kind = 'sheet';
+            } else if (bmp.width % 3 === 0 && bmp.height % 4 === 0 &&
+                    !(bmp.width === CELL && bmp.height === CELL)) {
+                kind = 'legacy';
+            }
+            return { bitmap: bmp, name: names[i], kind: kind };
+        }
+        return null;
+    }
+    function glowBitmap(el, size) {
+        var key = el + ':' + size;
+        if (_glowBitmaps[key]) return _glowBitmaps[key];
+        var bmp = new Bitmap(size, size);
+        var ctx = bmp._context;
+        var c = ELEMENT_COLORS[el] || ELEMENT_COLORS.water;
+        var r = size / 2;
+        var grad = ctx.createRadialGradient(r, r, 1, r, r, r - 1);
+        grad.addColorStop(0, '#f4f4f4');
+        grad.addColorStop(0.3, c.light);
+        grad.addColorStop(0.65, c.main);
+        grad.addColorStop(1, 'rgba(38,43,68,0)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, size, size);
+        bmp._setDirty();
+        _glowBitmaps[key] = bmp;
+        return bmp;
+    }
+    function dotBitmap(el) {
+        if (_dotBitmaps[el]) return _dotBitmaps[el];
+        var bmp = new Bitmap(20, 20);
+        var ctx = bmp._context;
+        var c = ELEMENT_COLORS[el] || ELEMENT_COLORS.water;
+        var grad = ctx.createRadialGradient(10, 10, 0, 10, 10, 10);
+        grad.addColorStop(0, '#f4f4f4');
+        grad.addColorStop(0.35, c.light);
+        grad.addColorStop(0.7, c.main);
+        grad.addColorStop(1, 'rgba(38,43,68,0)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, 20, 20);
+        bmp._setDirty();
+        _dotBitmaps[el] = bmp;
+        return bmp;
+    }
+    function drawProcedural(bmp, el, frame, tick, action) {
+        var ctx = bmp._context;
+        var c = ELEMENT_COLORS[el] || ELEMENT_COLORS.water;
+        var flap = Math.sin(tick * (action ? 0.9 : 0.55)) * 0.35;
+        bmp.clear();
+        ctx.save();
+        ctx.translate(22, 24);
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = c.dark;
+        var wing;
+        for (wing = -1; wing <= 1; wing += 2) {
+            ctx.fillStyle = c.light;
+            ctx.globalAlpha = 0.82;
+            ctx.beginPath();
+            ctx.ellipse(wing * 10, -6 - flap * 4, 11, 5,
+                wing * (-0.55 - flap * 0.4), 0, Math.PI * 2);
+            ctx.fill(); ctx.stroke();
+            ctx.globalAlpha = 0.62;
+            ctx.beginPath();
+            ctx.ellipse(wing * 9, 4 + flap * 3, 9, 4,
+                wing * (0.45 + flap * 0.3), 0, Math.PI * 2);
+            ctx.fill(); ctx.stroke();
+        }
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = c.main;
+        ctx.beginPath();
+        ctx.ellipse(0, 6, 6, 10, 0, 0, Math.PI * 2);
+        ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#f4f4f4';
+        ctx.beginPath();
+        ctx.arc(2, -7, 7, 0, Math.PI * 2);
+        ctx.fill(); ctx.stroke();
+        ctx.strokeStyle = c.dark;
+        ctx.beginPath();
+        ctx.moveTo(-3, -13); ctx.lineTo(-6, -19);
+        ctx.moveTo(3, -13); ctx.lineTo(6, -19);
+        ctx.stroke();
+        ctx.fillStyle = c.light;
+        ctx.beginPath(); ctx.arc(-6, -19, 2, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(6, -19, 2, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#262b44';
+        ctx.fillRect(4, -8, 2, 2);
+        if (action) {
+            ctx.fillStyle = c.light;
+            ctx.beginPath();
+            ctx.arc(13, 2 + Math.sin(tick * 0.9) * 2, 3.5, 0,
+                Math.PI * 2);
+            ctx.fill();
+        }
+        ctx.restore();
+        bmp._setDirty();
+    }
+
+    //-----------------------------------------------------------------
+    // Sprite_PixieBattle. Root anchor = feet, like battler sprites,
+    // so target lines, gauges and anchors resolve identically.
+    // _frame is a 32x64 logical frame (hover body above feet).
+    //-----------------------------------------------------------------
+    function Sprite_PixieBattle() { this.initialize.apply(this, arguments); }
+    Sprite_PixieBattle.prototype = Object.create(Sprite.prototype);
+    Sprite_PixieBattle.prototype.constructor = Sprite_PixieBattle;
+
+    Sprite_PixieBattle.prototype.initialize = function(pixieBattler, pos) {
+        Sprite.prototype.initialize.call(this);
+        this._battler = pixieBattler;
+        this._isEnemy = false;
+        this._isPixieSprite = true;
+        this.anchor.x = 0.5;
+        this.anchor.y = 1;
+        this._frame = { x: 0, y: 0, width: 32, height: 64 };
+        this.x = this._targetX = pos ? pos.x : 170;
+        this.y = this._targetY = pos ? pos.y : 375;
+        this._tick = Math.floor(Math.random() * 60);
+        this._state = 'battleIdle';
+        this._stateFrame = 0;
+        this._currentState = 'idle';
+        this._oneShotPlaying = false;
+        this._flashTimer = 0;
+        this._shakeTimer = 0;
+        this._shakeDuration = 30;
+        this._shakeIntensity = 6;
+        this._shakeOffsetX = 0;
+        this._shakeOffsetY = 0;
+        this._dashOffsetX = 0;
+        this._dashOffsetY = 0;
+        this._dashPhase = null;
+        this._dashTimer = 0;
+        this._dashDuration = 1;
+        this._dashFromX = 0;
+        this._dashFromY = 0;
+        this._dashGoalX = 0;
+        this._dashGoalY = 0;
+        this._recoilTimer = 0;
+        this._recoilDuration = 18;
+        this._recoilAmp = 0;
+        this._recoilDir = 1;
+        this._recoilOffsetX = 0;
+        this._recoilOffsetY = 0;
+        this._dimFactor = 1;
+        this._endState = null;
+        this._moteMode = 0; // 0 body, 1 evaporate, 2 fireworks
+        this._moteFrame = 0;
+        this._fireworkTimer = 0;
+        this._fireworkIndex = 0;
+
+        this._shadow = new Sprite(glowBitmap('earth', 28));
+        this._shadow.anchor.x = 0.5;
+        this._shadow.anchor.y = 0.5;
+        this._shadow.y = -2;
+        this._shadow.scale.x = 1;
+        this._shadow.scale.y = 0.32;
+        this._shadow.opacity = 70;
+        this._shadow.tint = 0x262b44;
+        this.addChild(this._shadow);
+
+        this._glow = new Sprite();
+        this._glow.anchor.x = 0.5;
+        this._glow.anchor.y = 0.5;
+        this._glow.y = -34;
+        this._glow.blendMode = 1;
+        this.addChild(this._glow);
+
+        this._body = new Sprite();
+        this._body.anchor.x = 0.5;
+        this._body.anchor.y = 1;
+        this._body.y = -14;
+        this._body.visible = false;
+        this.addChild(this._body);
+
+        this._fallback = new Sprite(new Bitmap(44, 48));
+        this._fallback.anchor.x = 0.5;
+        this._fallback.anchor.y = 1;
+        this._fallback.y = -10;
+        this.addChild(this._fallback);
+
+        this._mote = new Sprite();
+        this._mote.anchor.x = 0.5;
+        this._mote.anchor.y = 0.5;
+        this._mote.y = -34;
+        this._mote.blendMode = 1;
+        this._mote.visible = false;
+        this.addChild(this._mote);
+
+        // Charge dots: one per element, triangle around the body.
+        this._dots = {};
+        var elements = ['water', 'earth', 'fire'];
+        for (var i = 0; i < elements.length; i++) {
+            var el = elements[i];
+            var dot = new Sprite(dotBitmap(el));
+            dot.anchor.x = 0.5;
+            dot.anchor.y = 0.5;
+            dot.x = DOT_POS[el].x;
+            dot.y = DOT_POS[el].y;
+            dot.blendMode = 1;
+            dot.visible = false;
+            dot._embers = [];
+            for (var e = 0; e < 3; e++) {
+                var ember = new Sprite(dotBitmap(el));
+                ember.anchor.x = 0.5;
+                ember.anchor.y = 0.5;
+                ember.blendMode = 1;
+                ember.visible = false;
+                ember._life = 0;
+                ember._maxLife = 1;
+                ember._vx = 0;
+                ember._vy = 0;
+                dot.addChild(ember);
+                dot._embers.push(ember);
+            }
+            this.addChild(dot);
+            this._dots[el] = dot;
+        }
+    };
+
+    Sprite_PixieBattle.prototype._isLegacySheet = function() { return true; };
+    Sprite_PixieBattle.prototype.flashDamage = function() {
+        this._flashTimer = 15;
+    };
+    Sprite_PixieBattle.prototype.shakeDamage = function(intensity, duration) {
+        this._shakeIntensity = intensity != null ? intensity : 6;
+        this._shakeDuration = duration != null ? duration : 30;
+        this._shakeTimer = this._shakeDuration;
+    };
+    Sprite_PixieBattle.prototype.recoilDamage = function(dir, amp, duration) {
+        this._recoilDir = Number(dir) < 0 ? -1 : 1;
+        this._recoilAmp = Math.max(0, Number(amp) || 0);
+        this._recoilDuration = Math.max(8, Math.round(Number(duration) || 18));
+        this._recoilTimer = this._recoilDuration;
+    };
+    Sprite_PixieBattle.prototype.hideForFlee = function() {
+        this.visible = false;
+        this.opacity = 0;
+    };
+    Sprite_PixieBattle.prototype.reviveFromDeath = function() {
+        this.visible = true;
+        this.opacity = 255;
+    };
+    Sprite_PixieBattle.prototype.playState = function(stateName) {
+        if (stateName === 'victory' || stateName === 'escape') return;
+        if (ROWS[stateName] != null) this.setActionState(stateName);
+    };
+    Sprite_PixieBattle.prototype.setActionState = function(element) {
+        this._state = ROWS[element] != null ? element : 'battleIdle';
+        this._stateFrame = 0;
+        this._currentState = this._state;
+        this._oneShotPlaying = this._state !== 'battleIdle';
+    };
+    Sprite_PixieBattle.prototype.setIdleState = function() {
+        this._state = 'battleIdle';
+        this._currentState = 'idle';
+        this._oneShotPlaying = false;
+    };
+    // BattleDashFX contract ($melee skills): fly to the stop goal
+    // and back; charge dots ride the root.
+    Sprite_PixieBattle.prototype.startBasicAttackDashOut = function(x, y, frames) {
+        this._dashPhase = 'dash_out';
+        this._dashTimer = 0;
+        this._dashDuration = Math.max(1, frames || 18);
+        this._dashFromX = this._targetX + this._dashOffsetX;
+        this._dashFromY = this._targetY + this._dashOffsetY;
+        this._dashGoalX = x;
+        this._dashGoalY = y;
+    };
+    Sprite_PixieBattle.prototype.setBasicAttackAtGoal = function(x, y) {
+        this._dashPhase = 'at_goal';
+        this._dashOffsetX = x - this._targetX;
+        this._dashOffsetY = y - this._targetY;
+    };
+    Sprite_PixieBattle.prototype.startBasicAttackDashReturn = function(frames) {
+        this._dashPhase = 'dash_return';
+        this._dashTimer = 0;
+        this._dashDuration = Math.max(1, frames || 18);
+        this._dashFromX = this._targetX + this._dashOffsetX;
+        this._dashFromY = this._targetY + this._dashOffsetY;
+        this._dashGoalX = this._targetX;
+        this._dashGoalY = this._targetY;
+    };
+    Sprite_PixieBattle.prototype.cancelBasicAttackAnim = function() {
+        this._dashPhase = null;
+        this._dashOffsetX = 0;
+        this._dashOffsetY = 0;
+        this.setIdleState();
+    };
+    Sprite_PixieBattle.prototype._updateDash = function() {
+        if (this._dashPhase !== 'dash_out' &&
+                this._dashPhase !== 'dash_return') return;
+        this._dashTimer++;
+        var t = clamp(this._dashTimer / this._dashDuration, 0, 1);
+        var e = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+        var x = this._dashFromX + (this._dashGoalX - this._dashFromX) * e;
+        var y = this._dashFromY + (this._dashGoalY - this._dashFromY) * e -
+            Math.sin(t * Math.PI) * 14;
+        this._dashOffsetX = x - this._targetX;
+        this._dashOffsetY = y - this._targetY;
+        if (t >= 1) {
+            this._dashOffsetX = this._dashGoalX - this._targetX;
+            this._dashOffsetY = this._dashGoalY - this._targetY;
+            this._dashPhase = this._dashPhase === 'dash_out' ?
+                'at_goal' : null;
+        }
+    };
+    Sprite_PixieBattle.prototype._updateDots = function() {
+        var elements = ['water', 'earth', 'fire'];
+        for (var i = 0; i < elements.length; i++) {
+            var el = elements[i];
+            var dot = this._dots[el];
+            var charge = PixieCore.charge(el);
+            var show = charge > 0 && this._moteMode === 0;
+            dot.visible = show;
+            if (!show) continue;
+            // Burning: flicker rate, size and brightness grow with
+            // charge; embers rise off the dot.
+            var flicker = 0.82 + 0.18 *
+                Math.sin(this._tick * (0.35 + charge * 0.22) + i * 2.1) *
+                Math.sin(this._tick * 0.13 + i);
+            var base = charge >= 2 ? 1.25 : 0.85;
+            dot.scale.x = dot.scale.y = base * flicker;
+            dot.opacity = Math.round((charge >= 2 ? 255 : 185) * flicker);
+            dot.y = DOT_POS[el].y + Math.sin(this._tick * 0.07 + i * 2.1) * 2;
+            for (var e = 0; e < dot._embers.length; e++) {
+                var ember = dot._embers[e];
+                if (ember._life <= 0) {
+                    if (Math.random() < 0.05 + charge * 0.05) {
+                        ember._life = 0;
+                        ember._maxLife = 16 + Math.random() * 14;
+                        ember.x = (Math.random() - 0.5) * 6;
+                        ember.y = 0;
+                        ember._vx = (Math.random() - 0.5) * 0.35;
+                        ember._vy = -0.45 - Math.random() * 0.4;
+                        ember.visible = true;
+                    } else {
+                        ember.visible = false;
+                        continue;
+                    }
+                }
+                ember._life++;
+                ember.x += ember._vx;
+                ember.y += ember._vy;
+                var lt = ember._life / ember._maxLife;
+                ember.scale.x = ember.scale.y = 0.32 * (1 - lt) + 0.05;
+                ember.opacity = Math.round(200 * (1 - lt));
+                if (ember._life >= ember._maxLife) {
+                    ember._life = 0;
+                    ember.visible = false;
+                }
+            }
+        }
+    };
+    Sprite_PixieBattle.prototype.startEndSequence = function(result) {
+        this._endState = result;
+        this._moteFrame = 0;
+        this._fireworkTimer = 0;
+        this._fireworkIndex = 0;
+        this.setIdleState();
+        if (result === 'defeat') {
+            this._moteMode = 0; // 20f wait, then evaporate
+        } else if (result === 'victory') {
+            this._moteMode = 2;
+        } else {
+            this._moteMode = 1;
+        }
+    };
+    Sprite_PixieBattle.prototype.endSequenceDone = function() {
+        if (!this._endState) return true;
+        if (this._endState === 'defeat') {
+            return this._moteFrame >= DEFEAT_WAIT_FRAMES + EVAPORATE_FRAMES;
+        }
+        if (this._endState === 'victory') {
+            return this._moteFrame >= FIREWORKS_FRAMES;
+        }
+        return this._moteFrame >= 36;
+    };
+    Sprite_PixieBattle.prototype._spawnPreset = function(name, x, y, opts) {
+        if (window.ParticlePresets && ParticlePresets.spawn) {
+            ParticlePresets.spawn(name, x, y, opts || {});
+        }
+    };
+    Sprite_PixieBattle.prototype._updateEndSequence = function() {
+        if (!this._endState) return;
+        this._moteFrame++;
+        var el = dominant();
+        var cx = this.x;
+        var cy = this.y - 34;
+        if (this._endState === 'defeat') {
+            if (this._moteFrame === DEFEAT_WAIT_FRAMES + 1) {
+                this._moteMode = 1;
+                this._spawnPreset('pixie_mote_evaporate', cx, cy, {
+                    space: 'screen', audio: false,
+                    colorStart: ELEMENT_COLORS[el].tint
+                });
+                if (typeof AudioManager !== 'undefined') {
+                    AudioManager.playSe({ name: 'Wind1', volume: 45,
+                        pitch: 88, pan: 0 });
+                }
+            }
+            return;
+        }
+        if (this._endState === 'victory') {
+            // Mote arcs across the battlefield, bursting fireworks
+            // at staggered points; body already collapsed to mote.
+            var t = clamp(this._moteFrame / FIREWORKS_FRAMES, 0, 1);
+            var gw = (typeof Graphics !== 'undefined' && Graphics.width) || 960;
+            var startX = this._targetX;
+            var travelX = startX + (gw * 0.78 - startX) *
+                (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
+            this._dashOffsetX = travelX - this._targetX;
+            this._dashOffsetY = -Math.sin(t * Math.PI) * 150 -
+                Math.sin(t * Math.PI * 3) * 22;
+            this._fireworkTimer--;
+            if (this._moteFrame > 18 && this._fireworkTimer <= 0 &&
+                    this._moteFrame < FIREWORKS_FRAMES - 24) {
+                this._fireworkTimer = 20;
+                this._fireworkIndex++;
+                var colors = [0xef7d57, 0x41a6f6, 0x38b764, 0xffcd75,
+                    0x73eff7, 0xa7f070];
+                this._spawnPreset('pixie_fireworks',
+                    this.x + (Math.random() - 0.5) * 90,
+                    this.y - 60 - Math.random() * 90, {
+                        space: 'screen',
+                        colorStart: colors[this._fireworkIndex %
+                            colors.length],
+                        audio: { spawn: 'Explosion1', volume: 34,
+                            pitch: 118 + (this._fireworkIndex % 4) * 8,
+                            cooldown: 0, maxConcurrent: 3 }
+                    });
+            }
+            return;
+        }
+        // Escape: quick evaporate.
+        if (this._moteFrame === 1) {
+            this._spawnPreset('pixie_mote_evaporate', cx, cy, {
+                space: 'screen', audio: false,
+                colorStart: ELEMENT_COLORS[el].tint
+            });
+        }
+    };
+    Sprite_PixieBattle.prototype.update = function() {
+        Sprite.prototype.update.call(this);
+        this._tick++;
+        this._updateDash();
+        this._updateEndSequence();
+
+        var el = dominant();
+        var bob = Math.sin(this._tick * 0.06) * 3;
+        var action = this._state !== 'battleIdle';
+        var frameCount = FRAME_COUNTS[this._state] || 4;
+        var frameDur = action ? 7 : 11;
+        this._stateFrame = Math.floor(this._tick / frameDur) % frameCount;
+
+        // Collapse to mote during end sequences.
+        var moteT = 0;
+        if (this._endState === 'defeat' &&
+                this._moteFrame > DEFEAT_WAIT_FRAMES) {
+            moteT = clamp((this._moteFrame - DEFEAT_WAIT_FRAMES) / 30, 0, 1);
+        } else if (this._endState === 'victory') {
+            moteT = clamp(this._moteFrame / 20, 0, 1);
+        } else if (this._endState === 'escape') {
+            moteT = clamp(this._moteFrame / 16, 0, 1);
+        }
+        var bodyScale = 1 - moteT * 0.92;
+        var bodyOpacity = Math.round(255 * (1 - moteT));
+
+        var art = resolveArt();
+        if (art) {
+            this._fallback.visible = false;
+            this._body.visible = moteT < 1;
+            if (this._body.bitmap !== art.bitmap) this._body.bitmap = art.bitmap;
+            if (art.kind === 'sheet') {
+                this._body.setFrame(this._stateFrame * CELL,
+                    ROWS[this._state] * CELL, CELL, CELL);
+            } else if (art.kind === 'legacy') {
+                var fw = art.bitmap.width / 12;
+                var fh = art.bitmap.height / 8;
+                if (art.bitmap.width < 96 || art.bitmap.height < 128) {
+                    fw = art.bitmap.width / 3;
+                    fh = art.bitmap.height / 4;
+                }
+                this._body.setFrame(fw, 0, fw, fh);
+            } else {
+                this._body.setFrame(0, 0, art.bitmap.width, art.bitmap.height);
+            }
+            this._body.scale.x = this._body.scale.y = 1.6 * bodyScale;
+            this._body.y = -14 + bob;
+            this._body.opacity = bodyOpacity;
+        } else {
+            this._body.visible = false;
+            this._fallback.visible = moteT < 1;
+            drawProcedural(this._fallback.bitmap, el,
+                this._stateFrame, this._tick, action);
+            this._fallback.scale.x = this._fallback.scale.y =
+                1.35 * bodyScale;
+            this._fallback.y = -10 + bob;
+            this._fallback.opacity = bodyOpacity;
+        }
+
+        this._glow.bitmap = glowBitmap(el, 64);
+        this._glow.y = -34 + bob;
+        var glowPulse = 0.85 + 0.15 * Math.sin(this._tick * 0.09);
+        this._glow.scale.x = this._glow.scale.y = glowPulse;
+        this._glow.opacity = Math.round(120 * (1 - moteT * 0.5));
+
+        this._mote.visible = moteT > 0;
+        if (this._mote.visible) {
+            this._mote.bitmap = glowBitmap(el, 64);
+            var moteScale = 0.35 + moteT * 0.75 +
+                Math.sin(this._tick * 0.3) * 0.06;
+            if (this._endState === 'defeat' &&
+                    this._moteFrame > DEFEAT_WAIT_FRAMES + 30) {
+                var fadeT = clamp((this._moteFrame -
+                    DEFEAT_WAIT_FRAMES - 30) / (EVAPORATE_FRAMES - 30),
+                    0, 1);
+                moteScale *= 1 - fadeT * 0.8;
+                this._mote.opacity = Math.round(255 * (1 - fadeT));
+                this._mote.y = -34 - fadeT * 46;
+            } else if (this._endState === 'victory' &&
+                    this._moteFrame > FIREWORKS_FRAMES - 24) {
+                this._mote.opacity = Math.round(255 *
+                    (FIREWORKS_FRAMES - this._moteFrame) / 24);
+                this._mote.y = -34 + bob;
+            } else {
+                this._mote.opacity = 255;
+                this._mote.y = -34 + bob;
+            }
+            this._mote.scale.x = this._mote.scale.y = Math.max(0.05, moteScale);
+        }
+        this._shadow.opacity = Math.round(70 * (1 - moteT));
+
+        if (this._shakeTimer > 0) {
+            this._shakeTimer--;
+            var progress = this._shakeDuration > 0 ?
+                this._shakeTimer / this._shakeDuration : 0;
+            var amp = this._shakeIntensity * progress;
+            this._shakeOffsetX = Math.sin(this._shakeTimer * 2.4) * amp;
+            this._shakeOffsetY = Math.cos(this._shakeTimer * 3.1) * amp * 0.35;
+        } else {
+            this._shakeOffsetX = 0;
+            this._shakeOffsetY = 0;
+        }
+        if (this._recoilTimer > 0) {
+            this._recoilTimer--;
+            var rt = 1 - this._recoilTimer / Math.max(1, this._recoilDuration);
+            var curve = rt < 0.28 ? 1 - Math.pow(1 - rt / 0.28, 3) :
+                Math.pow(Math.cos((rt - 0.28) / 0.72 * Math.PI * 0.5), 1.35);
+            this._recoilOffsetX = this._recoilDir * this._recoilAmp * curve;
+            this._recoilOffsetY = -1.6 * curve;
+            if (this._recoilTimer <= 0) {
+                this._recoilOffsetX = 0;
+                this._recoilOffsetY = 0;
+                this._recoilAmp = 0;
+            }
+        }
+        this.x = this._targetX + this._dashOffsetX +
+            this._shakeOffsetX + this._recoilOffsetX;
+        this.y = this._targetY + this._dashOffsetY +
+            this._shakeOffsetY + this._recoilOffsetY;
+
+        // Participant dimming (BattleUI context): Pixie dims like
+        // every non-participant; full when caster/target.
+        var targetOpacity = 255;
+        if (!this._endState && window.BattleTargetDimContext &&
+                typeof SceneManager !== 'undefined' && SceneManager._scene) {
+            var ctx = BattleTargetDimContext(SceneManager._scene);
+            if (ctx && ctx.active && window.BattleTargetDimParticipant &&
+                    !BattleTargetDimParticipant(ctx, this._battler)) {
+                targetOpacity = 140;
+            }
+        }
+        if (this._flashTimer > 0) {
+            this._flashTimer--;
+            targetOpacity = this._flashTimer % 4 < 2 ? 128 : 255;
+        }
+        this.opacity += (targetOpacity - this.opacity) * 0.25;
+        if (Math.abs(targetOpacity - this.opacity) < 0.5) {
+            this.opacity = targetOpacity;
+        }
+        this._updateDots();
+    };
+
+    //-----------------------------------------------------------------
+    // AI action choice. Scope/targeting read from the database
+    // skill; single-target picks are deterministic and readable:
+    // fire/earth-enemy finish the weakest enemy, water/earth-ally
+    // support the most hurt ally, dead-ally scope revives.
+    //-----------------------------------------------------------------
+    function skillFor(element) {
+        var id = SKILL_IDS[element];
+        return (typeof $dataSkills !== 'undefined' && $dataSkills[id]) ?
+            $dataSkills[id] : null;
+    }
+    function aliveEnemies() {
+        if (typeof $gameTroop === 'undefined' || !$gameTroop) return [];
+        return $gameTroop.members().filter(function(e) {
+            return e && e.isAlive() && (!e.hasFled || !e.hasFled());
+        });
+    }
+    function weakest(list) {
+        var best = null;
+        for (var i = 0; i < list.length; i++) {
+            var b = list[i];
+            var ratio = b.mhp > 0 ? b.hp / b.mhp : 1;
+            if (!best || ratio < best.ratio ||
+                    (ratio === best.ratio && b.hp < best.battler.hp)) {
+                best = { battler: b, ratio: ratio };
+            }
+        }
+        return best ? best.battler : null;
+    }
+    function chooseTargets(element, skill) {
+        var scope = skill ? skill.scope : 1;
+        if (scope === 0) return [];
+        if (scope === 11) return [battler()];
+        if (scope === 2 || scope === 3 || scope === 4 ||
+                scope === 5 || scope === 6) {
+            return aliveEnemies();
+        }
+        if (scope === 8 || scope === 10) {
+            return partyMembers().filter(function(m) {
+                return scope === 10 ? m.isDead() : m.isAlive();
+            });
+        }
+        if (scope === 9) {
+            var dead = partyMembers().filter(function(m) {
+                return m.isDead();
+            });
+            return dead.length ? [dead[0]] : [];
+        }
+        if (scope === 7) {
+            var allies = partyMembers().filter(function(m) {
+                return m.isAlive();
+            });
+            var pick = weakest(allies);
+            return pick ? [pick] : [];
+        }
+        var enemy = weakest(aliveEnemies());
+        return enemy ? [enemy] : [];
+    }
+    // Called by BattleEngine at Pixie think start. Returns the
+    // action object executed after the telegraph window.
+    function chooseAction(scene) {
+        var descriptor = PixieCore.beginTurn();
+        if (!descriptor || !descriptor.element) {
+            return {
+                type: 'skill',
+                skillId: 0,
+                label: 'Sparkle',
+                source: 'action',
+                attacker: battler(),
+                targets: [battler()],
+                mpCost: 0,
+                tpCost: 0,
+                _pixieFallback: true,
+                _dimParticipants: true
+            };
+        }
+        var element = descriptor.element;
+        var skill = skillFor(element);
+        var targets = chooseTargets(element, skill);
+        if (!skill || targets.length === 0) {
+            // Missing database skill or no valid target: fallback
+            // sparkle instead of a dead turn; charge still grants.
+            return {
+                type: 'skill',
+                skillId: 0,
+                label: 'Sparkle',
+                source: 'action',
+                attacker: battler(),
+                targets: [battler()],
+                mpCost: 0,
+                tpCost: 0,
+                _pixieFallback: true,
+                _pixieElement: element,
+                _dimParticipants: true
+            };
+        }
+        return {
+            type: 'skill',
+            skillId: skill.id,
+            label: skill.name,
+            source: 'action',
+            attacker: battler(),
+            targets: targets,
+            mpCost: 0, // MP cost is cooldown, never deducted
+            tpCost: 0,
+            _pixieElement: element,
+            _pixieCharge: descriptor.charge,
+            _pixieMultiplier: descriptor.multiplier,
+            _pixieCooldown: Math.max(0,
+                Math.floor(Number(skill.mpCost) || 0)),
+            _dimParticipants: true
+        };
+    }
+    // Called by BattleEngine when the action actually begins:
+    // consume charge, start cooldown (counting next Pixie turn),
+    // grant charge to the other allocated elements.
+    function commitAction(action) {
+        if (!action) return null;
+        if (action._pixieFallback) {
+            return PixieCore.commitFallback();
+        }
+        if (action._pixieElement) {
+            return PixieCore.commitAction(action._pixieElement,
+                action._pixieCooldown || 0);
+        }
+        return null;
+    }
+
+    //-----------------------------------------------------------------
+    // Scene hooks: action-row state, end sequences. BattleEngine
+    // owns roster/formation/think/execution integration.
+    //-----------------------------------------------------------------
+    if (typeof Scene_Battle !== 'undefined' && Scene_Battle.prototype) {
+        var _PB_beginAction = Scene_Battle.prototype._beginAction;
+        Scene_Battle.prototype._beginAction = function(action) {
+            var attacker = action && action.attacker;
+            if (attacker && attacker._isPixie) {
+                commitAction(action);
+                var spr = this._spriteFor ? this._spriteFor(attacker) : null;
+                if (spr && spr.setActionState) {
+                    spr.setActionState(action._pixieElement || dominant());
+                }
+                if (action._pixieFallback) {
+                    BattleManager.announce('Pixie', 'Sparkle');
+                    if (spr && window.ParticlePresets) {
+                        ParticlePresets.spawn('heal_motes', spr.x,
+                            spr.y - 10, { space: 'screen', audio: false });
+                    }
+                    this._resolveTimer = 36;
+                    return;
+                }
+            }
+            if (typeof _PB_beginAction === 'function') {
+                _PB_beginAction.call(this, action);
+            }
+        };
+
+        var _PB_endBattle = Scene_Battle.prototype.endBattle;
+        Scene_Battle.prototype.endBattle = function(result) {
+            var alreadyEnding = this._phase === 'end';
+            if (typeof _PB_endBattle === 'function') {
+                _PB_endBattle.call(this, result);
+            }
+            if (alreadyEnding || !PixieCore.isUnlocked()) return;
+            var spr = this._spriteFor ? this._spriteFor(battler()) : null;
+            if (!spr || !spr.startEndSequence) return;
+            spr.startEndSequence(result);
+            var gauge = this._gaugeFor ? this._gaugeFor(battler()) : null;
+            if (gauge) gauge.visible = false;
+            // Hold the outro until the mote sequence completes;
+            // defeat includes its 20f wait inside the sequence.
+            this._pixieEndHold = true;
+            this._outroTimer = Math.max(this._outroTimer || 0, 30);
+        };
+
+        var _PB_updateEndPhase = Scene_Battle.prototype.updateEndPhase;
+        Scene_Battle.prototype.updateEndPhase = function() {
+            var spr = this._spriteFor ? this._spriteFor(battler()) : null;
+            if (this._pixieEndHold && spr && spr.endSequenceDone &&
+                    !spr.endSequenceDone()) {
+                if (typeof BattleManager !== 'undefined' &&
+                        BattleManager.updateAnnouncement) {
+                    BattleManager.updateAnnouncement();
+                }
+                return;
+            }
+            this._pixieEndHold = false;
+            if (typeof _PB_updateEndPhase === 'function') {
+                _PB_updateEndPhase.call(this);
+            }
+        };
+
+        var _PB_terminate = Scene_Battle.prototype.terminate;
+        Scene_Battle.prototype.terminate = function() {
+            PixieCore.resetBattleState();
+            if (typeof _PB_terminate === 'function') {
+                _PB_terminate.call(this);
+            }
+        };
+    }
+
+    window.PixieBattle = {
+        SKILL_IDS: SKILL_IDS,
+        battler: battler,
+        isActive: isActive,
+        skillId: function(element) { return SKILL_IDS[element] || 0; },
+        chooseAction: chooseAction,
+        commitAction: commitAction,
+        createSprite: function(pos) {
+            return new Sprite_PixieBattle(battler(), pos);
+        },
+        stats: function() {
+            return {
+                atk: averageStat('atk'),
+                agi: averageStat('agi'),
+                luk: averageStat('luk')
+            };
+        },
+        state: function() {
+            return {
+                active: isActive(),
+                unlocked: PixieCore.isUnlocked(),
+                dominant: dominant(),
+                stats: this.stats(),
+                charges: {
+                    water: PixieCore.charge('water'),
+                    earth: PixieCore.charge('earth'),
+                    fire: PixieCore.charge('fire')
+                },
+                cooldowns: {
+                    water: PixieCore.cooldown('water'),
+                    earth: PixieCore.cooldown('earth'),
+                    fire: PixieCore.cooldown('fire')
+                }
+            };
+        }
+    };
+    window.Sprite_PixieBattle = Sprite_PixieBattle;
+    window.Game_PixieBattler = Game_PixieBattler;
+})();

@@ -146,7 +146,10 @@
         1: [[215, 290]],
         2: [[225, 260], [195, 325]],
         3: [[280, 300], [180, 240], [80, 300]],
-        4: [[245, 225], [220, 275], [195, 325], [170, 375]]
+        4: [[245, 225], [220, 275], [195, 325], [170, 375]],
+        // Pixie fourth party member slot (OP: adjust position here).
+        // Heroes keep their own count formation; Pixie never shifts them.
+        pixie: [320, 385]
     };
 
     var ENEMY_FORMATIONS = {
@@ -1278,7 +1281,15 @@
         return _cachedScreenScale;
     }
 
-    function formationPos(isActor, index, total) {
+    function formationPos(isActor, index, total, isPixie) {
+        if (isActor && isPixie &&
+                PARTY_FORMATIONS.pixie) {
+            var psc = getScreenScale();
+            return {
+                x: Math.round(PARTY_FORMATIONS.pixie[0] * psc.sx),
+                y: Math.round(PARTY_FORMATIONS.pixie[1] * psc.sy)
+            };
+        }
         var table = isActor ? PARTY_FORMATIONS : ENEMY_FORMATIONS;
         var count = Math.max(1, total || 1);
         var row = table[count];
@@ -1310,8 +1321,16 @@
         this._active = null;
     };
 
+    function battleRoster() {
+        var roster = $gameParty.battleMembers().concat($gameTroop.members());
+        if (window.PixieBattle && PixieBattle.isActive()) {
+            roster.push(PixieBattle.battler());
+        }
+        return roster;
+    }
+
     BattleCTB.prototype.setup = function() {
-        this._battlers = $gameParty.battleMembers().concat($gameTroop.members());
+        this._battlers = battleRoster();
         this._battlers.forEach(function(b) {
             b._charge = 0;
             b._fled = false;
@@ -1327,7 +1346,7 @@
     };
 
     BattleCTB.prototype.update = function() {
-        var roster = $gameParty.battleMembers().concat($gameTroop.members());
+        var roster = battleRoster();
         for (var ri = 0; ri < roster.length; ri++) {
             if (this._battlers.indexOf(roster[ri]) < 0) {
                 roster[ri]._charge = roster[ri]._charge || 0;
@@ -1732,6 +1751,9 @@
         }
         if (typeof $gameTroop !== 'undefined' && $gameTroop.members) {
             all = all.concat($gameTroop.members());
+        }
+        if (window.PixieBattle && PixieBattle.isActive()) {
+            all.push(PixieBattle.battler());
         }
         all = all.filter(function(b) {
             return b && b.isAlive && b.isAlive() && (!b.hasFled || !b.hasFled());
@@ -2180,6 +2202,14 @@
             self._battlerSprites.push(sprite);
             self._gaugeSprites.push(new Sprite_ChargeGauge(enemy, sprite));
         });
+        if (window.PixieBattle && PixieBattle.isActive()) {
+            var pixiePos = formationPos(true, 3, 4, true);
+            var pixieSprite = PixieBattle.createSprite(pixiePos);
+            self._battlerSprites.push(pixieSprite);
+            // Pixie's own CTB action gauge under the sprite.
+            self._gaugeSprites.push(new Sprite_ChargeGauge(
+                PixieBattle.battler(), pixieSprite));
+        }
         this._battlerSprites.forEach(function(s) { self._battleField.addChild(s); });
         this._gaugeSprites.forEach(function(g) { self._battleField.addChild(g); });
     };
@@ -2531,6 +2561,33 @@
                     targets: [forcedTarget],
                     _dimParticipants: true
                 }
+            });
+            return;
+        }
+        if (battler._isPixie && window.PixieBattle) {
+            // Pixie AI: decide at think start, telegraph with the
+            // enemy fake-thinking target line + announcement, then
+            // execute the database skill. No command menu.
+            if (step.thinkTimer == null) {
+                step._chosenAction = PixieBattle.chooseAction(this);
+                step.thinkTimer = enemyThinkFrames();
+                showThinkTargetLines(this, battler,
+                    step._chosenAction.targets);
+                BattleManager.announce(battler.name(),
+                    step._chosenAction.label || 'Sparkle');
+            }
+            if (step.thinkTimer > 0) {
+                step.thinkTimer--;
+                return;
+            }
+            hideThinkTargetLines(this);
+            var pixieAction = step._chosenAction;
+            step._chosenAction = null;
+            this._activeStep = null;
+            this._insertNextStep({
+                kind: 'action_execute',
+                battler: battler,
+                action: pixieAction
             });
             return;
         }
@@ -3785,6 +3842,12 @@
         return Math.max(1, amount + Math.floor(Math.random() * (amp * 2 + 1)) - amp);
     }
 
+    // Pixie charge empowerment: +100% effect per charge.
+    function pixieEffectMultiplier(action) {
+        var m = action && Number(action._pixieMultiplier);
+        return (isFinite(m) && m > 1) ? m : 1;
+    }
+
     // One revive/heal amount. First queued hit revives a dead
     // target; later queued hits only heal (a target dead again
     // by then is not re-revived by the tail of the split).
@@ -3834,6 +3897,7 @@
         } catch (e) {
             healAmount = 1;
         }
+        healAmount = Math.max(1, Math.floor(healAmount * pixieEffectMultiplier(action)));
         healAmount = applyHealVariance(healAmount, getActionDatabaseObject(action, attacker));
 
         // $holy_wings revive: queue the split on the preset hit
@@ -3878,6 +3942,7 @@
             amount = (dbObj && dbObj.damage && dbObj.damage.type === 4) ? 25 : 50;
         }
 
+        amount = Math.max(1, Math.floor(amount * pixieEffectMultiplier(action)));
         amount = applyHealVariance(amount, dbObj);
         var isMpHeal = !!(dbObj && dbObj.damage && dbObj.damage.type === 4);
         if (!isMpHeal && target.isUndead && target.isUndead()) {
@@ -3996,7 +4061,8 @@
                 if (dmgDbObj.hitType === 1 && target.pdr != null) baseDamage = Math.floor(baseDamage * target.pdr);
                 if (dmgDbObj.hitType === 2 && target.mdr != null) baseDamage = Math.floor(baseDamage * target.mdr);
                 if (target.isGuard && target.isGuard()) baseDamage = Math.floor(baseDamage / 2);
-                baseDamage = Math.max(1, baseDamage);
+                baseDamage = Math.max(1, Math.floor(
+                    baseDamage * pixieEffectMultiplier(action)));
             }
         }
 
@@ -4052,9 +4118,20 @@
         if (action.type !== 'skill' && action.type !== 'item') return;
         var ga = new Game_Action(attacker);
         if (action.type === 'item') ga.setItem(action.itemId); else ga.setSkill(action.skillId);
+        var pixieMult = pixieEffectMultiplier(action);
         for (var i = 0; i < dbObj.effects.length; i++) {
             var eff = dbObj.effects[i];
             if (eff.code === Game_Action.EFFECT_COMMON_EVENT) continue;
+            if (pixieMult > 1 && (eff.code === 11 || eff.code === 12 ||
+                    eff.code === 31 || eff.code === 32)) {
+                // Recover/buff/debuff values scale with charge;
+                // state-add chance (21) deliberately does not.
+                eff = {
+                    code: eff.code, dataId: eff.dataId,
+                    value1: eff.value1 * pixieMult,
+                    value2: eff.value2 * pixieMult
+                };
+            }
             try { ga.applyItemEffect(target, eff); } catch (e) {}
         }
         if (!action._globalEffectsApplied) {
@@ -4341,6 +4418,8 @@
         var dmgSource = (act && act.source) ? act.source : 'action';
         if (dmgSource === 'status' || dmgSource === 'counter') return;
         if (!attacker || !target || attacker === target) return;
+        // Pixie is untargetable: no counter ever resolves onto it.
+        if (attacker._isPixie || target._isPixie) return;
         if (areSameSideBattlers(attacker, target)) return;
         if (!damage || Number(damage) <= 0) return;
 

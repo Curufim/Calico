@@ -382,7 +382,8 @@
                 };
             }
             var chosen = step._chosenAction;
-            if (isEnemyBattler(thinkCaster) && chosen &&
+            if ((isEnemyBattler(thinkCaster) ||
+                    (thinkCaster && thinkCaster._isPixie)) && chosen &&
                     chosen.type !== 'flee' && chosen.type !== 'escape') {
                 return {
                     active: true,
