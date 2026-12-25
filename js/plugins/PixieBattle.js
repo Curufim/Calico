@@ -61,10 +61,15 @@
  * row 8 (retreat). Missing art falls back to a procedural
  * four-wing pixie tinted by dominant element.
  *
- * Casting motion: water/earth spiral upward then settle slowly
- * back; fire loops in a loose half-ellipse toward the troop and
- * back. Targeting: water/earth pick the lowest-HP party member,
- * fire the lowest-HP troop member; Pixie never targets herself.
+ * Casting motion: water/earth use pixie_beneficial_dash (96f,
+ * impact 34f): Pixie backs away facing opposite the target,
+ * shoots rapidly to the lowest-HP party member, bursts in a
+ * blue/green beneficial explosion, waits as mote residue, then
+ * reforms from a mote at her original position. Fire loops in
+ * a loose half-ellipse toward the troop and back. Water is
+ * skipped while every ally is at full HP. Targeting:
+ * water/earth lowest-HP party member, fire lowest-HP troop
+ * member; Pixie never targets herself.
  *
  * Battle end: defeat waits 20f, then Pixie turns into a mote
  * and evaporates (pixie_mote_evaporate preset). Victory turns
@@ -417,6 +422,12 @@
         this._castDuration = 1;
         this._castOffsetX = 0;
         this._castOffsetY = 0;
+        this._castTargetX = 0;
+        this._castTargetY = 0;
+        this._castFacing = 1;
+        this._castBodyScale = 1;
+        this._castBodyOpacity = 255;
+        this._castMoteOpacity = 0;
 
         this._shadow = new Sprite(glowBitmap('earth', 28));
         this._shadow.anchor.x = 0.5;
@@ -558,19 +569,44 @@
         this._castTimer = 0;
         this._castOffsetX = 0;
         this._castOffsetY = 0;
+        this._castFacing = 1;
+        this._castBodyScale = 1;
+        this._castBodyOpacity = 255;
+        this._castMoteOpacity = 0;
         this.setIdleState();
     };
     // Casting motion, independent of dash offsets so charge dots
-    // and anchors ride the root. Water/earth: small spiral up,
-    // slow settle. Fire: loose half-ellipse toward the troop.
-    Sprite_PixieBattle.prototype.startCastMotion = function(element) {
+    // and anchors ride the root. Water/earth:
+    // pixie_beneficial_dash, 96f, impact 34f. Pixie backs away
+    // facing opposite the target (0-18f), shoots to the target
+    // (18-34f), bursts into mote residue (34-58f), reforms from
+    // a mote at home (58-82f) and settles (82-96f). Fire: loose
+    // half-ellipse toward the troop.
+    Sprite_PixieBattle.prototype.startCastMotion = function(element,
+            targetX, targetY) {
         if (element !== 'water' && element !== 'earth' &&
                 element !== 'fire') return;
         this._castElement = element;
         this._castTimer = 0;
-        this._castDuration = element === 'fire' ? 72 : 84;
+        this._castDuration = element === 'fire' ? 72 : 96;
         this._castOffsetX = 0;
         this._castOffsetY = 0;
+        this._castTargetX = Number(targetX != null ? targetX :
+            this._targetX);
+        this._castTargetY = Number(targetY != null ? targetY :
+            this._targetY);
+        this._castFacing = 1;
+        this._castBodyScale = 1;
+        this._castBodyOpacity = 255;
+        this._castMoteOpacity = 0;
+        if (element !== 'fire' && window.ParticlePresets) {
+            ParticlePresets.spawn('pixie_beneficial_dash',
+                this._targetX, this._targetY - 34, {
+                    space: 'screen', element: element,
+                    targetX: this._castTargetX,
+                    targetY: this._castTargetY - 34
+                });
+        }
     };
     Sprite_PixieBattle.prototype._updateCastMotion = function() {
         if (!this._castElement) {
@@ -589,28 +625,74 @@
             this._castOffsetY = -arc * 58 -
                 Math.sin(e * Math.PI * 2) * 7 * arc;
         } else {
-            // Spiral: radius opens then closes while height
-            // peaks early (40%) and settles over the long tail.
-            var angle = -Math.PI * 0.5 + t * Math.PI * 3;
-            var radius = Math.sin(t * Math.PI) * 24;
-            this._castOffsetX = Math.cos(angle) * radius;
-            var height;
-            if (t < 0.4) {
-                var rise = t / 0.4;
-                height = 1 - Math.pow(1 - rise, 3);
+            var frame = this._castTimer;
+            var homeX = this._targetX, homeY = this._targetY;
+            var goalX = this._castTargetX, goalY = this._castTargetY;
+            var vx = goalX - homeX, vy = goalY - homeY;
+            var vlen = Math.max(1, Math.sqrt(vx * vx + vy * vy));
+            var ux = vx / vlen, uy = vy / vlen;
+            var backX = homeX - ux * 30, backY = homeY - uy * 30 - 8;
+            this._castBodyScale = 1;
+            this._castBodyOpacity = 255;
+            this._castMoteOpacity = 0;
+            if (frame <= 18) {
+                // Back away, facing opposite the target.
+                var bt = frame / 18;
+                var be = 1 - Math.pow(1 - bt, 3);
+                this._castOffsetX = (backX - homeX) * be;
+                this._castOffsetY = (backY - homeY) * be -
+                    Math.sin(bt * Math.PI) * 6;
+                this._castFacing = ux >= 0 ? -1 : 1;
+                this._castBodyScale = 1 - bt * 0.08;
+            } else if (frame <= 34) {
+                // Rapid shot to the target, facing travel.
+                var st = (frame - 18) / 16;
+                var se = st * st * (3 - 2 * st);
+                se = Math.pow(se, 0.72);
+                this._castOffsetX = (backX - homeX) +
+                    (goalX - backX) * se;
+                this._castOffsetY = (backY - homeY) +
+                    (goalY - backY) * se -
+                    Math.sin(st * Math.PI) * 24;
+                this._castFacing = ux >= 0 ? 1 : -1;
+                this._castBodyScale = 1 + Math.sin(st * Math.PI) * 0.18;
+            } else if (frame <= 58) {
+                // Beneficial explosion: body is mote residue at
+                // the target during the reform delay.
+                this._castOffsetX = goalX - homeX;
+                this._castOffsetY = goalY - homeY;
+                this._castFacing = ux >= 0 ? 1 : -1;
+                this._castBodyScale = 0.12;
+                this._castBodyOpacity = 0;
+                this._castMoteOpacity = frame < 50 ? 255 :
+                    Math.round(255 * (58 - frame) / 8);
+            } else if (frame <= 82) {
+                // Reform from a mote at the original position.
+                var rt = (frame - 58) / 24;
+                var re = rt * rt * (3 - 2 * rt);
+                this._castOffsetX = 0;
+                this._castOffsetY = -Math.sin(rt * Math.PI) * 10;
+                this._castFacing = 1;
+                this._castBodyScale = 0.18 + re * 0.82;
+                this._castBodyOpacity = Math.round(255 * re);
+                this._castMoteOpacity = Math.round(255 * (1 - re));
             } else {
-                var settle = (t - 0.4) / 0.6;
-                height = Math.pow(Math.cos(settle * Math.PI * 0.5),
-                    1.35);
+                var tt = (frame - 82) / 14;
+                this._castOffsetX = 0;
+                this._castOffsetY =
+                    -Math.sin(tt * Math.PI) * 4 * (1 - tt);
+                this._castFacing = 1;
             }
-            this._castOffsetY = -height * 64 +
-                Math.sin(angle) * radius * 0.28;
         }
         if (t >= 1) {
             this._castElement = null;
             this._castTimer = 0;
             this._castOffsetX = 0;
             this._castOffsetY = 0;
+            this._castFacing = 1;
+            this._castBodyScale = 1;
+            this._castBodyOpacity = 255;
+            this._castMoteOpacity = 0;
         }
     };
     Sprite_PixieBattle.prototype._updateDash = function() {
@@ -679,6 +761,9 @@
         }
     };
     Sprite_PixieBattle.prototype.startEndSequence = function(result) {
+        // Battle-end movement plays exactly once per battle:
+        // repeat end calls never restart victory/defeat travel.
+        if (this._endState) return;
         this._endState = result;
         this._moteFrame = 0;
         this._fireworkTimer = 0;
@@ -687,6 +772,10 @@
         this._castElement = null;
         this._castOffsetX = 0;
         this._castOffsetY = 0;
+        this._castFacing = 1;
+        this._castBodyScale = 1;
+        this._castBodyOpacity = 255;
+        this._castMoteOpacity = 0;
         this.setIdleState();
         if (result === 'defeat') {
             this._moteMode = 0; // 20f wait, then evaporate
@@ -823,18 +912,24 @@
             } else {
                 this._body.setFrame(0, 0, art.bitmap.width, art.bitmap.height);
             }
-            this._body.scale.x = this._body.scale.y = 1.6 * bodyScale;
+            this._body.scale.x = 1.6 * bodyScale * this._castBodyScale *
+                this._castFacing;
+            this._body.scale.y = 1.6 * bodyScale * this._castBodyScale;
             this._body.y = -14 + bob;
-            this._body.opacity = bodyOpacity;
+            this._body.opacity = Math.round(bodyOpacity *
+                this._castBodyOpacity / 255);
         } else {
             this._body.visible = false;
             this._fallback.visible = moteT < 1;
             drawProcedural(this._fallback.bitmap, el,
                 this._stateFrame, this._tick, action);
-            this._fallback.scale.x = this._fallback.scale.y =
-                1.35 * bodyScale;
+            this._fallback.scale.x = 1.35 * bodyScale *
+                this._castBodyScale * this._castFacing;
+            this._fallback.scale.y = 1.35 * bodyScale *
+                this._castBodyScale;
             this._fallback.y = -10 + bob;
-            this._fallback.opacity = bodyOpacity;
+            this._fallback.opacity = Math.round(bodyOpacity *
+                this._castBodyOpacity / 255);
         }
 
         this._glow.bitmap = glowBitmap(el, 64);
@@ -843,7 +938,7 @@
         this._glow.scale.x = this._glow.scale.y = glowPulse;
         this._glow.opacity = Math.round(120 * (1 - moteT * 0.5));
 
-        this._mote.visible = moteT > 0;
+        this._mote.visible = moteT > 0 || this._castMoteOpacity > 0;
         if (this._mote.visible) {
             this._mote.bitmap = glowBitmap(el, 64);
             var moteScale = 0.35 + moteT * 0.75 +
@@ -860,6 +955,9 @@
                     this._moteFrame > FIREWORKS_FRAMES - 24) {
                 this._mote.opacity = Math.max(0, Math.round(255 *
                     (FIREWORKS_FRAMES - this._moteFrame) / 24));
+                this._mote.y = -34 + bob;
+            } else if (moteT <= 0) {
+                this._mote.opacity = this._castMoteOpacity;
                 this._mote.y = -34 + bob;
             } else {
                 this._mote.opacity = 255;
@@ -985,8 +1083,31 @@
     }
     // Called by BattleEngine at Pixie think start. Returns the
     // action object executed after the telegraph window.
+    function allAlliesFullHp() {
+        var members = partyMembers();
+        if (!members.length) return false;
+        for (var i = 0; i < members.length; i++) {
+            if (members[i].hp < members[i].mhp) return false;
+        }
+        return true;
+    }
     function chooseAction(scene) {
         var descriptor = PixieCore.beginTurn();
+        // Water never fires into a full-HP party: take the next
+        // available element by priority, else fallback sparkle.
+        // Water charge/cooldown are untouched by the skip; the
+        // chosen action grants it charge as usual.
+        if (descriptor && descriptor.element === 'water' &&
+                allAlliesFullHp()) {
+            var queue = PixieCore.priorityQueue();
+            descriptor = null;
+            for (var qi = 0; qi < queue.length; qi++) {
+                if (queue[qi].element !== 'water') {
+                    descriptor = queue[qi];
+                    break;
+                }
+            }
+        }
         if (!descriptor || !descriptor.element) {
             return {
                 type: 'skill',
@@ -1069,7 +1190,12 @@
                 }
                 if (spr && spr.startCastMotion &&
                         action._pixieElement) {
-                    spr.startCastMotion(action._pixieElement);
+                    var dashTarget = lowestHp(action.targets || []);
+                    var tspr = dashTarget && this._spriteFor ?
+                        this._spriteFor(dashTarget) : null;
+                    spr.startCastMotion(action._pixieElement,
+                        tspr ? tspr.x : spr.x,
+                        tspr ? tspr.y : spr.y);
                 }
                 if (action._pixieFallback) {
                     BattleManager.announce('Pixie', 'Sparkle');
@@ -1084,6 +1210,13 @@
             if (typeof _PB_beginAction === 'function') {
                 _PB_beginAction.call(this, action);
             }
+            if (attacker && attacker._isPixie &&
+                    (action._pixieElement === 'water' ||
+                     action._pixieElement === 'earth')) {
+                // Hold resolution through reform + settle (96f).
+                this._resolveTimer = Math.max(
+                    this._resolveTimer || 0, 100);
+            }
         };
 
         var _PB_endBattle = Scene_Battle.prototype.endBattle;
@@ -1092,7 +1225,9 @@
             if (typeof _PB_endBattle === 'function') {
                 _PB_endBattle.call(this, result);
             }
-            if (alreadyEnding || !PixieCore.isUnlocked()) return;
+            if (alreadyEnding || this._pixieEndStarted ||
+                    !PixieCore.isUnlocked()) return;
+            this._pixieEndStarted = true;
             var spr = this._spriteFor ? this._spriteFor(battler()) : null;
             if (!spr || !spr.startEndSequence) return;
             spr.startEndSequence(result);

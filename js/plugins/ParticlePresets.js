@@ -105,8 +105,8 @@
  * fireflies, dust_shaft, dust_puff, magical_cast, leaf_drift,
  * poison_bubbles, shadow_smoke, ground_splash, impact_sparks,
  * impact_spark, heal_motes, guard_spark, death_residue,
- * residue_heal, soul_departure, pixie_mote_evaporate,
- * pixie_fireworks. The pixie presets are battle-end residue:
+ * residue_heal, soul_departure, pixie_beneficial_dash,
+ * pixie_mote_evaporate, pixie_fireworks. The pixie presets are battle-end residue:
  * defeat waits 20f in PixieBattle, then the sprite collapses
  * to a mote and pixie_mote_evaporate (84f) carries it upward;
  * victory travels the mote rightward in small arcs along a
@@ -116,6 +116,16 @@
  *   {space:'screen'}); ParticlePresets.spawn('pixie_fireworks',
  *   x, y, {space:'screen', colorStart:0x41a6f6});
  * audio:false silences fireworks.
+ * pixie_beneficial_dash is the water/earth support sequence
+ * (96f, impact 34f): PixieBattle moves the sprite backward
+ * facing away 0-18f, shoots it to the lowest-HP ally 18-34f;
+ * this preset supplies anticipation motes, dash trail, the
+ * blue/green beneficial explosion at 34f, mote residue during
+ * the 34-58f delay, and converging reform motes 58-82f at the
+ * home position. Manual: ParticlePresets.spawn(
+ * 'pixie_beneficial_dash', homeX, homeY, {space:'screen',
+ * element:'water'|'earth', targetX:x, targetY:y});
+ * audio:false silences its cues.
  * soul_departure is a sequenced soul-release burst for defeated
  * enemies: all three mote variations spawn inside a central 16x16px
  * area around one bright core light, normal blend, each mote keeping
@@ -370,6 +380,18 @@
                 colorStart:0xffcd75,colorEnd:0xf4f4f4,
                 fieldResponse:0,
                 audio:{spawn:'Saint1',volume:45,pitch:100,
+                    cooldown:0,maxConcurrent:2}},
+            // Pixie water/earth support dash: sequenced in
+            // spawnPixieBeneficialDash; 96f, impact 34f.
+            pixie_beneficial_dash: {images:['mote','mote_a','mote_b',
+                'star_b','spark_a','ring_a','glow'],
+                layer:'overlay',space:'screen',blend:'add',
+                interval:999,burstCount:1,duration:96,
+                maxParticles:64,life:96,scaleStart:0.4,scaleEnd:0.1,
+                opacityStart:220,opacityEnd:0,
+                colorStart:0x41a6f6,colorMid:0x73eff7,
+                colorEnd:0x3b5dc9,priority:'high',fieldResponse:0,
+                audio:{spawn:'Heal2',volume:38,pitch:112,
                     cooldown:0,maxConcurrent:2}},
             // Pixie defeat/escape: mote evaporates upward, 84f.
             // Sequenced sprite collapse lives in PixieBattle;
@@ -3813,6 +3835,170 @@
             active:true};
     }
 
+    var _pixieDashSeq = 0;
+    // Water/earth support preset. PixieBattle owns sprite motion
+    // on the same clock: backward anticipation 0-18f, rapid
+    // shoot 18-34f, beneficial explosion + mote delay 34-58f,
+    // reform at home 58-82f, settle to 96f. Impact frame 34.
+    function spawnPixieBeneficialDash(x, y, opts) {
+        var pc = core(); if (!pc) return null;
+        opts = opts || {};
+        var element = opts.element === 'earth' ? 'earth' : 'water';
+        var main = element === 'earth' ? 0x38b764 : 0x41a6f6;
+        var light = element === 'earth' ? 0xa7f070 : 0x73eff7;
+        var dark = element === 'earth' ? 0x257179 : 0x3b5dc9;
+        var tx = Number(opts.targetX != null ? opts.targetX : x);
+        var ty = Number(opts.targetY != null ? opts.targetY : y);
+        var space = opts.space || 'screen';
+        var tag = opts.tag || ('particlepreset:pixie_beneficial_dash:' +
+            (++_pixieDashSeq));
+        var particles = [];
+        var dx = tx - x, dy = ty - y;
+        var dist = Math.max(1, Math.sqrt(dx * dx + dy * dy));
+        var ux = dx / dist, uy = dy / dist;
+        var px = -uy, py = ux;
+        function add(image, start, life, peak, size, move) {
+            var p = pc.spawn({
+                image:image, x:x, y:y, life:start + life,
+                layer:'overlay', space:space, blend:'add', tag:tag,
+                priority:'high', fieldResponse:0,
+                scaleStart:size, scaleEnd:size,
+                opacityStart:0, opacityEnd:0,
+                colorStart:main, colorEnd:dark,
+                onUpdate:function(pp) {
+                    var age = pp.age - start;
+                    if (age < 0) { pp.opacity = 0; return; }
+                    var t = Math.min(1, age / life);
+                    var pos = move(t, age);
+                    pp.x = pos.x; pp.y = pos.y;
+                    var fadeIn = Math.min(1, age / 3);
+                    var fadeOut = Math.pow(1 - t, 1.35);
+                    pp.opacity = Math.round(peak * fadeIn * fadeOut);
+                    var sc = size * (pos.scale || 1);
+                    pp.scaleX = sc; pp.scaleY = sc;
+                    if (pos.rotation != null) pp.rotation = pos.rotation;
+                    pp.tint = pos.tint != null ? pos.tint : main;
+                }
+            });
+            if (p) particles.push(p);
+            return p;
+        }
+        var i;
+        // Anticipation: motes gather while Pixie backs away.
+        for (i = 0; i < 8; i++) {
+            (function(i) {
+                var a = i / 8 * Math.PI * 2;
+                var r = 30 + Math.random() * 16;
+                add(['mote','mote_a','mote_b'][i % 3], i, 22, 150,
+                    0.30 + Math.random() * 0.14, function(t) {
+                        var e = t * t;
+                        return {x:x - ux * 26 * e +
+                                Math.cos(a + t * 1.4) * r * (1 - t * 0.55),
+                            y:y - uy * 26 * e +
+                                Math.sin(a + t * 1.4) * r * 0.62 *
+                                (1 - t * 0.55),
+                            scale:0.8 + t * 0.5,
+                            tint:i % 3 === 0 ? 0xf4f4f4 : light};
+                    });
+            })(i);
+        }
+        // Dash trail along the shot path (18-34f), slight arc.
+        for (i = 0; i < 16; i++) {
+            (function(i) {
+                var at = i / 15;
+                var jitter = (Math.random() - 0.5) * 14;
+                add(['mote','mote_a','star_b'][i % 3],
+                    18 + Math.round(at * 13), 18, 205,
+                    0.34 + Math.random() * 0.18, function(t) {
+                        var bx = x - ux * 26 +
+                            (tx - (x - ux * 26)) * at;
+                        var by = y - uy * 26 +
+                            (ty - (y - uy * 26)) * at -
+                            Math.sin(at * Math.PI) * 22;
+                        return {x:bx + px * jitter - ux * 18 * t,
+                            y:by + py * jitter - uy * 18 * t - 5 * t,
+                            scale:1 - t * 0.65,
+                            tint:i % 4 === 0 ? 0xf4f4f4 : light};
+                    });
+            })(i);
+        }
+        // Beneficial explosion at impact frame 34.
+        add('glow', 34, 24, 235, 1.15, function(t) {
+            return {x:tx, y:ty, scale:0.45 + 1.25 * t,
+                tint:t < 0.3 ? 0xf4f4f4 : light};
+        });
+        add('ring_a', 34, 30, 190, 0.85, function(t) {
+            var e = 1 - Math.pow(1 - t, 3);
+            return {x:tx, y:ty + 8, scale:0.35 + 1.15 * e,
+                tint:light};
+        });
+        for (i = 0; i < 18; i++) {
+            (function(i) {
+                var a = i / 18 * Math.PI * 2 +
+                    (Math.random() - 0.5) * 0.35;
+                var d = 34 + Math.random() * 42;
+                var life = 26 + Math.round(Math.random() * 16);
+                add(['spark_a','star_b','mote_a','mote_b'][i % 4],
+                    34, life, 230, 0.32 + Math.random() * 0.18,
+                    function(t) {
+                        var e = 1 - Math.pow(1 - t, 3);
+                        return {x:tx + Math.cos(a) * d * e,
+                            y:ty + Math.sin(a) * d * 0.72 * e -
+                                14 * t,
+                            scale:1 - t * 0.7,
+                            rotation:a * 180 / Math.PI,
+                            tint:i % 4 === 0 ? 0xf4f4f4 :
+                                (i % 2 ? light : main)};
+                    });
+            })(i);
+        }
+        // Mote residue held at target during the reform delay.
+        for (i = 0; i < 7; i++) {
+            (function(i) {
+                var a = i / 7 * Math.PI * 2;
+                add(['mote','mote_a','mote_b'][i % 3], 38 + i * 2,
+                    30, 130, 0.30, function(t) {
+                        return {x:tx + Math.cos(a + t * 2.2) *
+                                (18 - t * 8),
+                            y:ty + Math.sin(a + t * 2.2) * 11 -
+                                t * 16,
+                            scale:0.8 + t * 0.4, tint:light};
+                    });
+            })(i);
+        }
+        // Reform: motes converge on the home position 58-82f.
+        for (i = 0; i < 12; i++) {
+            (function(i) {
+                var a = i / 12 * Math.PI * 2;
+                var r = 42 + Math.random() * 22;
+                add(['mote','mote_a','star_b'][i % 3], 58 + (i % 4),
+                    26, 205, 0.32 + Math.random() * 0.14,
+                    function(t) {
+                        var e = t * t * (3 - 2 * t);
+                        return {x:x + Math.cos(a - t * 1.8) *
+                                r * (1 - e),
+                            y:y + Math.sin(a - t * 1.8) * r * 0.66 *
+                                (1 - e) - Math.sin(t * Math.PI) * 6,
+                            scale:0.75 + t * 0.55,
+                            tint:i % 3 === 0 ? 0xf4f4f4 : light};
+                    });
+            })(i);
+        }
+        add('ring_a', 66, 26, 150, 0.7, function(t) {
+            return {x:x, y:y + 10, scale:1.25 - t * 0.65,
+                tint:light};
+        });
+        if (opts.audio !== false && pc.playAudioCue) {
+            pc.playAudioCue({spawn:'Wind1', volume:30, pitch:132,
+                cooldown:0, maxConcurrent:2},
+                {x:x, y:y, space:space}, 'spawn');
+        }
+        return {name:'pixie_beneficial_dash', tag:tag,
+            particles:particles, duration:96, hitFrames:[34],
+            element:element, active:true};
+    }
+
+
     function registerAll(force) {
         var pc = core();
         if (!pc || (_registered && !force)) return false;
@@ -3868,6 +4054,10 @@
         if (key === 'impact_spark' || key === 'heal_motes' ||
                 key === 'guard_spark' || key === 'death_residue') {
             return spawnSecondaryFx(key, Number(x || 0),
+                Number(y || 0), opts || {});
+        }
+        if (key === 'pixie_beneficial_dash') {
+            return spawnPixieBeneficialDash(Number(x || 0),
                 Number(y || 0), opts || {});
         }
         if (key === 'magical_cast') {

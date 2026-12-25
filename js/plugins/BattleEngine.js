@@ -4219,8 +4219,15 @@
         }
         var holyRevive = category === 'revive' && scope !== 0 &&
             presetTags.holy;
+        // Pixie water/earth pixie_beneficial_dash impact is
+        // frame 34: effects/healing queue there even for buff
+        // category (earth utility), never frame 0.
+        var pixieBeneficial = !!(attacker && attacker._isPixie &&
+            action && (action._pixieElement === 'water' ||
+            action._pixieElement === 'earth') && scope !== 0);
         var alignable = ((category === 'damage' ||
-                category === 'heal') && scope !== 0) || holyRevive;
+                category === 'heal') && scope !== 0) || holyRevive ||
+            pixieBeneficial;
         var spawnPreset = null;
         if (taggedPresets.length > 0 && alignable &&
                 window.ParticlePresets &&
@@ -4251,6 +4258,11 @@
                 this._parseMultiHitEntries(action, attacker);
             if (!multiHitEntries && spawnPreset) {
                 multiHitEntries = presetDefaultEntries(spawnPreset);
+            }
+            if (!multiHitEntries && pixieBeneficial) {
+                // 8.5 authored frames x4 = impact frame 34.
+                multiHitEntries = [{animFrame: 8.5,
+                    multiplier: 1, hitIndex: 0}];
             }
             // Revive queues only when holy_wings actually spawns;
             // a missing preset runtime keeps frame-0 revive.

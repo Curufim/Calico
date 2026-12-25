@@ -1826,8 +1826,20 @@ Before keeping an effect:
 [ ] Native MV frame rate checked under worst expected load.
 [ ] Skill/status timing not assumed automatic; authoring route is explicit.
 
-26. PIXIE BATTLE-END PRESETS
+26. PIXIE PRESETS
 ----------------------------
+pixie_beneficial_dash (96f, impact 34f, overlay/screen, add):
+Pixie water/earth support. Sprite backs away facing opposite
+the lowest-HP ally 0-18f, shoots rapidly to that ally 18-34f,
+bursts in a blue (water) or green (earth) beneficial explosion
+at 34f (skill effect lands here), waits as mote residue
+34-58f, reforms from a mote at the original position 58-82f,
+settles by 96f. Water is skipped while all allies are full HP.
+Manual: ParticlePresets.spawn('pixie_beneficial_dash', homeX,
+homeY, {space:'screen', element:'water', targetX:x,
+targetY:y}); element:'earth' for green. audio:false silences.
+No $multihit authoring needed; BattleEngine queues the Pixie
+skill effect at 8.5 authored frames (34f) automatically.
 pixie_mote_evaporate (84f particle life, overlay/screen, add):
 Pixie defeat waits 20f in PixieBattle, collapses to a mote, then
 this preset evaporates it upward. Escape reuses it immediately.
@@ -1836,7 +1848,9 @@ Manual: ParticlePresets.spawn('pixie_mote_evaporate', x, y,
 pixie_fireworks (64f single burst, overlay/screen, add):
 victory travels the Pixie mote rightward in small arcs along a
 strip slightly above screen middle toward the troop, spawns
-this preset exactly once, and fades near the right edge.
+this preset exactly once, and fades near the right edge. The
+whole victory movement plays once per battle; repeat end calls
+never restart it.
 Manual: ParticlePresets.spawn('pixie_fireworks', x, y,
   {space:'screen', colorStart:0xffcd75});
 audio:false silences fireworks. No skill hookup; PixieBattle
