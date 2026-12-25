@@ -1,28 +1,25 @@
 /*:
- * @plugindesc v1.0 PixiePartyMenu: square elemental allocation block for Scene_PartyMenu.
+ * @plugindesc v1.1 PixiePartyMenu: non-interactive elemental summary block for Scene_PartyMenu.
  * @author
  *
  * @help
  * PixiePartyMenu.js
  * ==================
- * Phase 02 companion allocation surface. Load after DoctrineCore.js
- * and PixieCore.js, before Scene_PartyMenu.js.
+ * Load after DoctrineCore.js and PixieCore.js, before
+ * Scene_PartyMenu.js. PartyMenu_PixieSubMenu.js loads after
+ * Scene_PartyMenu.js and owns allocation interaction.
  *
- * The block is rendered inside Scene_PartyMenu below Status and
- * beside Items. It is square and uses pixie_window.png as its
- * nine-slice placeholder skin. The circle is divided into three
- * elemental pie slices. Tiers run from the center outward:
- * tier 1 triangle, tier 2 square, tier 3 five-point diamond.
- * Locked sockets are dimmed, available sockets are empty, and
- * allocated sockets contain an element-colored gem.
+ * The Scene_PartyMenu block is one whole-surface button. It only
+ * previews the three elemental pie slices, every point slot, and
+ * the pixie floating in the center. It has no buttons, pool, or
+ * socket interaction. Locked state hides every point/slot and
+ * leaves the ??? teaser with a silhouette.
  *
- * Interaction is mouse-first and staged: click a socket, drag an
- * available point into a socket, drag an allocated gem out to
- * deallocate it, or drag it to another available socket to move
- * the allocation when the refund makes the target affordable.
- * Reset stages the base allocation. The Exit button becomes Save
- * after any staged change; Save commits through PixieCore and
- * exits the party menu. Cancel discards staged changes first.
+ * Point slots fill sequentially from the center outward:
+ * tier 1 = 1 triangle slot, tier 2 = 2 square slots,
+ * tier 3 = 3 five-point-diamond slots. Allocated sockets contain
+ * element-colored gems; the next sequential socket is available;
+ * later sockets are locked/dimmed.
  *
  * Sprite groundwork:
  *   img/characters/pixie.png          base / locked silhouette
@@ -32,7 +29,6 @@
  * A 32x32 image renders whole. A standard MV character sheet
  * renders its first south-facing frame. Missing art uses a
  * procedural placeholder; locked state renders a silhouette.
- * No behavior configuration or charge display belongs here.
  */
 
 (function() {
@@ -44,12 +40,18 @@
     if (!window.PixieCore) {
         throw new Error('PixiePartyMenu requires PixieCore');
     }
-    var DC = window.DoctrineCore;
     var PC = window.PixieCore;
 
     var ELEMENTS = ['water', 'earth', 'fire'];
-    var _spriteCache = {};
     var TIER_COSTS = [0, 1, 3, 6];
+    var TIER_SLOT_COUNTS = [0, 1, 2, 3];
+    var SLOT_ANGLE_OFFSETS = [
+        [],
+        [0],
+        [-0.32, 0.32],
+        [-0.42, 0, 0.42]
+    ];
+    var _spriteCache = {};
     var ELEMENT_INFO = {
         water: {
             label: 'Water', role: 'Healing', angle: -Math.PI / 2,
@@ -84,36 +86,41 @@
         return Math.max(min, Math.min(max, value));
     }
 
-    function cloneTiers(tiers) {
+    function clonePoints(points) {
+        points = points || {};
         return {
-            water: tiers.water || 0,
-            earth: tiers.earth || 0,
-            fire: tiers.fire || 0
+            water: clamp(Math.round(Number(points.water) || 0), 0, 6),
+            earth: clamp(Math.round(Number(points.earth) || 0), 0, 6),
+            fire: clamp(Math.round(Number(points.fire) || 0), 0, 6)
         };
     }
 
-    function spentFor(tiers) {
-        var total = 0;
-        for (var i = 0; i < ELEMENTS.length; i++) {
-            total += TIER_COSTS[clamp(tiers[ELEMENTS[i]] || 0, 0, 3)];
-        }
-        return total;
+    function spentFor(points) {
+        points = clonePoints(points);
+        return points.water + points.earth + points.fire;
     }
 
-    function dominantFor(tiers, lastAllocated) {
+    function tierForPoints(points) {
+        points = clamp(Math.round(Number(points) || 0), 0, 6);
+        if (points >= 6) return 3;
+        if (points >= 3) return 2;
+        if (points >= 1) return 1;
+        return 0;
+    }
+
+    function dominantFor(points, lastAllocated) {
+        points = clonePoints(points);
         var best = -1;
-        var i, element, points;
+        var i, element;
         for (i = 0; i < ELEMENTS.length; i++) {
-            points = TIER_COSTS[tiers[ELEMENTS[i]] || 0];
-            if (points > best) best = points;
+            if (points[ELEMENTS[i]] > best) best = points[ELEMENTS[i]];
         }
-        if (lastAllocated &&
-                TIER_COSTS[tiers[lastAllocated] || 0] === best) {
+        if (lastAllocated && points[lastAllocated] === best) {
             return lastAllocated;
         }
         for (i = 0; i < ELEMENTS.length; i++) {
             element = ELEMENTS[i];
-            if (TIER_COSTS[tiers[element] || 0] === best) return element;
+            if (points[element] === best) return element;
         }
         return 'water';
     }
@@ -142,201 +149,32 @@
         }
     }
 
-    function PixieBlock(opts) {
-        opts = opts || {};
-        this.width = opts.width || 150;
-        this.height = opts.height || 150;
-        this.imgDir = opts.imgDir || 'img/battle/';
-        this.onExit = opts.onExit || function() {};
-        this.onSave = opts.onSave || function() {};
-        this.centerX = Math.floor(this.width / 2);
-        this.centerY = 70;
-        this.circleRadius = 37;
-        this.socketRadii = [0, 14, 24, 34];
-        this.socketSizes = [0, 7, 8, 9];
-        this.hoverTarget = null;
-        this.pressTarget = null;
-        this.drag = null;
-        this.tick = 0;
-        this._spriteName = '';
-        this._spriteBitmap = null;
-        this._spriteReady = false;
-
-        this.root = new Sprite();
-        this.root._anchorX = opts.x || 0;
-        this.root._anchorY = opts.y || 0;
-        this.root.x = this.root._anchorX;
-        this.root.y = this.root._anchorY;
-
-        this.bitmap = new Bitmap(this.width, this.height);
-        this.content = new Sprite(this.bitmap);
-        this.root.addChild(this.content);
-
-        this.fallback = new Sprite(new Bitmap(44, 44));
-        this.fallback.anchor.x = 0.5;
-        this.fallback.anchor.y = 0.5;
-        this.fallback.x = this.centerX;
-        this.fallback.y = this.centerY;
-        this.root.addChild(this.fallback);
-
-        this.centerSprite = new Sprite();
-        this.centerSprite.anchor.x = 0.5;
-        this.centerSprite.anchor.y = 0.5;
-        this.centerSprite.x = this.centerX;
-        this.centerSprite.y = this.centerY;
-        this.centerSprite.visible = false;
-        this.root.addChild(this.centerSprite);
-
-        this.dragSprite = new Sprite(new Bitmap(28, 28));
-        this.dragSprite.anchor.x = 0.5;
-        this.dragSprite.anchor.y = 0.5;
-        this.dragSprite.visible = false;
-        this.root.addChild(this.dragSprite);
-
-        this.resetButton = this._makeButton('R');
-        this.resetButton.setBasePos(0, this.height - 40);
-        this.root.addChild(this.resetButton);
-
-        this.exitButton = this._makeButton('Exit');
-        this.exitButton.setBasePos(
-            this.width - this.exitButton._btnW, this.height - 40);
-        this.root.addChild(this.exitButton);
-
-        this.syncFromCore(true);
+    function slotPosition(cx, cy, element, tier, slotIndex, radii) {
+        var angle = ELEMENT_INFO[element].angle +
+            SLOT_ANGLE_OFFSETS[tier][slotIndex];
+        var radius = radii[tier];
+        return {
+            x: cx + Math.cos(angle) * radius,
+            y: cy + Math.sin(angle) * radius,
+            angle: angle,
+            radius: radius
+        };
     }
 
-    PixieBlock.prototype._makeButton = function(label) {
-        var width = DC.button.width(label);
-        var button = DC.button.create({
-            label: label, sheet: 'button', dir: this.imgDir,
-            width: width, height: 36, fontSize: 15,
-            leftW: 12, midW: 17, rightW: 12, srcH: 36
-        });
-        button._btnW = width;
-        button._btnH = 36;
-        return button;
-    };
-
-    PixieBlock.prototype.syncFromCore = function(force) {
-        if (!force && this.isDirty()) return;
-        var state = PC.state();
-        this.committedTiers = cloneTiers(state.tiers);
-        this.committedLast = state.lastAllocatedElement || 'water';
-        this.stagedTiers = cloneTiers(state.tiers);
-        this.stagedLast = this.committedLast;
-        this.refresh();
-    };
-
-    PixieBlock.prototype.isDirty = function() {
-        if (!this.stagedTiers || !this.committedTiers) return false;
-        for (var i = 0; i < ELEMENTS.length; i++) {
-            var element = ELEMENTS[i];
-            if (this.stagedTiers[element] !==
-                    this.committedTiers[element]) return true;
-        }
-        return this.stagedLast !== this.committedLast;
-    };
-
-    PixieBlock.prototype.pointsAvailable = function() {
-        return Math.max(0, PC.pointsEarned() - spentFor(this.stagedTiers));
-    };
-
-    PixieBlock.prototype.socketState = function(element, tier) {
-        if (!PC.isUnlocked()) return 'locked';
-        var current = this.stagedTiers[element] || 0;
-        if (tier <= current) return 'allocated';
-        if (tier === current + 1 &&
-                TIER_COSTS[tier] - TIER_COSTS[current] <=
-                    this.pointsAvailable()) {
+    function slotState(points, pointsAvailable, element, tier, slotIndex,
+            unlocked) {
+        if (!unlocked) return 'locked';
+        var allocated = clonePoints(points)[element];
+        var slotPoint = TIER_COSTS[tier - 1] + slotIndex + 1;
+        if (slotPoint <= allocated) return 'allocated';
+        if (slotPoint === allocated + 1 && pointsAvailable > 0) {
             return 'available';
         }
         return 'locked';
-    };
+    }
 
-    PixieBlock.prototype.socketPosition = function(element, tier) {
-        var angle = ELEMENT_INFO[element].angle;
-        var radius = this.socketRadii[tier];
-        return {
-            x: this.centerX + Math.cos(angle) * radius,
-            y: this.centerY + Math.sin(angle) * radius
-        };
-    };
-
-    PixieBlock.prototype.poolPosition = function(index) {
-        var earned = PC.pointsEarned();
-        var spacing = 11;
-        var startX = this.centerX - (earned - 1) * spacing / 2;
-        return { x: startX + index * spacing, y: 25 };
-    };
-
-    PixieBlock.prototype.refresh = function() {
-        this._draw();
-        this._refreshButtons();
-        this._refreshCenterSprite(true);
-    };
-
-    PixieBlock.prototype._refreshButtons = function() {
-        var dirty = this.isDirty();
-        var label = dirty ? 'Save' : 'Exit';
-        if (this.exitButton._label !== label) {
-            this.exitButton.setLabel(label);
-            this.exitButton._btnW = DC.button.width(label);
-            this.exitButton._opts.width = this.exitButton._btnW;
-            this.exitButton._redraw();
-            this.exitButton.setBasePos(
-                this.width - this.exitButton._btnW,
-                this.height - 40);
-        }
-        this.resetButton.setEnabled(PC.isUnlocked() &&
-            (dirty || spentFor(this.stagedTiers) > 1));
-        this.exitButton.setEnabled(true);
-    };
-
-    PixieBlock.prototype._draw = function() {
-        var bmp = this.bitmap;
-        var ctx = bmp._context;
-        var unlocked = PC.isUnlocked();
-        bmp.clear();
-        ctx.save();
-
-        bmp.fontSize = 15;
-        bmp.textColor = unlocked ? '#f4f4f4' : '#94b0c2';
-        bmp.outlineColor = 'rgba(38,43,68,0.92)';
-        bmp.outlineWidth = 3;
-        bmp.drawText(unlocked ? 'Pixie' : '???', 12, 3, 64, 22, 'left');
-        bmp.fontSize = 13;
-        bmp.textColor = unlocked ? '#ffcd75' : '#566c86';
-        bmp.drawText(this.pointsAvailable() + '/' + PC.pointsEarned(),
-            this.width - 52, 5, 40, 20, 'right');
-
-        this._drawPool(ctx, unlocked);
-        this._drawCircle(ctx, unlocked);
-        this._drawSockets(ctx, unlocked);
-        ctx.restore();
-        bmp._setDirty();
-    };
-
-    PixieBlock.prototype._drawPool = function(ctx, unlocked) {
-        var earned = PC.pointsEarned();
-        var available = this.pointsAvailable();
-        for (var i = 0; i < earned; i++) {
-            var pos = this.poolPosition(i);
-            var isAvailable = i < available;
-            var hovered = this.hoverTarget &&
-                this.hoverTarget.kind === 'pool';
-            ctx.save();
-            ctx.globalAlpha = unlocked ? (isAvailable ? 1 : 0.32) : 0.22;
-            shapePath(ctx, 3, pos.x, pos.y, hovered && isAvailable ? 6 : 5);
-            ctx.fillStyle = isAvailable ? '#ffcd75' : '#566c86';
-            ctx.fill();
-            ctx.lineWidth = 1;
-            ctx.strokeStyle = '#262b44';
-            ctx.stroke();
-            ctx.restore();
-        }
-    };
-
-    PixieBlock.prototype._drawCircle = function(ctx, unlocked) {
+    function drawCircle(ctx, cx, cy, radius, ringRadii, unlocked,
+            hovered) {
         var i, element, info, start, end;
         for (i = 0; i < ELEMENTS.length; i++) {
             element = ELEMENTS[i];
@@ -345,25 +183,22 @@
             end = info.angle + Math.PI / 3;
             ctx.save();
             ctx.beginPath();
-            ctx.moveTo(this.centerX, this.centerY);
-            ctx.arc(this.centerX, this.centerY, this.circleRadius,
-                start, end);
+            ctx.moveTo(cx, cy);
+            ctx.arc(cx, cy, radius, start, end);
             ctx.closePath();
-            ctx.globalAlpha = unlocked ? 0.34 : 0.18;
+            ctx.globalAlpha = unlocked ? (hovered ? 0.42 : 0.34) : 0.16;
             ctx.fillStyle = info.color;
             ctx.fill();
-            ctx.globalAlpha = unlocked ? 0.78 : 0.42;
-            ctx.lineWidth = 1;
+            ctx.globalAlpha = unlocked ? 0.82 : 0.40;
+            ctx.lineWidth = hovered ? 2 : 1;
             ctx.strokeStyle = info.light;
             ctx.stroke();
             ctx.restore();
         }
-        var ringRadii = [19, 29, 37];
         for (i = 0; i < ringRadii.length; i++) {
             ctx.save();
             ctx.beginPath();
-            ctx.arc(this.centerX, this.centerY, ringRadii[i], 0,
-                Math.PI * 2);
+            ctx.arc(cx, cy, ringRadii[i], 0, Math.PI * 2);
             ctx.globalAlpha = unlocked ? 0.34 : 0.14;
             ctx.lineWidth = 1;
             ctx.strokeStyle = '#f4f4f4';
@@ -372,7 +207,7 @@
         }
         ctx.save();
         ctx.beginPath();
-        ctx.arc(this.centerX, this.centerY, 10, 0, Math.PI * 2);
+        ctx.arc(cx, cy, Math.max(12, radius * 0.20), 0, Math.PI * 2);
         ctx.fillStyle = unlocked ? 'rgba(38,43,68,0.72)' :
             'rgba(38,43,68,0.88)';
         ctx.fill();
@@ -380,80 +215,140 @@
         ctx.globalAlpha = 0.65;
         ctx.stroke();
         ctx.restore();
-    };
+    }
 
-    PixieBlock.prototype._drawSockets = function(ctx, unlocked) {
+    function drawSocket(ctx, element, tier, x, y, radius, state,
+            unlocked, highlighted) {
+        var info = ELEMENT_INFO[element];
+        ctx.save();
+        if (highlighted) {
+            ctx.beginPath();
+            ctx.arc(x, y, radius + Math.max(4, radius * 0.28),
+                0, Math.PI * 2);
+            ctx.globalAlpha = 0.28;
+            ctx.fillStyle = info.light;
+            ctx.fill();
+        }
+        shapePath(ctx, tier, x, y, radius + Math.max(2, radius * 0.16));
+        ctx.globalAlpha = state === 'locked' ? 0.58 : 0.94;
+        ctx.fillStyle = '#262b44';
+        ctx.fill();
+        ctx.lineWidth = state === 'available' ? 2 : 1;
+        ctx.strokeStyle = state === 'locked' ? '#566c86' : info.light;
+        ctx.stroke();
+
+        shapePath(ctx, tier, x, y, radius);
+        if (state === 'allocated') {
+            ctx.globalAlpha = unlocked ? 1 : 0.35;
+            ctx.fillStyle = info.color;
+            ctx.fill();
+            ctx.lineWidth = 1;
+            ctx.strokeStyle = info.dark;
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(x, y - radius * 0.72);
+            ctx.lineTo(x + radius * 0.42, y);
+            ctx.lineTo(x, y + radius * 0.72);
+            ctx.lineTo(x - radius * 0.42, y);
+            ctx.closePath();
+            ctx.globalAlpha = 0.42;
+            ctx.fillStyle = info.light;
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(x - radius * 0.28, y - radius * 0.34,
+                Math.max(1.4, radius * 0.14), 0, Math.PI * 2);
+            ctx.globalAlpha = 0.9;
+            ctx.fillStyle = '#f4f4f4';
+            ctx.fill();
+        } else {
+            ctx.globalAlpha = state === 'available' ? 0.20 : 0.08;
+            ctx.fillStyle = info.color;
+            ctx.fill();
+            ctx.lineWidth = 1;
+            ctx.strokeStyle = state === 'available' ?
+                info.light : '#566c86';
+            ctx.stroke();
+        }
+        ctx.restore();
+    }
+
+    function drawSockets(ctx, cx, cy, radii, sizes, points,
+            pointsAvailable, unlocked, highlight) {
+        if (!unlocked) return;
         for (var e = 0; e < ELEMENTS.length; e++) {
             var element = ELEMENTS[e];
-            var info = ELEMENT_INFO[element];
             for (var tier = 1; tier <= 3; tier++) {
-                var pos = this.socketPosition(element, tier);
-                var state = this.socketState(element, tier);
-                var hovered = this.hoverTarget &&
-                    this.hoverTarget.kind === 'socket' &&
-                    this.hoverTarget.element === element &&
-                    this.hoverTarget.tier === tier;
-                var dropTarget = this.drag && this.drag.target &&
-                    this.drag.target.kind === 'socket' &&
-                    this.drag.target.element === element &&
-                    this.drag.target.tier === tier;
-                var radius = this.socketSizes[tier] +
-                    (hovered || dropTarget ? 1 : 0);
-                ctx.save();
-                if (hovered || dropTarget) {
-                    ctx.beginPath();
-                    ctx.arc(pos.x, pos.y, radius + 4, 0, Math.PI * 2);
-                    ctx.globalAlpha = dropTarget ? 0.34 : 0.20;
-                    ctx.fillStyle = info.light;
-                    ctx.fill();
+                for (var slot = 0; slot < TIER_SLOT_COUNTS[tier];
+                        slot++) {
+                    var pos = slotPosition(cx, cy, element, tier, slot,
+                        radii);
+                    var state = slotState(points, pointsAvailable,
+                        element, tier, slot, unlocked);
+                    var highlighted = !!(highlight &&
+                        highlight.element === element &&
+                        highlight.tier === tier &&
+                        highlight.slot === slot);
+                    drawSocket(ctx, element, tier, pos.x, pos.y,
+                        sizes[tier] + (highlighted ? 1 : 0), state,
+                        unlocked, highlighted);
                 }
-                shapePath(ctx, tier, pos.x, pos.y, radius + 2);
-                ctx.globalAlpha = state === 'locked' ? 0.58 : 0.92;
-                ctx.fillStyle = '#262b44';
-                ctx.fill();
-                ctx.lineWidth = state === 'available' ? 2 : 1;
-                ctx.strokeStyle = state === 'locked' ? '#566c86' :
-                    info.light;
-                ctx.stroke();
-
-                shapePath(ctx, tier, pos.x, pos.y, radius);
-                if (state === 'allocated') {
-                    ctx.globalAlpha = unlocked ? 1 : 0.35;
-                    ctx.fillStyle = info.color;
-                    ctx.fill();
-                    ctx.lineWidth = 1;
-                    ctx.strokeStyle = info.dark;
-                    ctx.stroke();
-                    ctx.beginPath();
-                    ctx.moveTo(pos.x, pos.y - radius * 0.72);
-                    ctx.lineTo(pos.x + radius * 0.42, pos.y);
-                    ctx.lineTo(pos.x, pos.y + radius * 0.72);
-                    ctx.lineTo(pos.x - radius * 0.42, pos.y);
-                    ctx.closePath();
-                    ctx.globalAlpha = 0.42;
-                    ctx.fillStyle = info.light;
-                    ctx.fill();
-                    ctx.beginPath();
-                    ctx.arc(pos.x - radius * 0.28,
-                        pos.y - radius * 0.34, 1.6, 0, Math.PI * 2);
-                    ctx.globalAlpha = 0.9;
-                    ctx.fillStyle = '#f4f4f4';
-                    ctx.fill();
-                } else {
-                    ctx.globalAlpha = state === 'available' ? 0.20 : 0.08;
-                    ctx.fillStyle = info.color;
-                    ctx.fill();
-                    ctx.lineWidth = 1;
-                    ctx.strokeStyle = state === 'available' ?
-                        info.light : '#566c86';
-                    ctx.stroke();
-                }
-                ctx.restore();
             }
         }
+    }
+
+    function PixieVisual(scale) {
+        this.scale = scale || 1;
+        this.tick = 0;
+        this.centerX = 0;
+        this.centerY = 0;
+        this._spriteName = '';
+        this._spriteBitmap = null;
+        this._spriteReady = false;
+        this._points = { water: 1, earth: 0, fire: 0 };
+        this._lastAllocated = 'water';
+        this._unlocked = false;
+
+        this.root = new Sprite();
+        this.fallback = new Sprite(new Bitmap(44, 44));
+        this.fallback.anchor.x = 0.5;
+        this.fallback.anchor.y = 0.5;
+        this.fallback.scale.x = this.scale;
+        this.fallback.scale.y = this.scale;
+        this.root.addChild(this.fallback);
+
+        this.centerSprite = new Sprite();
+        this.centerSprite.anchor.x = 0.5;
+        this.centerSprite.anchor.y = 0.5;
+        this.centerSprite.visible = false;
+        this.root.addChild(this.centerSprite);
+    }
+
+    PixieVisual.prototype.setPosition = function(x, y) {
+        this.centerX = x;
+        this.centerY = y;
+        this.root.x = x;
+        this.root.y = y;
+        this.fallback.x = 0;
+        this.fallback.y = 0;
+        this.centerSprite.x = 0;
+        this.centerSprite.y = 0;
     };
 
-    PixieBlock.prototype._drawFallback = function(element, unlocked) {
+    PixieVisual.prototype.refresh = function(points, lastAllocated,
+            unlocked, force) {
+        this._points = clonePoints(points);
+        this._lastAllocated = lastAllocated || 'water';
+        this._unlocked = !!unlocked;
+        this._refreshSprite(!!force);
+    };
+
+    PixieVisual.prototype._desiredSpriteName = function() {
+        if (!this._unlocked) return 'pixie';
+        return 'pixie_' + dominantFor(this._points,
+            this._lastAllocated);
+    };
+
+    PixieVisual.prototype._drawFallback = function(element, unlocked) {
         var bmp = this.fallback.bitmap;
         var ctx = bmp._context;
         var info = ELEMENT_INFO[element] || ELEMENT_INFO.water;
@@ -492,14 +387,9 @@
         bmp._setDirty();
     };
 
-    PixieBlock.prototype._desiredSpriteName = function() {
-        if (!PC.isUnlocked()) return 'pixie';
-        return 'pixie_' + dominantFor(this.stagedTiers, this.stagedLast);
-    };
-
-    PixieBlock.prototype._refreshCenterSprite = function(force) {
+    PixieVisual.prototype._refreshSprite = function(force) {
         var name = this._desiredSpriteName();
-        var element = dominantFor(this.stagedTiers, this.stagedLast);
+        var element = dominantFor(this._points, this._lastAllocated);
         if (force || name !== this._spriteName) {
             this._spriteName = name;
             if (!_spriteCache[name]) {
@@ -511,7 +401,7 @@
             }
             this._spriteBitmap = _spriteCache[name];
             this._spriteReady = false;
-            this._drawFallback(element, PC.isUnlocked());
+            this._drawFallback(element, this._unlocked);
         }
         var bmp = this._spriteBitmap;
         var ready = !!(bmp && bmp.isReady && bmp.isReady() &&
@@ -542,11 +432,11 @@
             }
             this.centerSprite.bitmap = bmp;
             this.centerSprite.setFrame(frameX, frameY, frameW, frameH);
-            var scale = Math.min(1, 32 / Math.max(frameW, frameH));
-            if (frameW <= 32 && frameH <= 32) scale = 1;
-            this.centerSprite.scale.x = scale;
-            this.centerSprite.scale.y = scale;
-            if (PC.isUnlocked()) {
+            var fit = Math.min(1, 32 / Math.max(frameW, frameH));
+            if (frameW <= 32 && frameH <= 32) fit = 1;
+            this.centerSprite.scale.x = fit * this.scale;
+            this.centerSprite.scale.y = fit * this.scale;
+            if (this._unlocked) {
                 this.centerSprite.setColorTone([0, 0, 0, 0]);
                 this.centerSprite.opacity = 255;
             } else {
@@ -558,353 +448,130 @@
         this.fallback.visible = false;
     };
 
-    PixieBlock.prototype.update = function() {
+    PixieVisual.prototype.update = function() {
         this.tick++;
-        var bob = Math.round(Math.sin(this.tick * 0.055) * 1.5);
-        this.centerSprite.y = this.centerY + bob;
-        this.fallback.y = this.centerY + bob;
-        this._refreshCenterSprite(false);
+        var bob = Math.round(Math.sin(this.tick * 0.055) *
+            1.5 * this.scale);
+        this.fallback.y = bob;
+        this.centerSprite.y = bob;
+        this._refreshSprite(false);
     };
 
-    PixieBlock.prototype._local = function(px, py) {
-        return { x: px - this.root.x, y: py - this.root.y };
+    function PixieBlock(opts) {
+        opts = opts || {};
+        this.width = opts.width || 150;
+        this.height = opts.height || 150;
+        this.centerX = Math.floor(this.width / 2);
+        this.centerY = 82;
+        this.circleRadius = 62;
+        this.socketRadii = [0, 24, 42, 57];
+        this.socketSizes = [0, 8, 9, 10];
+        this.hovered = false;
+        this.points = { water: 1, earth: 0, fire: 0 };
+        this.lastAllocated = 'water';
+
+        this.root = new Sprite();
+        this.root._anchorX = opts.x || 0;
+        this.root._anchorY = opts.y || 0;
+        this.root.x = this.root._anchorX;
+        this.root.y = this.root._anchorY;
+
+        this.bitmap = new Bitmap(this.width, this.height);
+        this.content = new Sprite(this.bitmap);
+        this.root.addChild(this.content);
+
+        this.visual = new PixieVisual(1);
+        this.visual.setPosition(this.centerX, this.centerY);
+        this.root.addChild(this.visual.root);
+
+        this.syncFromCore(true);
+    }
+
+    PixieBlock.prototype.syncFromCore = function(force) {
+        var state = PC.state();
+        var points = clonePoints(state.points);
+        var changed = force || spentFor(points) !== spentFor(this.points) ||
+            points.water !== this.points.water ||
+            points.earth !== this.points.earth ||
+            points.fire !== this.points.fire ||
+            state.lastAllocatedElement !== this.lastAllocated ||
+            state.unlocked !== this._unlocked;
+        this.points = points;
+        this.lastAllocated = state.lastAllocatedElement || 'water';
+        this._unlocked = !!state.unlocked;
+        if (changed) this.refresh();
     };
 
-    PixieBlock.prototype.hitAt = function(px, py) {
-        var local = this._local(px, py);
-        if (local.x < 0 || local.y < 0 || local.x > this.width ||
-                local.y > this.height) return null;
-        var buttons = [
-            { kind: 'reset', sprite: this.resetButton },
-            { kind: 'exit', sprite: this.exitButton }
-        ];
-        for (var b = 0; b < buttons.length; b++) {
-            var button = buttons[b].sprite;
-            if (local.x >= button._baseX &&
-                    local.x <= button._baseX + button._btnW &&
-                    local.y >= button._baseY &&
-                    local.y <= button._baseY + button._btnH) {
-                return { kind: buttons[b].kind, x: local.x, y: local.y };
-            }
-        }
-        var nearestSocket = null;
-        var nearestDistance = 121;
-        for (var e = 0; e < ELEMENTS.length; e++) {
-            var element = ELEMENTS[e];
-            for (var tier = 1; tier <= 3; tier++) {
-                var pos = this.socketPosition(element, tier);
-                var dx = local.x - pos.x;
-                var dy = local.y - pos.y;
-                var distance = dx * dx + dy * dy;
-                if (distance <= nearestDistance) {
-                    nearestDistance = distance;
-                    nearestSocket = {
-                        kind: 'socket', element: element, tier: tier,
-                        x: local.x, y: local.y
-                    };
-                }
-            }
-        }
-        if (nearestSocket) return nearestSocket;
-        if (local.y >= 17 && local.y <= 34) {
-            for (var i = 0; i < PC.pointsEarned(); i++) {
-                var pool = this.poolPosition(i);
-                if (Math.abs(local.x - pool.x) <= 7 &&
-                        Math.abs(local.y - pool.y) <= 8) {
-                    return { kind: 'pool', index: i, x: local.x, y: local.y };
-                }
-            }
-        }
-        return { kind: 'block', x: local.x, y: local.y };
+    PixieBlock.prototype.refresh = function() {
+        this._draw();
+        this.visual.refresh(this.points, this.lastAllocated,
+            PC.isUnlocked(), true);
     };
 
-    PixieBlock.prototype.setHoverTarget = function(target) {
-        var old = this.hoverTarget;
-        var changed = (!old && !!target) || (!!old && !target) ||
-            (old && target && (old.kind !== target.kind ||
-                old.element !== target.element || old.tier !== target.tier));
-        this.hoverTarget = target;
-        this.resetButton.setHovered(!!target && target.kind === 'reset');
-        this.exitButton.setHovered(!!target && target.kind === 'exit');
-        if (changed) {
-            if (target && target.kind === 'socket') DC.audio.hover();
-            this._draw();
-        }
+    PixieBlock.prototype.setHovered = function(hovered) {
+        hovered = !!hovered;
+        if (this.hovered === hovered) return;
+        this.hovered = hovered;
+        this._draw();
     };
 
-    PixieBlock.prototype.tooltipFor = function(target) {
-        if (!target) return '';
-        if (!PC.isUnlocked()) {
-            return target.kind === 'exit' ? 'Return to Field' :
-                'A companion yet to be found';
-        }
-        if (target.kind === 'reset') return 'Reset Pixie allocation';
-        if (target.kind === 'exit') {
-            return this.isDirty() ? 'Save Pixie allocation and exit' :
-                'Return to Field';
-        }
-        if (target.kind === 'pool') {
-            return 'Pixie points · ' + this.pointsAvailable() +
-                ' available · Drag to a socket';
-        }
-        if (target.kind === 'socket') {
-            var info = ELEMENT_INFO[target.element];
-            var state = this.socketState(target.element, target.tier);
-            var cost = TIER_COSTS[target.tier] -
-                TIER_COSTS[target.tier - 1];
-            var text = info.label + ' Tier ' + target.tier + ' · ' +
-                info.descriptions[target.tier - 1] + ' · Cost ' + cost;
-            if (target.element === 'water' && target.tier === 1) {
-                text += ' · Base allocation';
-            } else if (state === 'available') {
-                text += ' · Click or drop a point';
-            } else if (state === 'allocated' &&
-                    target.tier === this.stagedTiers[target.element]) {
-                text += ' · Click or drag out to remove';
-            } else if (state === 'locked') {
-                text += ' · Locked';
-            }
-            return text;
-        }
-        return 'Pixie · ' + ELEMENT_INFO[
-            dominantFor(this.stagedTiers, this.stagedLast)].label +
-            ' dominant';
-    };
-
-    PixieBlock.prototype._canAllocateStaged = function(element) {
-        var tier = this.stagedTiers[element] || 0;
-        return PC.isUnlocked() && tier < 3 &&
-            TIER_COSTS[tier + 1] - TIER_COSTS[tier] <=
-                this.pointsAvailable();
-    };
-
-    PixieBlock.prototype._allocateStaged = function(element) {
-        if (!this._canAllocateStaged(element)) return false;
-        this.stagedTiers[element]++;
-        this.stagedLast = element;
-        this.refresh();
-        DC.audio.confirm();
-        return true;
-    };
-
-    PixieBlock.prototype._canDeallocateStaged = function(element) {
-        return PC.isUnlocked() &&
-            (this.stagedTiers[element] || 0) >
-                (element === 'water' ? 1 : 0);
-    };
-
-    PixieBlock.prototype._deallocateStaged = function(element) {
-        if (!this._canDeallocateStaged(element)) return false;
-        this.stagedTiers[element]--;
-        this.refresh();
-        DC.audio.cancel();
-        return true;
-    };
-
-    PixieBlock.prototype._resetStaged = function() {
-        if (!PC.isUnlocked()) return false;
-        this.stagedTiers = { water: 1, earth: 0, fire: 0 };
-        this.stagedLast = 'water';
-        this.refresh();
-        DC.audio.confirm();
-        return true;
-    };
-
-    PixieBlock.prototype._drawDragSprite = function() {
-        var bmp = this.dragSprite.bitmap;
+    PixieBlock.prototype._draw = function() {
+        var bmp = this.bitmap;
         var ctx = bmp._context;
+        var unlocked = PC.isUnlocked();
         bmp.clear();
-        if (!this.drag) {
-            this.dragSprite.visible = false;
-            return;
-        }
-        var element = this.drag.element;
-        var info = element ? ELEMENT_INFO[element] : null;
         ctx.save();
-        shapePath(ctx, this.drag.tier || 3, 14, 14, 10);
-        ctx.globalAlpha = 0.96;
-        ctx.fillStyle = info ? info.color : '#ffcd75';
-        ctx.fill();
-        ctx.lineWidth = 2;
-        ctx.strokeStyle = info ? info.light : '#f4f4f4';
-        ctx.stroke();
+        bmp.fontSize = 15;
+        bmp.textColor = unlocked ? '#f4f4f4' : '#94b0c2';
+        bmp.outlineColor = 'rgba(38,43,68,0.92)';
+        bmp.outlineWidth = 3;
+        bmp.drawText(unlocked ? 'Pixie' : '???', 12, 3, 64, 22, 'left');
+        if (unlocked) {
+            bmp.fontSize = 13;
+            bmp.textColor = '#ffcd75';
+            bmp.drawText(PC.pointsAvailable() + '/' + PC.pointsEarned(),
+                this.width - 52, 5, 40, 20, 'right');
+        }
+        drawCircle(ctx, this.centerX, this.centerY, this.circleRadius,
+            [32, 50, 62], unlocked, this.hovered);
+        if (unlocked) {
+            drawSockets(ctx, this.centerX, this.centerY,
+                this.socketRadii, this.socketSizes, this.points,
+                PC.pointsAvailable(), true, null);
+        }
         ctx.restore();
         bmp._setDirty();
-        this.dragSprite.visible = true;
     };
 
-    PixieBlock.prototype.beginPointer = function(px, py) {
-        var target = this.hitAt(px, py);
-        if (!target) return false;
-        this.pressTarget = target;
-        this.setHoverTarget(target);
-        if (!PC.isUnlocked()) return true;
-        if (target.kind === 'pool' && this.pointsAvailable() > 0) {
-            this.drag = {
-                source: 'pool', element: null, tier: 3,
-                startX: target.x, startY: target.y,
-                x: target.x, y: target.y, moved: false, target: null
-            };
-        } else if (target.kind === 'socket' &&
-                this.socketState(target.element, target.tier) ===
-                    'allocated' &&
-                target.tier === this.stagedTiers[target.element] &&
-                this._canDeallocateStaged(target.element)) {
-            this.drag = {
-                source: 'socket', element: target.element,
-                tier: target.tier, startX: target.x, startY: target.y,
-                x: target.x, y: target.y, moved: false, target: target
-            };
-        }
-        if (this.drag) {
-            this.dragSprite.x = target.x;
-            this.dragSprite.y = target.y;
-            this._drawDragSprite();
-        }
-        return true;
+    PixieBlock.prototype.tooltipText = function() {
+        if (!PC.isUnlocked()) return '??? · A companion yet to be found';
+        return 'Pixie · ' + ELEMENT_INFO[
+            dominantFor(this.points, this.lastAllocated)].label +
+            ' dominant · Open allocation';
     };
 
-    PixieBlock.prototype.updatePointer = function(px, py) {
-        var target = this.hitAt(px, py);
-        this.setHoverTarget(target);
-        if (!this.drag) return !!target;
-        var local = this._local(px, py);
-        this.drag.x = local.x;
-        this.drag.y = local.y;
-        if (Math.abs(local.x - this.drag.startX) +
-                Math.abs(local.y - this.drag.startY) > 5) {
-            this.drag.moved = true;
-        }
-        this.drag.target = target && target.kind === 'socket' ?
-            target : null;
-        this.dragSprite.x = local.x;
-        this.dragSprite.y = local.y;
-        this.dragSprite.visible = this.drag.moved;
-        this._draw();
-        return true;
-    };
-
-    PixieBlock.prototype._dropDrag = function(target, drag) {
-        drag = drag || this.drag;
-        if (!drag || !drag.moved) return false;
-        if (target && target.kind === 'socket' &&
-                this.socketState(target.element, target.tier) ===
-                    'available') {
-            if (drag.source === 'pool') {
-                return this._allocateStaged(target.element);
-            }
-            if (drag.source === 'socket' &&
-                    drag.element !== target.element) {
-                var refund = TIER_COSTS[drag.tier] -
-                    TIER_COSTS[drag.tier - 1];
-                var cost = TIER_COSTS[target.tier] -
-                    TIER_COSTS[target.tier - 1];
-                if (cost <= this.pointsAvailable() + refund &&
-                        this._canDeallocateStaged(drag.element)) {
-                    this.stagedTiers[drag.element]--;
-                    this.stagedTiers[target.element]++;
-                    this.stagedLast = target.element;
-                    this.refresh();
-                    DC.audio.confirm();
-                    return true;
-                }
-            }
-            DC.audio.buzzer();
-            return true;
-        }
-        if (drag.source === 'socket') {
-            var dx = drag.x - this.centerX;
-            var dy = drag.y - this.centerY;
-            if (dx * dx + dy * dy > this.circleRadius * this.circleRadius ||
-                    (target && target.kind === 'pool')) {
-                return this._deallocateStaged(drag.element);
-            }
-        }
-        return false;
-    };
-
-    PixieBlock.prototype.endPointer = function(px, py) {
-        var target = this.hitAt(px, py);
-        var press = this.pressTarget;
-        var drag = this.drag;
-        this.pressTarget = null;
-        this.drag = null;
-        this.dragSprite.visible = false;
-        if (!press) return null;
-        if (drag && drag.moved) {
-            this._dropDrag(target, drag);
-            this._draw();
-            return null;
-        }
-        if (!target || target.kind !== press.kind) return null;
-        if (target.kind === 'reset') {
-            if (this.resetButton._enabled) {
-                this.resetButton.press();
-                this._resetStaged();
-            } else {
-                DC.audio.buzzer();
-            }
-            return null;
-        }
-        if (target.kind === 'exit') {
-            this.exitButton.press();
-            if (this.isDirty()) {
-                if (PC.applyAllocation(this.stagedTiers, this.stagedLast)) {
-                    this.committedTiers = cloneTiers(this.stagedTiers);
-                    this.committedLast = this.stagedLast;
-                    this.refresh();
-                    this.onSave();
-                    return 'save-exit';
-                }
-                DC.audio.buzzer();
-                return null;
-            }
-            this.onExit();
-            return 'exit';
-        }
-        if (!PC.isUnlocked()) {
-            DC.audio.buzzer();
-            return null;
-        }
-        if (target.kind === 'socket') {
-            if (target.element !== press.element ||
-                    target.tier !== press.tier) return null;
-            var state = this.socketState(target.element, target.tier);
-            if (state === 'available') {
-                this._allocateStaged(target.element);
-            } else if (state === 'allocated' &&
-                    target.tier === this.stagedTiers[target.element]) {
-                if (!this._deallocateStaged(target.element)) {
-                    DC.audio.buzzer();
-                }
-            } else {
-                DC.audio.buzzer();
-            }
-        }
-        return null;
-    };
-
-    PixieBlock.prototype.cancelPointer = function() {
-        var hadDrag = !!this.drag;
-        this.drag = null;
-        this.pressTarget = null;
-        this.dragSprite.visible = false;
-        if (hadDrag) this._draw();
-        return hadDrag;
-    };
-
-    PixieBlock.prototype.discardStaged = function() {
-        if (!this.isDirty()) return false;
-        this.stagedTiers = cloneTiers(this.committedTiers);
-        this.stagedLast = this.committedLast;
-        this.cancelPointer();
-        this.refresh();
-        return true;
+    PixieBlock.prototype.update = function() {
+        this.visual.update();
     };
 
     window.PixiePartyMenu = {
         createBlock: function(opts) { return new PixieBlock(opts); },
+        createVisual: function(scale) { return new PixieVisual(scale); },
         PixieBlock: PixieBlock,
-        ELEMENT_INFO: ELEMENT_INFO
+        PixieVisual: PixieVisual,
+        ELEMENTS: ELEMENTS.slice(),
+        ELEMENT_INFO: ELEMENT_INFO,
+        TIER_COSTS: TIER_COSTS.slice(),
+        TIER_SLOT_COUNTS: TIER_SLOT_COUNTS.slice(),
+        clonePoints: clonePoints,
+        spentFor: spentFor,
+        tierForPoints: tierForPoints,
+        dominantFor: dominantFor,
+        shapePath: shapePath,
+        slotPosition: slotPosition,
+        slotState: slotState,
+        drawCircle: drawCircle,
+        drawSocket: drawSocket,
+        drawSockets: drawSockets
     };
 })();

@@ -46,7 +46,7 @@
  *   Q / E or Left/Right Edge Arrows (or click) : Cycle party member tabs
  *   Up / Down / Left / Right or Mouse Hover   : Move selection between windows, buttons & arrows
  *   Enter / Left-Click                        : Activate/focus selected window, button, or arrow
- *   Pixie block                               : Click/drag elemental point sockets; Reset stages base allocation
+ *   Pixie block                               : Whole-surface button; opens PartyMenu_PixieSubMenu allocation window
  *   Formation block                           : Drag actor rows to reorder formation slots
  *                                               (top = slot I, most targetable); click selects tab
  *   Esc / Cancel or Right-Click               : Return from sub-panel to main page, or exit to Map
@@ -523,16 +523,9 @@
         this._pixiePanel.setSize(PIXIE_W, PIXIE_H);
         this._contentRoot.addChild(this._pixiePanel);
 
-        var self = this;
         this._pixieBlock = window.PixiePartyMenu ?
             window.PixiePartyMenu.createBlock({
-                x: rowLeft, y: itemY, width: PIXIE_W, height: PIXIE_H,
-                imgDir: IMG_DIR,
-                onExit: function() {
-                    DC.audio.cancel();
-                    self.popScene();
-                },
-                onSave: function() { self.popScene(); }
+                x: rowLeft, y: itemY, width: PIXIE_W, height: PIXIE_H
             }) : null;
         this._pixieContent = this._pixieBlock ? this._pixieBlock.root :
             new Sprite();
@@ -902,6 +895,7 @@
         if (!this._activeSubPanel) return false;
         if (key === 'status' && this._activeSubPanel === 'status') return true;
         if (key === 'grid' && this._activeSubPanel === 'grid') return true;
+        if (key === 'pixie' && this._activeSubPanel === 'pixie') return true;
         if (key === 'item' && this._activeSubPanel === 'item') return true;
         if (key === 'btn_skills' && this._activeSubPanel === 'skills') return true;
         if (key === 'btn_config' && this._activeSubPanel === 'config') return true;
@@ -910,7 +904,7 @@
     };
 
     Scene_PartyMenu.prototype._updateWindowPopoutsAndDimming = function() {
-        var keys = ['status', 'grid', 'item', 'btn_skills', 'btn_config', 'btn_save'];
+        var keys = ['status', 'grid', 'pixie', 'item', 'btn_skills', 'btn_config', 'btn_save'];
         var anyPopped = false;
 
         for (var i = 0; i < keys.length; i++) {
@@ -959,6 +953,15 @@
                 this._gridPreviewSpr.y = this._gridPreviewSpr._anchorY + outOffsetY;
                 this._gridPreviewSpr.opacity = finalOp;
                 this._gridPreviewSpr.visible = !isHidden;
+            } else if (k === 'pixie') {
+                this._pixiePanel.x = this._pixiePanel._anchorX;
+                this._pixiePanel.y = this._pixiePanel._anchorY + outOffsetY;
+                this._pixiePanel.opacity = finalOp;
+                this._pixiePanel.visible = !isHidden;
+                this._pixieContent.x = this._pixieContent._anchorX;
+                this._pixieContent.y = this._pixieContent._anchorY + outOffsetY;
+                this._pixieContent.opacity = finalOp;
+                this._pixieContent.visible = !isHidden;
             } else if (k === 'item') {
                 this._itemPanel.x = this._itemPanel._anchorX;
                 this._itemPanel.y = this._itemPanel._anchorY + outOffsetY;
@@ -1864,10 +1867,6 @@
             return;
         }
 
-        if (key === 'pixie') {
-            this._setFocusKey('pixie', true);
-            return;
-        }
         if (key === 'formation') {
             this._pendingLeftFromConfig = false;
             var count = Math.max(1, this._formationOrder.length);
@@ -2060,15 +2059,6 @@
 
     Scene_PartyMenu.prototype._handleCancel = function() {
         this._resetHoverTooltip();
-        if (this._pixieBlock && this._pixieBlock.cancelPointer()) {
-            DC.audio.cancel();
-            return;
-        }
-        if (!this._activeSubPanel && this._pixieBlock &&
-                this._pixieBlock.discardStaged()) {
-            DC.audio.cancel();
-            return;
-        }
         if (this._activeSubPanel) {
             var returnTarget = this._lastFocusBySubPanel[this._activeSubPanel] || 'status';
             this._activeSubPanel = null;
@@ -2170,7 +2160,7 @@
         if (key === 'status') return name + ' · Party Status';
         if (key === 'formation') return 'Formation · Drag to reorder';
         if (key === 'grid') return name + ' · Relic Grid';
-        if (key === 'pixie') return 'Pixie · Elemental Allocation';
+        if (key === 'pixie') return this._pixieBlock ? this._pixieBlock.tooltipText() : 'Pixie · Elemental Allocation';
         if (key === 'item') return 'Inventory · Items';
         if (key === 'arrow_left') return 'Previous Member';
         if (key === 'arrow_right') return 'Next Member';
@@ -2210,33 +2200,8 @@
             return;
         }
         var hovered = this._hitTestAt(pos.x, pos.y);
-        if (hovered === 'pixie' && this._pixieBlock) {
-            var pixieTarget = this._pixieBlock.hitAt(pos.x, pos.y);
-            this._pixieBlock.setHoverTarget(pixieTarget);
-            if (this._pixieBlock.drag) {
-                this._resetHoverTooltip();
-                return;
-            }
-            var pixieKey = 'pixie_' + (pixieTarget ? pixieTarget.kind +
-                '_' + (pixieTarget.element || '') + '_' +
-                (pixieTarget.tier || '') : 'block');
-            if (DC.pointer.consumeMoved()) {
-                this._hoverKey = pixieKey;
-                this._resetHoverTooltip();
-                return;
-            }
-            this._hoverKey = pixieKey;
-            var pixieShown = this._tooltipSpr.updateHover(pixieKey,
-                this._pixieBlock.tooltipFor(pixieTarget), pos.x, pos.y);
-            if (pixieShown) {
-                this._tooltipOpacity = Math.min(255,
-                    this._tooltipOpacity + 255 / TIME_FAST_FRAMES);
-                this._tooltipSpr.opacity =
-                    Math.round(this._tooltipOpacity);
-            }
-            return;
-        } else if (this._pixieBlock && !this._pixieBlock.drag) {
-            this._pixieBlock.setHoverTarget(null);
+        if (this._pixieBlock) {
+            this._pixieBlock.setHovered(hovered === 'pixie');
         }
         if (!hovered) {
             this._hoverKey = '';
@@ -2274,16 +2239,6 @@
             this._updateFormationDrag(mx, my);
             return;
         }
-        if (this._pixieBlock && this._pixieBlock.pressTarget) {
-            this._pixieBlock.updatePointer(mx, my);
-            if (TouchInput.isReleased && TouchInput.isReleased()) {
-                if (TouchInput._released !== undefined) {
-                    TouchInput._released = false;
-                }
-                this._pixieBlock.endPointer(mx, my);
-            }
-            return;
-        }
         // Gesture exclusivity (audit 4.4): keyboard carry owns input;
         // mouse hover/click cannot move focus or open subviews.
         if (this._formationCarry != null) return;
@@ -2304,11 +2259,8 @@
                 // change above already played it.
                 DC.audio.hover();
             }
-            if (hovered === 'pixie' && this._pixieBlock) {
-                this._pixieBlock.setHoverTarget(
-                    this._pixieBlock.hitAt(mx, my));
-            } else if (this._pixieBlock) {
-                this._pixieBlock.setHoverTarget(null);
+            if (this._pixieBlock) {
+                this._pixieBlock.setHovered(hovered === 'pixie');
             }
             if (hovered === 'formation') {
                 var rowIdx = this._formationRowAt(mx, my);
@@ -2322,12 +2274,6 @@
         if (TouchInput.isTriggered()) {
             this._resetHoverTooltip();
             var clicked = this._hitTestAt(mx, my);
-            if (clicked === 'pixie' && this._pixieBlock) {
-                if (TouchInput._triggered !== undefined) TouchInput._triggered = false;
-                this._setFocusKey('pixie', true);
-                this._pixieBlock.beginPointer(mx, my);
-                return;
-            }
             if (clicked === 'formation') {
                 if (TouchInput._triggered !== undefined) TouchInput._triggered = false;
                 if (TouchInput._released !== undefined) TouchInput._released = false;
@@ -2534,6 +2480,7 @@
     Scene_PartyMenu.prototype._updateSubViewGrayscale = function() {
         var active = this._activeSubPanel === 'item' ||
             this._activeSubPanel === 'skills' ||
+            this._activeSubPanel === 'pixie' ||
             this._activeSubPanel === 'status';
         if (this._subViewGrayProgress == null) this._subViewGrayProgress = 0;
         if (active && this._subViewGrayProgress < 1) {
@@ -2551,6 +2498,7 @@
         if (this._itemSubView && this._itemSubView._root) foreground.push(this._itemSubView._root);
         if (this._skillsSubView && this._skillsSubView._rootLayer) foreground.push(this._skillsSubView._rootLayer);
         if (this._statusSubView && this._statusSubView._rootLayer) foreground.push(this._statusSubView._rootLayer);
+        if (this._pixieSubMenu && this._pixieSubMenu._rootLayer) foreground.push(this._pixieSubMenu._rootLayer);
         var anyAttached = false;
         for (var i = 0; i < this.children.length; i++) {
             var child = this.children[i];

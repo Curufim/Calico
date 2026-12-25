@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.0 PixieCore: companion state, elemental tiers, charge/cooldown action priority, tutorial flags, save persistence.
+ * @plugindesc v1.1 PixieCore: companion state, elemental point slots/tiers, charge/cooldown action priority, tutorial flags, save persistence.
  * @author
  *
  * @param Action Cooldown Turns
@@ -13,23 +13,30 @@
  * PixieCore.js
  * ============
  * Phase 01 foundation plus the state contract consumed by the
- * Phase 02 PixiePartyMenu allocation block. No map sprite, battle
+ * Phase 02 PixiePartyMenu summary block and
+ * PartyMenu_PixieSubMenu allocation window. No map sprite, battle
  * sprite, battle AI execution, or tutorial UI yet.
  *
  * Naming convention:
- *   Plugin files: PixieCore, PixiePartyMenu, PixieMap, PixieBattle,
+ *   Plugin files: PixieCore, PixiePartyMenu,
+ *                 PartyMenu_PixieSubMenu, PixieMap, PixieBattle,
  *                 PixieTutorial.
  *   Global API:   window.PixieCore.
  *   Save key:     contents.pixieCore.
  *   Commands:     PixieUnlock, PixieLock, PixieGrantPoints N,
  *                 PixieSetPoints N, PixieTutorialFlag key true|false.
  *
- * Elements and tiers:
+ * Elements, point slots, and tiers:
  *   water = healing, earth = utility, fire = offensive.
- *   Tier costs are cumulative: tier 1 = 1, tier 2 = 3, tier 3 = 6.
- *   Earned points start at 1, cap at 10, and cannot buy every tier.
- *   Default allocation is water tier 1. Water tier 1 is the base
- *   allocation and cannot be removed; reset returns to that state.
+ *   Every point occupies one slot. Tier 1 has 1 slot, tier 2 has
+ *   2 slots, and tier 3 has 3 slots. Slots fill sequentially from
+ *   the center outward: tier 2 opens only after tier 1 is full,
+ *   and tier 3 opens only after tier 2 is full. A tier is reached
+ *   when its ring is full, at cumulative points 1 / 3 / 6; partial
+ *   points in the next ring still count as allocated points.
+ *   Earned points start at 1, cap at 10, and cannot fill every
+ *   slot. Default allocation is the single water tier 1 point.
+ *   That base point cannot be removed; reset returns to it.
  *   Allocation changes are rejected during battle.
  *
  * Dominant element / sprite variant:
@@ -38,7 +45,7 @@
  *   Sprite names are pixie (base) and pixie_<element> (variant).
  *
  * Action priority:
- *   Only allocated elements (tier > 0) can act. Score is allocated
+ *   Only allocated elements (points > 0) can act. Score is allocated
  *   points + current charge. Ties resolve water > earth > fire.
  *   commitAction(element) consumes that element charge, starts its
  *   cooldown, and grants +1 charge (cap 2) to every other allocated
@@ -51,10 +58,13 @@
  *   PixieCore.unlock() / lock() / isUnlocked()
  *   PixieCore.grantPoints(n) / setPoints(n) / pointsEarned()
  *   PixieCore.pointsSpent() / pointsAvailable()
- *   PixieCore.tier(element) / allocatedPoints(element)
- *   PixieCore.canAllocate(element) / allocate(element)
- *   PixieCore.canDeallocate(element) / deallocate(element)
- *   PixieCore.resetAllocation() / applyAllocation(tiers, lastElement)
+ *   PixieCore.points(element) / tier(element)
+ *   PixieCore.allocatedPoints(element) (same as points)
+ *   PixieCore.canAllocate(element) / allocate(element) (one point)
+ *   PixieCore.canDeallocate(element) / deallocate(element) (one point)
+ *   PixieCore.resetAllocation()
+ *   PixieCore.applyPointAllocation(points, lastElement)
+ *   PixieCore.applyAllocation(tiers, lastElement) (legacy tiers)
  *   PixieCore.dominantElement() / spriteVariant() / spriteName()
  *   PixieCore.lastAllocatedElement()
  *   PixieCore.charge(element) / cooldown(element)
@@ -77,9 +87,11 @@
 
     var ELEMENTS = ['water', 'earth', 'fire'];
     var TIER_COSTS = [0, 1, 3, 6];
+    var TIER_SLOT_COUNTS = [0, 1, 2, 3];
+    var MAX_ELEMENT_POINTS = 6;
     var MAX_POINTS = 10;
     var MAX_CHARGE = 2;
-    var SAVE_VERSION = 1;
+    var SAVE_VERSION = 2;
 
     function clampInt(value, min, max, fallback) {
         var n = Number(value);
@@ -101,7 +113,7 @@
             version: SAVE_VERSION,
             unlocked: false,
             pointsEarned: 1,
-            tiers: { water: 1, earth: 0, fire: 0 },
+            points: { water: 1, earth: 0, fire: 0 },
             charges: { water: 0, earth: 0, fire: 0 },
             cooldowns: { water: 0, earth: 0, fire: 0 },
             tutorialFlags: {},
@@ -110,12 +122,29 @@
         };
     }
 
-    function spentForTiers(tiers) {
+    function tierForPoints(points) {
+        points = clampInt(points, 0, MAX_ELEMENT_POINTS, 0);
+        if (points >= TIER_COSTS[3]) return 3;
+        if (points >= TIER_COSTS[2]) return 2;
+        if (points >= TIER_COSTS[1]) return 1;
+        return 0;
+    }
+
+    function spentForPoints(points) {
         var total = 0;
         for (var i = 0; i < ELEMENTS.length; i++) {
-            total += TIER_COSTS[clampInt(tiers[ELEMENTS[i]], 0, 3, 0)];
+            total += clampInt(points[ELEMENTS[i]], 0,
+                MAX_ELEMENT_POINTS, 0);
         }
         return total;
+    }
+
+    function tiersForPoints(points) {
+        return {
+            water: tierForPoints(points.water),
+            earth: tierForPoints(points.earth),
+            fire: tierForPoints(points.fire)
+        };
     }
 
     function sanitizeState(raw) {
@@ -123,33 +152,39 @@
         if (!raw || typeof raw !== 'object') return state;
         state.unlocked = !!raw.unlocked;
         state.pointsEarned = clampInt(raw.pointsEarned, 1, MAX_POINTS, 1);
-        var tiers = raw.tiers || {};
+        var rawPoints = raw.points || null;
+        var rawTiers = raw.tiers || {};
         var charges = raw.charges || {};
         var cooldowns = raw.cooldowns || {};
         for (var i = 0; i < ELEMENTS.length; i++) {
             var element = ELEMENTS[i];
-            state.tiers[element] = clampInt(tiers[element], 0, 3,
-                element === 'water' ? 1 : 0);
+            // Version 1 saves stored whole tiers; migrate each tier
+            // to its cumulative filled point slots.
+            state.points[element] = rawPoints ?
+                clampInt(rawPoints[element], 0, MAX_ELEMENT_POINTS,
+                    element === 'water' ? 1 : 0) :
+                TIER_COSTS[clampInt(rawTiers[element], 0, 3,
+                    element === 'water' ? 1 : 0)];
             state.charges[element] = clampInt(charges[element], 0,
                 MAX_CHARGE, 0);
             state.cooldowns[element] = clampInt(cooldowns[element], 0, 99, 0);
-            if (state.tiers[element] <= 0) {
+            if (state.points[element] <= 0) {
                 state.charges[element] = 0;
                 state.cooldowns[element] = 0;
             }
         }
-        if (state.tiers.water < 1) state.tiers.water = 1;
-        // Corrupt/overspent saves degrade deterministically: remove the
-        // lowest-priority removable tiers until allocation fits earned
-        // points. Base water tier 1 always remains.
+        if (state.points.water < 1) state.points.water = 1;
+        // Corrupt/overspent saves degrade deterministically: remove
+        // lowest-priority removable points until allocation fits
+        // earned points. Base water point always remains.
         var removalOrder = ['fire', 'earth', 'water'];
-        while (spentForTiers(state.tiers) > state.pointsEarned) {
+        while (spentForPoints(state.points) > state.pointsEarned) {
             var removed = false;
             for (var r = 0; r < removalOrder.length; r++) {
                 var candidate = removalOrder[r];
                 var floor = candidate === 'water' ? 1 : 0;
-                if (state.tiers[candidate] > floor) {
-                    state.tiers[candidate]--;
+                if (state.points[candidate] > floor) {
+                    state.points[candidate]--;
                     removed = true;
                     break;
                 }
@@ -174,7 +209,9 @@
     }
 
     function cloneState(state) {
-        return JSON.parse(JSON.stringify(state));
+        var copy = JSON.parse(JSON.stringify(state));
+        copy.tiers = tiersForPoints(copy.points);
+        return copy;
     }
 
     var _state = defaultState();
@@ -186,11 +223,11 @@
 
     function allocatedPoints(element) {
         var key = normalizeElement(element);
-        return key ? TIER_COSTS[_state.tiers[key]] : 0;
+        return key ? _state.points[key] : 0;
     }
 
     function pointsSpent() {
-        return spentForTiers(_state.tiers);
+        return spentForPoints(_state.points);
     }
 
     function dominantElement() {
@@ -225,7 +262,8 @@
         return {
             element: element,
             action: element,
-            tier: _state.tiers[element],
+            tier: tierForPoints(_state.points[element]),
+                points: _state.points[element],
             charge: charge,
             empowered: charge > 0,
             score: allocatedPoints(element) + charge
@@ -236,7 +274,7 @@
         var queue = [];
         for (var i = 0; i < ELEMENTS.length; i++) {
             var element = ELEMENTS[i];
-            if (_state.tiers[element] > 0 &&
+            if (_state.points[element] > 0 &&
                     _state.cooldowns[element] <= 0) {
                 queue.push(actionDescriptor(element));
             }
@@ -252,7 +290,7 @@
     function grantChargeToOthers(exceptElement) {
         for (var i = 0; i < ELEMENTS.length; i++) {
             var element = ELEMENTS[i];
-            if (element !== exceptElement && _state.tiers[element] > 0) {
+            if (element !== exceptElement && _state.points[element] > 0) {
                 _state.charges[element] = Math.min(MAX_CHARGE,
                     _state.charges[element] + 1);
             }
@@ -262,6 +300,8 @@
     var PixieCore = {
         ELEMENTS: ELEMENTS.slice(),
         TIER_COSTS: TIER_COSTS.slice(),
+        TIER_SLOT_COUNTS: TIER_SLOT_COUNTS.slice(),
+        MAX_ELEMENT_POINTS: MAX_ELEMENT_POINTS,
         MAX_POINTS: MAX_POINTS,
         MAX_CHARGE: MAX_CHARGE,
         ACTION_COOLDOWN_TURNS: ACTION_COOLDOWN_TURNS,
@@ -289,39 +329,50 @@
             return _state.pointsEarned;
         },
 
+        points: allocatedPoints,
         tier: function(element) {
             var key = normalizeElement(element);
-            return key ? _state.tiers[key] : 0;
+            return key ? tierForPoints(_state.points[key]) : 0;
         },
         allocatedPoints: allocatedPoints,
         nextTierCost: function(element) {
             var key = normalizeElement(element);
-            if (!key || _state.tiers[key] >= 3) return null;
-            return TIER_COSTS[_state.tiers[key] + 1] -
-                TIER_COSTS[_state.tiers[key]];
+            if (!key || _state.points[key] >= MAX_ELEMENT_POINTS) {
+                return null;
+            }
+            var nextTier = tierForPoints(_state.points[key]) + 1;
+            return TIER_COSTS[nextTier] - _state.points[key];
+        },
+        nextPointCost: function(element) {
+            var key = normalizeElement(element);
+            return key && _state.points[key] < MAX_ELEMENT_POINTS ?
+                1 : null;
         },
         canAllocate: function(element) {
             var key = normalizeElement(element);
-            if (!key || inBattle() || _state.tiers[key] >= 3) return false;
-            return this.nextTierCost(key) <= this.pointsAvailable();
+            if (!key || inBattle() ||
+                    _state.points[key] >= MAX_ELEMENT_POINTS) {
+                return false;
+            }
+            return this.pointsAvailable() >= 1;
         },
         allocate: function(element) {
             var key = normalizeElement(element);
             if (!this.canAllocate(key)) return false;
-            _state.tiers[key]++;
+            _state.points[key]++;
             _state.lastAllocatedElement = key;
             return true;
         },
         canDeallocate: function(element) {
             var key = normalizeElement(element);
             if (!key || inBattle()) return false;
-            return _state.tiers[key] > (key === 'water' ? 1 : 0);
+            return _state.points[key] > (key === 'water' ? 1 : 0);
         },
         deallocate: function(element) {
             var key = normalizeElement(element);
             if (!this.canDeallocate(key)) return false;
-            _state.tiers[key]--;
-            if (_state.tiers[key] <= 0) {
+            _state.points[key]--;
+            if (_state.points[key] <= 0) {
                 _state.charges[key] = 0;
                 _state.cooldowns[key] = 0;
             }
@@ -329,22 +380,22 @@
         },
         resetAllocation: function() {
             if (inBattle()) return false;
-            _state.tiers = { water: 1, earth: 0, fire: 0 };
+            _state.points = { water: 1, earth: 0, fire: 0 };
             _state.lastAllocatedElement = 'water';
             this.resetBattleState();
             return true;
         },
-        applyAllocation: function(tiers, lastAllocatedElement) {
-            if (inBattle() || !tiers || typeof tiers !== 'object') {
+        applyPointAllocation: function(points, lastAllocatedElement) {
+            if (inBattle() || !points || typeof points !== 'object') {
                 return false;
             }
             var next = {
-                water: clampInt(tiers.water, 0, 3, 0),
-                earth: clampInt(tiers.earth, 0, 3, 0),
-                fire: clampInt(tiers.fire, 0, 3, 0)
+                water: clampInt(points.water, 0, MAX_ELEMENT_POINTS, 0),
+                earth: clampInt(points.earth, 0, MAX_ELEMENT_POINTS, 0),
+                fire: clampInt(points.fire, 0, MAX_ELEMENT_POINTS, 0)
             };
             if (next.water < 1 ||
-                    spentForTiers(next) > _state.pointsEarned) {
+                    spentForPoints(next) > _state.pointsEarned) {
                 return false;
             }
             for (var i = 0; i < ELEMENTS.length; i++) {
@@ -354,11 +405,19 @@
                     _state.cooldowns[element] = 0;
                 }
             }
-            _state.tiers = next;
+            _state.points = next;
             _state.lastAllocatedElement =
                 normalizeElement(lastAllocatedElement) ||
                 _state.lastAllocatedElement || 'water';
             return true;
+        },
+        applyAllocation: function(tiers, lastAllocatedElement) {
+            if (!tiers || typeof tiers !== 'object') return false;
+            return this.applyPointAllocation({
+                water: TIER_COSTS[clampInt(tiers.water, 0, 3, 0)],
+                earth: TIER_COSTS[clampInt(tiers.earth, 0, 3, 0)],
+                fire: TIER_COSTS[clampInt(tiers.fire, 0, 3, 0)]
+            }, lastAllocatedElement);
         },
         lastAllocatedElement: function() {
             return _state.lastAllocatedElement || 'water';
@@ -401,7 +460,7 @@
         },
         commitAction: function(element) {
             var key = normalizeElement(element);
-            if (!_state.unlocked || !key || _state.tiers[key] <= 0 ||
+            if (!_state.unlocked || !key || _state.points[key] <= 0 ||
                     _state.cooldowns[key] > 0) {
                 return null;
             }
