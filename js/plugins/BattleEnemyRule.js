@@ -70,6 +70,7 @@
 
     var _presetCache = Object.create(null);
     var _presetMissing = {};
+    var _browserPresetNames = [];
     var _booted = false;
 
     // ================================================================
@@ -112,10 +113,50 @@
 
     function stripJsonComments(rawText) {
         if (!rawText) return '';
-        return String(rawText)
-            .replace(/^\uFEFF/, '')
-            .replace(/\/\*[\s\S]*?\*\//g, '')
-            .replace(/(^|[^:\\])\/\/.*$/gm, '$1');
+        var source = String(rawText).replace(/^\uFEFF/, '');
+        var out = '';
+        var inString = false;
+        var escaped = false;
+        var inBlock = false;
+        var inLine = false;
+        for (var i = 0; i < source.length; i++) {
+            var ch = source.charAt(i);
+            var next = source.charAt(i + 1);
+            if (inLine) {
+                if (ch === '\n' || ch === '\r') {
+                    inLine = false;
+                    out += ch;
+                }
+                continue;
+            }
+            if (inBlock) {
+                if (ch === '*' && next === '/') {
+                    inBlock = false;
+                    i++;
+                }
+                continue;
+            }
+            if (inString) {
+                out += ch;
+                if (escaped) escaped = false;
+                else if (ch === '\\') escaped = true;
+                else if (ch === '"') inString = false;
+                continue;
+            }
+            if (ch === '"') {
+                inString = true;
+                out += ch;
+            } else if (ch === '/' && next === '*') {
+                inBlock = true;
+                i++;
+            } else if (ch === '/' && next === '/') {
+                inLine = true;
+                i++;
+            } else {
+                out += ch;
+            }
+        }
+        return out;
     }
 
     function readJsonFileSync(filePath) {
@@ -167,6 +208,34 @@
         return names;
     }
 
+    function listBrowserPresetFiles() {
+        var names = [];
+        if (!window || !window.location) return names;
+        var manifest = _browserPresetNames.length > 0
+            ? _browserPresetNames
+            : window.__CALICO_ENEMYAI_PRESETS__;
+        if (Array.isArray(manifest)) {
+            for (var i = 0; i < manifest.length; i++) {
+                var name = String(manifest[i] || '').trim();
+                if (name && /^[A-Za-z0-9_\-]+$/.test(name)) {
+                    names.push(name.replace(/\.json$/i, ''));
+                }
+            }
+        }
+        return names;
+    }
+
+    function registerPresetNames(names) {
+        if (!Array.isArray(names)) return;
+        _browserPresetNames = [];
+        for (var i = 0; i < names.length; i++) {
+            var name = String(names[i] || '').trim();
+            if (name && /^[A-Za-z0-9_\-]+$/.test(name)) {
+                _browserPresetNames.push(name.replace(/\.json$/i, ''));
+            }
+        }
+    }
+
     // ================================================================
     // Action & Rule Parser (IF, USE, ON uppercase; rules/targets lowercase)
     // ================================================================
@@ -196,8 +265,8 @@
             }
         }
 
-        console.warn('[BattleEnemyRule] Unrecognized action token "' + text + '", defaulting to attack.');
-        return { type: 'attack', mpCost: 0, tpCost: 0 };
+        console.warn('[BattleEnemyRule] Unrecognized action token "' + text + '".');
+        return null;
     }
 
     function parseRuleLine(rawLine) {
@@ -249,11 +318,28 @@
         }
 
         if (typeof rawFallback === 'object' && rawFallback.action) {
+            var fallbackAction = rawFallback.action;
+            if (typeof fallbackAction === 'string') {
+                fallbackAction = parseActionSpec(fallbackAction);
+            }
+            if (!fallbackAction ||
+                    (fallbackAction.type !== 'attack' &&
+                     fallbackAction.type !== 'flee' &&
+                     fallbackAction.type !== 'skill')) {
+                console.warn('[BattleEnemyRule] Invalid fallback action object.');
+                fallbackAction = { type: 'attack', mpCost: 0, tpCost: 0 };
+            }
+            if (fallbackAction.type === 'skill' &&
+                    (!fallbackAction.skillId ||
+                     Number(fallbackAction.skillId) <= 0)) {
+                console.warn('[BattleEnemyRule] Invalid fallback skill ID.');
+                fallbackAction = { type: 'attack', mpCost: 0, tpCost: 0 };
+            }
             return {
                 raw:           rawFallback.raw || 'fallback',
                 conditionText: 'always',
                 actionText:    rawFallback.actionText || '',
-                action:        rawFallback.action,
+                action:        fallbackAction,
                 targetText:    rawFallback.targetText || 'random'
             };
         }
@@ -276,11 +362,15 @@
         }
 
         var action = parseActionSpec(text);
+        if (!action) {
+            console.warn('[BattleEnemyRule] Invalid fallback action "' +
+                text + '".');
+        }
         return {
             raw:           rawFallback,
             conditionText: 'always',
             actionText:    text,
-            action:        action || { type: 'attack', mpCost: 0, tpCost: 0 },
+            action:        action,
             targetText:    targetText || 'random'
         };
     }
@@ -291,6 +381,10 @@
         for (var i = 0; i < rawRules.length; i++) {
             var r = parseRuleLine(rawRules[i]);
             if (r) rules.push(r);
+            else console.warn(
+                '[BattleEnemyRule] Preset "' + profileName +
+                '" dropped invalid rule #' + (i + 1) + '.'
+            );
         }
         return {
             name:     (rawData && rawData.name) ? String(rawData.name) : profileName,
@@ -322,6 +416,9 @@
 
     function preloadAllPresets() {
         var discovered = listPresetFilesInFolder();
+        if (discovered.length === 0) {
+            discovered = listBrowserPresetFiles();
+        }
         for (var i = 0; i < discovered.length; i++) {
             loadPreset(discovered[i]);
         }
@@ -583,6 +680,7 @@
         if (!rule) return false;
         var text = String(rule.conditionText || '').trim();
         if (!text) return false;
+        if (context) context.matchedTargets = [];
 
         for (var i = 0; i < CONDITION_EVALUATORS.length; i++) {
             var entry = CONDITION_EVALUATORS[i];
@@ -707,7 +805,7 @@
         }
 
         if (selector === 'self') {
-            return (enemy && pool.indexOf(enemy) >= 0) ? [enemy] : (isBattlerAlive(enemy) && !allyScope ? [enemy] : []);
+            return isBattlerAlive(enemy) ? [enemy] : [];
         }
 
         if (selector === 'random') {
@@ -820,6 +918,7 @@
         formationTargetWeights4: FORMATION_TARGET_WEIGHTS_4.slice(),
         pickFormationTarget:    pickFormationTarget,
         registerCondition:      registerCondition,
-        registerTargetSelector: registerTargetSelector
+        registerTargetSelector: registerTargetSelector,
+        registerPresetNames:    registerPresetNames
     };
 })();

@@ -36,6 +36,35 @@
 (function() {
     'use strict';
 
+    function validateRequiredBattleHooks() {
+        var errors = [];
+        if (!window.BattleEngine ||
+                typeof Scene_Battle === 'undefined' ||
+                !Scene_Battle.prototype ||
+                typeof Scene_Battle.prototype.terminate !== 'function') {
+            errors.push('BattleEngine Scene_Battle hooks are unavailable');
+        }
+        if (typeof Game_BattlerBase === 'undefined' ||
+                !Game_BattlerBase.prototype ||
+                typeof Game_BattlerBase.prototype.eraseState !== 'function' ||
+                typeof Game_BattlerBase.prototype.clearStates !== 'function') {
+            errors.push('Game_BattlerBase status hooks are unavailable');
+        }
+        if (typeof Game_Battler === 'undefined' ||
+                !Game_Battler.prototype ||
+                typeof Game_Battler.prototype.addState !== 'function') {
+            errors.push('Game_Battler status hooks are unavailable');
+        }
+        if (errors.length > 0) {
+            throw new Error(
+                '[BattleStatus] Required battle hooks failed:\n- ' +
+                errors.join('\n- ')
+            );
+        }
+    }
+
+    validateRequiredBattleHooks();
+
     var POISON_PERCENT       = 0.10;
     var POISON_USE_MAX_HP    = false;
     var POISON_MIN_DAMAGE    = 1;
@@ -164,6 +193,7 @@
     Game_BattlerBase.prototype._ensureSvStatusData = function() {
         if (!this._svStatusTurns) this._svStatusTurns = {};
         if (!this._svStatusOrder) this._svStatusOrder = [];
+        if (!this._svStatusPermanent) this._svStatusPermanent = {};
         if (this._svStatusSeq == null) this._svStatusSeq = 0;
     };
 
@@ -208,12 +238,14 @@
         }
         this._svStatusTurns = {};
         this._svStatusOrder = [];
+        this._svStatusPermanent = {};
     };
 
     Game_BattlerBase.prototype.removeSvStatus = function(tag) {
         var norm = String(tag || '').toLowerCase();
         this._ensureSvStatusData();
         delete this._svStatusTurns[norm];
+        delete this._svStatusPermanent[norm];
         var idx = this._svStatusOrder.indexOf(norm);
         if (idx >= 0) this._svStatusOrder.splice(idx, 1);
 
@@ -242,6 +274,7 @@
         this._ensureSvStatusData();
 
         this._svStatusTurns[norm] = duration;
+        this._svStatusPermanent[norm] = false;
         var existingIdx = this._svStatusOrder.indexOf(norm);
         if (existingIdx >= 0) {
             this._svStatusOrder.splice(existingIdx, 1);
@@ -264,15 +297,19 @@
     function forgetSvTag(battler, tag) {
         if (!battler || !tag || !battler._svStatusTurns) return;
         delete battler._svStatusTurns[tag];
+        if (battler._svStatusPermanent) {
+            delete battler._svStatusPermanent[tag];
+        }
         if (battler._svStatusOrder) {
             var idx = battler._svStatusOrder.indexOf(tag);
             if (idx >= 0) battler._svStatusOrder.splice(idx, 1);
         }
     }
 
-    function rememberSvTag(battler, tag, turns) {
+    function rememberSvTag(battler, tag, turns, permanent) {
         battler._ensureSvStatusData();
         battler._svStatusTurns[tag] = turns;
+        battler._svStatusPermanent[tag] = !!permanent;
         var idx = battler._svStatusOrder.indexOf(tag);
         if (idx >= 0) battler._svStatusOrder.splice(idx, 1);
         battler._svStatusOrder.push(tag);
@@ -301,6 +338,7 @@
         _BS_GBB_clearStates.call(this);
         this._svStatusTurns = {};
         this._svStatusOrder = [];
+        this._svStatusPermanent = {};
     };
 
     var _BS_GB_addState = Game_Battler.prototype.addState;
@@ -320,6 +358,10 @@
     Game_Battler.prototype.addNewState = function(stateId) {
         var tag = getTagForStateId(stateId);
         if (tag && isNegativeTag(tag) && this.hasSvStatus('immune')) {
+            if (this._result && this._result.removedStates &&
+                    this._result.removedStates.indexOf(stateId) < 0) {
+                this._result.removedStates.push(stateId);
+            }
             return;
         }
         _BS_GB_addNewState.call(this, stateId);
@@ -335,16 +377,21 @@
                 var turns;
                 if (st && st.autoRemovalTiming === 0) {
                     turns = 9999;
+                    this._svStatusPermanent[tag] = true;
                 } else if (st && st.maxTurns > 0) {
                     turns = Math.max(1, Math.floor(st.maxTurns));
+                    this._svStatusPermanent[tag] = false;
                 } else {
                     turns = 1;
+                    this._svStatusPermanent[tag] = false;
                 }
-                rememberSvTag(this, tag, turns);
+                rememberSvTag(this, tag, turns,
+                    !!this._svStatusPermanent[tag]);
             } else {
                 // Note-applied duration already recorded by applySvStatus;
                 // refresh order only.
-                rememberSvTag(this, tag, this._svStatusTurns[tag]);
+                rememberSvTag(this, tag, this._svStatusTurns[tag],
+                    !!this._svStatusPermanent[tag]);
             }
             if (tag === 'immune') {
                 this.clearAllNegativeSvStatuses();
@@ -424,7 +471,8 @@
     }
 
     function applyActionStatuses(dbObj, target, extraTurns) {
-        if (!dbObj || !target || !target.isAlive()) return;
+        if (!dbObj || !target || !target.isAlive ||
+                (!target.isAlive() && !target.isDead())) return;
         var bonus = Math.max(0, Math.floor(Number(extraTurns) || 0));
         var entries = extractNoteStatusTags(dbObj);
         for (var i = 0; i < entries.length; i++) {
@@ -440,6 +488,8 @@
         for (var i = 0; i < activeTags.length; i++) {
             var tag = activeTags[i];
             if (typeof predicate === 'function' && !predicate(tag)) continue;
+            if (battler._svStatusPermanent &&
+                    battler._svStatusPermanent[tag]) continue;
             var nextTurns = (battler._svStatusTurns[tag] || 0) - 1;
             if (nextTurns <= 0) {
                 battler.removeSvStatus(tag);
@@ -523,6 +573,8 @@
             var m = keys[i].match(/^counter_stance_(\d+)$/);
             if (!m) continue;
             var left = (battler._svStatusTurns[keys[i]] || 0) - 1;
+            if (battler._svStatusPermanent &&
+                    battler._svStatusPermanent[keys[i]]) continue;
             if (left <= 0) {
                 delete battler._svStatusTurns[keys[i]];
                 var sid = Number(m[1]);

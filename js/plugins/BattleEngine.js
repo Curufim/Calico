@@ -126,6 +126,243 @@
     var ENEMY_READY_SE      = String(params['Enemy Ready SE']      || '');
     var BASE_CRIT_RATE      = Math.max(0, Math.min(1, Number(params['Base Critical Rate'] || 10) / 100));
 
+    // BattleEngine is the core of a required plugin bundle. These plugins
+    // are never optional in the current project; missing, disabled, or
+    // misordered plugins fail at battle creation instead of degrading.
+    var REQUIRED_BATTLE_PLUGINS = [
+        {
+            name: 'BattleUI',
+            globals: [
+                { name: 'Window_BattleCommand', type: 'function' },
+                {
+                    name: 'BattleHUDActionSpeedState',
+                    type: 'function'
+                },
+                {
+                    name: 'BattleHUDActionSpeedPalettes',
+                    type: 'object'
+                }
+            ]
+        },
+        {
+            name: 'BattleDeathAnim',
+            globals: [
+                { name: 'BattleDeathAnim', methods: ['isAnimating'] }
+            ]
+        },
+        {
+            name: 'BattleDashFX'
+        },
+        {
+            name: 'BattleSprite',
+            globals: [
+                {
+                    name: 'BattleSprite',
+                    methods: ['castingDurationFrames', 'playState'],
+                    properties: ['STATES']
+                }
+            ]
+        },
+        {
+            name: 'BattleEnemyRule',
+            globals: [
+                {
+                    name: 'BattleEnemyRule',
+                    methods: ['getProfileForEnemy', 'loadPreset', 'parseRuleLine']
+                }
+            ]
+        },
+        {
+            name: 'BattleEnemyAI',
+            globals: [
+                {
+                    name: 'BattleEnemyAI',
+                    methods: ['selectTurnAction', 'resolveTargetsForAction']
+                }
+            ]
+        },
+        {
+            name: 'BattleSubMenu',
+            globals: [
+                { name: 'Sprite_BattleSubMenu', type: 'function' }
+            ]
+        },
+        {
+            name: 'BattleStatus',
+            globals: [
+                {
+                    name: 'BattleStatus',
+                    methods: [
+                        'getForcedDamageStyle',
+                        'getTagForStateId',
+                        'applyActionStatuses',
+                        'processTurnStartNegative',
+                        'processTurnStartPositive',
+                        'processBattlerTurnEnd'
+                    ]
+                }
+            ]
+        },
+        {
+            name: 'BattleDamage',
+            globals: [
+                {
+                    name: 'BattleDamage',
+                    methods: [
+                        'comboState',
+                        'addComboDamage',
+                        'resetCombo',
+                        'onBattlerKO',
+                        'spawnPopup',
+                        'spawnMpPopup',
+                        'spawnStatusPopup'
+                    ]
+                }
+            ]
+        },
+        {
+            name: 'BattleEnemyHealth',
+            globals: [
+                { name: 'Sprite_EnemyHearts', type: 'function' }
+            ]
+        },
+        {
+            name: 'BattleTarget',
+            globals: [
+                {
+                    name: 'BattleTargetLines',
+                    methods: ['showOnce', 'hide'],
+                    properties: ['cycleFrames']
+                }
+            ]
+        },
+        {
+            name: 'BattleBack',
+            globals: [
+                {
+                    name: 'BattleBack',
+                    methods: ['currentPresetName', 'currentFog']
+                }
+            ]
+        },
+        {
+            name: 'BattleTransition',
+            globals: [
+                {
+                    name: 'BattleTransition',
+                    methods: ['isActive', 'state']
+                }
+            ]
+        },
+        {
+            name: 'BattleEndScreen',
+            globals: [
+                {
+                    name: 'BattleEndScreen',
+                    methods: ['isActive', '_pendingReveal']
+                }
+            ]
+        }
+    ];
+
+    function getPluginRegistryEntry(name) {
+        if (typeof $plugins === 'undefined' || !Array.isArray($plugins)) {
+            return null;
+        }
+        for (var i = 0; i < $plugins.length; i++) {
+            if ($plugins[i] && $plugins[i].name === name) {
+                return { index: i, plugin: $plugins[i] };
+            }
+        }
+        return null;
+    }
+
+    function pluginManagerHasScript(name) {
+        if (typeof PluginManager === 'undefined' ||
+                !PluginManager || !Array.isArray(PluginManager._scripts)) {
+            return null;
+        }
+        var scripts = PluginManager._scripts;
+        return scripts.indexOf(name) >= 0 ||
+            scripts.indexOf(name + '.js') >= 0;
+    }
+
+    function validateRequiredBattlePlugins() {
+        var errors = [];
+        var engineEntry = getPluginRegistryEntry('BattleEngine');
+        if (!engineEntry) {
+            errors.push('BattleEngine is missing from the plugin registry.');
+        } else if (!engineEntry.plugin.status) {
+            errors.push('BattleEngine is disabled in the plugin registry.');
+        }
+
+        for (var i = 0; i < REQUIRED_BATTLE_PLUGINS.length; i++) {
+            var requirement = REQUIRED_BATTLE_PLUGINS[i];
+            var entry = getPluginRegistryEntry(requirement.name);
+            if (!entry) {
+                errors.push(requirement.name +
+                    ' is missing from the plugin registry.');
+                continue;
+            }
+            if (!entry.plugin.status) {
+                errors.push(requirement.name +
+                    ' is disabled in the plugin registry.');
+            }
+            if (engineEntry && entry.index <= engineEntry.index) {
+                errors.push(requirement.name +
+                    ' must load after BattleEngine.');
+            }
+
+            var managerHasScript = pluginManagerHasScript(requirement.name);
+            if (managerHasScript === false) {
+                errors.push(requirement.name +
+                    ' is not present in PluginManager._scripts.');
+            }
+
+            var globals = requirement.globals || [];
+            for (var g = 0; g < globals.length; g++) {
+                var globalSpec = globals[g];
+                var api = window[globalSpec.name];
+                if (!api) {
+                    errors.push(requirement.name +
+                        ' is missing global "' + globalSpec.name + '".');
+                    continue;
+                }
+                if (globalSpec.type &&
+                        typeof api !== globalSpec.type) {
+                    errors.push(requirement.name +
+                        ' global "' + globalSpec.name +
+                        '" has type "' + typeof api +
+                        '" instead of "' + globalSpec.type + '".');
+                }
+                var methods = globalSpec.methods || [];
+                for (var m = 0; m < methods.length; m++) {
+                    if (typeof api[methods[m]] !== 'function') {
+                        errors.push(requirement.name +
+                            ' global "' + globalSpec.name +
+                            '" is missing method "' + methods[m] + '".');
+                    }
+                }
+                var properties = globalSpec.properties || [];
+                for (var p = 0; p < properties.length; p++) {
+                    if (api[properties[p]] == null) {
+                        errors.push(requirement.name +
+                            ' global "' + globalSpec.name +
+                            '" is missing property "' +
+                            properties[p] + '".');
+                    }
+                }
+            }
+        }
+
+        if (errors.length > 0) {
+            throw new Error(
+                '[BattleEngine] Required battle plugin contract failed:\n- ' +
+                errors.join('\n- ')
+            );
+        }
+    }
+
     var ENEMY_ACTION_DIR            = 'img/battle/';
     var ENEMY_ACTION_EMPTY_FILE     = 'enemy_action_empty';
     var ENEMY_ACTION_FULL_FILE      = 'enemy_action_full';
@@ -1772,7 +2009,6 @@
         ENEMY_ACTION_DIR, ENEMY_ACTION_EMPTY_FILE);
     var ENEMY_ACTION_FULL_BMP = ImageManager.loadBitmap(
         ENEMY_ACTION_DIR, ENEMY_ACTION_FULL_FILE);
-    var ENEMY_READY_BMP = ImageManager.loadBitmap('img/battle/', 'ready_diamond');
     var ENEMY_NUMERALS_BMP = ImageManager.loadBitmap('img/battle/', 'numerals');
     function enemyHexTint(hex) {
         return parseInt(String(hex).replace('#', ''), 16);
@@ -1857,14 +2093,6 @@
         this.addChild(this._prevFillSprite);
         this.addChild(this._fillSprite);
         this.addChild(this._ghostSprite);
-
-        this._readyDiamond = new Sprite(ENEMY_READY_BMP);
-        this._readyDiamond.anchor.x = 0.5;
-        this._readyDiamond.anchor.y = 0.5;
-        this._readyDiamond.x = ENEMY_ACTION_W / 2 - 2;
-        this._readyDiamond.y = ENEMY_ACTION_H / 2;
-        this._readyDiamond.visible = false;
-        this.addChild(this._readyDiamond);
 
         this._flashSprite = new Sprite(enemySolidBitmap('#f4f4f4'));
         this._flashSprite.x = -ENEMY_ACTION_W / 2;
@@ -2026,7 +2254,6 @@
         this._fillSprite.tint = tint;
         this._prevFillSprite.tint = enemyHexTint(
             enemyActionPalette(this._prevSpeedState)[1]);
-        this._readyDiamond.tint = tint;
 
         if (this._ghostTimer > 0) {
             this._ghostTimer--;
@@ -2042,13 +2269,6 @@
         } else this._ghostSprite.visible = false;
 
         var isFull = actionFull;
-
-        this._readyDiamond.visible = isFull;
-        if (isFull) {
-            var diamondScale = 1 + Math.sin(Graphics.frameCount * 0.3) * 0.1;
-            this._readyDiamond.scale.x = diamondScale;
-            this._readyDiamond.scale.y = diamondScale;
-        }
 
         if (isFull && !this._wasFull) {
             var seName = ENEMY_READY_SE || 'Cursor2';
@@ -2127,6 +2347,7 @@
     };
 
     Scene_Battle.prototype.create = function() {
+        validateRequiredBattlePlugins();
         Scene_Base.prototype.create.call(this);
         this.createBattleField();
         this.createBattlerSprites();
@@ -2729,13 +2950,23 @@
             }
         }
 
+        var animsPlaying = this._isAnyBattleAnimPlaying &&
+            this._isAnyBattleAnimPlaying();
+        var dashActionComplete = !animsPlaying &&
+            (!this._hitQueue || this._hitQueue.length === 0);
+
+        if (dashActionComplete && this._updateDashResolve &&
+                this._updateDashResolve(true)) {
+            return;
+        }
+
         if (this._resolveTimer == null) this._resolveTimer = 20;
         this._resolveTimer--;
         if (this._resolveTimer > 0) {
             return;
         }
         step.animWaitFrames = (step.animWaitFrames || 0) + 1;
-        if (this._isAnyBattleAnimPlaying && this._isAnyBattleAnimPlaying() && step.animWaitFrames < 240) {
+        if (animsPlaying && step.animWaitFrames < 240) {
             return;
         }
         // Counter waits for the triggering action to fully conclude:
@@ -2746,14 +2977,17 @@
         if (nextStep && nextStep.kind === 'counter_attack') {
             var atkSpr = this._spriteFor ? this._spriteFor(step.battler || action.attacker) : null;
             step.counterWaitFrames = (step.counterWaitFrames || 0) + 1;
-            if (atkSpr && atkSpr._oneShotPlaying &&
+            var dashReturning = !!(this._basicDashState &&
+                this._basicDashState.phase === 'dash_return');
+            if (!dashReturning && atkSpr && atkSpr._oneShotPlaying &&
                     (atkSpr._currentState === 'dashing' ||
                      atkSpr._currentState === 'casting' ||
                      atkSpr._currentState === 'itemUsage') &&
                     step.counterWaitFrames < 240) {
                 return;
             }
-            if (this._basicDashState && step.counterWaitFrames < 240) {
+            if (!dashReturning && this._basicDashState &&
+                    step.counterWaitFrames < 240) {
                 return;
             }
         }
@@ -2769,6 +3003,10 @@
         this._pendingAction = null;
         this._fleeSucceeded = false;
         this._activeStep = null;
+        if (this._basicDashState &&
+                this._basicDashState.phase === 'done') {
+            this._basicDashState = null;
+        }
 
         if (escaped) {
             this._turnQueue = [];
@@ -3607,11 +3845,11 @@
         }
 
         var sp = this._spriteFor(target);
-        if (!sp && this._battlerSprites && this._battlerSprites.length > 0) {
-            sp = this._battlerSprites[0];
-        }
         if (!sp || !sp.parent) {
-            console.warn('[BattleEngine] Target sprite or parent battleField not found for animation #' + animId);
+            console.warn(
+                '[BattleEngine] Cannot play animation #' + animId +
+                ': target sprite or parent battleField was not found.'
+            );
             return;
         }
 
@@ -4782,7 +5020,7 @@
             this.endBattle('defeat');
         } else {
             this._phase = 'charge';
-            this._chargeDelayTimer = 10;
+            this._chargeDelayTimer = 0;
         }
         this._resetActionState();
     };

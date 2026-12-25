@@ -113,6 +113,65 @@
 
     var VALID_STYLES = ['flash', 'sink', 'dissolve', 'glitch', 'shatter', 'implode', 'vaporize'];
 
+    function validateParticleDependencies() {
+        var errors = [];
+        if (!window.ParticlePresets ||
+                typeof window.ParticlePresets.spawn !== 'function') {
+            errors.push('ParticlePresets.spawn is unavailable');
+        }
+        if (!window.ParticleCore ||
+                typeof window.ParticleCore.killByTag !== 'function') {
+            errors.push('ParticleCore.killByTag is unavailable');
+        }
+        if (errors.length > 0) {
+            throw new Error(
+                '[BattleDeathAnim] Required particle dependencies failed:\n- ' +
+                errors.join('\n- ')
+            );
+        }
+    }
+
+    function deathSeed(battler, style) {
+        var id = 0;
+        if (battler && battler.isActor && battler.isActor()) {
+            id = Number(battler._actorId) || 0;
+        } else if (battler && battler.isEnemy && battler.isEnemy()) {
+            id = (Number(battler._enemyId) || 0) * 1000 +
+                (typeof battler.index === 'function' ? battler.index() : 0);
+        }
+        var text = String(style || '') + ':' + id;
+        var hash = 2166136261;
+        for (var i = 0; i < text.length; i++) {
+            hash ^= text.charCodeAt(i);
+            hash = (hash * 16777619) >>> 0;
+        }
+        return hash || 1;
+    }
+
+    function seededRandom(seed) {
+        var state = seed >>> 0;
+        return function() {
+            state += 0x6D2B79F5;
+            var t = state;
+            t = Math.imul(t ^ (t >>> 15), t | 1);
+            t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+            return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+    }
+
+    function registerDeathParticleTag(tag) {
+        if (!tag) return;
+        var scene = (typeof SceneManager !== 'undefined') ?
+            SceneManager._scene : null;
+        if (!scene) return;
+        if (!Array.isArray(scene._deathParticleTags)) {
+            scene._deathParticleTags = [];
+        }
+        if (scene._deathParticleTags.indexOf(tag) < 0) {
+            scene._deathParticleTags.push(tag);
+        }
+    }
+
     // Side colors follow the target-snake semantics: red enemy,
     // green ally; gold marks a boss, matching the TP rarity accent.
     var COLOR_ENEMY = '#d94964';
@@ -225,7 +284,8 @@
 
     // Sample opaque pixel colors AND their positions from the current
     // sprite frame, so shards burst from where the body actually was.
-    function sampleSpritePixels(sprite, count) {
+    function sampleSpritePixels(sprite, count, random) {
+        random = random || function() { return 0.5; };
         var samples = [];
         var bmp = sprite && sprite.bitmap;
         var frame = sprite && sprite._frame;
@@ -241,8 +301,8 @@
                 var maxAttempts = count * 16;
                 while (samples.length < count && attempts < maxAttempts) {
                     attempts++;
-                    var px = Math.floor(Math.random() * sw);
-                    var py = Math.floor(Math.random() * sh);
+                    var px = Math.floor(random() * sw);
+                    var py = Math.floor(random() * sh);
                     var idx = (py * sw + px) * 4;
                     if (imgData[idx + 3] > 40) {
                         samples.push({
@@ -260,8 +320,8 @@
         while (samples.length < count) {
             samples.push({
                 color: fallbackPalette[samples.length % fallbackPalette.length],
-                u: Math.random(),
-                v: Math.random()
+                u: random(),
+                v: random()
             });
         }
         return samples;
@@ -294,6 +354,7 @@
         this._residueTag = null;
 
         var battler = battlerSprite && battlerSprite._battler;
+        this._random = seededRandom(deathSeed(battler, style));
         this._isEnemy = !!(battlerSprite && battlerSprite._isEnemy);
         this._isBoss = isBossBattler(battler);
         this._sideColor = this._isBoss ? COLOR_BOSS
@@ -321,10 +382,7 @@
         // Style motion keeps _duration; the effect (and therefore the
         // death_anim outro / BattleEndScreen) waits for soul departure
         // to play out on enemy and boss deaths.
-        this._totalDuration = this._isEnemy
-            ? Math.max(this._duration,
-                SOUL_START_FRAME + soulDepartureFrames())
-            : this._duration;
+        this._totalDuration = this._duration;
 
         this.x = 0;
         this.y = 0;
@@ -345,7 +403,7 @@
     Sprite_DeathEffect.prototype._buildParticles = function(battlerSprite) {
         var count = SHATTER_COUNT;
         if (this._isBoss) count = Math.min(140, Math.round(count * 1.6));
-        var samples = sampleSpritePixels(battlerSprite, count);
+        var samples = sampleSpritePixels(battlerSprite, count, this._random);
         var shapes = ['diamond', 'triangle', 'square'];
 
         for (var i = 0; i < count; i++) {
@@ -371,49 +429,49 @@
             var ny = dy / dist;
 
             var vx = 0, vy = 0, grav = 0, drag = 0.985;
-            var spin = (Math.random() - 0.5) * 0.3;
+            var spin = (this._random() - 0.5) * 0.3;
             var bounce = 0;
 
             if (this._style === 'shatter') {
-                var spd = SHATTER_SPEED * (0.45 + Math.random() * 0.9);
-                vx = nx * spd + (Math.random() - 0.5) * 0.9;
-                vy = ny * spd - 1.2 - Math.random() * 1.2;
+                var spd = SHATTER_SPEED * (0.45 + this._random() * 0.9);
+                vx = nx * spd + (this._random() - 0.5) * 0.9;
+                vy = ny * spd - 1.2 - this._random() * 1.2;
                 grav = SHATTER_GRAVITY * 0.8;
                 drag = 0.978;
                 bounce = 0.38;
-                spin = (Math.random() - 0.5) * 0.45;
+                spin = (this._random() - 0.5) * 0.45;
             } else if (this._style === 'implode') {
-                var angle = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
-                var radius = Math.max(this._dispW, this._dispH) * (0.45 + Math.random() * 0.3);
+                var angle = (i / count) * Math.PI * 2 + (this._random() - 0.5) * 0.35;
+                var radius = Math.max(this._dispW, this._dispH) * (0.45 + this._random() * 0.3);
                 startX = this._centerX + Math.cos(angle) * radius;
                 startY = this._centerY + Math.sin(angle) * radius;
                 grav = 0;
                 drag = 0.96;
-                spin = (Math.random() - 0.5) * 0.6;
+                spin = (this._random() - 0.5) * 0.6;
             } else if (this._style === 'vaporize') {
-                vx = (Math.random() - 0.5) * 0.65;
-                vy = -(0.6 + Math.random() * 1.2);
+                vx = (this._random() - 0.5) * 0.65;
+                vy = -(0.6 + this._random() * 1.2);
                 grav = -0.015;
                 drag = 0.985;
-                spin = (Math.random() - 0.5) * 0.12;
+                spin = (this._random() - 0.5) * 0.12;
             } else if (this._style === 'dissolve') {
-                vx = (Math.random() - 0.5) * 0.5;
-                vy = -(0.25 + Math.random() * 0.7);
+                vx = (this._random() - 0.5) * 0.5;
+                vy = -(0.25 + this._random() * 0.7);
                 grav = -0.008;
                 drag = 0.98;
-                spin = (Math.random() - 0.5) * 0.1;
+                spin = (this._random() - 0.5) * 0.1;
             } else if (this._style === 'sink') {
-                vx = (Math.random() - 0.5) * 0.35;
-                vy = 0.25 + Math.random() * 0.5;
+                vx = (this._random() - 0.5) * 0.35;
+                vy = 0.25 + this._random() * 0.5;
                 grav = 0.02;
                 drag = 0.98;
                 bounce = 0.2;
             } else if (this._style === 'glitch') {
-                vx = (Math.random() - 0.5) * (SHATTER_SPEED * 1.3);
-                vy = (Math.random() - 0.5) * 0.9;
+                vx = (this._random() - 0.5) * (SHATTER_SPEED * 1.3);
+                vy = (this._random() - 0.5) * 0.9;
                 grav = 0;
                 drag = 0.92;
-                spin = (Math.random() - 0.5) * 0.8;
+                spin = (this._random() - 0.5) * 0.8;
             } else { // flash
                 vx = nx * 0.7;
                 vy = ny * 0.7 - 0.35;
@@ -436,7 +494,7 @@
                 drag: drag,
                 spin: spin,
                 bounce: bounce,
-                phase: Math.random() * Math.PI * 2,
+                phase: this._random() * Math.PI * 2,
                 delay: this._anticipation +
                     Math.floor((i / count) * (this._duration * 0.30))
             });
@@ -467,7 +525,7 @@
             if (window.ParticlePresets && window.ParticlePresets.spawn) {
                 this._soulTag = 'soul_departure:death:' +
                     (++_soulTagCounter);
-                window.ParticlePresets.spawn('soul_departure',
+                var soulHandle = window.ParticlePresets.spawn('soul_departure',
                     this._centerX, this._centerY, {
                         space: 'screen',
                         tag: this._soulTag,
@@ -477,6 +535,13 @@
                         battler: this._targetSprite &&
                             this._targetSprite._battler
                     });
+                if (soulHandle) {
+                    this._totalDuration = Math.max(
+                        this._duration,
+                        this._frame + soulDepartureFrames()
+                    );
+                }
+                registerDeathParticleTag(this._soulTag);
                 var deathBattler = this._targetSprite &&
                     this._targetSprite._battler;
                 if (!/\$nodeathresidue\b/i.test(
@@ -486,7 +551,7 @@
                     var rb = DC.anchor && this._targetSprite ?
                         DC.anchor.battlerBounds(this._targetSprite) :
                         null;
-                    window.ParticlePresets.spawn('death_residue',
+                    var residueHandle = window.ParticlePresets.spawn('death_residue',
                         rb ? rb.centerX + this._originX -
                             this._targetSprite.x : this._originX,
                         (rb ? rb.feetY + this._floorY -
@@ -501,6 +566,9 @@
                             bodyHeight:rb ? rb.height : 96,
                             audio:false
                         });
+                    if (residueHandle) {
+                        registerDeathParticleTag(this._residueTag);
+                    }
                 }
             }
         }
@@ -591,8 +659,8 @@
             sp.opacity = Math.max(0, Math.round(255 * (1 - Ease.inOutQuad(st))));
         } else if (this._style === 'glitch') {
             var burst = Math.pow(1 - st, 1.4);
-            sp.x = baseX + (Math.random() - 0.5) * 14 * burst;
-            sp.y = baseY + (Math.random() - 0.5) * 4 * burst;
+            sp.x = baseX + (this._random() - 0.5) * 14 * burst;
+            sp.y = baseY + (this._random() - 0.5) * 4 * burst;
             sp.scale.x = baseSx * (1 + Math.sin(st * 28) * 0.08 * burst);
             sp.scale.y = baseSy * (1 - Math.cos(st * 22) * 0.06 * burst);
             sp.opacity = Math.max(0, Math.round(255 * (1 - Ease.inCubic(stageT(this._frame, this._duration * 0.3, this._duration * 0.7)))));
@@ -601,7 +669,7 @@
             }
         } else if (this._style === 'shatter') {
             var snap = Ease.outCubic(Math.min(1, st * 2.2));
-            sp.x = baseX + (Math.random() - 0.5) * 2.5 * (1 - st);
+            sp.x = baseX + (this._random() - 0.5) * 2.5 * (1 - st);
             sp.y = baseY;
             sp.scale.x = baseSx * (1 - snap * 0.25);
             sp.scale.y = baseSy * (1 - snap * 0.25);
@@ -738,13 +806,22 @@
             var dur = getBattlerDeathDuration(this._battler);
             var fx = new Sprite_DeathEffect(this, style, dur);
             this._deathEffect = fx;
-            if (this.parent) {
-                var idx = this.parent.children.indexOf(this);
-                if (idx >= 0) {
-                    this.parent.addChildAt(fx, idx + 1);
-                } else {
-                    this.parent.addChild(fx);
-                }
+            if (!this.parent) {
+                console.warn(
+                    '[BattleDeathAnim] Cannot attach death effect: ' +
+                    'battler sprite has no parent.'
+                );
+                this._deathFinished = true;
+                this.opacity = 0;
+                this.visible = false;
+                this._deathEffect = null;
+                return false;
+            }
+            var idx = this.parent.children.indexOf(this);
+            if (idx >= 0) {
+                this.parent.addChildAt(fx, idx + 1);
+            } else {
+                this.parent.addChild(fx);
             }
             return true;
         };
@@ -831,6 +908,15 @@
     // _pendingDeathResult, _deathOutroDone, phase 'death_anim',
     // endBattle deferral until death animations complete)
     // ================================================================
+    var _BDA_Scene_Battle_create = Scene_Battle.prototype.create;
+    Scene_Battle.prototype.create = function() {
+        validateParticleDependencies();
+        if (typeof _BDA_Scene_Battle_create === 'function') {
+            _BDA_Scene_Battle_create.call(this);
+        }
+        this._deathParticleTags = [];
+    };
+
     var _BDA_Scene_Battle_start = Scene_Battle.prototype.start;
     Scene_Battle.prototype.start = function() {
         _BDA_Scene_Battle_start.call(this);
@@ -844,6 +930,7 @@
                 sprite._deathStarted = false;
                 sprite._deathFinished = false;
                 sprite._deathEffect = null;
+                sprite._pendingShatter = false;
                 var startX = sprite._targetX + (sprite._isEnemy ? START_ANIM_OFFSET : -START_ANIM_OFFSET);
                 sprite.x = startX;
                 sprite.opacity = 0;
@@ -952,17 +1039,7 @@
     var _BDA_Scene_Battle_update = Scene_Battle.prototype.update;
     Scene_Battle.prototype.update = function() {
         if (this._phase === 'death_anim') {
-            if (this._cameraController) {
-                this._cameraController.update();
-            }
-            Scene_Base.prototype.update.call(this);
-            if (BattleManager.updateAnnouncement) {
-                BattleManager.updateAnnouncement();
-            }
-            if (this._updateBattlebackScale) {
-                this._updateBattlebackScale(this._back1Sprite);
-                this._updateBattlebackScale(this._back2Sprite);
-            }
+            _BDA_Scene_Battle_update.call(this);
 
             if (!this.isDeathAnimPlaying()) {
                 if (this._deathOutroTimer > 0) {
@@ -1015,22 +1092,19 @@
             if (this._battlerSprites) {
                 this._battlerSprites.forEach(function(sp) {
                     if (sp && sp._deathEffect) {
-                        if (sp._deathEffect._soulTag &&
-                            window.ParticleCore &&
-                            window.ParticleCore.killByTag) {
-                            window.ParticleCore.killByTag(
-                                sp._deathEffect._soulTag);
-                            if (sp._deathEffect._residueTag) {
-                                window.ParticleCore.killByTag(
-                                    sp._deathEffect._residueTag);
-                            }
-                        }
                         if (sp._deathEffect.parent) {
                             sp._deathEffect.parent.removeChild(sp._deathEffect);
                         }
                         sp._deathEffect = null;
                     }
                 });
+            }
+            if (Array.isArray(this._deathParticleTags)) {
+                for (var i = 0; i < this._deathParticleTags.length; i++) {
+                    window.ParticleCore.killByTag(
+                        this._deathParticleTags[i]);
+                }
+                this._deathParticleTags = [];
             }
             _BDA_Scene_Battle_terminate.call(this);
         };

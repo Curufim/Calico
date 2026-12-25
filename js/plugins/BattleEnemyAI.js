@@ -23,6 +23,34 @@
 (function() {
     'use strict';
 
+    function validateRequiredDependencies() {
+        var errors = [];
+        if (!window.BattleEnemyRule ||
+                typeof window.BattleEnemyRule.getProfileForEnemy !== 'function' ||
+                typeof window.BattleEnemyRule.evaluateCondition !== 'function' ||
+                typeof window.BattleEnemyRule.resolveTargets !== 'function' ||
+                typeof window.BattleEnemyRule.isActionUsable !== 'function') {
+            errors.push('BattleEnemyRule API is unavailable');
+        }
+        if (!window.BattleEngine ||
+                typeof BattleManager === 'undefined' ||
+                !BattleManager ||
+                typeof Scene_Battle === 'undefined' ||
+                !Scene_Battle.prototype ||
+                typeof Scene_Battle.prototype._autoPickTarget !== 'function' ||
+                typeof Scene_Battle.prototype.finishTurn !== 'function') {
+            errors.push('BattleEngine Scene_Battle hooks are unavailable');
+        }
+        if (errors.length > 0) {
+            throw new Error(
+                '[BattleEnemyAI] Required dependencies failed:\n- ' +
+                errors.join('\n- ')
+            );
+        }
+    }
+
+    validateRequiredDependencies();
+
     var params = PluginManager.parameters('BattleEnemyAI');
     var THINK_DELAY_FRAMES = Math.max(0, Number(params['Think Delay Frames'] != null ? params['Think Delay Frames'] : 80));
 
@@ -108,6 +136,12 @@
             }
         }
         if (!act.type) act.type = 'attack';
+        if (act.type !== 'attack' && act.type !== 'skill' &&
+                act.type !== 'flee') {
+            console.warn('[BattleEnemyAI] Invalid action type "' +
+                act.type + '".');
+            return { type: 'attack', mpCost: 0, tpCost: 0, targets: [] };
+        }
         if (act.type === 'skill') {
             act.skillId = Number(act.skillId) || 0;
             if (!act.skillId || !$dataSkills[act.skillId]) {
@@ -120,8 +154,7 @@
             act.mpCost = 0;
             act.tpCost = 0;
             act.targets = enemy ? [enemy] : [];
-        } else {
-            act.type = 'attack';
+        } else if (act.type === 'attack') {
             act.mpCost = 0;
             act.tpCost = 0;
         }
@@ -131,10 +164,32 @@
         return act;
     }
 
-    function fallbackDatabaseAction(enemy) {
+    function fallbackDatabaseAction(enemy, context, scene) {
         if (enemy && enemy.enemy && Array.isArray(enemy.enemy().actions) && enemy.enemy().actions.length > 0) {
             var valid = enemy.enemy().actions.filter(function(a) {
-                return !!(a && a.skillId && $dataSkills[a.skillId]);
+                if (!a || !a.skillId || !$dataSkills[a.skillId]) return false;
+                var skill = $dataSkills[a.skillId];
+                if (typeof enemy.isSkillSealed === 'function' &&
+                        enemy.isSkillSealed(skill.id)) return false;
+                if (typeof enemy.isSkillTypeSealed === 'function' &&
+                        enemy.isSkillTypeSealed(skill.stypeId)) return false;
+                if (typeof enemy.isRestricted === 'function' &&
+                        enemy.isRestricted()) return false;
+                var candidate = {
+                    type: 'skill',
+                    skillId: skill.id,
+                    mpCost: 0,
+                    tpCost: 0,
+                    targets: []
+                };
+                var ruleApi = window.BattleEnemyRule;
+                if (ruleApi && typeof ruleApi.isActionUsable === 'function') {
+                    return !!ruleApi.isActionUsable(
+                        enemy, candidate, null, context || {});
+                }
+                var targets = resolveRuleTargets(
+                    enemy, null, candidate, context || {}, scene);
+                return targets.length > 0;
             });
             if (valid.length > 0) {
                 var picked = valid[Math.floor(Math.random() * valid.length)];
@@ -163,7 +218,7 @@
                     return t && (!t.hasFled || !t.hasFled());
                 });
             }
-            if (resolved) {
+            if (resolved && typeof resolved.isAlive === 'function') {
                 return [resolved];
             }
         }
@@ -220,6 +275,16 @@
                 if (profile.fallback) {
                     context.matchedTargets = [];
                     var fbAction = normalizeActionObject(profile.fallback.action || profile.fallback, enemy);
+                    var fbUsable = true;
+                    if (typeof ruleApi.isActionUsable === 'function') {
+                        fbUsable = !!ruleApi.isActionUsable(
+                            enemy, fbAction, profile.fallback, context);
+                    }
+                    if (!fbUsable) {
+                        fbAction = normalizeActionObject(
+                            fallbackDatabaseAction(
+                                enemy, context, scene), enemy);
+                    }
                     var fbTargets = resolveRuleTargets(enemy, profile.fallback, fbAction, context, scene);
                     fbAction.targets = fbTargets;
                     return fbAction;
@@ -227,7 +292,8 @@
             }
         }
 
-        var defaultAction = normalizeActionObject(fallbackDatabaseAction(enemy), enemy);
+        var defaultAction = normalizeActionObject(
+            fallbackDatabaseAction(enemy, context, scene), enemy);
         defaultAction.targets = resolveRuleTargets(enemy, null, defaultAction, context, scene);
         return defaultAction;
     }
@@ -285,9 +351,6 @@
 
         if (typeof _SB_finishTurn === 'function') _SB_finishTurn.call(this);
 
-        if (this._phase !== 'end' && this._hasActiveEnemies && !this._hasActiveEnemies()) {
-            this.endBattle('victory');
-        }
     };
 
     window.BattleEnemyAI = {
@@ -295,7 +358,13 @@
         selectTurnAction:        selectTurnAction,
         resolveTargetsForAction: resolveRuleTargets,
         getEnemyTurnCount:       getEnemyTurnCount,
-        incrementEnemyTurnCount: incrementEnemyTurnCount,
+        incrementEnemyTurnCount: function(enemy) {
+            console.warn(
+                '[BattleEnemyAI] incrementEnemyTurnCount is internal; ' +
+                'turn counts are advanced by BattleEngine CTB.'
+            );
+            return getEnemyTurnCount(enemy);
+        },
         resetAllTurnCounts:      resetAllTurnCounts
     };
 })();

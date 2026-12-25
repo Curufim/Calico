@@ -56,6 +56,41 @@
         return;
     }
 
+    function validateRequiredBattleHooks() {
+        var errors = [];
+        if (!window.BattleEngine ||
+                typeof Scene_Battle === 'undefined' ||
+                !Scene_Battle.prototype ||
+                typeof Scene_Battle.prototype.applyDamage !== 'function' ||
+                typeof Scene_Battle.prototype._beginAction !== 'function' ||
+                typeof Scene_Battle.prototype.endBattle !== 'function') {
+            errors.push('BattleEngine Scene_Battle hooks are unavailable');
+        }
+        if (!window.BattleDeathAnim ||
+                typeof window.BattleDeathAnim.isAnimating !== 'function') {
+            errors.push('BattleDeathAnim API is unavailable');
+        }
+        if (typeof BattlerSV.prototype.startCustomDeathAnim !== 'function') {
+            errors.push('BattleDeathAnim battler hook is unavailable');
+        }
+        if (typeof Scene_Battle.prototype._updateDashResolve !== 'function') {
+            errors.push('BattleDashFX scene hook is unavailable');
+        }
+        if (typeof Game_Interpreter === 'undefined' ||
+                !Game_Interpreter.prototype ||
+                typeof Game_Interpreter.prototype.pluginCommand !== 'function') {
+            errors.push('Game_Interpreter.pluginCommand is unavailable');
+        }
+        if (errors.length > 0) {
+            throw new Error(
+                '[BattleSprite] Required battle hooks failed:\n- ' +
+                errors.join('\n- ')
+            );
+        }
+    }
+
+    validateRequiredBattleHooks();
+
     // ================================================================
     // State configuration
     // ================================================================
@@ -409,6 +444,28 @@
     // ================================================================
     // BattleEngine hooks — damage / action states
     // ================================================================
+    var _BS_Scene_start = Scene_Battle.prototype.start;
+    Scene_Battle.prototype.start = function() {
+        if (typeof _BS_Scene_start === 'function') {
+            _BS_Scene_start.call(this);
+        }
+        if (this._battlerSprites) {
+            for (var i = 0; i < this._battlerSprites.length; i++) {
+                var sp = this._battlerSprites[i];
+                if (!sp) continue;
+                sp._deadStatePlayed = false;
+                sp._pendingShatter = false;
+                sp._allyDeathHold = false;
+                sp._deathStarted = false;
+                sp._deathFinished = false;
+                if (sp._deathEffect && sp._deathEffect.parent) {
+                    sp._deathEffect.parent.removeChild(sp._deathEffect);
+                }
+                sp._deathEffect = null;
+            }
+        }
+    };
+
     var _BS_Scene_applyDamage = Scene_Battle.prototype.applyDamage;
     Scene_Battle.prototype.applyDamage = function(attacker, target, damage, style, hitIndex, totalHits, action) {
         if (typeof _BS_Scene_applyDamage === 'function') {
@@ -461,21 +518,36 @@
 
     var _BS_Scene_beginAction = Scene_Battle.prototype._beginAction;
     Scene_Battle.prototype._beginAction = function(action) {
-        if (typeof _BS_Scene_beginAction === 'function') _BS_Scene_beginAction.call(this, action);
-        if (!action) return;
-
         var attacker = _resolveActionAttacker(this, action);
         var attackerSpr = this._spriteFor ? this._spriteFor(attacker) : null;
-        if (!attackerSpr || attackerSpr._isLegacySheet()) return;
-        if (!attackerSpr._battler || !attackerSpr._battler.isAlive()) return;
+        var mode = _getActionTagMode(action, attacker);
+        var castAlreadyPlayed = !!(this._magicalCastState &&
+            this._magicalCastState.completed);
+
+        if (!action) {
+            if (typeof _BS_Scene_beginAction === 'function') {
+                _BS_Scene_beginAction.call(this, action);
+            }
+            return;
+        }
+
+        if (!attackerSpr || attackerSpr._isLegacySheet() ||
+                !attackerSpr._battler || !attackerSpr._battler.isAlive()) {
+            if (typeof _BS_Scene_beginAction === 'function') {
+                _BS_Scene_beginAction.call(this, action);
+            }
+            return;
+        }
 
         if (action.type === 'item') {
             attackerSpr.playState('itemUsage');
+            if (typeof _BS_Scene_beginAction === 'function') {
+                _BS_Scene_beginAction.call(this, action);
+            }
             return;
         }
 
         if (action.type === 'attack' || action.type === 'skill') {
-            var mode = _getActionTagMode(action, attacker);
             if (mode === 'melee') {
                 if (!attackerSpr._dashPhase) {
                     attackerSpr.playState('dashing');
@@ -490,9 +562,11 @@
                 // N4: BattleEngine's magical cast hold already played 'casting'
                 // for this action; replaying here doubles the animation whenever
                 // the one-shot finished before _beginAction.
-                var castAlreadyPlayed = !!(this._magicalCastState && this._magicalCastState.completed);
                 if (!castAlreadyPlayed) attackerSpr.playState('casting');
             }
+        }
+        if (typeof _BS_Scene_beginAction === 'function') {
+            _BS_Scene_beginAction.call(this, action);
         }
     };
 

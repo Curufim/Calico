@@ -60,6 +60,29 @@
 (function() {
     'use strict';
 
+    function validateRequiredBattleHooks() {
+        var errors = [];
+        if (!window.BattleEngine ||
+                typeof Scene_Battle === 'undefined' ||
+                !Scene_Battle.prototype ||
+                typeof Scene_Battle.prototype.create !== 'function' ||
+                typeof Scene_Battle.prototype.terminate !== 'function') {
+            errors.push('BattleEngine Scene_Battle hooks are unavailable');
+        }
+        if (!window.BattleHUDIsBoss ||
+                typeof window.BattleHUDIsBoss !== 'function') {
+            errors.push('BattleUI boss API is unavailable');
+        }
+        if (errors.length > 0) {
+            throw new Error(
+                '[BattleEnemyHealth] Required battle hooks failed:\n- ' +
+                errors.join('\n- ')
+            );
+        }
+    }
+
+    validateRequiredBattleHooks();
+
     var params = PluginManager.parameters('BattleEnemyHealth');
     var HEART_DIR       = String(params['Heart Directory']     || 'img/battle/');
     var FULL_FILE       = String(params['Full Heart File']     || 'heart_full');
@@ -91,6 +114,19 @@
     var BASE_EMPTY = ImageManager.loadBitmap(HEART_DIR, EMPTY_FILE);
 
     var TINTED_CACHE = {};
+    var _sourceSignature = '';
+
+    function sourceSignature() {
+        return HEART_DIR + '|' + FULL_FILE + '|' + HALF_FILE + '|' +
+            EMPTY_FILE + '|' + NORMALIZE_BASE;
+    }
+
+    function clearTintCacheIfSourceChanged() {
+        var signature = sourceSignature();
+        if (_sourceSignature === signature) return;
+        _sourceSignature = signature;
+        TINTED_CACHE = {};
+    }
 
     // ================================================================
     // Customization — Enemy HP Motion, Trailing & Low-HP Pulse
@@ -216,6 +252,7 @@
 
     function getHeartBitmap(color, state) {
         var key = color + '|' + state;
+        clearTintCacheIfSourceChanged();
         var ready = BASE_FULL.isReady() && BASE_HALF.isReady() && BASE_EMPTY.isReady();
         if (ready && TINTED_CACHE[key]) return TINTED_CACHE[key];
 
@@ -384,6 +421,11 @@
 
     Sprite_EnemyHearts.prototype._layers = function() {
         var maxHP = this._battler.mhp;
+        var cacheKey = maxHP + '|' + HEART_SIZE + '|' + HEART_GAP +
+            '|' + LAYER_COLORS.join(',');
+        if (this._layerCacheKey === cacheKey && this._layerCache) {
+            return this._layerCache;
+        }
         var out = [];
         // m6: no 720 HP ceiling. Colors cycle after the authored
         // palette; numeral distinguishes cycled layers (S10: not
@@ -394,6 +436,8 @@
             if (cap > 0) out.push({ layerIndex: L, maxHearts: cap,
                 color: LAYER_COLORS[L % LAYER_COLORS.length] });
         }
+        this._layerCacheKey = cacheKey;
+        this._layerCache = out;
         return out;
     };
 
@@ -681,9 +725,7 @@
         // above the status row (y-40..-26, clear of the cast
         // icon top at hearts-local y-23); without icons it
         // keeps the y-14 slot. Travel eases (S1/P3), no snap.
-        var exactTargetY = this._statusIconCount > 0
-            ? -(ENEMY_STATUS_ICON_SIZE + ENEMY_STATUS_OFFSET_Y + 14)
-            : -14;
+        var exactTargetY = this._exactHpTargetY();
         this._exactSprite.y += (exactTargetY - this._exactSprite.y) * 0.35;
         if (Math.abs(exactTargetY - this._exactSprite.y) < 0.5) {
             this._exactSprite.y = exactTargetY;
@@ -700,6 +742,14 @@
             bmp.drawText(key, 0, 0, 64, 14, 'right');
         }
         bmp._setDirty();
+    };
+
+    Sprite_EnemyHearts.prototype._exactHpTargetY = function() {
+        var statusRowH = this._statusIconCount > 0
+            ? ENEMY_STATUS_ICON_SIZE + ENEMY_STATUS_OFFSET_Y
+            : 0;
+        var exactH = 14;
+        return -(statusRowH + exactH);
     };
 
     Sprite_EnemyHearts.prototype._triggerHeartAnimations = function(oldHp, newHp, layers) {
@@ -884,6 +934,10 @@
         for (var i = 0; i < this._heartSprites.length; i++) {
             if (this._heartSprites[i] && this._heartSprites[i].bitmap) {
                 if (this._heartSprites[i].bitmap.dispose) this._heartSprites[i].bitmap.dispose();
+            }
+            var crack = this._heartSprites[i]._crackSprite;
+            if (crack && crack.bitmap && crack.bitmap.dispose) {
+                crack.bitmap.dispose();
             }
         }
         if (this._trailSprite && this._trailSprite.bitmap) {

@@ -52,6 +52,38 @@
 (function() {
     'use strict';
 
+    function validateRequiredBattleHooks() {
+        var errors = [];
+        if (!window.BattleEngine ||
+                typeof window.BattleEngine.rollDamageStyle !== 'function' ||
+                typeof window.BattleEngine.getSkillElement !== 'function' ||
+                typeof window.BattleEngine.getItemElement !== 'function' ||
+                typeof window.BattleEngine.getBattlerAttackElement !== 'function') {
+            errors.push('BattleEngine damage API is unavailable');
+        }
+        if (typeof Scene_Battle === 'undefined' ||
+                !Scene_Battle.prototype ||
+                typeof Scene_Battle.prototype.create !== 'function' ||
+                typeof Scene_Battle.prototype.start !== 'function' ||
+                typeof Scene_Battle.prototype.applyDamage !== 'function' ||
+                typeof Scene_Battle.prototype.update !== 'function') {
+            errors.push('BattleEngine Scene_Battle hooks are unavailable');
+        }
+        if (typeof Game_Action === 'undefined' ||
+                !Game_Action.prototype ||
+                typeof Game_Action.prototype.applyItemEffect !== 'function') {
+            errors.push('Game_Action.applyItemEffect is unavailable');
+        }
+        if (errors.length > 0) {
+            throw new Error(
+                '[BattleDamage] Required battle hooks failed:\n- ' +
+                errors.join('\n- ')
+            );
+        }
+    }
+
+    validateRequiredBattleHooks();
+
     var params = PluginManager.parameters('BattleDamage');
     var NUMBERS_SHEET_NAME    = String(params['Numbers Sheet Name'] || 'numbers');
     var TOTAL_DURATION_FRAMES = Math.max(36, Number(params['Total Duration Frames'] || 120));
@@ -77,7 +109,7 @@
     var JUMP_IN_END_RATIO    = 0.28; // Jump from bottom-left + fade in
     var HOLD_START_RATIO     = 0.28; // Hold nearly still in place
     var HOLD_END_RATIO       = 0.46; // End of still hold
-    var FADE_OUT_START_RATIO = 0.26; // Slight upward float + smooth fade out
+    var FADE_OUT_START_RATIO = 0.46; // Slight upward float + smooth fade out
 
     // Entry jump from bottom-left (positive Y is down in RPG Maker / PIXI)
     var ENTRY_FROM_X         = -22;
@@ -173,6 +205,58 @@
         }
     };
 
+    var ELEMENT_TINTS = {
+        fire:     0xef7d57,
+        water:    0x3b5dc9,
+        earth:    0x38b764,
+        air:      0x94b0c2,
+        physical: 0x566c86,
+        arcane:   0x5d275d
+    };
+
+    var ELEMENT_ID_NAMES = {
+        1: 'physical',
+        2: 'fire',
+        3: 'water',
+        4: 'air',
+        5: 'water',
+        6: 'earth',
+        7: 'air',
+        8: 'arcane',
+        9: 'arcane'
+    };
+
+    function resolveElementTint(elementName) {
+        var key = String(elementName || '').toLowerCase().trim();
+        if (key === 'physical' || key === 'air') return null;
+        return ELEMENT_TINTS[key] != null ? ELEMENT_TINTS[key] : null;
+    }
+
+    function getActionElementTint(action, attacker) {
+        if (!window.BattleEngine) return null;
+        var elementName = null;
+        if (action && action.type === 'skill' && action.skillId &&
+                typeof $dataSkills !== 'undefined' && $dataSkills[action.skillId]) {
+            var skill = $dataSkills[action.skillId];
+            elementName = BattleEngine.getSkillElement(skill);
+            if (elementName === 'physical' && skill.damage &&
+                    ELEMENT_ID_NAMES[skill.damage.elementId]) {
+                elementName = ELEMENT_ID_NAMES[skill.damage.elementId];
+            }
+        } else if (action && action.type === 'item' && action.itemId &&
+                typeof $dataItems !== 'undefined' && $dataItems[action.itemId]) {
+            var item = $dataItems[action.itemId];
+            elementName = BattleEngine.getItemElement(item);
+            if (elementName === 'physical' && item.damage &&
+                    ELEMENT_ID_NAMES[item.damage.elementId]) {
+                elementName = ELEMENT_ID_NAMES[item.damage.elementId];
+            }
+        } else {
+            elementName = BattleEngine.getBattlerAttackElement(attacker);
+        }
+        return resolveElementTint(elementName);
+    }
+
     // Spread pool & multi-hit origins more noticeably (with slight overlap allowed)
     var AOE_WINDOW_FRAMES       = 10;
     var AOE_DELAY_STEP          = 7;
@@ -195,7 +279,8 @@
         hits: 0,
         timer: 0,
         active: false,
-        targetKey: null
+        targetKey: null,
+        lastFrame: -1
     };
 
     function getTargetKey(target) {
@@ -213,6 +298,7 @@
         _comboState.timer = 0;
         _comboState.active = false;
         _comboState.targetKey = null;
+        _comboState.lastFrame = -1;
     }
 
     function addComboDamage(target, amount) {
@@ -229,6 +315,7 @@
         _comboState.timer = COMBO_RESET_FRAMES;
         _comboState.active = true;
         _comboState.targetKey = key;
+        _comboState.lastFrame = Graphics.frameCount || 0;
     }
 
     function onBattlerKO(target) {
@@ -239,11 +326,16 @@
 
     function updateComboTimer() {
         if (!_comboState.active) return;
-        if (_comboState.timer > 0) {
-            _comboState.timer--;
-        } else {
-            resetCombo();
+        var frame = Graphics.frameCount || 0;
+        var lastFrame = _comboState.lastFrame;
+        if (lastFrame < 0) {
+            _comboState.lastFrame = frame;
+            return;
         }
+        var elapsed = Math.max(0, frame - lastFrame);
+        _comboState.lastFrame = frame;
+        _comboState.timer = Math.max(0, _comboState.timer - elapsed);
+        if (_comboState.timer <= 0) resetCombo();
     }
 
     // ================================================================
@@ -352,8 +444,11 @@
 
         if (p <= HOLD_END_RATIO) {
             var ht = clamp01((p - HOLD_START_RATIO) / Math.max(0.01, HOLD_END_RATIO - HOLD_START_RATIO));
-            var microBreath = Math.sin(ht * Math.PI) * (style === 'crit' ? 0.03 : 0.012);
-            return rest + microBreath;
+            var landingCompression = Math.sin(ht * Math.PI) *
+                (style === 'crit' ? 0.035 : 0.018);
+            var reboundOvershoot = Math.sin(ht * Math.PI * 2) *
+                (style === 'crit' ? 0.006 : 0.003);
+            return rest - landingCompression + reboundOvershoot;
         }
 
         var ft = clamp01((p - HOLD_END_RATIO) / Math.max(0.01, 1 - HOLD_END_RATIO));
@@ -404,6 +499,7 @@
         this.opacity = 0;
 
         this._glyphSprites = [];
+        this._glyphParticles = [];
         this._active = false;
         this._delay = 0;
         this._frame = 0;
@@ -450,7 +546,9 @@
         return str;
     };
 
-    Sprite_DamagePopup.prototype.setup = function(x, y, amount, style, isHeal, delayFrames, extraOffsetX, extraOffsetY, spreadBias) {
+    Sprite_DamagePopup.prototype.setup = function(x, y, amount, style, isHeal,
+            delayFrames, extraOffsetX, extraOffsetY, spreadBias,
+            hitIndex, totalHits, elementTint) {
         var normalizedStyle;
         if (style === 'mp' && STYLE_CONFIGS['mp']) {
             normalizedStyle = 'mp';
@@ -478,11 +576,28 @@
         }
 
         this._ensureGlyphSpriteCount(validChars.length);
+        for (var unused = validChars.length;
+                unused < this._glyphParticles.length; unused++) {
+            var unusedParticle = this._glyphParticles[unused];
+            if (unusedParticle) {
+                unusedParticle.active = false;
+                unusedParticle.sprite.visible = false;
+            }
+        }
 
         var stepX = GLYPH_W + GLYPH_SPACING;
         var totalW = GLYPH_W + Math.max(0, validChars.length - 1) * stepX;
         var startX = -totalW * 0.5;
-        var tintVal = cfg.tintHex ? hexToNumberTint(cfg.tintHex) : 0xFFFFFF;
+        var tintVal = cfg.tintHex
+            ? hexToNumberTint(cfg.tintHex)
+            : (elementTint != null ? elementTint : 0xFFFFFF);
+        var hIdx = Math.max(0, Number(hitIndex) || 0);
+        var hTotal = Math.max(1, Number(totalHits) || 1);
+        var compression = hTotal > 1
+            ? Math.max(0.55, 1 - (hTotal - 1) * 0.08)
+            : 1;
+        var critBoost = normalizedStyle === 'crit' ? 1.35 : 1;
+        var baseDelay = Math.max(0, Math.floor(delayFrames || 0));
 
         for (var j = 0; j < validChars.length; j++) {
             var gSpr = this._glyphSprites[j];
@@ -492,7 +607,12 @@
             gSpr.x = startX + j * stepX;
             gSpr.y = 0;
             gSpr.opacity = 255;
-            gSpr.visible = true;
+            gSpr.visible = false;
+            gSpr.rotation = 0;
+            gSpr.blendMode = (window.PIXI && PIXI.BLEND_MODES)
+                ? PIXI.BLEND_MODES.NORMAL : 0;
+            gSpr.scale.x = 1;
+            gSpr.scale.y = 1;
 
             if (gSpr.setColorTone) {
                 gSpr.setColorTone([0, 0, 0, 0]);
@@ -500,6 +620,24 @@
             if (gSpr.tint != null) {
                 gSpr.tint = tintVal;
             }
+            this._glyphParticles[j] = {
+                sprite: gSpr,
+                startX: startX + j * stepX,
+                startY: 0,
+                delay: baseDelay + Math.round(j * 0.8 +
+                    Math.random() * 2),
+                frame: 0,
+                active: true,
+                arcAmp: (0.76 + Math.random() * 0.10) *
+                    compression,
+                scalePop: 1 + Math.random() * 0.06 * critBoost,
+                gravity: 0,
+                fadeOffset: Math.random() * 0.045,
+                driftX: (Math.random() - 0.5) *
+                    (normalizedStyle === 'crit' ? 1.6 : 0.8),
+                hitIndex: hIdx,
+                totalHits: hTotal
+            };
         }
 
         this._style = normalizedStyle;
@@ -509,93 +647,127 @@
         this._hitExitX = spread.exitX || 0;
         this._hitExitUp = spread.exitUp || 0;
         this._totalWidth = totalW;
-        this._delay = Math.max(0, Math.floor(delayFrames || 0));
+        this._delay = baseDelay;
         this._frame = 0;
         this._duration = TOTAL_DURATION_FRAMES;
         this._active = true;
 
-        this.x = this._baseX + ENTRY_FROM_X * cfg.jumpScale;
-        this.y = this._baseY + ENTRY_FROM_Y * cfg.jumpScale;
-        this.scale.x = cfg.entryScale;
-        this.scale.y = cfg.entryScale;
-        this.opacity = 0;
-        this.visible = this._delay === 0;
+        this.x = this._baseX;
+        this.y = this._baseY;
+        this.scale.x = 1;
+        this.scale.y = 1;
+        this.opacity = 255;
+        this.visible = true;
     };
 
     Sprite_DamagePopup.prototype.update = function() {
         Sprite.prototype.update.call(this);
         if (!this._active) return;
 
-        if (this._delay > 0) {
-            this._delay--;
-            this.visible = false;
-            this.opacity = 0;
-            return;
-        }
-
-        this.visible = true;
         this._frame++;
-
-        var progress = clamp01(this._frame / this._duration);
         var cfg = this._cfg;
+        var anyActive = false;
 
-        var scaleVal = computeScaleAtProgress(progress, this._style, cfg);
-        this.scale.x = scaleVal;
-        this.scale.y = scaleVal;
-
-        // 1) Jump from bottom-left into anchor position
-        var jumpT = easeOutQuart(Math.min(1, progress / JUMP_IN_END_RATIO));
-        var jumpArch = Math.sin(jumpT * Math.PI) * ENTRY_ARC_LIFT * cfg.jumpScale;
-        var posX = this._baseX + ENTRY_FROM_X * cfg.jumpScale * (1 - jumpT) + jumpArch * 0.35;
-        var posY = this._baseY + ENTRY_FROM_Y * cfg.jumpScale * (1 - jumpT) - jumpArch;
-
-        // 2) Brief hold still in place (with subtle weight settle)
-        if (progress > HOLD_START_RATIO) {
-            var holdSpan = Math.max(0.01, HOLD_END_RATIO - HOLD_START_RATIO);
-            var holdFrac = clamp01((progress - HOLD_START_RATIO) / holdSpan);
-            if (progress <= HOLD_END_RATIO && cfg.holdBobAmp > 0) {
-                posY += Math.sin(holdFrac * Math.PI) * cfg.holdBobAmp;
+        for (var i = 0; i < this._glyphParticles.length; i++) {
+            var particle = this._glyphParticles[i];
+            if (!particle || !particle.active) continue;
+            if (particle.delay > 0) {
+                particle.delay--;
+                particle.sprite.visible = false;
+                anyActive = true;
+                continue;
             }
-        }
 
-        // 3) Slight almost-straight upward float after hold
-        if (progress > HOLD_END_RATIO) {
-            var floatSpan = Math.max(0.01, 1 - HOLD_END_RATIO);
-            var floatT = easeInOutSine((progress - HOLD_END_RATIO) / floatSpan);
-            var upDist = (EXIT_FLOAT_UP + this._hitExitUp) * cfg.weightScale;
-            posY -= upDist * floatT;
-            posX += (EXIT_DRIFT_X + this._hitExitX) * floatT;
-        }
-
-        // Weight tremor on landing / crit impact (damped smoothly)
-        var shakeX = 0;
-        var shakeY = 0;
-        if (cfg.shakeAmpX > 0 || cfg.shakeAmpY > 0) {
-            var impactCenter = JUMP_IN_END_RATIO;
-            var distFromImpact = Math.abs(progress - impactCenter);
-            var windowHalf = this._style === 'crit' ? 0.22 : 0.14;
-            if (distFromImpact < windowHalf) {
-                var env = Math.cos((distFromImpact / windowHalf) * Math.PI * 0.5);
-                shakeX = Math.sin(this._frame * cfg.shakeFreqX) * cfg.shakeAmpX * env;
-                shakeY = Math.cos(this._frame * cfg.shakeFreqY) * cfg.shakeAmpY * env;
+            particle.frame++;
+            var progress = clamp01(particle.frame / this._duration);
+            if (particle.frame >= this._duration) {
+                particle.active = false;
+                particle.sprite.visible = false;
+                particle.sprite.opacity = 0;
+                continue;
             }
+            anyActive = true;
+
+            var scaleVal = computeScaleAtProgress(progress, this._style, cfg) *
+                particle.scalePop;
+            particle.sprite.scale.x = scaleVal;
+            particle.sprite.scale.y = scaleVal;
+
+            var jumpT = easeOutQuart(
+                Math.min(1, progress / JUMP_IN_END_RATIO));
+            var jumpArch = Math.sin(jumpT * Math.PI) *
+                ENTRY_ARC_LIFT * cfg.jumpScale * particle.arcAmp;
+            var posX = particle.startX +
+                ENTRY_FROM_X * cfg.jumpScale * (1 - jumpT) +
+                jumpArch * 0.35 + particle.driftX * jumpT;
+            var posY = particle.startY +
+                ENTRY_FROM_Y * cfg.jumpScale * (1 - jumpT) -
+                jumpArch;
+
+            if (progress > HOLD_START_RATIO) {
+                var holdSpan = Math.max(0.01,
+                    HOLD_END_RATIO - HOLD_START_RATIO);
+                var holdFrac = clamp01(
+                    (progress - HOLD_START_RATIO) / holdSpan);
+                if (progress <= HOLD_END_RATIO && cfg.holdBobAmp > 0) {
+                    posY += Math.sin(holdFrac * Math.PI) *
+                        cfg.holdBobAmp;
+                }
+            }
+
+            if (progress > HOLD_END_RATIO) {
+                var floatSpan = Math.max(0.01,
+                    1 - HOLD_END_RATIO);
+                var floatT = easeInOutSine(
+                    (progress - HOLD_END_RATIO) / floatSpan);
+                var upDist = (EXIT_FLOAT_UP + this._hitExitUp) *
+                    cfg.weightScale;
+                posY -= upDist * floatT;
+                posX += (EXIT_DRIFT_X + this._hitExitX) * floatT;
+            }
+
+            var shakeX = 0;
+            var shakeY = 0;
+            if (cfg.shakeAmpX > 0 || cfg.shakeAmpY > 0) {
+                var impactCenter = JUMP_IN_END_RATIO;
+                var distFromImpact = Math.abs(progress - impactCenter);
+                var windowHalf = this._style === 'crit' ? 0.22 : 0.14;
+                if (distFromImpact < windowHalf) {
+                    var env = Math.cos(
+                        (distFromImpact / windowHalf) * Math.PI * 0.5);
+                    shakeX = Math.sin(particle.frame * cfg.shakeFreqX) *
+                        cfg.shakeAmpX * env *
+                        (this._style === 'crit' ? 1.25 : 1);
+                    shakeY = Math.cos(particle.frame * cfg.shakeFreqY) *
+                        cfg.shakeAmpY * env *
+                        (this._style === 'crit' ? 1.25 : 1);
+                }
+            }
+
+            particle.sprite.x = posX + shakeX;
+            particle.sprite.y = posY + shakeY;
+            particle.sprite.rotation = 0;
+
+            var alpha = 255;
+            if (progress < JUMP_IN_END_RATIO) {
+                var inT = smoothStep(progress /
+                    Math.max(0.01, JUMP_IN_END_RATIO * 0.85));
+                alpha = Math.round(255 * inT);
+            } else if (progress > FADE_OUT_START_RATIO +
+                    particle.fadeOffset) {
+                var outT = clamp01(
+                    (progress - FADE_OUT_START_RATIO -
+                        particle.fadeOffset) /
+                    Math.max(0.01, 1 - FADE_OUT_START_RATIO -
+                        particle.fadeOffset));
+                alpha = Math.round(255 * (1 - easeInCubic(outT)));
+            }
+            particle.sprite.opacity = Math.max(0,
+                Math.min(255, alpha));
+            particle.sprite.visible = true;
         }
 
-        this.x = posX + shakeX;
-        this.y = posY + shakeY;
-
-        // Fade in during jump-in, stay solid across hold, fade out smoothly near end
-        var alpha = 255;
-        if (progress < JUMP_IN_END_RATIO) {
-            var inT = smoothStep(progress / Math.max(0.01, JUMP_IN_END_RATIO * 0.85));
-            alpha = Math.round(255 * inT);
-        } else if (progress > FADE_OUT_START_RATIO) {
-            var outT = clamp01((progress - FADE_OUT_START_RATIO) / Math.max(0.01, 1 - FADE_OUT_START_RATIO));
-            alpha = Math.round(255 * (1 - easeInCubic(outT)));
-        }
-        this.opacity = Math.max(0, Math.min(255, alpha));
-
-        if (this._frame >= this._duration) {
+        if (!anyActive) {
             this._active = false;
             this.visible = false;
             this.opacity = 0;
@@ -620,9 +792,7 @@
 
     Scene_Battle.prototype._createDamagePopupPool = function() {
         this._damagePopupPool = [];
-        this._recentPopupFrame = -999;
-        this._recentPopupCascadeCount = 0;
-        this._recentPopupKeys = {};
+        this._recentPopupByTarget = {};
 
         for (var i = 0; i < POOL_SIZE; i++) {
             var popup = new Sprite_DamagePopup();
@@ -658,10 +828,12 @@
         // elapsed frame; delayed popups count as youngest), not
         // pool[0] which may have just spawned.
         var oldest = this._damagePopupPool[0];
-        var oldestAge = -1;
+        var oldestAge = -Infinity;
         for (var j = 0; j < this._damagePopupPool.length; j++) {
             var cand = this._damagePopupPool[j];
-            var age = (cand._delay > 0) ? -cand._delay : (cand._frame || 0);
+            var age = cand._delay > 0
+                ? (cand._frame || 0) - cand._delay
+                : (cand._frame || 0);
             if (age > oldestAge) {
                 oldestAge = age;
                 oldest = cand;
@@ -686,17 +858,19 @@
         };
     };
 
-    Scene_Battle.prototype._computeCascadeOffsets = function(totalHits) {
+    Scene_Battle.prototype._computeCascadeOffsets = function(totalHits, targetKey) {
         var isMultiHit = (Number(totalHits) || 1) > 1;
         var nowFrame = Graphics.frameCount || 0;
-        if (nowFrame - this._recentPopupFrame <= AOE_WINDOW_FRAMES) {
-            this._recentPopupCascadeCount++;
+        var key = targetKey || 'global';
+        var state = this._recentPopupByTarget[key];
+        if (!state || nowFrame - state.frame > AOE_WINDOW_FRAMES) {
+            state = { frame: nowFrame, count: 0 };
+            this._recentPopupByTarget[key] = state;
         } else {
-            this._recentPopupFrame = nowFrame;
-            this._recentPopupCascadeCount = 0;
+            state.count++;
         }
 
-        var idx = this._recentPopupCascadeCount;
+        var idx = state.count;
         if (idx === 0) {
             return { delay: 0, dx: 0, dy: 0 };
         }
@@ -712,7 +886,8 @@
         };
     };
 
-    Scene_Battle.prototype.spawnDamagePopup = function(target, amount, style, isHeal, extraDelay, hitIndex, totalHits) {
+    Scene_Battle.prototype.spawnDamagePopup = function(target, amount, style,
+            isHeal, extraDelay, hitIndex, totalHits, elementTint) {
         if (!target || amount == null) return;
         var absVal = Math.abs(Number(amount) || 0);
         if (absVal <= 0) return;
@@ -727,7 +902,7 @@
         // (Single spawn path per hit: BattleDamage applyDamage wrap.)
 
         var anchor = this._getTargetPopupAnchor(target);
-        var cascade = this._computeCascadeOffsets(hTotal);
+        var cascade = this._computeCascadeOffsets(hTotal, getTargetKey(target));
         var spreadBias = computeMultiHitSpread(hIdx, hTotal);
         var popup = this._acquireDamagePopup();
         popup.setup(
@@ -739,7 +914,10 @@
             cascade.delay + (extraDelay || 0),
             cascade.dx,
             cascade.dy,
-            spreadBias
+            spreadBias,
+            hIdx,
+            hTotal,
+            elementTint
         );
     };
 
@@ -760,7 +938,9 @@
                     (actObj.damage.type === 2 || actObj.damage.type === 6)) {
                 popupStyle = 'mp';
             }
-            this.spawnDamagePopup(target, damage, popupStyle, false, 0, hitIndex, totalHits);
+            var elementTint = getActionElementTint(action, attacker);
+            this.spawnDamagePopup(target, damage, popupStyle, false, 0,
+                hitIndex, totalHits, elementTint);
         }
     };
 
@@ -797,8 +977,6 @@
     Scene_Battle.prototype.update = function() {
         if (typeof _BD_Scene_Battle_update === 'function') _BD_Scene_Battle_update.call(this);
         updateComboTimer();
-        this._recentPopupKeys = {};
-
         // During hit-stop, BattleEngine's _updateHitStop() already ticks the
         // popup pool once per frame. Skip here to prevent 2x animation speed.
         if (this.isHitStopActive && this.isHitStopActive()) return;
@@ -817,7 +995,8 @@
         addComboDamage: addComboDamage,
         resetCombo: resetCombo,
         onBattlerKO: onBattlerKO,
-        spawnPopup: function(target, amount, style, isHeal, extraDelay, hitIndex, totalHits) {
+        spawnPopup: function(target, amount, style, isHeal, extraDelay,
+                hitIndex, totalHits, elementTint) {
             if (SceneManager._scene instanceof Scene_Battle && SceneManager._scene.spawnDamagePopup) {
                 SceneManager._scene.spawnDamagePopup(
                     target,
@@ -826,7 +1005,8 @@
                     isHeal,
                     extraDelay || 0,
                     hitIndex,
-                    totalHits
+                    totalHits,
+                    elementTint
                 );
             }
         },

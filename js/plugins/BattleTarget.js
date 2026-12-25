@@ -24,6 +24,32 @@
     }
     var DoctrineCore = window.DoctrineCore;
 
+    function validateRequiredBattleHooks() {
+        var errors = [];
+        if (!window.BattleEngine ||
+                typeof window.BattleEngine.getActionScope !== 'function' ||
+                typeof window.BattleEngine.isAllTargetScope !== 'function' ||
+                typeof window.BattleEngine.isAllyTargetScope !== 'function' ||
+                typeof window.BattleEngine.getSkillTpCost !== 'function') {
+            errors.push('BattleEngine target APIs are unavailable');
+        }
+        if (typeof Scene_Battle === 'undefined' ||
+                !Scene_Battle.prototype ||
+                typeof Scene_Battle.prototype.initialize !== 'function' ||
+                typeof Scene_Battle.prototype.create !== 'function' ||
+                typeof Scene_Battle.prototype.update !== 'function') {
+            errors.push('BattleEngine Scene_Battle hooks are unavailable');
+        }
+        if (errors.length > 0) {
+            throw new Error(
+                '[BattleTarget] Required battle hooks failed:\n- ' +
+                errors.join('\n- ')
+            );
+        }
+    }
+
+    validateRequiredBattleHooks();
+
 
     function getActionDatabaseObject(action, attacker) {
         if (!action) return null;
@@ -38,25 +64,15 @@
     }
 
     function getActionScope(action, attacker) {
-        if (window.BattleEngine && BattleEngine.getActionScope) {
-            return BattleEngine.getActionScope(action, attacker);
-        }
-        var obj = getActionDatabaseObject(action, attacker);
-        return obj ? (obj.scope != null ? obj.scope : 1) : 1;
+        return BattleEngine.getActionScope(action, attacker);
     }
 
     function isAllTargetScope(scope) {
-        if (window.BattleEngine && BattleEngine.isAllTargetScope) {
-            return BattleEngine.isAllTargetScope(scope);
-        }
-        return scope === 2 || scope === 8 || scope === 10;
+        return BattleEngine.isAllTargetScope(scope);
     }
 
     function isAllyTargetScope(scope) {
-        if (window.BattleEngine && BattleEngine.isAllyTargetScope) {
-            return BattleEngine.isAllyTargetScope(scope);
-        }
-        return scope === 7 || scope === 8 || scope === 9 || scope === 10 || scope === 11;
+        return BattleEngine.isAllyTargetScope(scope);
     }
 
     function isDeadAllyScope(scope) {
@@ -68,15 +84,7 @@
     }
 
     function getSkillTpCost(skill) {
-        if (window.BattleEngine && BattleEngine.getSkillTpCost) {
-            return BattleEngine.getSkillTpCost(skill);
-        }
-        if (!skill) return 0;
-        if (skill.note) {
-            var m = skill.note.match(/\$lb:([123])(?![0-9])/i);
-            if (m) return Number(m[1]) * 333;
-        }
-        return Math.max(0, Math.floor(Number(skill.tpCost) || 0));
+        return BattleEngine.getSkillTpCost(skill);
     }
 
     // Target highlight: DoctrineCore contour snake attached to each
@@ -245,9 +253,27 @@
         // to the new target instead of vanishing and reappearing.
         while (this._endpoints.length < targets.length) {
             var pt = this._spritePoint(scene, targets[this._endpoints.length], false);
-            this._endpoints.push({ x: pt ? pt.x : 0, y: pt ? pt.y : 0, vx: 0, vy: 0 });
+            this._endpoints.push({
+                x: pt ? pt.x : 0,
+                y: pt ? pt.y : 0,
+                vx: 0,
+                vy: 0,
+                target: targets[this._endpoints.length]
+            });
         }
         this._endpoints.length = targets.length;
+        for (var e = 0; e < targets.length; e++) {
+            var endpoint = this._endpoints[e];
+            var endpointTarget = endpoint.target;
+            if (endpointTarget !== targets[e]) {
+                var targetPt = this._spritePoint(scene, targets[e], false);
+                endpoint.target = targets[e];
+                endpoint.x = targetPt ? targetPt.x : endpoint.x;
+                endpoint.y = targetPt ? targetPt.y : endpoint.y;
+                endpoint.vx = 0;
+                endpoint.vy = 0;
+            }
+        }
         var parent = scene._battleField || scene;
         if (this.parent !== parent) {
             if (this.parent) this.parent.removeChild(this);
@@ -356,26 +382,14 @@
                 }
                 prev = { x: px, y: py };
             }
-            // Perpendicular glow falloff: broad faint outer passes
-            // decay toward the 4px core. Pulse alpha remains the
-            // longitudinal caster-to-target envelope for every pass.
-            var glowPasses = [
-                { width: 14, alphaScale: 0.045 },
-                { width: 10, alphaScale: 0.085 },
-                { width: 7, alphaScale: 0.16 }
-            ];
-            for (var p = 0; p < glowPasses.length; p++) {
-                for (var s = 0; s < lineSegments.length; s++) {
-                    var glowSeg = lineSegments[s];
-                    gfx.lineStyle(glowPasses[p].width, color,
-                        glowSeg.alpha * glowPasses[p].alphaScale);
-                    gfx.moveTo(glowSeg.x1, glowSeg.y1);
-                    gfx.lineTo(glowSeg.x2, glowSeg.y2);
-                }
-            }
+            // Color-coded 2px border around a 3px white core.
             for (var c = 0; c < lineSegments.length; c++) {
                 var coreSeg = lineSegments[c];
-                gfx.lineStyle(4, color, Math.min(0.9, coreSeg.alpha));
+                gfx.lineStyle(7, color, Math.min(0.9, coreSeg.alpha));
+                gfx.moveTo(coreSeg.x1, coreSeg.y1);
+                gfx.lineTo(coreSeg.x2, coreSeg.y2);
+                gfx.lineStyle(3, TARGET_DOT_CENTER,
+                    Math.min(0.95, coreSeg.alpha));
                 gfx.moveTo(coreSeg.x1, coreSeg.y1);
                 gfx.lineTo(coreSeg.x2, coreSeg.y2);
             }
@@ -595,8 +609,12 @@
             return;
         }
 
-        if (Input.isTriggered('cancel') || TouchInput.isCancelled()) {
-            this._cancelTargetSelection(TouchInput.isCancelled());
+        var touchCancelled = !!(TouchInput && TouchInput.isCancelled());
+        if (Input.isTriggered('cancel') || touchCancelled) {
+            this._cancelTargetSelection(touchCancelled);
+            if (TouchInput && TouchInput._cancelled !== undefined) {
+                TouchInput._cancelled = false;
+            }
             return;
         }
 
@@ -631,6 +649,12 @@
                     this._targetEnemy = this._targetPool[clickIdx];
                     DoctrineCore.audio.hover();
                     this._updateTargetCursor();
+                }
+                if (TouchInput._triggered !== undefined) {
+                    TouchInput._triggered = false;
+                }
+                if (TouchInput._released !== undefined) {
+                    TouchInput._released = false;
                 }
                 return;
             }
@@ -755,6 +779,9 @@
         }
         if (this._targetLineSprite) this._targetLineSprite.hide();
         var returnSource = this._targetReturnSource || 'command';
+        if (TouchInput && TouchInput._cancelled !== undefined) {
+            TouchInput._cancelled = false;
+        }
         var inTurnQueue = this._phase === 'turn_queue';
         this._pendingTargetAction = null;
         this._targetPool = [];

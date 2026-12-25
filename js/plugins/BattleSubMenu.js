@@ -65,6 +65,29 @@
     }
     var DC = window.DoctrineCore;
 
+    function validateRequiredBattleHooks() {
+        var errors = [];
+        if (!window.BattleEngine ||
+                typeof window.BattleEngine.getSkillTpCost !== 'function' ||
+                typeof window.BattleEngine.isSpecialSkill !== 'function' ||
+                typeof window.BattleEngine.isSkillEnabledInBattle !== 'function' ||
+                typeof Scene_Battle === 'undefined' ||
+                !Scene_Battle.prototype ||
+                typeof Scene_Battle.prototype.create !== 'function' ||
+                typeof Scene_Battle.prototype.terminate !== 'function' ||
+                typeof Scene_Battle.prototype.update !== 'function') {
+            errors.push('BattleEngine Scene_Battle hooks are unavailable');
+        }
+        if (errors.length > 0) {
+            throw new Error(
+                '[BattleSubMenu] Required battle hooks failed:\n- ' +
+                errors.join('\n- ')
+            );
+        }
+    }
+
+    validateRequiredBattleHooks();
+
     var rawParams = PluginManager.parameters('BattleSubMenu_2');
     var params = (rawParams && Object.keys(rawParams).length > 0)
         ? rawParams
@@ -222,29 +245,13 @@
         AudioManager.playSe({ name: seName, volume: 90, pitch: 100, pan: 0 });
     }
 
-    // MAJOR-18: BattleEngine owns isSpecialSkill / TP cost semantics;
-    // local fallbacks mirror them only if BattleEngine is absent.
+    // MAJOR-18: BattleEngine owns isSpecialSkill / TP cost semantics.
     function getSkillTpCost(skill) {
-        if (window.BattleEngine && BattleEngine.getSkillTpCost) {
-            return BattleEngine.getSkillTpCost(skill);
-        }
-        if (!skill) return 0;
-        if (skill.note) {
-            var m = String(skill.note).match(/\$lb:([123])(?![0-9])/i);
-            if (m) return Number(m[1]) * 333;
-        }
-        return Math.max(0, Math.floor(Number(skill.tpCost) || 0));
+        return BattleEngine.getSkillTpCost(skill);
     }
 
     function isSpecialSkill(skill) {
-        if (window.BattleEngine && BattleEngine.isSpecialSkill) {
-            return BattleEngine.isSpecialSkill(skill);
-        }
-        if (!skill) return false;
-        if (skill.note && (/\$special\b/i.test(skill.note) || /\$lb:[123](?![0-9])/i.test(skill.note))) {
-            return true;
-        }
-        return skill.stypeId === 2;
+        return BattleEngine.isSpecialSkill(skill);
     }
 
     function hexToRgb(hex) {
@@ -285,6 +292,11 @@
                 Input._latestButton === 'menu') {
                 Input._latestButton = null;
                 Input._pressedTime = 0;
+            }
+            if (Input._pressedButtons) {
+                delete Input._pressedButtons.cancel;
+                delete Input._pressedButtons.escape;
+                delete Input._pressedButtons.menu;
             }
             // _currentState/_previousState intentionally left intact:
             // clearing them while ESC is held would let key autorepeat
@@ -818,7 +830,6 @@
 
         if (!actor) return list;
         var skills = actor.skills ? actor.skills() : [];
-        var groupTp = ($gameParty && $gameParty.groupTp) ? $gameParty.groupTp() : 0;
 
         for (var s = 0; s < skills.length; s++) {
             var sk = skills[s];
@@ -833,9 +844,7 @@
             var mpCost = sk.mpCost || 0;
             // MAJOR-15: enabled = scope pool non-empty + MP and group TP
             // both payable (both deducted at confirm) + occasion/seal.
-            var canUse = (window.BattleEngine && BattleEngine.isSkillEnabledInBattle)
-                ? BattleEngine.isSkillEnabledInBattle(actor, sk)
-                : ((groupTp >= tpCost) && (actor.mp >= mpCost));
+            var canUse = BattleEngine.isSkillEnabledInBattle(actor, sk);
 
             var costLabel = '';
             if (tpCost > 0 && mpCost > 0) {
@@ -995,6 +1004,9 @@
         var st = CATEGORY_STYLES[cat] || CATEGORY_STYLES.physical;
 
         this._targetAccentRgb = hexToRgb(st.border);
+        if (this._lastBadgeIcon === st.icon && this._badgeIconLoaded) {
+            return;
+        }
 
         var frameReady = this._elementFrameBmp && this._elementFrameBmp.isReady() && this._elementFrameBmp.width > 0;
         if (frameReady) {
@@ -1338,6 +1350,18 @@
         }
         playCategoryUseSe(entry.category);
 
+        if (Input && Input._pressedButtons) {
+            delete Input._pressedButtons.ok;
+        }
+        if (Input && Input._latestButton === 'ok') {
+            Input._latestButton = null;
+            Input._pressedTime = 0;
+        }
+        if (TouchInput) {
+            if (TouchInput._triggered !== undefined) TouchInput._triggered = false;
+            if (TouchInput._released !== undefined) TouchInput._released = false;
+        }
+
         this.close();
 
         if (entry.type === 'item') {
@@ -1391,6 +1415,16 @@
     };
 
 
+    function registerSubMenuGrayTarget(scene, target) {
+        if (!scene || !target) return;
+        if (!Array.isArray(scene._subMenuGrayTargets)) {
+            scene._subMenuGrayTargets = [];
+        }
+        if (scene._subMenuGrayTargets.indexOf(target) < 0) {
+            scene._subMenuGrayTargets.push(target);
+        }
+    }
+
     function updateBattleSubMenuGrayscale(scene) {
         if (!scene || !scene.children) return;
         var active = !!(scene._subMenuWindow && scene._subMenuWindow.isOpen &&
@@ -1407,8 +1441,9 @@
         scene._subMenuGrayAmount = amount;
         // MAJOR-23: desaturation attaches only while amount > 0; the
         // core detaches its filter at 0 (no identity filter pass).
-        for (var i = 0; i < scene.children.length; i++) {
-            var child = scene.children[i];
+        var targets = scene._subMenuGrayTargets || [];
+        for (var i = 0; i < targets.length; i++) {
+            var child = targets[i];
             if (!child || child === scene._subMenuWindow) continue;
             if (amount > 0.001) {
                 var filter = DC.state.setDesaturation(child, amount,
@@ -1434,6 +1469,12 @@
         if (!scene._subMenuWindow.parent) {
             scene.addChild(scene._subMenuWindow);
         }
+        registerSubMenuGrayTarget(scene, scene._battleField);
+        registerSubMenuGrayTarget(scene, scene._partyStatusWindow);
+        registerSubMenuGrayTarget(scene, scene._tpGaugeWindow);
+        registerSubMenuGrayTarget(scene, scene._bossHpGauge);
+        registerSubMenuGrayTarget(scene, scene._announcementBanner);
+        registerSubMenuGrayTarget(scene, scene._comboFloating);
     }
 
     var _BSM_Scene_Battle_create = Scene_Battle.prototype.create;
@@ -1454,6 +1495,9 @@
     Scene_Battle.prototype.terminate = function() {
         if (this._subMenuWindow && typeof this._subMenuWindow.detachListeners === 'function') {
             this._subMenuWindow.detachListeners();
+        }
+        if (Array.isArray(this._subMenuGrayTargets)) {
+            this._subMenuGrayTargets = [];
         }
         if (typeof _BSM_Scene_Battle_terminate === 'function') {
             _BSM_Scene_Battle_terminate.call(this);

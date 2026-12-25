@@ -86,8 +86,13 @@
     // ================================================================
     // Customization — Layout, Dimensions, Offsets, Colors & Effects
     // ================================================================
-    var SCREEN_W = Graphics.width || 960;
-    var SCREEN_H = Graphics.height || 540;
+    function screenWidth() {
+        return Graphics.width || 960;
+    }
+
+    function screenHeight() {
+        return Graphics.height || 540;
+    }
     var BATTLE_SPRITE_DIR = 'img/battle/';
 
     // Top HUD layout (960x540 base)
@@ -107,7 +112,6 @@
     var ANN_BOB_SPEED      = 0.035;
     var ANN_CHOOSE_TARGET_TEXT = 'choose target';
 
-    var COMBO_FLOAT_X         = SCREEN_W - 30;
     var COMBO_FLOAT_Y         = 72;
     var COMBO_GLYPH_W         = 24;
     var COMBO_GLYPH_H         = 32;
@@ -130,8 +134,6 @@
     var CMD_W = 220;
     var CMD_H = 168;
     var BOT_H = CMD_H;
-    var CMD_X = Math.floor((SCREEN_W - CMD_W) / 2);
-    var BOT_Y = SCREEN_H - BOT_H - 6;
 
     // Diamond action menu positioning: bottom-right ring per the
     // rearrangement screenshot (Attack top, Magic left, Special
@@ -139,8 +141,8 @@
     // 480,450, radii 64,48) the offsets place the effective ring
     // center at 700,437 with radii 64x56: Attack anchor 700,381,
     // Magic 636,437, Special 764,437, Items 700,493.
-    var DIAMOND_CENTER_X = Number(params['Diamond Center X'] || (CMD_X + Math.floor(CMD_W / 2)));
-    var DIAMOND_CENTER_Y = Number(params['Diamond Center Y'] || (BOT_Y + Math.floor(BOT_H / 2)));
+    var DIAMOND_CENTER_X = Number(params['Diamond Center X'] || 480);
+    var DIAMOND_CENTER_Y = Number(params['Diamond Center Y'] || 450);
     var DIAMOND_RADIUS_X = Number(params['Diamond Radius X'] || 64);
     var DIAMOND_RADIUS_Y = Number(params['Diamond Radius Y'] || 48) + 8;
     var DIAMOND_OFFSET_X = 240;
@@ -250,12 +252,79 @@
     var PARTY_ROW_H = PARTY_ROW_CONTENT_H + 3;
     var PARTY_H = 4 + (PARTY_MAX_MEMBERS - 1) * PARTY_ROW_H +
         PARTY_ROW_CONTENT_H + 4;
-    var PARTY_Y = SCREEN_H - PARTY_H - 6;
     var PARTY_ACTIVE_SLIDE_X = 18;
     var PARTY_ACTIVE_SLIDE_FRAMES = 16;
 
     var HUD_REVEAL_FADE_SPEED = 12;
     var _hudRevealAlpha = 0;
+
+    var REQUIRED_BATTLE_PLUGINS = [
+        { name: 'BattleEngine', beforeUI: true },
+        'BattleDeathAnim',
+        'BattleDashFX',
+        'BattleSprite',
+        'BattleEnemyRule',
+        'BattleEnemyAI',
+        'BattleSubMenu',
+        'BattleStatus',
+        'BattleDamage',
+        'BattleEnemyHealth',
+        'BattleTarget',
+        'BattleBack',
+        'BattleTransition',
+        'BattleEndScreen'
+    ];
+
+    function validateRequiredBattlePlugins() {
+        var errors = [];
+        var battleUIIndex = -1;
+        if (typeof $plugins === 'undefined' || !Array.isArray($plugins)) {
+            errors.push('plugin registry is unavailable');
+        } else {
+            for (var i = 0; i < $plugins.length; i++) {
+                if ($plugins[i] && $plugins[i].name === 'BattleUI') {
+                    battleUIIndex = i;
+                }
+            }
+            for (var j = 0; j < REQUIRED_BATTLE_PLUGINS.length; j++) {
+                var requirement = REQUIRED_BATTLE_PLUGINS[j];
+                var name = typeof requirement === 'string'
+                    ? requirement : requirement.name;
+                var found = false;
+                var enabled = false;
+                var index = -1;
+                for (var k = 0; k < $plugins.length; k++) {
+                    if ($plugins[k] && $plugins[k].name === name) {
+                        found = true;
+                        enabled = !!$plugins[k].status;
+                        index = k;
+                        break;
+                    }
+                }
+                if (!found) {
+                    errors.push(name + ' is missing');
+                } else if (!enabled) {
+                    errors.push(name + ' is disabled');
+                } else if (battleUIIndex >= 0) {
+                    if (requirement.beforeUI && index >= battleUIIndex) {
+                        errors.push(name + ' must load before BattleUI');
+                    } else if (typeof requirement === 'string' &&
+                            index <= battleUIIndex) {
+                        errors.push(name + ' must load after BattleUI');
+                    }
+                }
+            }
+        }
+
+        if (errors.length > 0) {
+            throw new Error(
+                '[BattleUI] Required battle plugin contract failed:\n- ' +
+                errors.join('\n- ')
+            );
+        }
+    }
+
+    validateRequiredBattlePlugins();
 
     // Open/close transition & mode tint tuning
     var PAGE_TRANS_SPEED = 0.085;
@@ -826,7 +895,7 @@
     Window_TPGauge.prototype.constructor = Window_TPGauge;
 
     Window_TPGauge.prototype.initialize = function() {
-        var x = Math.floor((SCREEN_W - TP_BAR_W) / 2);
+        var x = Math.floor((screenWidth() - TP_BAR_W) / 2);
         Window_Base.prototype.initialize.call(this, x, TP_TOP_MARGIN, TP_BAR_W, TP_BAR_H);
         this.padding = 0;
         this.opacity = 0;
@@ -924,7 +993,7 @@
             var t = this._animFrame / this._animDuration;
             shakeX = Math.sin(this._animFrame * 0.7) * 3 * (1 - t);
         }
-        this.x = Math.floor((SCREEN_W - TP_BAR_W) / 2) + shakeX;
+        this.x = Math.floor((screenWidth() - TP_BAR_W) / 2) + shakeX;
         this.y = TP_TOP_MARGIN;
 
         this._drawGauge(false);
@@ -1149,7 +1218,7 @@
 
     Sprite_BossHpGauge.prototype.initialize = function() {
         Sprite.prototype.initialize.call(this);
-        this.x = Math.floor((SCREEN_W - 816) / 2);
+        this.x = Math.floor((screenWidth() - 816) / 2);
         this.y = TP_TOP_MARGIN + TP_BAR_H + 2;
         this.visible = false;
         this._boss = null;
@@ -1375,7 +1444,7 @@
                 this._numericTextW;
             var groupLeft = Math.round(bossSprite.x - groupW / 2);
             groupLeft = Math.max(4,
-                Math.min(SCREEN_W - groupW - 4, groupLeft));
+                Math.min(screenWidth() - groupW - 4, groupLeft));
             // Entrance slide is limited to the 1px clearance
             // above the settled name row so it never overlaps
             // the status row or action gauge while fading in.
@@ -1471,7 +1540,7 @@
         Sprite.prototype.initialize.call(this);
         this.anchor.x = 0.5;
         this.anchor.y = 0;
-        this.x = Math.floor(SCREEN_W / 2);
+        this.x = Math.floor(screenWidth() / 2);
         this.y = ANN_TOP_Y - 5;
         this.opacity = 0;
         this.visible = false;
@@ -1636,7 +1705,7 @@
 
     Sprite_ComboFloating.prototype.initialize = function() {
         Sprite.prototype.initialize.call(this);
-        this.x = COMBO_FLOAT_X;
+        this.x = screenWidth() - 30;
         this.y = COMBO_FLOAT_Y;
         this.visible = false;
         this._lastTotal = -1;
@@ -1742,7 +1811,7 @@
             popBoost = 0.20 * (this._popTimer / COMBO_POP_FRAMES);
         }
 
-        this.x = COMBO_FLOAT_X;
+        this.x = screenWidth() - 30;
         this.y = COMBO_FLOAT_Y + bobY;
         var activeScale = COMBO_FLOAT_SCALE + popBoost;
         for (var i = 0; i < this._digitSprites.length; i++) {
@@ -2718,7 +2787,8 @@
     Window_PartyStatus.prototype.constructor = Window_PartyStatus;
 
     Window_PartyStatus.prototype.initialize = function() {
-        Window_Base.prototype.initialize.call(this, PARTY_X, PARTY_Y, PARTY_W, PARTY_H);
+        var partyY = screenHeight() - PARTY_H - 6;
+        Window_Base.prototype.initialize.call(this, PARTY_X, partyY, PARTY_W, PARTY_H);
         this.padding = 4;
         this.createContents();
         this.openness = 255;
@@ -2734,6 +2804,22 @@
         if (this._windowFrameSprite) this._windowFrameSprite.visible = false;
         this._initRowSprites();
         this.refresh();
+    };
+
+    Window_PartyStatus.prototype._formationSignature = function(members) {
+        var parts = [];
+        for (var i = 0; i < members.length && i < PARTY_MAX_MEMBERS; i++) {
+            parts.push(members[i] ? members[i]._actorId : 0);
+        }
+        return parts.join(',');
+    };
+
+    Window_PartyStatus.prototype._reconcileRows = function() {
+        var members = formationMembers();
+        var signature = this._formationSignature(members);
+        if (signature === this._rowFormationSignature) return;
+        this._rowFormationSignature = signature;
+        this._initRowSprites();
     };
 
     Window_PartyStatus.prototype.standardPadding = function() { return 4; };
@@ -2826,6 +2912,7 @@
                 lastStatusKey: ''
             });
         }
+        this._rowFormationSignature = this._formationSignature(members);
     };
 
     Window_PartyStatus.prototype.previewGauge = function(actor, kind, delta, frames) {
@@ -2967,6 +3054,7 @@
         if (this._windowFrameSprite) this._windowFrameSprite.visible = false;
 
         var members = formationMembers();
+        this._reconcileRows();
         var sig = this._computeStatusSignature(members);
         if (sig !== this._lastStateSig) {
             this._lastStateSig = sig;
@@ -3539,7 +3627,8 @@
     Window_BattleCommand.prototype.constructor = Window_BattleCommand;
 
     Window_BattleCommand.prototype.initialize = function() {
-        Window_Selectable.prototype.initialize.call(this, 0, 0, SCREEN_W, SCREEN_H);
+        Window_Selectable.prototype.initialize.call(this, 0, 0,
+            screenWidth(), screenHeight());
         this.padding = 0;
         this.opacity = 0;
         this.backOpacity = 0;
@@ -4086,7 +4175,6 @@
         }
 
         this._refreshNodeStates();
-        this._syncEqualNodeLengths();
         this._pulseFrame += 0.14;
 
         if (Input.isTriggered('flee')) {
@@ -4318,10 +4406,13 @@
     Scene_Battle.prototype._applyBattlerDim = function(sp, state, factor, desat, tint) {
         if (!sp || !state) return;
         applyDesaturation(sp, state.satCache, desat);
+        if (state.originalTint == null) {
+            state.originalTint = sp.tint;
+        }
         if (factor < 1) {
             sp.tint = tint;
-        } else if (sp.tint === ALLY_DIM_TINT || sp.tint === TARGET_DIM_TINT) {
-            sp.tint = 0xFFFFFF;
+        } else if (state.originalTint != null) {
+            sp.tint = state.originalTint;
         }
         state.factor = factor;
         state.wasDimmed = factor < 1;
