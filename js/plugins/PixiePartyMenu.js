@@ -174,7 +174,7 @@
     }
 
     function drawCircle(ctx, cx, cy, radius, ringRadii, unlocked,
-            hovered) {
+            hovered, centerRadius) {
         var i, element, info, start, end;
         for (i = 0; i < ELEMENTS.length; i++) {
             element = ELEMENTS[i];
@@ -207,7 +207,8 @@
         }
         ctx.save();
         ctx.beginPath();
-        ctx.arc(cx, cy, Math.max(12, radius * 0.20), 0, Math.PI * 2);
+        ctx.arc(cx, cy, centerRadius || Math.max(12, radius * 0.20),
+            0, Math.PI * 2);
         ctx.fillStyle = unlocked ? 'rgba(38,43,68,0.72)' :
             'rgba(38,43,68,0.88)';
         ctx.fill();

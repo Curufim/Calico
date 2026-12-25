@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.0 PartyMenu_PixieSubMenu: 760x500 elemental point-slot allocation window.
+ * @plugindesc v1.1 PartyMenu_PixieSubMenu: 760x500 elemental point-slot allocation window.
  * @author
  *
  * @help
@@ -24,8 +24,10 @@
  * to move one point, or fast double-click an allocated removable
  * socket to remove one point. Reset stages the base water point.
  * Exit becomes Save after any staged change. Cancel/Esc discards
- * staged changes and returns to Scene_PartyMenu. Locked pixie
- * opens as a read-only ??? teaser silhouette.
+ * staged changes and returns to Scene_PartyMenu. Like the relic
+ * grid subview, opening hides the main PartyMenu content, snake,
+ * banner, and tooltip completely until close finishes. Locked
+ * pixie opens as a read-only ??? teaser silhouette.
  */
 
 (function() {
@@ -54,11 +56,12 @@
     var PANEL_H = 500;
     var PANEL_X = Math.floor(((Graphics.width || 960) - PANEL_W) / 2);
     var PANEL_Y = Math.floor(((Graphics.height || 540) - PANEL_H) / 2);
-    var CENTER_X = 285;
-    var CENTER_Y = 262;
-    var CIRCLE_RADIUS = 205;
-    var SOCKET_RADII = [0, 72, 132, 188];
-    var SOCKET_SIZES = [0, 24, 26, 28];
+    var CENTER_X = 282;
+    var CENTER_Y = 250;
+    var CIRCLE_RADIUS = 236;
+    var RING_RADII = [108, 172, CIRCLE_RADIUS];
+    var SOCKET_RADII = [0, 76, 140, 204];
+    var SOCKET_SIZES = [0, 21, 22, 22];
     var SIDE_X = 532;
     var SIDE_W = 196;
     var DOUBLE_CLICK_FRAMES = 18;
@@ -166,6 +169,25 @@
         return this._visible;
     };
 
+    PixieSubMenuController.prototype._setMainMenuVisible =
+            function(visible) {
+        // Mirror PartyMenu_RelicGridSubView: the main menu is not
+        // dimmed behind this page, it is removed from presentation
+        // entirely. Scene background remains, as in relic grid.
+        if (this._scene._contentRoot) {
+            this._scene._contentRoot.visible = visible;
+        }
+        if (this._scene._snakeSprite) {
+            this._scene._snakeSprite.visible = visible;
+        }
+        if (this._scene._subPanelBanner) {
+            this._scene._subPanelBanner.visible = false;
+        }
+        if (this._scene._tooltipSpr) {
+            this._scene._tooltipSpr.visible = visible;
+        }
+    };
+
     PixieSubMenuController.prototype.open = function() {
         var state = PC.state();
         this.committedPoints = PM.clonePoints(state.points);
@@ -181,6 +203,7 @@
         this._openProgress = 0;
         this._closeProgress = 0;
         this._openFrame = Graphics.frameCount || 0;
+        this._setMainMenuVisible(false);
         this._rootLayer.visible = true;
         this.refresh();
         this._applyTransform();
@@ -202,6 +225,7 @@
         this._visible = false;
         this._closing = false;
         this._rootLayer.visible = false;
+        this._setMainMenuVisible(true);
         if (this._scene._activeSubPanel === 'pixie') {
             this._scene._activeSubPanel = null;
         }
@@ -288,7 +312,7 @@
         ctx.globalAlpha = 1;
 
         PM.drawCircle(ctx, CENTER_X, CENTER_Y, CIRCLE_RADIUS,
-            [102, 162, 205], unlocked, false);
+            RING_RADII, unlocked, false, 38);
         if (unlocked) {
             var highlight = this.drag && this.drag.target &&
                     this.drag.target.kind === 'socket' ?
@@ -944,6 +968,12 @@
     window.PartyMenu_PixieSubMenu = {
         Controller: PixieSubMenuController,
         PANEL_W: PANEL_W,
-        PANEL_H: PANEL_H
+        PANEL_H: PANEL_H,
+        CENTER_X: CENTER_X,
+        CENTER_Y: CENTER_Y,
+        CIRCLE_RADIUS: CIRCLE_RADIUS,
+        RING_RADII: RING_RADII,
+        SOCKET_RADII: SOCKET_RADII,
+        SOCKET_SIZES: SOCKET_SIZES
     };
 })();

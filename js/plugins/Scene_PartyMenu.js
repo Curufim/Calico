@@ -2478,9 +2478,10 @@
 
 
     Scene_PartyMenu.prototype._updateSubViewGrayscale = function() {
+        // Pixie hides the main menu completely like relic grid;
+        // no grayscale presentation remains behind it.
         var active = this._activeSubPanel === 'item' ||
             this._activeSubPanel === 'skills' ||
-            this._activeSubPanel === 'pixie' ||
             this._activeSubPanel === 'status';
         if (this._subViewGrayProgress == null) this._subViewGrayProgress = 0;
         if (active && this._subViewGrayProgress < 1) {
@@ -2498,7 +2499,6 @@
         if (this._itemSubView && this._itemSubView._root) foreground.push(this._itemSubView._root);
         if (this._skillsSubView && this._skillsSubView._rootLayer) foreground.push(this._skillsSubView._rootLayer);
         if (this._statusSubView && this._statusSubView._rootLayer) foreground.push(this._statusSubView._rootLayer);
-        if (this._pixieSubMenu && this._pixieSubMenu._rootLayer) foreground.push(this._pixieSubMenu._rootLayer);
         var anyAttached = false;
         for (var i = 0; i < this.children.length; i++) {
             var child = this.children[i];
