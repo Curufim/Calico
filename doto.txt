@@ -30,3 +30,13 @@
 [DONE] Some abilities in database do no damage only apply status effects but in game they do 1 damage + apply status effects, correct that, remove the damage.
 [DONE] Counter state: Only trigger on damaging abilities, even full counter only trigger when damage is dealt abilities that only apply status effects dont trigger counter.
 [DONE] BattleUI: When deceased character portraits get a red line diagonally, make it two to form an X. same position just mirror the existing one and overlap.
+BattleEngine Scene_Battle state-machine migration (review later; do not implement until OP calls phase):
+Problem: Scene_Battle has a large independently mutating state surface: _pendingAction, _activeStep, _hitQueue, _resolveTimer, _magicalCastState, _fleeSucceeded, _turnQueue, _counteredBattlerIds. Invalid combinations can leave scene stuck or produce stale state across input, target selection, enemy thinking, action resolution, counters, flee, victory/defeat, battle end.
+Goal: small explicit state-machine transition table improves reliability/testability. Transition table governs phases; queues/timers remain payloads, not replaced. Candidate states: start, input, target_select, enemy_think, action_resolve, counter_resolve, turn_end, victory, defeat, escape, battle_end.
+Design requirements: legal entry/exit transitions explicit; guards validate required fields per state; exit hooks deterministically clear stale _pendingAction/_activeStep/_magicalCastState/_counteredBattlerIds and related transient fields; invalid transition logs state/event/payload and recovers to safe input/end state instead of silent stall; preserve current battle behavior, Pixie, counters, magical cast, flee, target lines/dimming, preset hit timing.
+Incremental migration, approximately 4 phases:
+Phase 1: inventory/wrap existing state mutations; transition logging only; no enforcement/behavior change.
+Phase 2: transition table, guards, cleanup hooks; invalid transitions warning-only.
+Phase 3: enforce legal transitions; safe recovery path.
+Phase 4: remove redundant flags where proven safe; state invariant probes; native regression pass.
+Constraint: no big-bang rewrite. Each phase separately reviewed/tested/pushed only on OP order.
