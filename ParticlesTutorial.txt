@@ -1869,3 +1869,32 @@ Manual: ParticlePresets.spawn('pixie_fireworks', x, y,
   {space:'screen', colorStart:0xffcd75});
 audio:false silences fireworks. No skill hookup; PixieBattle
 battle-end event only.
+
+pixie_hide (150f, overlay/world, add): map hide sequence.
+Pixie backtracks away from the player 0-28f, slingshots into
+the actor sprite center 28-48f, bursts into motes that scatter
+48-84f, gather back into a small pulsating orb at the actor
+72-114f, then the orb fades out after a delay by 150f.
+pixie_show (180f, overlay/world, add): map show sequence.
+A small pulsating orb fades in at the actor center 0-66f and
+sends motes out in a noisy circle 18-72f; Pixie bursts out at
+60f, rides a long ellipse around the actor 60-150f, and
+settles smoothly into follower position by 180f.
+pixie_loop (270f, overlay/world, add): map idle loop. Pixie
+approaches over the player head 0-36f, circles above the head
+3 times 36-216f showering small stars into the player, stops
+the shower, and settles back into follower position 216-270f.
+Manual particle layer: ParticlePresets.spawn('pixie_hide',
+followerX, followerY, {space:'world', element:'water',
+actorX:x, actorY:y, homeX:x, homeY:y}); same options for
+pixie_show / pixie_loop. Element tints water blue, earth
+green, fire orange. audio:false silences cues.
+Script calls drive sprite + preset together:
+  PixieMap.show();  PixieMap.hide();  PixieMap.loop();
+  Plugin commands: PixieShow / PixieHide / PixieLoop
+  (PixieMapShow / PixieMapHide aliases run the same sequences).
+  Optional callback: PixieMap.hide(function() { ... });
+  Instant route: PixieMap.hide({instant:true});
+Idle pool: after 10-14s idle Pixie either roams (empty-tile
+or event inspection) or loops; either start blocks the next
+roam/loop for 30s start-to-start.

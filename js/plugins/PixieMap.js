@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.2 PixieMap: elastic arc-following map pixie, idle roaming, directional state sheet, Y-sorted layer, glow/trail, cutscene visibility, discovery hooks.
+ * @plugindesc v1.3 PixieMap: elastic arc-following map pixie, idle roaming/looping, hide/show sequences, directional state sheet, Y-sorted layer, glow/trail, cutscene visibility, discovery hooks.
  * @author
  *
  * @help
@@ -43,25 +43,42 @@
  *   hidden while a map event/cutscene is running. Scripted scenes
  *   may force show/hide; auto restores event-driven behavior.
  *
- * Idle roaming:
- *   After 10-14s of player idleness Pixie may roam for a few
- *   seconds, at most once every 30s, inspect either an empty
- *   nearby tile or a nearby visible event, then return. Events
- *   whose note contains $nocursor are ignored. Arc, S-curve,
- *   loop, and zigzag paths
- *   vary between trips. Player movement, an event/cutscene,
- *   hiding, discovery, or retreat cancels roaming into follow.
+ * Idle roaming / looping:
+ *   After 10-14s of player idleness Pixie either roams for a
+ *   few seconds (inspect an empty nearby tile or a nearby
+ *   visible event; $nocursor events ignored; arc, S-curve,
+ *   loop, and zigzag paths) or flies three circles over the
+ *   player head showering stars (pixie_loop), then returns.
+ *   Either way the next roam/loop cannot start for 30s.
+ *   Player movement, an event/cutscene, hiding, discovery, or
+ *   retreat cancels roaming/looping into follow.
+ *
+ * Hide / show sequences (sprite + particle preset together):
+ *   pixie_hide (150f): backtrack away from the player, then
+ *   slingshot into the actor sprite center, burst into motes
+ *   that scatter slightly, gather back into a small pulsating
+ *   orb at the actor, and fade out after a delay.
+ *   pixie_show (180f): the pulsating orb fades in at the actor
+ *   center, sends motes out in a noisy circle, Pixie bursts
+ *   out and rides a long ellipse around the actor, then
+ *   settles smoothly into follower position.
+ *   pixie_loop (270f): three circles over the player head
+ *   showering small stars, then settle into follower position.
  *
  * Plugin commands:
  *   PixieRoam [empty|event] start roaming now (authoring/test)
- *   PixieMapShow       force visible (even during cutscene)
- *   PixieMapHide       force hidden
+ *   PixieShow / PixieMapShow  pixie_show sequence, then visible
+ *   PixieHide / PixieMapHide  pixie_hide sequence, then hidden
+ *   PixieLoop          pixie_loop sequence now (authoring/test)
  *   PixieMapAuto       restore auto cutscene behavior
  *   PixieDiscovery key fire discovery hook once per key
  *   PixieRetreat       leaving animation, then hidden
  *
  * Script API:
- *   PixieMap.show() / hide() / auto() / mode() / isVisible()
+ *   PixieMap.show([onDone|{instant,onDone}]) animated show
+ *   PixieMap.hide([onDone|{instant,onDone}]) animated hide
+ *   PixieMap.loop([onDone]) head-circle star shower now
+ *   PixieMap.auto() / mode() / isVisible()
  *   PixieMap.roamNow('empty'|'event') / cancelRoam()
  *   PixieMap.discovery(key, options) -> bool fired
  *     options: { once: true|false } default once per key, stored
@@ -122,6 +139,8 @@
     var _activeSprite = null;
     var _lastRoamType = '';
     var _lastRoamPath = -1;
+    var _lastIdleKind = '';   // 'roam' | 'loop', alternates
+    var SEQUENCE_FRAMES = { hide: 150, show: 180, loop: 270 };
 
     function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 
@@ -307,6 +326,7 @@
     function desiredVisible() {
         if (!PixieCore.isUnlocked()) return false;
         if (_retreat) return true;
+        if (_activeSprite && _activeSprite._sequence) return true;
         if (_mode === 'show') return true;
         if (_mode === 'hide') return false;
         // auto: hide during cutscene/event execution.
@@ -360,6 +380,9 @@
             Math.floor(Math.random() * ROAM_IDLE_VARIANCE);
         this._roamCooldown = 0;
         this._roam = null;
+        this._sequence = null;   // hide/show/loop choreography
+        this._seqOpacity = 1;
+        this._seqScale = 1;
         this._lastPlayerX = null;
         this._lastPlayerY = null;
         this._lastPlayerDir = 0;
@@ -480,6 +503,276 @@
     };
 
 
+    // Body-center pixel point for a root tile position. Root y
+    // sits at (worldY + 1) tiles; the body center rides about
+    // 50px above the root (hover + half sprite).
+    Sprite_PixieMap.prototype._bodyCenterPx = function(rootX, rootY) {
+        var tw = $gameMap.tileWidth();
+        var th = $gameMap.tileHeight();
+        return { x: (rootX + 0.5) * tw,
+                 y: (rootY + 1) * th - 50 };
+    };
+
+    Sprite_PixieMap.prototype._actorCenterPx = function() {
+        var tw = $gameMap.tileWidth();
+        var th = $gameMap.tileHeight();
+        return { x: ($gamePlayer._realX + 0.5) * tw,
+                 y: ($gamePlayer._realY + 1) * th - 24 };
+    };
+
+    // Root tile position whose body center is the actor center.
+    Sprite_PixieMap.prototype._actorRoot = function() {
+        return { x: $gamePlayer._realX,
+                 y: $gamePlayer._realY + 26 / $gameMap.tileHeight() };
+    };
+
+    Sprite_PixieMap.prototype._spawnSequencePreset = function(seq) {
+        if (!window.ParticlePresets ||
+                !ParticlePresets.spawn) return null;
+        var follower = this._bodyCenterPx(seq.startX, seq.startY);
+        var actor = this._actorCenterPx();
+        var home = this._bodyCenterPx(seq.homeX, seq.homeY);
+        return ParticlePresets.spawn('pixie_' + seq.kind,
+            follower.x, follower.y, {
+                space: 'world',
+                element: element(),
+                actorX: actor.x, actorY: actor.y,
+                homeX: home.x, homeY: home.y
+            });
+    };
+
+    // Start a hide/show/loop sequence. Sprite motion and the
+    // matching particle preset share one clock (see
+    // ParticlePresets spawnPixieMapSequence timelines).
+    Sprite_PixieMap.prototype.startSequence = function(kind, onDone) {
+        if (!PixieCore.isUnlocked() || this._sequence || _retreat ||
+                this._worldX === null ||
+                !SEQUENCE_FRAMES[kind]) return false;
+        this._cancelRoam(true);
+        var home = this._target();
+        var actorRoot = this._actorRoot();
+        var seq = {
+            kind: kind,
+            frame: 0,
+            duration: SEQUENCE_FRAMES[kind],
+            startX: this._worldX,
+            startY: this._worldY,
+            homeX: home.x,
+            homeY: home.y,
+            actorX: actorRoot.x,
+            actorY: actorRoot.y,
+            onDone: onDone || null,
+            preset: null
+        };
+        if (kind === 'hide') {
+            var awayX = seq.startX - seq.actorX;
+            var awayY = seq.startY - seq.actorY;
+            var awayLen = Math.sqrt(awayX * awayX +
+                awayY * awayY) || 1;
+            // Medium backtrack away from the player.
+            seq.backX = seq.startX + awayX / awayLen * 1.15;
+            seq.backY = seq.startY + awayY / awayLen * 0.85 - 0.2;
+        } else if (kind === 'show') {
+            this._worldX = seq.actorX;
+            this._worldY = seq.actorY;
+            seq.startX = seq.actorX;
+            seq.startY = seq.actorY;
+            this._seqOpacity = 0;
+            this._seqScale = 0.4;
+        } else { // loop
+            seq.headX = seq.actorX;
+            seq.headY = seq.actorY - 30 / $gameMap.tileHeight();
+            seq.loopStart = Math.atan2(
+                (seq.startY - seq.headY) / 0.5,
+                (seq.startX - seq.headX) / (52 / $gameMap.tileWidth()));
+        }
+        this._velX = 0;
+        this._velY = 0;
+        this._sequence = seq;
+        seq.preset = this._spawnSequencePreset(seq);
+        return true;
+    };
+
+    Sprite_PixieMap.prototype._finishSequence = function() {
+        var seq = this._sequence;
+        if (!seq) return;
+        this._sequence = null;
+        this._seqOpacity = 1;
+        this._seqScale = 1;
+        this._velX = 0;
+        this._velY = 0;
+        if (seq.kind === 'hide') {
+            _mode = 'hide';
+            this._opacity = 0;
+            this.visible = false;
+        } else {
+            if (seq.kind === 'show') _mode = 'show';
+            var home = this._target();
+            this._worldX = home.x;
+            this._worldY = home.y;
+        }
+        this._idleFrames = 0;
+        this._idleThreshold = ROAM_IDLE_MIN +
+            Math.floor(Math.random() * ROAM_IDLE_VARIANCE);
+        if (seq.onDone) seq.onDone();
+    };
+
+    // Interrupt a sequence into its resting state (map change,
+    // player movement during loop, forced mode change).
+    Sprite_PixieMap.prototype._cancelSequence = function() {
+        if (!this._sequence) return;
+        var seq = this._sequence;
+        this._sequence = null;
+        this._seqOpacity = 1;
+        this._seqScale = 1;
+        this._velX = 0;
+        this._velY = 0;
+        if (seq.kind === 'hide') {
+            _mode = 'hide';
+            this._opacity = 0;
+            this.visible = false;
+        } else {
+            var home = this._target();
+            this._worldX = home.x;
+            this._worldY = home.y;
+        }
+    };
+
+    Sprite_PixieMap.prototype._sequencePoint = function(seq) {
+        var frame = seq.frame;
+        function smooth(t) {
+            t = clamp(t, 0, 1);
+            return t * t * (3 - 2 * t);
+        }
+        if (seq.kind === 'hide') {
+            if (frame < 28) {
+                var e1 = 1 - Math.pow(1 - frame / 28, 3);
+                return { x: seq.startX +
+                        (seq.backX - seq.startX) * e1,
+                    y: seq.startY +
+                        (seq.backY - seq.startY) * e1 -
+                        Math.sin(frame / 28 * Math.PI) * 0.12 };
+            }
+            if (frame < 48) {
+                var t2 = (frame - 28) / 20;
+                var e2 = Math.pow(t2, 2.4); // slingshot snap
+                return { x: seq.backX +
+                        (seq.actorX - seq.backX) * e2,
+                    y: seq.backY +
+                        (seq.actorY - seq.backY) * e2 -
+                        Math.sin(t2 * Math.PI) * 0.38 };
+            }
+            return { x: seq.actorX, y: seq.actorY };
+        }
+        if (seq.kind === 'show') {
+            if (frame < 60) {
+                return { x: seq.actorX, y: seq.actorY };
+            }
+            var t = (frame - 60) / 120;
+            var rx = 105 / $gameMap.tileWidth();
+            var ry = 58 / $gameMap.tileHeight();
+            var homeAngle = Math.atan2(
+                (seq.homeY - seq.actorY) / ry,
+                (seq.homeX - seq.actorX) / rx);
+            var startAngle = homeAngle - Math.PI * 1.65;
+            if (t < 0.16) {
+                var e3 = smooth(t / 0.16);
+                return { x: seq.actorX +
+                        Math.cos(startAngle) * rx * e3,
+                    y: seq.actorY +
+                        Math.sin(startAngle) * ry * e3 };
+            }
+            if (t < 0.82) {
+                var e4 = smooth((t - 0.16) / 0.66);
+                var ang = startAngle +
+                    (homeAngle - startAngle) * e4;
+                return { x: seq.actorX + Math.cos(ang) * rx,
+                    y: seq.actorY + Math.sin(ang) * ry };
+            }
+            var e5 = smooth((t - 0.82) / 0.18);
+            var ex = seq.actorX + Math.cos(homeAngle) * rx;
+            var ey = seq.actorY + Math.sin(homeAngle) * ry;
+            return { x: ex + (seq.homeX - ex) * e5,
+                y: ey + (seq.homeY - ey) * e5 };
+        }
+        // loop: approach, three head circles, settle home.
+        var lrx = 52 / $gameMap.tileWidth();
+        var lry = 24 / $gameMap.tileHeight();
+        if (frame < 36) {
+            var e6 = smooth(frame / 36);
+            return { x: seq.startX + (seq.headX +
+                    Math.cos(seq.loopStart) * lrx - seq.startX) * e6,
+                y: seq.startY + (seq.headY +
+                    Math.sin(seq.loopStart) * lry - seq.startY) * e6 };
+        }
+        if (frame < 216) {
+            var lang = seq.loopStart +
+                (frame - 36) / 180 * Math.PI * 6;
+            return { x: seq.headX + Math.cos(lang) * lrx,
+                y: seq.headY + Math.sin(lang) * lry };
+        }
+        var e7 = smooth((frame - 216) / 54);
+        var lex = seq.headX + Math.cos(seq.loopStart) * lrx;
+        var ley = seq.headY + Math.sin(seq.loopStart) * lry;
+        return { x: lex + (seq.homeX - lex) * e7,
+            y: ley + (seq.homeY - ley) * e7 -
+                Math.sin(e7 * Math.PI) * 0.25 };
+    };
+
+    Sprite_PixieMap.prototype._updateSequence = function() {
+        var seq = this._sequence;
+        if (!seq) return false;
+        seq.frame++;
+        var prevX = this._worldX, prevY = this._worldY;
+        var point = this._sequencePoint(seq);
+        this._worldX = point.x;
+        this._worldY = point.y;
+        this._velX = this._worldX - prevX;
+        this._velY = this._worldY - prevY;
+        var speed = Math.sqrt(this._velX * this._velX +
+            this._velY * this._velY);
+        if (speed > 0.004) {
+            this._headingX = this._velX / speed;
+            this._headingY = this._velY / speed;
+            this._updateFacing();
+        }
+        this._motionAccel = speed * 0.35;
+        this._turnAmount = seq.kind === 'loop' ? 0.05 : 0.02;
+        if (seq.kind === 'hide') {
+            // Body collapses into the mote explosion at 48f.
+            if (seq.frame < 42) {
+                this._seqOpacity = 1;
+                this._seqScale = 1;
+            } else if (seq.frame < 60) {
+                var ht = (seq.frame - 42) / 18;
+                this._seqOpacity = 1 - ht;
+                this._seqScale = 1 - ht * 0.75;
+            } else {
+                this._seqOpacity = 0;
+                this._seqScale = 0.25;
+            }
+        } else if (seq.kind === 'show') {
+            if (seq.frame < 60) {
+                this._seqOpacity = 0;
+                this._seqScale = 0.4;
+            } else if (seq.frame < 78) {
+                var st = (seq.frame - 60) / 18;
+                this._seqOpacity = st;
+                this._seqScale = 0.4 +
+                    Math.sin(st * Math.PI * 0.5) * 0.75;
+            } else {
+                this._seqOpacity = 1;
+                this._seqScale = 1 +
+                    Math.max(0, 1 - (seq.frame - 78) / 24) * 0.12;
+            }
+        } else {
+            this._seqOpacity = 1;
+            this._seqScale = 1;
+        }
+        if (seq.frame >= seq.duration) this._finishSequence();
+        return true;
+    };
+
     Sprite_PixieMap.prototype._cancelRoam = function(resetIdle) {
         this._roam = null;
         if (resetIdle) {
@@ -575,7 +868,7 @@
 
     Sprite_PixieMap.prototype.startRoam = function(type) {
         if (!desiredVisible() || _retreat || _reaction > 0 ||
-                this._worldX === null) return false;
+                this._sequence || this._worldX === null) return false;
         var empty = null, event = null;
         if (type !== 'event') empty = this._emptyTileTarget();
         if (type !== 'empty') event = this._eventTarget();
@@ -810,6 +1103,19 @@
         this._lastPlayerY = p._realY;
         this._lastPlayerDir = p.direction ? p.direction() : 0;
         if (this._roamCooldown > 0) this._roamCooldown--;
+        if (this._sequence) {
+            // Loop is idle play: input/event interrupts it.
+            // Hide/show are scripted and run to completion.
+            if (this._sequence.kind === 'loop' &&
+                    (moved || turned || !want || _retreat ||
+                     _reaction > 0 ||
+                     ($gameMap.isEventRunning &&
+                      $gameMap.isEventRunning()))) {
+                this._cancelSequence();
+                this._cancelRoam(true);
+            }
+            return;
+        }
         if (!want || _retreat || _reaction > 0 ||
                 ($gameMap.isEventRunning && $gameMap.isEventRunning()) ||
                 (typeof $gameMessage !== 'undefined' && $gameMessage &&
@@ -828,7 +1134,31 @@
         }
         if (this._roamCooldown <= 0 &&
                 this._idleFrames >= this._idleThreshold) {
-            if (!this.startRoam()) {
+            // Roam or loop, alternating when possible; either
+            // start resets the shared 30s start-to-start gate.
+            var preferLoop = _lastIdleKind === 'roam' ||
+                (_lastIdleKind !== 'loop' && Math.random() < 0.5);
+            var started = false;
+            if (preferLoop) {
+                started = this.startSequence('loop');
+                if (started) {
+                    _lastIdleKind = 'loop';
+                    this._roamCooldown = ROAM_MIN_INTERVAL;
+                } else {
+                    started = this.startRoam();
+                    if (started) _lastIdleKind = 'roam';
+                }
+            } else {
+                started = this.startRoam();
+                if (started) {
+                    _lastIdleKind = 'roam';
+                } else if (this.startSequence('loop')) {
+                    _lastIdleKind = 'loop';
+                    this._roamCooldown = ROAM_MIN_INTERVAL;
+                    started = true;
+                }
+            }
+            if (!started) {
                 // No suitable sight: retry after a shorter pause.
                 this._idleFrames = Math.max(0, this._idleThreshold - 240);
             }
@@ -842,6 +1172,7 @@
                 Math.abs(t.x - this._worldX) > SNAP_TILES ||
                 Math.abs(t.y - this._worldY) > SNAP_TILES) {
             this._mapId = mapId;
+            this._cancelSequence();
             this._cancelRoam(true);
             this._snapToTarget();
             return;
@@ -860,6 +1191,7 @@
         }
         this._motionPrevPlayerX = $gamePlayer._realX;
         this._motionPrevPlayerY = $gamePlayer._realY;
+        if (this._updateSequence()) return;
         if (this._updateRoam()) return;
 
         var playerSpeed = Math.sqrt(this._playerVelX * this._playerVelX +
@@ -927,12 +1259,14 @@
         }
         var sprites = [this._body, this._ghost, this._fallback];
         for (var i = 0; i < sprites.length; i++) {
-            sprites[i].scale.x = sx;
-            sprites[i].scale.y = sy;
+            sprites[i].scale.x = sx * this._seqScale;
+            sprites[i].scale.y = sy * this._seqScale;
             sprites[i].rotation = this._lean;
         }
-        this._shadow.scale.x = 1 + stretch * 0.55;
-        this._shadow.scale.y = 1 - stretch * 0.20;
+        this._shadow.scale.x = 0.5 * (1 + stretch * 0.55) *
+            this._seqScale;
+        this._shadow.scale.y = 0.5 * (1 - stretch * 0.20) *
+            this._seqScale;
         return stretch;
     };
 
@@ -958,10 +1292,14 @@
         this._trailTimer--;
         var inspecting = !!(this._roam &&
             this._roam.phase === 'inspect');
+        var sequencing = !!(this._sequence &&
+            this._seqOpacity > 0.2);
         if (visible && this._opacity > 160 && this._trailTimer <= 0 &&
-                (speed > 0.008 || _reaction > 0 || inspecting)) {
+                (speed > 0.008 || _reaction > 0 || inspecting ||
+                 sequencing)) {
             this._spawnTrail(el);
-            this._trailTimer = _reaction > 0 ? 2 : (inspecting ? 7 : 4);
+            this._trailTimer = _reaction > 0 ? 2 :
+                (inspecting || sequencing ? 5 : 4);
         }
         for (var i = 0; i < this._trail.length; i++) {
             var s = this._trail[i];
@@ -1074,16 +1412,20 @@
         this._ghost.y = bodyY;
         this._fallback.y = bodyY + 22; // anchor bottom of 44px canvas
         this.opacity = Math.round(this._opacity);
+        this._body.opacity = Math.round(255 * this._seqOpacity);
+        this._fallback.opacity = Math.round(255 * this._seqOpacity);
         this._shadow.opacity = Math.round(
-            clamp(150 - rise * 1.2 - bob * 4, 40, 170));
+            clamp(150 - rise * 1.2 - bob * 4, 40, 170) *
+            this._seqOpacity);
         this._glow.bitmap = glowBitmap(el);
         this._glow.y = bodyY - 14;
         var pulse = 0.82 + Math.sin(this._tick * 0.09) * 0.14;
         this._glow.scale.x = pulse * (1 + stretch * 0.45);
         this._glow.scale.y = pulse * (1 + stretch * 0.20);
         this._glow.rotation = this._lean * 0.6;
-        this._glow.opacity = Math.round(88 + (_reaction > 0 ? 70 :
-            (this._roam && this._roam.phase === 'inspect' ? 34 : 0)));
+        this._glow.opacity = Math.round((88 + (_reaction > 0 ? 70 :
+            (this._roam && this._roam.phase === 'inspect' ? 34 : 0)) +
+            (this._sequence ? 46 : 0)) * this._seqOpacity);
         this._updateTrail(true, el);
     };
 
@@ -1117,7 +1459,10 @@
         var flag = 'discovery:' + key;
         if (once && PixieCore.tutorialFlag(flag)) return false;
         if (once) PixieCore.setTutorialFlag(flag, true);
-        if (_activeSprite) _activeSprite._cancelRoam(true);
+        if (_activeSprite) {
+            _activeSprite._cancelSequence();
+            _activeSprite._cancelRoam(true);
+        }
         _reaction = 48;
         var handlers = _discoveryHandlers.slice();
         for (var i = 0; i < handlers.length; i++) {
@@ -1135,9 +1480,68 @@
             anchor: 'center-bottom',
             files: ['pixie', 'pixie_water', 'pixie_earth', 'pixie_fire']
         },
-        show: function() { _mode = 'show'; _retreat = null; },
-        hide: function() { _mode = 'hide'; if (_activeSprite) _activeSprite._cancelRoam(true); },
-        auto: function() { _mode = 'auto'; _retreat = null; },
+        show: function(options) {
+            var onDone = typeof options === 'function' ? options :
+                options && options.onDone;
+            _retreat = null;
+            if (!PixieCore.isUnlocked() ||
+                    (options && options.instant) || !_activeSprite ||
+                    _activeSprite._worldX === null) {
+                _mode = 'show';
+                if (onDone) onDone();
+                return false;
+            }
+            if (_activeSprite._sequence) {
+                if (_activeSprite._sequence.kind === 'show') {
+                    return true;
+                }
+                _activeSprite._cancelSequence();
+            }
+            _mode = 'show';
+            if (_activeSprite._opacity > 200 &&
+                    desiredVisible()) {
+                if (onDone) onDone();
+                return false; // already visible
+            }
+            return _activeSprite.startSequence('show', onDone);
+        },
+        hide: function(options) {
+            var onDone = typeof options === 'function' ? options :
+                options && options.onDone;
+            if (!PixieCore.isUnlocked() ||
+                    (options && options.instant) || !_activeSprite ||
+                    _activeSprite._worldX === null) {
+                _mode = 'hide';
+                if (_activeSprite) _activeSprite._cancelRoam(true);
+                if (onDone) onDone();
+                return false;
+            }
+            if (_activeSprite._sequence) {
+                if (_activeSprite._sequence.kind === 'hide') {
+                    return true;
+                }
+                _activeSprite._cancelSequence();
+            }
+            if (_activeSprite._opacity <= 0 && !desiredVisible()) {
+                _mode = 'hide';
+                if (onDone) onDone();
+                return false; // already hidden
+            }
+            return _activeSprite.startSequence('hide', onDone);
+        },
+        loop: function(onDone) {
+            if (!_activeSprite || !desiredVisible()) return false;
+            if (_activeSprite.startSequence('loop', onDone)) {
+                _lastIdleKind = 'loop';
+                _activeSprite._roamCooldown = ROAM_MIN_INTERVAL;
+                return true;
+            }
+            return false;
+        },
+        auto: function() {
+            _mode = 'auto'; _retreat = null;
+            if (_activeSprite) _activeSprite._cancelSequence();
+        },
         mode: function() { return _mode; },
         isVisible: desiredVisible,
         roamNow: function(type) {
@@ -1166,7 +1570,10 @@
                 if (onDone) onDone();
                 return;
             }
-            if (_activeSprite) _activeSprite._cancelRoam(true);
+            if (_activeSprite) {
+                _activeSprite._cancelSequence();
+                _activeSprite._cancelRoam(true);
+            }
             _retreat = { frame: 0, onDone: onDone || null };
         },
         cancelRetreat: function() { _retreat = null; },
@@ -1179,6 +1586,12 @@
                 spriteName: PixieCore.spriteName(),
                 retreating: !!_retreat,
                 reaction: _reaction,
+                sequence: _activeSprite && _activeSprite._sequence ? {
+                    kind: _activeSprite._sequence.kind,
+                    frame: _activeSprite._sequence.frame,
+                    duration: _activeSprite._sequence.duration
+                } : null,
+                lastIdleKind: _lastIdleKind,
                 speed: _activeSprite ? Math.sqrt(
                     _activeSprite._velX * _activeSprite._velX +
                     _activeSprite._velY * _activeSprite._velY) : 0,
@@ -1214,8 +1627,11 @@
             _Game_Interpreter_pluginCommand.call(this, command, args);
             args = args || [];
             if (command === 'PixieRoam') window.PixieMap.roamNow(args[0]);
-            else if (command === 'PixieMapShow') window.PixieMap.show();
-            else if (command === 'PixieMapHide') window.PixieMap.hide();
+            else if (command === 'PixieShow' ||
+                    command === 'PixieMapShow') window.PixieMap.show();
+            else if (command === 'PixieHide' ||
+                    command === 'PixieMapHide') window.PixieMap.hide();
+            else if (command === 'PixieLoop') window.PixieMap.loop();
             else if (command === 'PixieMapAuto') window.PixieMap.auto();
             else if (command === 'PixieDiscovery') {
                 discovery(args[0], { once: args[1] !== 'repeat' });

@@ -246,6 +246,33 @@
     Game_PixieBattler.prototype.canUse = function() { return true; };
     Game_PixieBattler.prototype.isUndead = function() { return false; };
 
+    // Stock Game_Action identifies actor subjects by actorId and
+    // enemy subjects by troop index. Pixie is neither (actorId 0),
+    // so subject() resolved to troop member -1 and every database
+    // formula threw inside evalDamageFormula, returned 0, and was
+    // clamped to the 1-point minimum (charge then multiplied 1).
+    // Retain the Pixie object directly as the action subject so
+    // a.atk / a.agi / a.luk read the live party averages.
+    if (typeof Game_Action !== 'undefined' && Game_Action.prototype) {
+        var _PB_GameAction_setSubject =
+            Game_Action.prototype.setSubject;
+        Game_Action.prototype.setSubject = function(subject) {
+            this._pixieSubject =
+                subject && subject._isPixie ? subject : null;
+            if (this._pixieSubject) {
+                this._subjectActorId = 0;
+                this._subjectEnemyIndex = -1;
+                return;
+            }
+            return _PB_GameAction_setSubject.call(this, subject);
+        };
+        var _PB_GameAction_subject = Game_Action.prototype.subject;
+        Game_Action.prototype.subject = function() {
+            return this._pixieSubject ||
+                _PB_GameAction_subject.call(this);
+        };
+    }
+
     var _battler = null;
     function battler() {
         if (!_battler) _battler = new Game_PixieBattler();

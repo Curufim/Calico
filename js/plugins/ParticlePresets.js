@@ -107,7 +107,8 @@
  * impact_spark, heal_motes, guard_spark, death_residue,
  * residue_heal, soul_departure, pixie_beneficial_dash,
  * pixie_fire_dash,
- * pixie_mote_evaporate, pixie_fireworks. The pixie presets are battle-end residue:
+ * pixie_mote_evaporate, pixie_fireworks, pixie_hide, pixie_show,
+ * pixie_loop. The pixie battle presets are battle-end residue:
  * defeat waits 20f in PixieBattle, then the sprite collapses
  * to a mote and pixie_mote_evaporate (84f) carries it upward;
  * victory travels the mote rightward in small arcs along a
@@ -136,6 +137,21 @@
  * {space:'screen', targetX:x, targetY:y}); audio:false
  * silences. BattleEngine queues Pixie skill effects at
  * 10.5 authored frames (42f) for all three dash presets.
+ * pixie_hide / pixie_show / pixie_loop are map sequences
+ * (150f / 180f / 270f), sequenced with the PixieMap sprite:
+ * hide backtracks away from the actor, slingshots into the
+ * actor sprite center, bursts into motes that scatter, gather
+ * back into a pulsating orb, then fade; show fades that orb in
+ * at the actor center, sends motes out in a noisy circle,
+ * bursts Pixie out on a long ellipse around the actor, and
+ * settles at the follower home; loop flies three circles over
+ * the actor head showering stars, then settles home. Manual:
+ * ParticlePresets.spawn('pixie_hide', followerX, followerY,
+ * {space:'world', element:'water'|'earth'|'fire',
+ * actorX:x, actorY:y, homeX:x, homeY:y}); same options for
+ * pixie_show / pixie_loop. PixieMap.show()/hide()/loop() and
+ * the PixieShow / PixieHide / PixieLoop plugin commands drive
+ * sprite + preset together; audio:false silences cues.
  * soul_departure is a sequenced soul-release burst for defeated
  * enemies: all three mote variations spawn inside a central 16x16px
  * area around one bright core light, normal blend, each mote keeping
@@ -445,6 +461,40 @@
                 priority:'low',fieldResponse:0,
                 audio:{spawn:'Explosion1',volume:34,pitch:122,
                     cooldown:0,maxConcurrent:3}},
+            // Pixie map hide: sequenced in spawnPixieMapSequence;
+            // 150f backtrack / slingshot / scatter / gather / orb.
+            pixie_hide: {images:['mote','mote_a','mote_b','star_b','spark_a','ring_a','glow'],
+                layer:'overlay',space:'world',blend:'add',
+                interval:999,burstCount:1,duration:150,
+                maxParticles:76,life:150,scaleStart:0.4,scaleEnd:0.1,
+                opacityStart:220,opacityEnd:0,
+                colorStart:0x41a6f6,colorMid:0x73eff7,
+                colorEnd:0x3b5dc9,priority:'high',fieldResponse:0,
+                audio:{spawn:'Wind1',volume:30,pitch:118,
+                    cooldown:0,maxConcurrent:2}},
+            // Pixie map show: sequenced in spawnPixieMapSequence;
+            // 180f orb / noisy circle / burst / ellipse / settle.
+            pixie_show: {images:['mote','mote_a','mote_b','star_b','spark_a','ring_a','glow'],
+                layer:'overlay',space:'world',blend:'add',
+                interval:999,burstCount:1,duration:180,
+                maxParticles:88,life:180,scaleStart:0.4,scaleEnd:0.1,
+                opacityStart:220,opacityEnd:0,
+                colorStart:0x41a6f6,colorMid:0x73eff7,
+                colorEnd:0x3b5dc9,priority:'high',fieldResponse:0,
+                audio:{spawn:'Heal2',volume:34,pitch:124,
+                    cooldown:0,maxConcurrent:2}},
+            // Pixie map loop: sequenced in spawnPixieMapSequence;
+            // 270f approach / three head circles + star shower /
+            // settle home.
+            pixie_loop: {images:['star_a','star_b','cross_sparkle','mote','mote_a','glow'],
+                layer:'overlay',space:'world',blend:'add',
+                interval:999,burstCount:1,duration:270,
+                maxParticles:80,life:270,scaleStart:0.4,scaleEnd:0.1,
+                opacityStart:220,opacityEnd:0,
+                colorStart:0xffcd75,colorMid:0x73eff7,
+                colorEnd:0x41a6f6,priority:'high',fieldResponse:0,
+                audio:{spawn:'Heal2',volume:30,pitch:136,
+                    cooldown:0,maxConcurrent:2}},
             residue_heal: residue(['petal_a','petal_b','star_b','mote'],[0xf4f4f4,0xb2eec7,0x247941],{blend:'add'})
         };
     }
@@ -4212,6 +4262,378 @@
     }
 
 
+    var _pixieMapSeq = 0;
+    // Pixie map sequences. PixieMap owns the sprite choreography
+    // on the same clocks; this preset supplies the particle
+    // layer. x/y = follower body center, opts.actorX/actorY =
+    // actor sprite center, opts.homeX/homeY = follower home
+    // body center, all in opts.space pixels (world on maps).
+    // hide 150f: backtrack 0-28, slingshot 28-48 into actor
+    // center, mote explosion/scatter 48-84, gather 72-114 into
+    // a pulsating orb at the actor, orb fades 114-150.
+    // show 180f: orb fades in/pulses 0-66 at actor center,
+    // motes spiral out with noise 18-72, burst at 60, Pixie
+    // rides a long ellipse around the actor 60-150, settles
+    // home 150-180. loop 270f: approach 0-36, three circles
+    // over the actor head 36-216 showering stars, settle
+    // 216-270.
+    function spawnPixieMapSequence(kind, x, y, opts) {
+        var pc = core(); if (!pc) return null;
+        opts = opts || {};
+        var element = opts.element === 'earth' ? 'earth' :
+            opts.element === 'fire' ? 'fire' : 'water';
+        var main = element === 'fire' ? 0xef7d57 :
+            element === 'earth' ? 0x38b764 : 0x41a6f6;
+        var light = element === 'fire' ? 0xffcd75 :
+            element === 'earth' ? 0xa7f070 : 0x73eff7;
+        var dark = element === 'fire' ? 0xb13e53 :
+            element === 'earth' ? 0x257179 : 0x3b5dc9;
+        var presetName = 'pixie_' + kind;
+        var ax = Number(opts.actorX != null ? opts.actorX : x);
+        var ay = Number(opts.actorY != null ? opts.actorY : y);
+        var hx = Number(opts.homeX != null ? opts.homeX : x);
+        var hy = Number(opts.homeY != null ? opts.homeY : y);
+        var space = opts.space || 'world';
+        var tag = opts.tag || ('particlepreset:' + presetName +
+            ':' + (++_pixieMapSeq));
+        var particles = [];
+        function add(image, start, life, peak, size, move) {
+            if (pc.loadBitmap) {
+                var bmp = pc.loadBitmap(image);
+                if (bmp && bmp.isError && bmp.isError()) {
+                    image = 'mote';
+                }
+            }
+            var p = pc.spawn({
+                image:image, x:x, y:y, life:start + life,
+                layer:'overlay', space:space, blend:'add', tag:tag,
+                priority:'high', fieldResponse:0,
+                scaleStart:size, scaleEnd:size,
+                opacityStart:0, opacityEnd:0,
+                colorStart:main, colorEnd:dark,
+                onUpdate:function(pp) {
+                    var age = pp.age - start;
+                    if (age < 0) { pp.opacity = 0; return; }
+                    var t = Math.min(1, age / life);
+                    var pos = move(t, age);
+                    pp.x = pos.x; pp.y = pos.y;
+                    var fadeIn = Math.min(1, age / 4);
+                    var fadeOut = Math.pow(1 - t, 1.25);
+                    var envelope = pos.opacityScale != null ?
+                        pos.opacityScale : fadeIn * fadeOut;
+                    pp.opacity = Math.round(peak * envelope);
+                    var sc = size * (pos.scale || 1);
+                    pp.scaleX = sc; pp.scaleY = sc;
+                    if (pos.rotation != null) {
+                        pp.rotation = pos.rotation;
+                    }
+                    pp.tint = pos.tint != null ? pos.tint : main;
+                }
+            });
+            if (p) particles.push(p);
+            return p;
+        }
+        function smooth(t) { return t * t * (3 - 2 * t); }
+        var i;
+        var duration = kind === 'hide' ? 150 :
+            kind === 'show' ? 180 : 270;
+        if (kind === 'hide') {
+            var awayX = x - ax, awayY = y - ay;
+            var awayLen = Math.sqrt(awayX * awayX +
+                awayY * awayY) || 1;
+            var backX = x + awayX / awayLen * 54;
+            var backY = y + awayY / awayLen * 40 - 10;
+            // Anticipation motes ride the backtrack.
+            for (i = 0; i < 10; i++) {
+                (function(i) {
+                    var a = i / 10 * Math.PI * 2;
+                    add(['mote','mote_a','mote_b'][i % 3],
+                        i, 34, 155, 0.30 + Math.random() * 0.12,
+                        function(t) {
+                            var e = 1 - Math.pow(1 - t, 3);
+                            return {x:x + (backX - x) * e +
+                                    Math.cos(a + t * 2.4) *
+                                    (16 - t * 6),
+                                y:y + (backY - y) * e +
+                                    Math.sin(a + t * 2.4) *
+                                    (11 - t * 4),
+                                scale:0.8 + t * 0.45,
+                                tint:i % 3 === 0 ? 0xf4f4f4 : light};
+                        });
+                })(i);
+            }
+            // Slingshot trail, back point into actor center.
+            for (i = 0; i < 14; i++) {
+                (function(i) {
+                    var at = i / 13;
+                    var jitter = (Math.random() - 0.5) * 10;
+                    add(['mote','star_b','mote_a'][i % 3],
+                        28 + Math.round(at * 17), 24, 210,
+                        0.34 + Math.random() * 0.16, function(t) {
+                            var e = Math.pow(at, 0.72);
+                            return {x:backX + (ax - backX) * e +
+                                    jitter * (1 - t),
+                                y:backY + (ay - backY) * e -
+                                    Math.sin(at * Math.PI) * 18 -
+                                    8 * t,
+                                scale:1 - t * 0.65,
+                                tint:i % 4 === 0 ? 0xf4f4f4 : light};
+                        });
+                })(i);
+            }
+            // Small explosion at actor center, motes scatter.
+            add('glow', 48, 34, 240, 1.05, function(t) {
+                return {x:ax, y:ay, scale:0.4 + 1.3 * t,
+                    tint:t < 0.3 ? 0xf4f4f4 : light};
+            });
+            add('ring_a', 48, 40, 185, 0.8, function(t) {
+                var e = 1 - Math.pow(1 - t, 3);
+                return {x:ax, y:ay + 6,
+                    scale:0.3 + 1.2 * e, tint:light};
+            });
+            for (i = 0; i < 20; i++) {
+                (function(i) {
+                    var a = i / 20 * Math.PI * 2 +
+                        (Math.random() - 0.5) * 0.4;
+                    var d = 30 + Math.random() * 38;
+                    add(['spark_a','mote_a','star_b','mote'][i % 4],
+                        48, 38 + Math.round(Math.random() * 14),
+                        230, 0.32 + Math.random() * 0.16,
+                        function(t) {
+                            var e = 1 - Math.pow(1 - t, 3);
+                            return {x:ax + Math.cos(a) * d * e,
+                                y:ay + Math.sin(a) * d * 0.72 * e -
+                                    10 * t,
+                                scale:1 - t * 0.7,
+                                rotation:a * 180 / Math.PI,
+                                tint:i % 4 === 0 ? 0xf4f4f4 :
+                                    (i % 2 ? light : main)};
+                        });
+                })(i);
+            }
+            // Scattered motes gather back into the actor.
+            for (i = 0; i < 18; i++) {
+                (function(i) {
+                    var a = i / 18 * Math.PI * 2 +
+                        Math.random() * 0.5;
+                    var r = 44 + Math.random() * 30;
+                    add(['mote','mote_a','mote_b'][i % 3],
+                        72 + (i % 5), 44, 215,
+                        0.32 + Math.random() * 0.14, function(t) {
+                            var e = smooth(t);
+                            return {x:ax + Math.cos(a - t * 2.6) *
+                                    r * (1 - e),
+                                y:ay + Math.sin(a - t * 2.6) *
+                                    r * 0.68 * (1 - e) -
+                                    Math.sin(t * Math.PI) * 8,
+                                scale:0.75 + t * 0.6,
+                                tint:i % 3 === 0 ? 0xf4f4f4 : light};
+                        });
+                })(i);
+            }
+            // Pulsating orb at actor center, delayed fade out.
+            add('glow', 78, 72, 235, 0.72, function(t, age) {
+                var pulse = 0.82 + Math.sin(age * 0.32) * 0.18;
+                var fade = t < 0.5 ? Math.min(1, age / 12) :
+                    Math.pow(1 - (t - 0.5) * 2, 1.3);
+                return {x:ax, y:ay, scale:pulse,
+                    opacityScale:fade, tint:light};
+            });
+            add('mote', 78, 72, 255, 0.62, function(t, age) {
+                var pulse = 0.85 + Math.sin(age * 0.32 + 0.7) * 0.22;
+                var fade = t < 0.5 ? Math.min(1, age / 12) :
+                    Math.pow(1 - (t - 0.5) * 2, 1.3);
+                return {x:ax, y:ay, scale:pulse,
+                    opacityScale:fade, tint:0xf4f4f4};
+            });
+        } else if (kind === 'show') {
+            // Pulsating orb fades in at actor center.
+            add('glow', 0, 72, 235, 0.72, function(t, age) {
+                var pulse = 0.82 + Math.sin(age * 0.32) * 0.18;
+                var fade = Math.min(1, age / 24) *
+                    (t > 0.78 ? Math.pow(1 - (t - 0.78) / 0.22, 1.2) : 1);
+                return {x:ax, y:ay, scale:pulse * (0.55 + t * 0.6),
+                    opacityScale:fade, tint:light};
+            });
+            add('mote', 0, 72, 255, 0.62, function(t, age) {
+                var pulse = 0.85 + Math.sin(age * 0.32 + 0.7) * 0.22;
+                var fade = Math.min(1, age / 24) *
+                    (t > 0.78 ? Math.pow(1 - (t - 0.78) / 0.22, 1.2) : 1);
+                return {x:ax, y:ay, scale:pulse,
+                    opacityScale:fade, tint:0xf4f4f4};
+            });
+            // Motes sent out in a noisy circle.
+            for (i = 0; i < 24; i++) {
+                (function(i) {
+                    var a = i / 24 * Math.PI * 2;
+                    var noise = (Math.random() - 0.5) * 0.9;
+                    var r = 52 + Math.random() * 34;
+                    add(['mote','mote_a','star_b'][i % 3],
+                        18 + (i % 8), 56, 215,
+                        0.32 + Math.random() * 0.14, function(t) {
+                            var e = 1 - Math.pow(1 - t, 2.4);
+                            var ang = a + noise * t +
+                                Math.sin(t * 5 + i) * 0.16;
+                            return {x:ax + Math.cos(ang) * r * e,
+                                y:ay + Math.sin(ang) * r * 0.68 * e -
+                                    12 * t,
+                                scale:0.7 + t * 0.55,
+                                tint:i % 3 === 0 ? 0xf4f4f4 : light};
+                        });
+                })(i);
+            }
+            // Burst as Pixie appears.
+            add('glow', 60, 34, 245, 1.1, function(t) {
+                return {x:ax, y:ay, scale:0.4 + 1.35 * t,
+                    tint:t < 0.3 ? 0xf4f4f4 : light};
+            });
+            add('ring_a', 60, 42, 190, 0.85, function(t) {
+                var e = 1 - Math.pow(1 - t, 3);
+                return {x:ax, y:ay + 6,
+                    scale:0.3 + 1.25 * e, tint:light};
+            });
+            for (i = 0; i < 18; i++) {
+                (function(i) {
+                    var a = i / 18 * Math.PI * 2 +
+                        (Math.random() - 0.5) * 0.35;
+                    var d = 34 + Math.random() * 42;
+                    add(['spark_a','star_b','mote_a','mote'][i % 4],
+                        60, 40 + Math.round(Math.random() * 14),
+                        230, 0.32 + Math.random() * 0.16,
+                        function(t) {
+                            var e = 1 - Math.pow(1 - t, 3);
+                            return {x:ax + Math.cos(a) * d * e,
+                                y:ay + Math.sin(a) * d * 0.72 * e -
+                                    14 * t,
+                                scale:1 - t * 0.7,
+                                rotation:a * 180 / Math.PI,
+                                tint:i % 4 === 0 ? 0xf4f4f4 :
+                                    (i % 2 ? light : main)};
+                        });
+                })(i);
+            }
+            // Trail along the long ellipse and settle home.
+            var homeAngle = Math.atan2((hy - ay) / 58,
+                (hx - ax) / 105);
+            var startAngle = homeAngle - Math.PI * 1.65;
+            function showPoint(t) {
+                if (t < 0.16) {
+                    var e1 = smooth(t / 0.16);
+                    return {x:ax + (ax + Math.cos(startAngle) * 105 - ax) * e1,
+                        y:ay + (ay + Math.sin(startAngle) * 58 - ay) * e1};
+                }
+                if (t < 0.82) {
+                    var e2 = smooth((t - 0.16) / 0.66);
+                    var ang = startAngle +
+                        (homeAngle - startAngle) * e2;
+                    return {x:ax + Math.cos(ang) * 105,
+                        y:ay + Math.sin(ang) * 58};
+                }
+                var e3 = smooth((t - 0.82) / 0.18);
+                var ex = ax + Math.cos(homeAngle) * 105;
+                var ey = ay + Math.sin(homeAngle) * 58;
+                return {x:ex + (hx - ex) * e3,
+                    y:ey + (hy - ey) * e3};
+            }
+            for (i = 0; i < 28; i++) {
+                (function(i) {
+                    var at = i / 27;
+                    var jitter = (Math.random() - 0.5) * 10;
+                    add(['mote','mote_a','star_b'][i % 3],
+                        62 + Math.round(at * 104), 26, 205,
+                        0.34 + Math.random() * 0.16, function(t) {
+                            var pos = showPoint(at);
+                            return {x:pos.x + jitter * (1 - t),
+                                y:pos.y + jitter * 0.6 * (1 - t) -
+                                    7 * t,
+                                scale:1 - t * 0.65,
+                                tint:i % 4 === 0 ? 0xf4f4f4 : light};
+                        });
+                })(i);
+            }
+        } else { // loop
+            var headX = ax, headY = ay - 30;
+            var loopStart = Math.atan2((y - headY) / 24,
+                (x - headX) / 52);
+            function loopPoint(frame) {
+                if (frame < 36) {
+                    var e1 = smooth(frame / 36);
+                    return {x:x + (headX + Math.cos(loopStart) * 52 - x) * e1,
+                        y:y + (headY + Math.sin(loopStart) * 24 - y) * e1};
+                }
+                if (frame < 216) {
+                    var ang = loopStart +
+                        (frame - 36) / 180 * Math.PI * 6;
+                    return {x:headX + Math.cos(ang) * 52,
+                        y:headY + Math.sin(ang) * 24};
+                }
+                var e3 = smooth(Math.min(1, (frame - 216) / 54));
+                var ex = headX + Math.cos(loopStart) * 52;
+                var ey = headY + Math.sin(loopStart) * 24;
+                return {x:ex + (hx - ex) * e3,
+                    y:ey + (hy - ey) * e3 -
+                        Math.sin(e3 * Math.PI) * 12};
+            }
+            // Trail through approach, circles, and settle.
+            for (i = 0; i < 30; i++) {
+                (function(i) {
+                    var atFrame = 4 + i * 8.6;
+                    var jitter = (Math.random() - 0.5) * 8;
+                    add(['mote','mote_a','star_b'][i % 3],
+                        Math.round(atFrame), 26, 200,
+                        0.34 + Math.random() * 0.14, function(t) {
+                            var pos = loopPoint(atFrame);
+                            return {x:pos.x + jitter * (1 - t),
+                                y:pos.y + jitter * 0.6 * (1 - t) -
+                                    6 * t,
+                                scale:1 - t * 0.65,
+                                tint:i % 4 === 0 ? 0xf4f4f4 : light};
+                        });
+                })(i);
+            }
+            // Star shower onto the actor during the circles.
+            for (i = 0; i < 42; i++) {
+                (function(i) {
+                    var atFrame = 40 + i * 4.1;
+                    var from = loopPoint(atFrame);
+                    var sway = (Math.random() - 0.5) * 22;
+                    var fall = 34 + Math.random() * 30;
+                    add(['star_a','star_b','cross_sparkle','mote'][i % 4],
+                        Math.round(atFrame),
+                        40 + Math.round(Math.random() * 16),
+                        235, 0.34 + Math.random() * 0.18,
+                        function(t) {
+                            return {x:from.x +
+                                    (ax - from.x) * t * 0.55 +
+                                    Math.sin(t * 6 + i) * 5 + sway * t,
+                                y:from.y + fall * t * t,
+                                scale:0.75 + Math.sin(t * Math.PI) * 0.5,
+                                rotation:t * 160 + i * 23,
+                                tint:i % 3 === 0 ? 0xffcd75 :
+                                    (i % 3 === 1 ? 0xf4f4f4 : light)};
+                        });
+                })(i);
+            }
+            add('glow', 36, 40, 150, 0.9, function(t) {
+                return {x:headX, y:headY,
+                    scale:0.55 + t * 0.9, tint:light};
+            });
+        }
+        if (opts.audio !== false && pc.playAudioCue) {
+            pc.playAudioCue(kind === 'hide' ?
+                {spawn:'Wind1', volume:30, pitch:118,
+                    cooldown:0, maxConcurrent:2} :
+                {spawn:'Heal2', volume:32,
+                    pitch:kind === 'loop' ? 136 : 124,
+                    cooldown:0, maxConcurrent:2},
+                {x:x, y:y, space:space}, 'spawn');
+        }
+        return {name:presetName, tag:tag,
+            particles:particles, duration:duration,
+            element:element, active:true};
+    }
+
+
     function registerAll(force) {
         var pc = core();
         if (!pc || (_registered && !force)) return false;
@@ -4278,6 +4700,11 @@
             return spawnPixieDash(Number(x || 0),
                 Number(y || 0), opts || {},
                 key === 'pixie_fire_dash');
+        }
+        if (key === 'pixie_hide' || key === 'pixie_show' ||
+                key === 'pixie_loop') {
+            return spawnPixieMapSequence(key.slice(6),
+                Number(x || 0), Number(y || 0), opts || {});
         }
         if (key === 'magical_cast') {
             return spawnMagicalCast(Number(x || 0), Number(y || 0),
