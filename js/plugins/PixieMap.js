@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.4 PixieMap: elastic arc-following map pixie, idle roaming/looping, hide/show sequences, directional state sheet, Y-sorted layer, soft glow/glitter/trail, cutscene visibility, discovery hooks.
+ * @plugindesc v1.5 PixieMap: elastic arc-following map pixie, idle roaming/looping, hide/show sequences, directional state sheet, Y-sorted layer, glow/glitter/trail, cutscene visibility, discovery hooks.
  * @author
  *
  * @help
@@ -40,11 +40,10 @@
  *   locking to it. Speed and turning stretch/lean the sprite.
  *
  * Glow/glitter:
- *   The element glow uses a narrow bright core and a wide,
- *   faint elliptical tail, preserving integrated brightness
- *   without a hard circular halo edge. One tiny white-centered
- *   element glitter mote falls every 12f for 45f, drifting
- *   outward with sway, including during hide/show/loop.
+ *   The original circular element glow is retained. One tiny
+ *   1px white-centered element glitter mote falls every 12f
+ *   for 45f, drifting outward with sway, including during
+ *   hide/show/loop.
  *
  * Visibility:
  *   Locked pixie never shows. Default mode is auto: visible on map,
@@ -252,62 +251,38 @@
         return { x: 0, y: 0, w: bmp.width, h: bmp.height };
     }
 
-    // Soft glow shape: integrated brightness is preserved by
-    // layering a narrow bright core over a wide faint tail,
-    // instead of the former opaque plateau with a readable
-    // circular edge. The slight vertical ellipse follows the
-    // body/wings. Cached per element; no per-frame redraw.
     function glowBitmap(el) {
         if (_glowBitmaps[el]) return _glowBitmaps[el];
         var bmp = new Bitmap(64, 64);
         var ctx = bmp._context;
         var c = ELEMENT_COLORS[el] || ELEMENT_COLORS.water;
-        ctx.save();
-        ctx.translate(32, 32);
-        ctx.scale(0.88, 1.06);
-        var halo = ctx.createRadialGradient(0, 0, 1, 0, 0, 31);
-        halo.addColorStop(0, c.main);
-        halo.addColorStop(0.65, c.main);
-        halo.addColorStop(1, 'rgba(38,43,68,0)');
-        ctx.globalAlpha = 0.40;
-        ctx.fillStyle = halo;
-        ctx.fillRect(-40, -40, 80, 80);
-        var mid = ctx.createRadialGradient(0, 0, 1, 0, 0, 20);
-        mid.addColorStop(0, c.light);
-        mid.addColorStop(0.45, c.main);
-        mid.addColorStop(1, 'rgba(38,43,68,0)');
-        ctx.globalAlpha = 0.42;
-        ctx.fillStyle = mid;
-        ctx.fillRect(-40, -40, 80, 80);
-        var core = ctx.createRadialGradient(0, 0, 0, 0, 0, 9);
-        core.addColorStop(0, '#f4f4f4');
-        core.addColorStop(0.55, c.light);
-        core.addColorStop(1, 'rgba(38,43,68,0)');
-        ctx.globalAlpha = 0.82;
-        ctx.fillStyle = core;
-        ctx.fillRect(-40, -40, 80, 80);
-        ctx.restore();
+        var grad = ctx.createRadialGradient(32, 32, 2, 32, 32, 31);
+        grad.addColorStop(0, c.light);
+        grad.addColorStop(0.35, c.main);
+        grad.addColorStop(1, 'rgba(38,43,68,0)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, 64, 64);
         bmp._setDirty();
         _glowBitmaps[el] = bmp;
         return bmp;
     }
 
-    // Glitter: exact 2x2 white core, element-colored edge
+    // Glitter: exact 1px white core, element-colored edge
     // pixels, no halo. Cached per element.
     function glitterBitmap(el) {
         if (_glitterBitmaps[el]) return _glitterBitmaps[el];
-        var bmp = new Bitmap(4, 4);
+        var bmp = new Bitmap(3, 3);
         var ctx = bmp._context;
         var c = ELEMENT_COLORS[el] || ELEMENT_COLORS.water;
         ctx.globalAlpha = 0.78;
         ctx.fillStyle = c.main;
-        ctx.fillRect(1, 0, 2, 1);
-        ctx.fillRect(0, 1, 1, 2);
-        ctx.fillRect(3, 1, 1, 2);
-        ctx.fillRect(1, 3, 2, 1);
+        ctx.fillRect(1, 0, 1, 1);
+        ctx.fillRect(0, 1, 1, 1);
+        ctx.fillRect(2, 1, 1, 1);
+        ctx.fillRect(1, 2, 1, 1);
         ctx.globalAlpha = 1;
         ctx.fillStyle = '#f4f4f4';
-        ctx.fillRect(1, 1, 2, 2);
+        ctx.fillRect(1, 1, 1, 1);
         bmp._setDirty();
         _glitterBitmaps[el] = bmp;
         return bmp;
@@ -1578,11 +1553,11 @@
             this._seqOpacity);
         this._glow.bitmap = glowBitmap(el);
         this._glow.y = bodyY - 14;
-        var pulse = 0.90 + Math.sin(this._tick * 0.09) * 0.06;
-        this._glow.scale.x = pulse * (1 + stretch * 0.35);
-        this._glow.scale.y = pulse * (1 + stretch * 0.15);
+        var pulse = 0.82 + Math.sin(this._tick * 0.09) * 0.14;
+        this._glow.scale.x = pulse * (1 + stretch * 0.45);
+        this._glow.scale.y = pulse * (1 + stretch * 0.20);
         this._glow.rotation = this._lean * 0.6;
-        this._glow.opacity = Math.round((80 + (_reaction > 0 ? 70 :
+        this._glow.opacity = Math.round((88 + (_reaction > 0 ? 70 :
             (this._roam && this._roam.phase === 'inspect' ? 34 : 0)) +
             (this._sequence ? 46 : 0)) * this._seqOpacity);
         this._updateTrail(true, el);
