@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.3 PixieMap: elastic arc-following map pixie, idle roaming/looping, hide/show sequences, directional state sheet, Y-sorted layer, glow/trail, cutscene visibility, discovery hooks.
+ * @plugindesc v1.4 PixieMap: elastic arc-following map pixie, idle roaming/looping, hide/show sequences, directional state sheet, Y-sorted layer, soft glow/glitter/trail, cutscene visibility, discovery hooks.
  * @author
  *
  * @help
@@ -38,6 +38,13 @@
  *   deceleration with a slight elastic settle. The resting position
  *   is tentative, drifting a few pixels around its slot instead of
  *   locking to it. Speed and turning stretch/lean the sprite.
+ *
+ * Glow/glitter:
+ *   The element glow uses a narrow bright core and a wide,
+ *   faint elliptical tail, preserving integrated brightness
+ *   without a hard circular halo edge. One tiny white-centered
+ *   element glitter mote falls every 12f for 45f, drifting
+ *   outward with sway, including during hide/show/loop.
  *
  * Visibility:
  *   Locked pixie never shows. Default mode is auto: visible on map,
@@ -124,6 +131,9 @@
     var SNAP_TILES = 6;
     var TRAIL_MAX = 18;
     var TRAIL_LIFE = 26;
+    var GLITTER_MAX = 6;       // 45f life / 12f interval = 4 live
+    var GLITTER_INTERVAL = 12;
+    var GLITTER_LIFE = 45;
     var FADE_FRAMES = 14;
     var ROAM_IDLE_MIN = 600;       // 10s at 60fps
     var ROAM_IDLE_VARIANCE = 240;  // +0-4s noise
@@ -140,6 +150,7 @@
     var _bitmapCache = {};
     var _artCache = null;
     var _glowBitmaps = {};
+    var _glitterBitmaps = {};
     var _moteBitmaps = {};
     var _shadowBitmap = null;
     var _activeSprite = null;
@@ -241,19 +252,64 @@
         return { x: 0, y: 0, w: bmp.width, h: bmp.height };
     }
 
+    // Soft glow shape: integrated brightness is preserved by
+    // layering a narrow bright core over a wide faint tail,
+    // instead of the former opaque plateau with a readable
+    // circular edge. The slight vertical ellipse follows the
+    // body/wings. Cached per element; no per-frame redraw.
     function glowBitmap(el) {
         if (_glowBitmaps[el]) return _glowBitmaps[el];
         var bmp = new Bitmap(64, 64);
         var ctx = bmp._context;
         var c = ELEMENT_COLORS[el] || ELEMENT_COLORS.water;
-        var grad = ctx.createRadialGradient(32, 32, 2, 32, 32, 31);
-        grad.addColorStop(0, c.light);
-        grad.addColorStop(0.35, c.main);
-        grad.addColorStop(1, 'rgba(38,43,68,0)');
-        ctx.fillStyle = grad;
-        ctx.fillRect(0, 0, 64, 64);
+        ctx.save();
+        ctx.translate(32, 32);
+        ctx.scale(0.88, 1.06);
+        var halo = ctx.createRadialGradient(0, 0, 1, 0, 0, 31);
+        halo.addColorStop(0, c.main);
+        halo.addColorStop(0.65, c.main);
+        halo.addColorStop(1, 'rgba(38,43,68,0)');
+        ctx.globalAlpha = 0.40;
+        ctx.fillStyle = halo;
+        ctx.fillRect(-40, -40, 80, 80);
+        var mid = ctx.createRadialGradient(0, 0, 1, 0, 0, 20);
+        mid.addColorStop(0, c.light);
+        mid.addColorStop(0.45, c.main);
+        mid.addColorStop(1, 'rgba(38,43,68,0)');
+        ctx.globalAlpha = 0.42;
+        ctx.fillStyle = mid;
+        ctx.fillRect(-40, -40, 80, 80);
+        var core = ctx.createRadialGradient(0, 0, 0, 0, 0, 9);
+        core.addColorStop(0, '#f4f4f4');
+        core.addColorStop(0.55, c.light);
+        core.addColorStop(1, 'rgba(38,43,68,0)');
+        ctx.globalAlpha = 0.82;
+        ctx.fillStyle = core;
+        ctx.fillRect(-40, -40, 80, 80);
+        ctx.restore();
         bmp._setDirty();
         _glowBitmaps[el] = bmp;
+        return bmp;
+    }
+
+    // Glitter: exact 2x2 white core, element-colored edge
+    // pixels, no halo. Cached per element.
+    function glitterBitmap(el) {
+        if (_glitterBitmaps[el]) return _glitterBitmaps[el];
+        var bmp = new Bitmap(4, 4);
+        var ctx = bmp._context;
+        var c = ELEMENT_COLORS[el] || ELEMENT_COLORS.water;
+        ctx.globalAlpha = 0.78;
+        ctx.fillStyle = c.main;
+        ctx.fillRect(1, 0, 2, 1);
+        ctx.fillRect(0, 1, 1, 2);
+        ctx.fillRect(3, 1, 1, 2);
+        ctx.fillRect(1, 3, 2, 1);
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = '#f4f4f4';
+        ctx.fillRect(1, 1, 2, 2);
+        bmp._setDirty();
+        _glitterBitmaps[el] = bmp;
         return bmp;
     }
 
@@ -409,6 +465,7 @@
         this._artKind = '';
         this._ghostFrame = 0;
         this._trailTimer = 0;
+        this._glitterTimer = 0;
         this._mapId = -1;
         this._idleFrames = 0;
         this._idleThreshold = ROAM_IDLE_MIN +
@@ -453,6 +510,7 @@
         this.addChild(this._fallback);
 
         this._trail = [];
+        this._glitter = [];
         this._trailLayer = null;
     };
 
@@ -471,6 +529,23 @@
             s._worldY = 0;
             this._trailLayer.addChild(s);
             this._trail.push(s);
+        }
+        // Fixed glitter pool in world space, so motes keep
+        // falling where they were shed while Pixie moves on.
+        for (var g = 0; g < GLITTER_MAX; g++) {
+            var mote = new Sprite();
+            mote.anchor.x = 0.5;
+            mote.anchor.y = 0.5;
+            mote.blendMode = 1;
+            mote.visible = false;
+            mote._age = GLITTER_LIFE;
+            mote._worldX = 0;
+            mote._worldY = 0;
+            mote._vx = 0;
+            mote._vy = 0;
+            mote._phase = 0;
+            this._trailLayer.addChild(mote);
+            this._glitter.push(mote);
         }
     };
 
@@ -1346,6 +1421,59 @@
         }
     };
 
+    Sprite_PixieMap.prototype._spawnGlitter = function(el, bodyY) {
+        var tw = $gameMap.tileWidth();
+        var th = $gameMap.tileHeight();
+        for (var i = 0; i < this._glitter.length; i++) {
+            var s = this._glitter[i];
+            if (s._age < GLITTER_LIFE) continue;
+            var side = Math.random() < 0.5 ? -1 : 1;
+            var offsetX = side * (3 + Math.random() * 10);
+            s.bitmap = glitterBitmap(el);
+            s._age = 0;
+            s._worldX = this._worldX + offsetX / tw;
+            s._worldY = this._worldY +
+                (bodyY - 14 + (Math.random() - 0.5) * 14) / th;
+            s._vx = side * (0.10 + Math.random() * 0.18);
+            s._vy = 0.34 + Math.random() * 0.20;
+            s._phase = Math.random() * Math.PI * 2;
+            s.visible = true;
+            return;
+        }
+    };
+
+    // Glitter emission never pauses for hide/show/loop: it is
+    // shed whenever Pixie herself is materially visible, and
+    // existing motes always finish their 45f fall.
+    Sprite_PixieMap.prototype._updateGlitter = function(el, bodyY) {
+        this._glitterTimer--;
+        if (this.visible && this._opacity > 32 &&
+                this._glitterTimer <= 0) {
+            this._spawnGlitter(el, bodyY);
+            this._glitterTimer = GLITTER_INTERVAL;
+        }
+        var tw = $gameMap.tileWidth();
+        var th = $gameMap.tileHeight();
+        for (var i = 0; i < this._glitter.length; i++) {
+            var s = this._glitter[i];
+            if (s._age >= GLITTER_LIFE) { s.visible = false; continue; }
+            s._age++;
+            var age = s._age;
+            var fadeIn = clamp(age / 6, 0, 1);
+            var fadeOut = clamp((GLITTER_LIFE - age) / 15, 0, 1);
+            var twinkle = 0.72 + 0.28 *
+                Math.sin(age * 0.85 + s._phase);
+            s.x = Math.round($gameMap.adjustX(s._worldX) * tw +
+                tw / 2 + s._vx * age +
+                Math.sin(age * 0.18 + s._phase) * 2.2);
+            s.y = Math.round($gameMap.adjustY(s._worldY) * th + th +
+                s._vy * age + age * age * 0.0035);
+            s.opacity = Math.round(235 * fadeIn * fadeOut * twinkle *
+                (this._opacity / 255));
+            s.visible = age < GLITTER_LIFE;
+        }
+    };
+
     Sprite_PixieMap.prototype._applyArt = function(el, row, frame) {
         var art = resolveArt();
         if (!art) {
@@ -1400,6 +1528,7 @@
         if (!this.visible) {
             this._cancelRoam(true);
             this._updateTrail(false, el);
+            this._updateGlitter(el, -HOVER_Y);
             return;
         }
         this._updateIdleRoam(want);
@@ -1449,14 +1578,15 @@
             this._seqOpacity);
         this._glow.bitmap = glowBitmap(el);
         this._glow.y = bodyY - 14;
-        var pulse = 0.82 + Math.sin(this._tick * 0.09) * 0.14;
-        this._glow.scale.x = pulse * (1 + stretch * 0.45);
-        this._glow.scale.y = pulse * (1 + stretch * 0.20);
+        var pulse = 0.90 + Math.sin(this._tick * 0.09) * 0.06;
+        this._glow.scale.x = pulse * (1 + stretch * 0.35);
+        this._glow.scale.y = pulse * (1 + stretch * 0.15);
         this._glow.rotation = this._lean * 0.6;
-        this._glow.opacity = Math.round((88 + (_reaction > 0 ? 70 :
+        this._glow.opacity = Math.round((80 + (_reaction > 0 ? 70 :
             (this._roam && this._roam.phase === 'inspect' ? 34 : 0)) +
             (this._sequence ? 46 : 0)) * this._seqOpacity);
         this._updateTrail(true, el);
+        this._updateGlitter(el, bodyY);
     };
 
     //-----------------------------------------------------------------

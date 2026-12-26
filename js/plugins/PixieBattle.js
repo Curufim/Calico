@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.2 PixieBattle: untargetable fourth party member, hidden CTB gauge, PixieAI database skills, charge dots, defeat/victory mote sequences.
+ * @plugindesc v1.3 PixieBattle: untargetable fourth party member, hidden CTB gauge, PixieAI database skills, charge dots, soft glow/glitter, defeat/victory mote sequences.
  * @author
  *
  *
@@ -72,6 +72,13 @@
  * targets herself. Pixie has no fake-thinking delay and no
  * target lines; both telegraphs are troop-exclusive.
  *
+ * Glow/glitter: the element glow uses a narrow bright core
+ * and a wide, faint elliptical tail, preserving integrated
+ * brightness without a hard circular halo edge. One tiny
+ * white-centered element glitter mote falls every 12f for
+ * 45f, drifting outward with sway, including during dash
+ * and casting sequences.
+ *
  * Battle end: defeat waits 20f, then Pixie turns into a mote
  * and evaporates (pixie_mote_evaporate preset). Victory turns
  * Pixie into a mote that travels rightward in small arcs along
@@ -116,6 +123,9 @@
         earth: { x: -36, y: -34 },
         fire:  { x: 36, y: -34 }
     };
+    var GLITTER_MAX = 6;       // 45f life / 12f interval = 4 live
+    var GLITTER_INTERVAL = 12;
+    var GLITTER_LIFE = 45;
     var DEFEAT_WAIT_FRAMES = 20;
     var EVAPORATE_FRAMES = 84;
     var FIREWORKS_FRAMES = 150;
@@ -298,6 +308,7 @@
     var _bitmapCache = {};
     var _artCache = null;
     var _glowBitmaps = {};
+    var _glitterBitmaps = {};
     var _dotBitmaps = {};
     function sheetBitmap(name) {
         if (!_bitmapCache[name]) {
@@ -357,22 +368,79 @@
         _artCache = null;
         return null;
     }
-    function glowBitmap(el, size) {
-        var key = el + ':' + size;
+    // Soft glow shape (soft=true): integrated brightness is
+    // preserved by layering a narrow bright core over a wide
+    // faint tail, instead of the former opaque plateau with a
+    // readable circular edge. The slight vertical ellipse
+    // follows the body/wings. Shadow/mote keep the compact
+    // radial form. Cached per element/size/form.
+    function glowBitmap(el, size, soft) {
+        var key = el + ':' + size + (soft ? ':soft' : '');
         if (_glowBitmaps[key]) return _glowBitmaps[key];
         var bmp = new Bitmap(size, size);
         var ctx = bmp._context;
         var c = ELEMENT_COLORS[el] || ELEMENT_COLORS.water;
         var r = size / 2;
-        var grad = ctx.createRadialGradient(r, r, 1, r, r, r - 1);
-        grad.addColorStop(0, '#f4f4f4');
-        grad.addColorStop(0.3, c.light);
-        grad.addColorStop(0.65, c.main);
-        grad.addColorStop(1, 'rgba(38,43,68,0)');
-        ctx.fillStyle = grad;
-        ctx.fillRect(0, 0, size, size);
+        if (soft) {
+            ctx.save();
+            ctx.translate(r, r);
+            ctx.scale(0.88, 1.06);
+            var halo = ctx.createRadialGradient(0, 0, 1, 0, 0, r - 1);
+            halo.addColorStop(0, c.main);
+            halo.addColorStop(0.65, c.main);
+            halo.addColorStop(1, 'rgba(38,43,68,0)');
+            ctx.globalAlpha = 0.60;
+            ctx.fillStyle = halo;
+            ctx.fillRect(-size, -size, size * 2, size * 2);
+            var mid = ctx.createRadialGradient(0, 0, 1, 0, 0,
+                r * 0.625);
+            mid.addColorStop(0, c.light);
+            mid.addColorStop(0.45, c.main);
+            mid.addColorStop(1, 'rgba(38,43,68,0)');
+            ctx.globalAlpha = 0.56;
+            ctx.fillStyle = mid;
+            ctx.fillRect(-size, -size, size * 2, size * 2);
+            var core = ctx.createRadialGradient(0, 0, 0, 0, 0,
+                r * 0.28);
+            core.addColorStop(0, '#f4f4f4');
+            core.addColorStop(0.55, c.light);
+            core.addColorStop(1, 'rgba(38,43,68,0)');
+            ctx.globalAlpha = 0.95;
+            ctx.fillStyle = core;
+            ctx.fillRect(-size, -size, size * 2, size * 2);
+            ctx.restore();
+        } else {
+            var grad = ctx.createRadialGradient(r, r, 1, r, r, r - 1);
+            grad.addColorStop(0, '#f4f4f4');
+            grad.addColorStop(0.3, c.light);
+            grad.addColorStop(0.65, c.main);
+            grad.addColorStop(1, 'rgba(38,43,68,0)');
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, size, size);
+        }
         bmp._setDirty();
         _glowBitmaps[key] = bmp;
+        return bmp;
+    }
+
+    // Glitter: exact 2x2 white core, element-colored edge
+    // pixels, no halo. Cached per element.
+    function glitterBitmap(el) {
+        if (_glitterBitmaps[el]) return _glitterBitmaps[el];
+        var bmp = new Bitmap(4, 4);
+        var ctx = bmp._context;
+        var c = ELEMENT_COLORS[el] || ELEMENT_COLORS.water;
+        ctx.globalAlpha = 0.78;
+        ctx.fillStyle = c.main;
+        ctx.fillRect(1, 0, 2, 1);
+        ctx.fillRect(0, 1, 1, 2);
+        ctx.fillRect(3, 1, 1, 2);
+        ctx.fillRect(1, 3, 2, 1);
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = '#f4f4f4';
+        ctx.fillRect(1, 1, 2, 2);
+        bmp._setDirty();
+        _glitterBitmaps[el] = bmp;
         return bmp;
     }
     function dotBitmap(el) {
@@ -508,6 +576,8 @@
         this._castBodyOpacity = 255;
         this._castMoteOpacity = 0;
         this._castMoteElement = null;
+        this._glitterTimer = 0;
+        this._glitter = [];
 
         this._shadow = new Sprite(glowBitmap('earth', 28));
         this._shadow.anchor.x = 0.5;
@@ -546,6 +616,25 @@
         this._mote.blendMode = 1;
         this._mote.visible = false;
         this.addChild(this._mote);
+
+        // Fixed glitter pool. Motes store their spawn screen
+        // position and counteract root motion each frame, so
+        // they keep falling where shed during dash/casting.
+        for (var g = 0; g < GLITTER_MAX; g++) {
+            var mote = new Sprite();
+            mote.anchor.x = 0.5;
+            mote.anchor.y = 0.5;
+            mote.blendMode = 1;
+            mote.visible = false;
+            mote._age = GLITTER_LIFE;
+            mote._spawnX = 0;
+            mote._spawnY = 0;
+            mote._vx = 0;
+            mote._vy = 0;
+            mote._phase = 0;
+            this.addChild(mote);
+            this._glitter.push(mote);
+        }
 
         // Charge dots: one per element, triangle around the body.
         this._dots = {};
@@ -952,6 +1041,52 @@
             });
         }
     };
+    Sprite_PixieBattle.prototype._spawnGlitter = function(el, bob) {
+        for (var i = 0; i < this._glitter.length; i++) {
+            var s = this._glitter[i];
+            if (s._age < GLITTER_LIFE) continue;
+            var side = Math.random() < 0.5 ? -1 : 1;
+            s.bitmap = glitterBitmap(el);
+            s._age = 0;
+            s._spawnX = this.x + side * (4 + Math.random() * 14);
+            s._spawnY = this.y - 34 + bob +
+                (Math.random() - 0.5) * 18;
+            s._vx = side * (0.10 + Math.random() * 0.18);
+            s._vy = 0.34 + Math.random() * 0.20;
+            s._phase = Math.random() * Math.PI * 2;
+            s.visible = true;
+            return;
+        }
+    };
+
+    // Glitter emission never pauses for dash/casting: it is
+    // shed whenever Pixie herself is materially visible, and
+    // existing motes always finish their 45f fall.
+    Sprite_PixieBattle.prototype._updateGlitter = function(el, bob) {
+        this._glitterTimer--;
+        if (this.visible && this.opacity > 32 &&
+                this._glitterTimer <= 0) {
+            this._spawnGlitter(el, bob);
+            this._glitterTimer = GLITTER_INTERVAL;
+        }
+        for (var i = 0; i < this._glitter.length; i++) {
+            var s = this._glitter[i];
+            if (s._age >= GLITTER_LIFE) { s.visible = false; continue; }
+            s._age++;
+            var age = s._age;
+            var fadeIn = clamp(age / 6, 0, 1);
+            var fadeOut = clamp((GLITTER_LIFE - age) / 15, 0, 1);
+            var twinkle = 0.72 + 0.28 *
+                Math.sin(age * 0.85 + s._phase);
+            s.x = s._spawnX - this.x + s._vx * age +
+                Math.sin(age * 0.18 + s._phase) * 2.2;
+            s.y = s._spawnY - this.y + s._vy * age +
+                age * age * 0.0035;
+            s.opacity = Math.round(235 * fadeIn * fadeOut * twinkle);
+            s.visible = age < GLITTER_LIFE;
+        }
+    };
+
     Sprite_PixieBattle.prototype.update = function() {
         Sprite.prototype.update.call(this);
         this._tick++;
@@ -1019,11 +1154,12 @@
                 this._castBodyOpacity / 255);
         }
 
-        this._glow.bitmap = glowBitmap(el, 64);
+        this._glow.bitmap = glowBitmap(el, 64, true);
         this._glow.y = -34 + bob;
-        var glowPulse = 0.85 + 0.15 * Math.sin(this._tick * 0.09);
-        this._glow.scale.x = this._glow.scale.y = glowPulse;
-        this._glow.opacity = Math.round(120 * (1 - moteT * 0.5));
+        var glowPulse = 0.92 + 0.06 * Math.sin(this._tick * 0.09);
+        this._glow.scale.x = glowPulse * 0.96;
+        this._glow.scale.y = glowPulse * 1.04;
+        this._glow.opacity = Math.round(128 * (1 - moteT * 0.5));
 
         this._mote.visible = moteT > 0 || this._castMoteOpacity > 0;
         if (this._mote.visible) {
@@ -1105,6 +1241,7 @@
         if (Math.abs(targetOpacity - this.opacity) < 0.5) {
             this.opacity = targetOpacity;
         }
+        this._updateGlitter(this._castElement || el, bob);
         this._updateDots();
     };
 
