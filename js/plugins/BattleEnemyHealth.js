@@ -73,6 +73,10 @@
                 typeof window.BattleHUDIsBoss !== 'function') {
             errors.push('BattleUI boss API is unavailable');
         }
+        if (!window.BattlePresentationSelector ||
+                typeof BattlePresentationSelector.select !== 'function') {
+            errors.push('BattlePresentationSelector is unavailable');
+        }
         if (errors.length > 0) {
             throw new Error(
                 '[BattleEnemyHealth] Required battle hooks failed:\n- ' +
@@ -700,9 +704,9 @@
     };
 
     Sprite_EnemyHearts.prototype._isTargetedOrHovered = function(scene) {
-        if (scene && scene._targetPool && scene._targetPool.length > 0) {
-            var targets = scene._targetAllMode ? scene._targetPool :
-                [scene._targetPool[scene._targetIndex]].filter(Boolean);
+        if (scene) {
+            var targets = BattlePresentationSelector.select(scene)
+                .targetSelection.selectedTargets;
             if (targets.indexOf(this._battler) >= 0) return true;
         }
         if (this._battlerSprite && typeof TouchInput !== 'undefined') {

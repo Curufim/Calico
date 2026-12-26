@@ -30,7 +30,10 @@
                 typeof window.BattleEngine.getActionScope !== 'function' ||
                 typeof window.BattleEngine.isAllTargetScope !== 'function' ||
                 typeof window.BattleEngine.isAllyTargetScope !== 'function' ||
-                typeof window.BattleEngine.getSkillTpCost !== 'function') {
+                typeof window.BattleEngine.getSkillTpCost !== 'function' ||
+                typeof window.BattleEngine.dispatchInputIntent !== 'function' ||
+                !window.BattlePresentationSelector ||
+                typeof BattlePresentationSelector.select !== 'function') {
             errors.push('BattleEngine target APIs are unavailable');
         }
         if (typeof Scene_Battle === 'undefined' ||
@@ -420,18 +423,12 @@
     };
 
     Scene_Battle.prototype._isInTargetSelectionPhase = function() {
-        if (this._phase === 'target_select') {
-            return true;
-        }
-        return this._phase === 'turn_queue' &&
-            !!(this._activeStep && this._activeStep.kind === 'action_select_target');
+        return BattlePresentationSelector.select(this)
+            .targetSelection.active;
     };
 
     Scene_Battle.prototype._getActiveSelectionBattler = function() {
-        if (this._phase === 'turn_queue' && this._activeStep && this._activeStep.battler) {
-            return this._activeStep.battler;
-        }
-        return this._currentBattler;
+        return BattlePresentationSelector.select(this).inputBattler;
     };
 
     var _BT_Scene_Battle_update = Scene_Battle.prototype.update;
@@ -558,40 +555,56 @@
     };
 
     Scene_Battle.prototype._moveTargetCursor = function(delta) {
-        if (this._targetAllMode || !this._targetPool || this._targetPool.length <= 1) return;
-        var len = this._targetPool.length;
-        this._targetIndex = (this._targetIndex + delta + len) % len;
-        this._targetEnemy = this._targetPool[this._targetIndex];
+        var targetSelection = BattlePresentationSelector.select(this)
+            .targetSelection;
+        if (!targetSelection.canMove) return;
+        var len = targetSelection.pool.length;
+        this._setTargetSelectionIndex(
+            (targetSelection.selectedIndex + delta + len) % len);
+    };
+
+    Scene_Battle.prototype._setTargetSelectionIndex = function(index) {
+        var targetSelection = BattlePresentationSelector.select(this)
+            .targetSelection;
+        if (!targetSelection.active || targetSelection.allMode ||
+                index < 0 || index >= targetSelection.pool.length ||
+                index === targetSelection.selectedIndex) {
+            return;
+        }
+        this._targetIndex = index;
+        this._targetEnemy = targetSelection.pool[index];
         DoctrineCore.audio.hover();
         this._updateTargetCursor();
     };
 
     Scene_Battle.prototype._updateTargetCursor = function() {
         if (!this._targetCursorSprite) return;
-        if (!this._isInTargetSelectionPhase() || !this._targetPool || this._targetPool.length === 0) {
+        var targetSelection = BattlePresentationSelector.select(this)
+            .targetSelection;
+        if (!targetSelection.active) {
             this._targetCursorSprite.hideAll();
             return;
         }
-        var activeTargets = this._targetAllMode
-            ? this._targetPool
-            : [this._targetPool[this._targetIndex]].filter(Boolean);
+        var activeTargets = targetSelection.selectedTargets;
         this._targetCursorSprite.syncToTargets(activeTargets, this._spriteFor.bind(this));
         if (this._targetLineSprite) {
-            var scope = this._pendingTargetAction
-                ? getActionScope(this._pendingTargetAction, this._getActiveSelectionBattler()) : 1;
-            if (scope === 0) {
+            if (targetSelection.scope === 0) {
                 this._targetLineSprite.hide();
             } else {
-                this._targetLineSprite.show(this, this._getActiveSelectionBattler(),
-                    activeTargets, { mode: 'selection', allMode: this._targetAllMode });
+                this._targetLineSprite.show(this, targetSelection.caster,
+                    activeTargets, {
+                        mode: 'selection',
+                        allMode: targetSelection.allMode
+                    });
             }
         }
     };
 
     Scene_Battle.prototype._targetIndexAtPoint = function(tx, ty) {
-        if (!this._targetPool) return -1;
-        for (var i = 0; i < this._targetPool.length; i++) {
-            var sp = this._spriteFor(this._targetPool[i]);
+        var pool = BattlePresentationSelector.select(this)
+            .targetSelection.pool;
+        for (var i = 0; i < pool.length; i++) {
+            var sp = this._spriteFor(pool[i]);
             if (!sp) continue;
             var fw = (sp._frame && sp._frame.width) ? sp._frame.width * Math.abs(sp.scale.x || 1) : 64;
             var fh = (sp._frame && sp._frame.height) ? sp._frame.height * Math.abs(sp.scale.y || 1) : 64;
@@ -611,7 +624,10 @@
 
         var touchCancelled = !!(TouchInput && TouchInput.isCancelled());
         if (Input.isTriggered('cancel') || touchCancelled) {
-            this._cancelTargetSelection(touchCancelled);
+            BattleEngine.dispatchInputIntent(this, {
+                type: 'target_cancel',
+                fromTouch: touchCancelled
+            });
             if (TouchInput && TouchInput._cancelled !== undefined) {
                 TouchInput._cancelled = false;
             }
@@ -619,37 +635,39 @@
         }
 
         if (Input.isRepeated('up') || Input.isRepeated('left')) {
-            this._moveTargetCursor(-1);
+            BattleEngine.dispatchInputIntent(this, {
+                type: 'target_move', delta: -1
+            });
             return;
         }
         if (Input.isRepeated('down') || Input.isRepeated('right')) {
-            this._moveTargetCursor(1);
+            BattleEngine.dispatchInputIntent(this, {
+                type: 'target_move', delta: 1
+            });
             return;
         }
 
+        var targetSelection = BattlePresentationSelector.select(this)
+            .targetSelection;
+
         // Hover follows selection without click; click confirms.
-        if (!this._targetAllMode && DoctrineCore.pointer.consumeMoved()) {
+        if (!targetSelection.allMode &&
+                DoctrineCore.pointer.consumeMoved()) {
             var hoverPos = DoctrineCore.pointer.pos();
             var hoverIdx = this._targetIndexAtPoint(hoverPos.x, hoverPos.y);
-            if (hoverIdx >= 0 && hoverIdx !== this._targetIndex) {
-                this._targetIndex = hoverIdx;
-                this._targetEnemy = this._targetPool[hoverIdx];
-                DoctrineCore.audio.hover();
-                this._updateTargetCursor();
+            if (hoverIdx >= 0) {
+                BattleEngine.dispatchInputIntent(this, {
+                    type: 'target_hover', index: hoverIdx
+                });
             }
         }
 
-        if (TouchInput.isTriggered() && this._targetPool && this._targetPool.length > 0) {
+        if (TouchInput.isTriggered() && targetSelection.active) {
             var clickIdx = this._targetIndexAtPoint(TouchInput.x, TouchInput.y);
             if (clickIdx >= 0) {
-                if (this._targetAllMode || this._targetIndex === clickIdx) {
-                    this._confirmTargetSelection();
-                } else {
-                    this._targetIndex = clickIdx;
-                    this._targetEnemy = this._targetPool[clickIdx];
-                    DoctrineCore.audio.hover();
-                    this._updateTargetCursor();
-                }
+                BattleEngine.dispatchInputIntent(this, {
+                    type: 'target_click', index: clickIdx
+                });
                 if (TouchInput._triggered !== undefined) {
                     TouchInput._triggered = false;
                 }
@@ -661,7 +679,9 @@
         }
 
         if (Input.isTriggered('ok')) {
-            this._confirmTargetSelection();
+            BattleEngine.dispatchInputIntent(this, {
+                type: 'target_confirm'
+            });
         }
     };
 
@@ -710,9 +730,8 @@
 
         var chosenTargets = (this._targetAutoTargets && this._targetAutoTargets.length > 0)
             ? this._targetAutoTargets.slice()
-            : (this._targetAllMode
-                ? this._targetPool.slice()
-                : [this._targetPool[this._targetIndex]].filter(Boolean));
+            : BattlePresentationSelector.select(this)
+                .targetSelection.selectedTargets.slice();
         this._targetAutoTargets = null;
 
         if (chosenTargets.length === 0) {

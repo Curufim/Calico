@@ -2448,8 +2448,17 @@
     Scene_Battle.prototype.createCommandWindow = function() {
         if (typeof Window_BattleCommand === 'function') {
             this._commandWindow = new Window_BattleCommand();
-            this._commandWindow.setHandler('attack', this.onCommandAttack.bind(this));
-            this._commandWindow.setHandler('escape', this.onCommandEscape.bind(this));
+            var self = this;
+            this._commandWindow.setHandler('attack', function() {
+                dispatchBattleInputIntent(self, {
+                    type: 'command', command: 'attack'
+                });
+            });
+            this._commandWindow.setHandler('escape', function() {
+                dispatchBattleInputIntent(self, {
+                    type: 'command', command: 'escape'
+                });
+            });
             this.addChild(this._commandWindow);
         }
     };
@@ -5324,19 +5333,97 @@
     }
 
     // ================================================================
-    // Battle presentation selector (phase 1)
+    // Battle presentation selector (phases 1-2)
     // BattleEngine owns battle-state interpretation. BattleUI and
     // other presentation plugins consume these facts instead of
-    // reconstructing participant, dimming, and turn-ownership rules
-    // from Scene_Battle internals. Later selector phases can add
-    // target-selection, boss, gauge, and status facts here without
-    // changing the consumer boundary.
+    // reconstructing participant, dimming, turn-ownership, and
+    // target-selection rules from Scene_Battle internals. Input
+    // producers likewise send intents through the dispatcher below;
+    // BattleEngine validates the current state before routing an
+    // intent to the existing command/submenu/target execution hooks.
+    // Later selector phases can add boss, gauge, and status facts
+    // here without changing the consumer boundary.
     // ================================================================
     function selectorIsEnemy(battler) {
         return !!(battler && battler.isEnemy && battler.isEnemy());
     }
 
-    function selectorParticipantDimming(scene) {
+    function selectorInputBattler(scene) {
+        if (!scene) return null;
+        if (scene._phase === 'turn_queue' && scene._activeStep &&
+                scene._activeStep.kind === 'action_select_target' &&
+                scene._activeStep.battler) {
+            return scene._activeStep.battler;
+        }
+        return scene._currentBattler || null;
+    }
+
+    function selectorActionSnapshot(action) {
+        if (!action) return null;
+        return Object.freeze({
+            type: action.type || null,
+            skillId: action.skillId || 0,
+            itemId: action.itemId || 0,
+            mpCost: action.mpCost || 0,
+            tpCost: action.tpCost || 0,
+            source: action.source || null,
+            basicAttack: !!action.basicAttack,
+            label: action.label || null
+        });
+    }
+
+    function selectorTargetSelection(scene) {
+        var caster = selectorInputBattler(scene);
+        var pool = scene && Array.isArray(scene._targetPool) ?
+            scene._targetPool.slice() : [];
+        var pending = scene ? scene._pendingTargetAction : null;
+        var active = !!(pending && pool.length > 0 &&
+            (scene._phase === 'target_select' ||
+             (scene._phase === 'turn_queue' && scene._activeStep &&
+              scene._activeStep.kind === 'action_select_target')));
+        var allMode = !!(active && scene._targetAllMode);
+        var selectedIndex = scene && isFinite(scene._targetIndex) ?
+            Math.floor(scene._targetIndex) : 0;
+        var selectedTargets = [];
+        if (active) {
+            selectedTargets = allMode ? pool.slice() :
+                [pool[selectedIndex]].filter(Boolean);
+        }
+        return Object.freeze({
+            active: active,
+            caster: active ? caster : null,
+            action: active ? selectorActionSnapshot(pending) : null,
+            scope: active ? getActionScope(pending, caster) : null,
+            pool: Object.freeze(active ? pool : []),
+            selectedIndex: selectedIndex,
+            selectedTargets: Object.freeze(selectedTargets),
+            allMode: allMode,
+            returnSource: active ?
+                (scene._targetReturnSource || 'command') : null,
+            canMove: !!(active && !allMode && pool.length > 1),
+            canConfirm: !!(active && selectedTargets.length > 0),
+            canCancel: active
+        });
+    }
+
+    function selectorCommandAvailable(scene, inputBattler,
+            targetSelection) {
+        if (!scene || !inputBattler || targetSelection.active) {
+            return false;
+        }
+        if (inputBattler._isPixie || !inputBattler.isActor ||
+                !inputBattler.isActor() ||
+                (inputBattler.isAlive && !inputBattler.isAlive()) ||
+                (inputBattler.hasFled && inputBattler.hasFled())) {
+            return false;
+        }
+        return !!(scene._phase === 'command' ||
+            (scene._phase === 'turn_queue' && scene._activeStep &&
+             scene._activeStep.kind === 'action_select_target' &&
+             scene._activeStep.battler === inputBattler));
+    }
+
+    function selectorParticipantDimming(scene, targetSelection) {
         function inactive(caster) {
             return {
                 active: false,
@@ -5419,37 +5506,23 @@
             }
         }
 
-        var pool = scene._targetPool || [];
-        var selecting = pool.length > 0 &&
-            (scene._phase === 'target_select' ||
-             (scene._phase === 'turn_queue' && scene._activeStep &&
-              scene._activeStep.kind === 'action_select_target'));
-        var selectionCaster = (scene._phase === 'turn_queue' &&
-            scene._activeStep && scene._activeStep.battler) ?
-            scene._activeStep.battler : scene._currentBattler;
-        if (!selecting) return inactive(selectionCaster);
-        var selectionTargets = scene._targetAllMode ? pool.slice() :
-            [pool[scene._targetIndex]].filter(Boolean);
+        if (!targetSelection.active) {
+            return inactive(selectorInputBattler(scene));
+        }
+        var selectionTargets = targetSelection.selectedTargets.slice();
         return {
             active: true,
-            caster: selectionCaster,
+            caster: targetSelection.caster,
             targets: selectionTargets,
-            participants: [selectionCaster].concat(selectionTargets)
+            participants: [targetSelection.caster].concat(selectionTargets)
         };
     }
 
     function selectBattlePresentation(scene) {
         var turnOwner = scene ? (scene._currentBattler || null) : null;
-        var selectingBattler = null;
-        if (scene && scene._pendingTargetAction &&
-                scene._targetPool && scene._targetPool.length > 0) {
-            if (scene._phase === 'turn_queue' && scene._activeStep &&
-                    scene._activeStep.kind === 'action_select_target') {
-                selectingBattler = scene._activeStep.battler || null;
-            } else if (scene._phase === 'target_select') {
-                selectingBattler = turnOwner;
-            }
-        }
+        var inputBattler = selectorInputBattler(scene);
+        var targetSelection = selectorTargetSelection(scene);
+        var selectingBattler = targetSelection.caster;
         var allySelectionActive = !!(scene &&
             (scene._phase === 'command' ||
              scene._phase === 'target_select' ||
@@ -5457,15 +5530,20 @@
               scene._activeStep.kind === 'action_select_target')));
         var isAllyTurn = !!(turnOwner && turnOwner.isActor &&
             turnOwner.isActor() && turnOwner.isAlive());
-        var participantDimming = selectorParticipantDimming(scene);
+        var participantDimming = selectorParticipantDimming(
+            scene, targetSelection);
         Object.freeze(participantDimming.targets);
         Object.freeze(participantDimming.participants);
         Object.freeze(participantDimming);
         return Object.freeze({
             phase: scene ? (scene._phase || null) : null,
             turnOwner: turnOwner,
+            inputBattler: inputBattler,
             selectingBattler: selectingBattler,
             allySelectionActive: allySelectionActive,
+            commandAvailable: selectorCommandAvailable(
+                scene, inputBattler, targetSelection),
+            targetSelection: targetSelection,
             activeHighlightAlly: (isAllyTurn && allySelectionActive) ?
                 turnOwner : null,
             turnHighlightBattler: (turnOwner && !turnOwner._isPixie &&
@@ -5482,9 +5560,156 @@
             dimming.participants.indexOf(battler) >= 0);
     }
 
+    // Input intent boundary: presentation plugins report what the
+    // player asked for, never which Scene_Battle fields to mutate.
+    // Stale or malformed intents return false and leave state alone.
+    // Valid intents route to the established execution hooks, whose
+    // behavior (costs, audio, animation, queue insertion) is
+    // unchanged by this phase.
+    function dispatchBattleInputIntent(scene, intent) {
+        if (!scene || !intent || typeof intent.type !== 'string') {
+            return false;
+        }
+        var presentation = selectBattlePresentation(scene);
+        var targetSelection = presentation.targetSelection;
+
+        if (intent.type === 'command') {
+            if (!presentation.commandAvailable) return false;
+            if (intent.command === 'attack' &&
+                    typeof scene.onCommandAttack === 'function') {
+                scene.onCommandAttack();
+                return true;
+            }
+            if (intent.command === 'escape' &&
+                    typeof scene.onCommandEscape === 'function') {
+                scene.onCommandEscape();
+                return true;
+            }
+            if ((intent.command === 'magic' ||
+                    intent.command === 'special' ||
+                    intent.command === 'items') &&
+                    typeof scene.onCommandSubmenu === 'function') {
+                scene.onCommandSubmenu(intent.command);
+                return true;
+            }
+            if (intent.command === 'cancel' &&
+                    typeof scene.onCommandCancel === 'function') {
+                scene.onCommandCancel();
+                return true;
+            }
+            return false;
+        }
+
+        if (intent.type === 'submenu_select') {
+            if (!presentation.commandAvailable ||
+                    !isFinite(intent.id) || intent.id <= 0 ||
+                    Math.floor(intent.id) !== intent.id) {
+                return false;
+            }
+            if (intent.mode === 'item' && intent.entryType === 'item' &&
+                    typeof scene.onItemSelected === 'function') {
+                scene.onItemSelected(intent.id);
+                return true;
+            }
+            if (intent.mode === 'special' &&
+                    intent.entryType === 'skill' &&
+                    typeof scene.onSpecialSkillSelected === 'function') {
+                scene.onSpecialSkillSelected(intent.id);
+                return true;
+            }
+            if (intent.mode === 'magic' &&
+                    intent.entryType === 'skill' &&
+                    typeof scene.onMagicSkillSelected === 'function') {
+                scene.onMagicSkillSelected(intent.id);
+                return true;
+            }
+            return false;
+        }
+
+        if (intent.type === 'submenu_cancel') {
+            if (!presentation.commandAvailable) return false;
+            if (presentation.phase === 'turn_queue' &&
+                    typeof scene.onTurnQueueSubmenuCancelled ===
+                        'function') {
+                scene.onTurnQueueSubmenuCancelled();
+                return true;
+            }
+            if (typeof scene.openCommandMenu === 'function') {
+                scene.openCommandMenu();
+                return true;
+            }
+            if (scene._commandWindow) {
+                scene._commandWindow.open();
+                scene._commandWindow.activate();
+                return true;
+            }
+            return false;
+        }
+
+        if (intent.type === 'target_move') {
+            if (!targetSelection.canMove ||
+                    (intent.delta !== -1 && intent.delta !== 1) ||
+                    typeof scene._moveTargetCursor !== 'function') {
+                return false;
+            }
+            scene._moveTargetCursor(intent.delta);
+            return true;
+        }
+
+        if (intent.type === 'target_hover' ||
+                intent.type === 'target_click') {
+            if (!targetSelection.active || !isFinite(intent.index) ||
+                    Math.floor(intent.index) !== intent.index ||
+                    intent.index < 0 ||
+                    intent.index >= targetSelection.pool.length) {
+                return false;
+            }
+            if (intent.type === 'target_click' &&
+                    (targetSelection.allMode ||
+                     targetSelection.selectedIndex === intent.index)) {
+                if (!targetSelection.canConfirm ||
+                        typeof scene._confirmTargetSelection !==
+                            'function') {
+                    return false;
+                }
+                scene._confirmTargetSelection();
+                return true;
+            }
+            if (targetSelection.allMode ||
+                    targetSelection.selectedIndex === intent.index ||
+                    typeof scene._setTargetSelectionIndex !==
+                        'function') {
+                return false;
+            }
+            scene._setTargetSelectionIndex(intent.index);
+            return true;
+        }
+
+        if (intent.type === 'target_confirm') {
+            if (!targetSelection.canConfirm ||
+                    typeof scene._confirmTargetSelection !== 'function') {
+                return false;
+            }
+            scene._confirmTargetSelection();
+            return true;
+        }
+
+        if (intent.type === 'target_cancel') {
+            if (!targetSelection.canCancel ||
+                    typeof scene._cancelTargetSelection !== 'function') {
+                return false;
+            }
+            scene._cancelTargetSelection(!!intent.fromTouch);
+            return true;
+        }
+
+        return false;
+    }
+
     var BattlePresentationSelector = Object.freeze({
         select: selectBattlePresentation,
-        isParticipant: selectorIsParticipant
+        isParticipant: selectorIsParticipant,
+        dispatchInputIntent: dispatchBattleInputIntent
     });
     window.BattlePresentationSelector = BattlePresentationSelector;
 
@@ -5528,7 +5753,8 @@
         getCounterStanceForBattler: getCounterStanceForBattler,
         queueRank: battleHudQueueRank,
         presentationSelector: BattlePresentationSelector,
-        selectPresentation: selectBattlePresentation
+        selectPresentation: selectBattlePresentation,
+        dispatchInputIntent: dispatchBattleInputIntent
     };
 
     window.BattleEngine = engineApi;

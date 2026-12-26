@@ -428,17 +428,26 @@
     var TARGET_DIM_DESAT    = 0.80;
     var TARGET_DIM_TINT     = 0x8a8a8a;
 
-    // Selector phase 1: participant/dimming and turn-ownership
-    // interpretation lives in BattleEngine. BattleUI consumes the
-    // resulting presentation facts and owns only layout, animation,
+    // Selector phases 1-2: participant/dimming, turn-ownership,
+    // and target-selection interpretation lives in BattleEngine.
+    // BattleUI consumes the resulting presentation facts, sends
+    // command input as intents, and owns only layout, animation,
     // opacity/desaturation values, and rendering.
     function battlePresentation(scene) {
         if (!window.BattlePresentationSelector ||
-                typeof BattlePresentationSelector.select !== 'function') {
+                typeof BattlePresentationSelector.select !== 'function' ||
+                typeof BattlePresentationSelector.dispatchInputIntent !==
+                    'function') {
             throw new Error('[BattleUI] BattlePresentationSelector ' +
                 'is required; BattleEngine must load before BattleUI.');
         }
         return BattlePresentationSelector.select(scene);
+    }
+
+    function dispatchBattleInputIntent(scene, intent) {
+        battlePresentation(scene);
+        return BattlePresentationSelector.dispatchInputIntent(
+            scene, intent);
     }
 
     function targetDimContext(scene) {
@@ -2928,14 +2937,16 @@
             }
         }
 
-        var pending = scene._pendingTargetAction;
-        if (pending && scene._targetPool && scene._targetPool.length > 0) {
-            var targets = scene._targetAllMode ? scene._targetPool :
-                [scene._targetPool[scene._targetIndex]].filter(Boolean);
-            if (pending.mpCost && actor) preview(actor, 'mp', -pending.mpCost);
-            targets.forEach(function(target) {
+        var targetSelection = battlePresentation(scene).targetSelection;
+        var pending = targetSelection.action;
+        if (targetSelection.active && pending) {
+            var caster = targetSelection.caster || actor;
+            if (pending.mpCost && caster) {
+                preview(caster, 'mp', -pending.mpCost);
+            }
+            targetSelection.selectedTargets.forEach(function(target) {
                 if (!target || !target.isActor || !target.isActor()) return;
-                var delta = self._estimateActionDelta(pending, actor, target);
+                var delta = self._estimateActionDelta(pending, caster, target);
                 preview(target, 'hp', delta.hp);
                 preview(target, 'mp', delta.mp);
             });
@@ -3012,11 +3023,8 @@
         var current = scene ? battlePresentation(scene).turnOwner : null;
         var activeActor = this._highlightedActor ||
             (current && current.isActor && current.isActor() && current.isAlive() ? current : null);
-        var targetActors = [];
-        if (scene && scene._targetPool && scene._targetPool.length > 0) {
-            targetActors = scene._targetAllMode ? scene._targetPool :
-                [scene._targetPool[scene._targetIndex]].filter(Boolean);
-        }
+        var targetActors = scene ?
+            battlePresentation(scene).targetSelection.selectedTargets : [];
 
         var self = this;
         this._rowSprites.forEach(function(row) {
@@ -4275,9 +4283,14 @@
             _BUI_Scene_Battle_createCommandWindow.call(this);
         }
         if (this._commandWindow) {
-            this._commandWindow.setHandler('magic',   this.onCommandSubmenu.bind(this, 'magic'));
-            this._commandWindow.setHandler('special', this.onCommandSubmenu.bind(this, 'special'));
-            this._commandWindow.setHandler('items',   this.onCommandSubmenu.bind(this, 'items'));
+            var self = this;
+            ['magic', 'special', 'items', 'cancel'].forEach(function(command) {
+                self._commandWindow.setHandler(command, function() {
+                    dispatchBattleInputIntent(self, {
+                        type: 'command', command: command
+                    });
+                });
+            });
         }
     };
 

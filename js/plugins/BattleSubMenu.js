@@ -71,6 +71,9 @@
                 typeof window.BattleEngine.getSkillTpCost !== 'function' ||
                 typeof window.BattleEngine.isSpecialSkill !== 'function' ||
                 typeof window.BattleEngine.isSkillEnabledInBattle !== 'function' ||
+                typeof window.BattleEngine.dispatchInputIntent !== 'function' ||
+                !window.BattlePresentationSelector ||
+                typeof BattlePresentationSelector.select !== 'function' ||
                 typeof Scene_Battle === 'undefined' ||
                 !Scene_Battle.prototype ||
                 typeof Scene_Battle.prototype.create !== 'function' ||
@@ -209,11 +212,9 @@
     function resolveSubmenuBattler(scene, actorOverride) {
         if (actorOverride) return actorOverride;
         if (scene) {
-            if (scene._phase === 'turn_queue' && scene._activeStep && scene._activeStep.battler) {
-                return scene._activeStep.battler;
-            }
-            if (scene._currentBattler) {
-                return scene._currentBattler;
+            var presentation = BattlePresentationSelector.select(scene);
+            if (presentation.inputBattler) {
+                return presentation.inputBattler;
             }
         }
         if (BattleManager && typeof BattleManager.actor === 'function' && BattleManager.actor()) {
@@ -1364,12 +1365,13 @@
 
         this.close();
 
-        if (entry.type === 'item') {
-            if (scene && scene.onItemSelected) scene.onItemSelected(entry.id);
-        } else if (this._mode === 'special') {
-            if (scene && scene.onSpecialSkillSelected) scene.onSpecialSkillSelected(entry.id);
-        } else {
-            if (scene && scene.onMagicSkillSelected) scene.onMagicSkillSelected(entry.id);
+        if (scene) {
+            BattleEngine.dispatchInputIntent(scene, {
+                type: 'submenu_select',
+                mode: this._mode,
+                entryType: entry.type,
+                id: entry.id
+            });
         }
     };
 
@@ -1381,16 +1383,9 @@
         this.close();
         var scene = SceneManager._scene;
         if (!scene) return;
-        if (scene._phase === 'turn_queue' && typeof scene.onTurnQueueSubmenuCancelled === 'function') {
-            scene.onTurnQueueSubmenuCancelled();
-            return;
-        }
-        if (typeof scene.openCommandMenu === 'function') {
-            scene.openCommandMenu();
-        } else if (scene._commandWindow) {
-            scene._commandWindow.open();
-            scene._commandWindow.activate();
-        }
+        BattleEngine.dispatchInputIntent(scene, {
+            type: 'submenu_cancel'
+        });
     };
 
     Sprite_BattleSubMenu.prototype.update = function() {
