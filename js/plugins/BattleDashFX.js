@@ -60,7 +60,7 @@
     // ================================================================
     // Customization — Dash Distance, Speed, Fade & Afterimage Echoes
     // ================================================================
-    var DASH_STOP_DISTANCE       = 120;      // Stop X pixels away from target sprite
+    var DASH_STOP_DISTANCE       = 70;      // Stop X pixels away from target sprite
     var DASH_STOP_OFFSET_Y       = 0;       // Optional vertical offset at stop point
     var DASH_OUT_FRAMES          = 48;      //36 Smooth, unhurried outbound dash duration (frames)
     var DASH_RETURN_FRAMES       = 36;      //24 Smooth, unhurried return dash duration (frames)

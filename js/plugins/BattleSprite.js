@@ -108,7 +108,7 @@
         statusPositive:  { row: 8,  frames: 8, duration: 18, loop: true },
         escape:          { row: 9,  frames: 8, duration: 18, loop: true },
         itemUsage:       { row: 10, frames: 8, duration: 18, loop: false },
-        attack:          { row: 11, frames: 8, duration: 18, loop: true },
+        attack:          { row: 11, frames: 8, duration: 10, loop: true },
         victory:         { row: 12, frames: 8, duration: 20, loop: true },
         dead:            { row: 13, frames: 8, duration: 18,  loop: false, holdOnComplete: true }
     };
@@ -116,7 +116,7 @@
     var LOW_HP_THRESHOLD = 0.30;
     var MAX_ROWS = 32;
 
-    var POSITIVE_STATUS_TAGS = ['regen', 'haste', 'fury', 'immune'];
+    var POSITIVE_STATUS_TAGS = ['regen', 'haste', 'fury', 'immune', 'counter'];
 
     // ================================================================
     // Note tag helpers

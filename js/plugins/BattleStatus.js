@@ -72,7 +72,7 @@
     var REGEN_PERCENT        = 0.10;
     var REGEN_MIN_HEAL       = 1;
 
-    var HASTE_AGI_MULT       = 1.30;
+    var HASTE_AGI_MULT       = 1.20;
     var SLOW_AGI_MULT        = 0.80;
 
     var NEGATIVE_STATUS_TAGS = [
