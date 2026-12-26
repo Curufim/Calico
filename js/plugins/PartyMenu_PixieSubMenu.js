@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.1 PartyMenu_PixieSubMenu: 760x500 elemental point-slot allocation window.
+ * @plugindesc v1.2 PartyMenu_PixieSubMenu: 760x500 elemental point-slot allocation window.
  * @author
  *
  * @help
@@ -101,12 +101,11 @@
         this._rootLayer.visible = false;
         this._scene.addChild(this._rootLayer);
 
-        var backdropBmp = new Bitmap(Graphics.width || 960,
-            Graphics.height || 540);
-        backdropBmp.fillRect(0, 0, backdropBmp.width,
-            backdropBmp.height, 'rgba(38,43,68,0.52)');
-        this._backdrop = new Sprite(backdropBmp);
-        this._rootLayer.addChild(this._backdrop);
+        // No full-screen dim/desaturation backdrop: the drifting
+        // paper background remains at full strength behind Pixie.
+        // Removing the layer also removes one full-screen alpha
+        // composite from every Pixie-menu frame (S24).
+        this._backdrop = null;
 
         this._panel = DC.skin.createNineSlice('img/battle/',
             'pixie_window', {

@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.4.0 DoctrineCore Phase 2 Scene_PartyMenu: Dedicated sprite-driven party scene with 9-slice windows, tiled 3-slice buttons, breathing arrow.png tabs, 2px chasing snake focus, gold inventory cells, and full mouse support.
+ * @plugindesc v1.4.1 DoctrineCore Phase 2 Scene_PartyMenu: Dedicated sprite-driven party scene with seamless drifting paper background, 9-slice windows, tiled 3-slice buttons, breathing arrow.png tabs, 2px chasing snake focus, gold inventory cells, and full mouse support.
  * @author
  *
  * @param Image Directory
@@ -30,9 +30,10 @@
  *   coin.png          - 224x32 animated gold coin sheet, seven 32x32
  *                       frames, gold inventory cells;
  *                       frame 0 settled, one loop after every 9s
- *   party_menu_paper_bg.png - 960x540 light beige pixel-art paper texture
- *                             with gold border details; gradient fallback
- *                             remains if the image is absent
+ *   party_menu_paper_bg.png - seamless light beige pixel-art paper tile;
+ *                             rendered at native size, tiled across the
+ *                             screen, and drifted down-left at 2px/s;
+ *                             gradient fallback remains if absent
  *   empty_icon_frame_mini.png - 48x48 px formation portrait frame
  *
  * FORMATION PORTRAIT: $portrait:<name> -> img/faces/<name>_mini.png;
@@ -171,6 +172,11 @@
     var POPOUT_OFFSET_Y   = 36;
     var COLOR_LERP_SPD    = 0.26;
     var DIMMED_PANEL_OPAC = 148;
+    // Single-layer paper parallax: 2px/s is the diagonal vector
+    // magnitude, so each axis advances sqrt(2)px/s. At 60fps the
+    // fractional origin accumulates and TilingSprite rounds the
+    // rendered tile position to whole pixels (S13/S23/S24).
+    var PAPER_BG_DRIFT_STEP = 2 / Math.sqrt(2) / 60;
     var HOVER_LIFT_Y      = 2;
     var HOVER_TONE        = 13; // +5% brightness (S7)
     var PRESS_DEPTH_Y     = 3;
@@ -424,11 +430,24 @@
         this.addChild(this._bgSprite);
 
         this._paperBgBmp = loadUiBitmap('party_menu_paper_bg');
-        this._paperBgSprite = new Sprite(this._paperBgBmp);
+        this._paperBgDriftX = 0;
+        this._paperBgDriftY = 0;
+        this._paperBgSprite = new TilingSprite(this._paperBgBmp);
+        this._paperBgSprite.move(0, 0, SCREEN_W, SCREEN_H);
         this._paperBgSprite.visible = false;
         this.addChild(this._paperBgSprite);
 
         var self = this;
+        var wrapPaperDrift = function() {
+            var bmp = self._paperBgBmp;
+            if (!bmp || !bmp.isReady() || bmp.width <= 0 ||
+                    bmp.height <= 0) return false;
+            self._paperBgDriftX %= bmp.width;
+            self._paperBgDriftY %= bmp.height;
+            self._paperBgSprite.origin.x = self._paperBgDriftX;
+            self._paperBgSprite.origin.y = self._paperBgDriftY;
+            return true;
+        };
         var syncPaperBackground = function() {
             var bmp = self._paperBgBmp;
             if (!bmp || !bmp.isReady() || bmp.width <= 0 || bmp.height <= 0) {
@@ -437,11 +456,22 @@
             }
             self._paperBgSprite.bitmap = bmp;
             self._paperBgSprite.setFrame(0, 0, bmp.width, bmp.height);
-            self._paperBgSprite.x = 0;
-            self._paperBgSprite.y = 0;
-            self._paperBgSprite.scale.x = SCREEN_W / bmp.width;
-            self._paperBgSprite.scale.y = SCREEN_H / bmp.height;
+            self._paperBgSprite.move(0, 0, SCREEN_W, SCREEN_H);
+            self._paperBgSprite.scale.x = 1;
+            self._paperBgSprite.scale.y = 1;
+            wrapPaperDrift();
             self._paperBgSprite.visible = true;
+        };
+        // Scene_Base.updateChildren reaches this in the main menu
+        // and every subview wrapper, including Pixie/relic overlays
+        // that bypass Scene_PartyMenu.update. TilingSprite renders
+        // tilePosition=-origin, so origin +x/-y moves the paper
+        // down-left. Phase wraps by tile size: bounded state, no
+        // allocation, bitmap redraw, or display-list churn (S24).
+        this._paperBgSprite.update = function() {
+            self._paperBgDriftX += PAPER_BG_DRIFT_STEP;
+            self._paperBgDriftY -= PAPER_BG_DRIFT_STEP;
+            wrapPaperDrift();
         };
         if (this._paperBgBmp && this._paperBgBmp.addLoadListener) {
             this._paperBgBmp.addLoadListener(syncPaperBackground);
@@ -2479,12 +2509,17 @@
 
     Scene_PartyMenu.prototype._updateSubViewGrayscale = function() {
         // Pixie hides the main menu completely like relic grid;
-        // no grayscale presentation remains behind it.
+        // no grayscale/dim presentation remains on the paper
+        // background behind it. Clear immediately on Pixie entry
+        // instead of letting a prior subview filter decay there.
+        var pixieActive = this._activeSubPanel === 'pixie';
         var active = this._activeSubPanel === 'item' ||
             this._activeSubPanel === 'skills' ||
             this._activeSubPanel === 'status';
         if (this._subViewGrayProgress == null) this._subViewGrayProgress = 0;
-        if (active && this._subViewGrayProgress < 1) {
+        if (pixieActive) {
+            this._subViewGrayProgress = 0;
+        } else if (active && this._subViewGrayProgress < 1) {
             this._subViewGrayProgress = Math.min(1, this._subViewGrayProgress + 1 / 12);
         } else if (!active && this._subViewGrayProgress > 0) {
             this._subViewGrayProgress = Math.max(0, this._subViewGrayProgress - 1 / 12);
