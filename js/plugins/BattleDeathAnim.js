@@ -36,7 +36,7 @@
  *
  * @param Battle End Delay
  * @desc Extra frames after last death animation finishes before triggering endBattle.
- * @default 16
+ * @default 0
  *
  * @help
  * BattleDeathAnim.js (v2.0)
@@ -57,11 +57,13 @@
  * and boss deaths also release the soul_departure particle
  * preset (bright core light plus large rainbow motes carried up on
  * a breeze from the body center, no SE) starting just after the
- * anticipation flash. The death effect then stays alive until the
- * preset completes (240f), so the death_anim outro
- * and BattleEndScreen wait for the souls to finish; the shatter
- * itself keeps its original duration. Ally deaths do not release
- * souls. $nodeathanim skips the whole effect including souls.
+ * anticipation flash. When the final enemy soul starts, living
+ * party members begin their victory row alongside it. The death
+ * effect then stays alive until the preset completes (240f), and
+ * BattleEndScreen starts as soon as the last soul finishes; the
+ * shatter itself keeps its original duration. Ally deaths do not
+ * release souls. $nodeathanim skips the whole effect including
+ * souls.
  *
  * Note tags for enemies/actors:
  *   $deathanim:style      (flash, sink, dissolve, glitch, shatter, implode, vaporize)
@@ -102,7 +104,7 @@
     var SHATTER_GRAVITY      = numParam('Shatter Gravity', 0.16);
     var SHATTER_SPEED        = Math.max(0.2, numParam('Shatter Speed', 3.2));
     var GAUGE_SHATTER_DUR    = Math.max(8, numParam('Gauge Shatter Duration', 26));
-    var BATTLE_END_DELAY     = Math.max(0, numParam('Battle End Delay', 16));
+    var BATTLE_END_DELAY     = Math.max(0, numParam('Battle End Delay', 0));
 
     // Soul departure (ParticlePresets.soul_departure): enemy/boss only,
     // starts after anticipation, holds the outro until complete.
@@ -239,10 +241,12 @@
     }
 
     function isBossBattler(battler) {
-        if (!battler || !(battler.isEnemy && battler.isEnemy())) return false;
-        if (typeof window.BattleHUDIsBoss === 'function') {
-            return !!window.BattleHUDIsBoss(battler);
+        if (window.BattlePresentationSelector &&
+                typeof BattlePresentationSelector.isBoss ===
+                    'function') {
+            return BattlePresentationSelector.isBoss(battler);
         }
+        if (!battler || !(battler.isEnemy && battler.isEnemy())) return false;
         return /\$boss\b/i.test(getBattlerNote(battler));
     }
 
@@ -572,6 +576,11 @@
                         registerDeathParticleTag(this._residueTag);
                     }
                 }
+            }
+            var scene = (typeof SceneManager !== 'undefined') ?
+                SceneManager._scene : null;
+            if (scene && scene._maybeStartVictoryPresentation) {
+                scene._maybeStartVictoryPresentation();
             }
         }
 
@@ -918,6 +927,7 @@
             _BDA_Scene_Battle_create.call(this);
         }
         this._deathParticleTags = [];
+        this._victoryPresentationStarted = false;
     };
 
     var _BDA_Scene_Battle_start = Scene_Battle.prototype.start;
@@ -927,6 +937,7 @@
         this._deathOutroTimer = 0;
         this._pendingDeathResult = null;
         this._deathOutroDone = false;
+        this._victoryPresentationStarted = false;
         if (this._battlerSprites) {
             this._battlerSprites.forEach(function(sprite) {
                 if (!sprite) return;
@@ -984,6 +995,72 @@
         return false;
     };
 
+    Scene_Battle.prototype._maybeStartVictoryPresentation = function() {
+        if (this._victoryPresentationStarted || this._phase === 'end') {
+            return false;
+        }
+        if (typeof $gameTroop === 'undefined' || !$gameTroop ||
+                !$gameTroop.members().length || !$gameTroop.isAllDead()) {
+            return false;
+        }
+        if (typeof $gameParty !== 'undefined' && $gameParty &&
+                $gameParty.isAllDead()) {
+            return false;
+        }
+        if (!this._battlerSprites) return false;
+
+        // Victory begins alongside the final soul_departure, not
+        // after every soul has finished. Earlier enemy deaths may
+        // already be complete; every remaining dead enemy must at
+        // least have released its soul. $nodeathanim enemies are
+        // marked finished immediately and do not block the row.
+        for (var i = 0; i < this._battlerSprites.length; i++) {
+            var enemySprite = this._battlerSprites[i];
+            if (!enemySprite || !enemySprite._battler ||
+                    !enemySprite._battler.isEnemy ||
+                    !enemySprite._battler.isEnemy() ||
+                    !enemySprite._battler.isDead()) {
+                continue;
+            }
+            if (enemySprite._deathFinished) continue;
+            if (!enemySprite._deathEffect ||
+                    !enemySprite._deathEffect._soulsStarted) {
+                return false;
+            }
+        }
+
+        this._victoryPresentationStarted = true;
+        for (var j = 0; j < this._battlerSprites.length; j++) {
+            var sp = this._battlerSprites[j];
+            if (!sp || (sp._isLegacySheet && sp._isLegacySheet())) {
+                continue;
+            }
+            if (sp._battler && sp._battler.isActor &&
+                    sp._battler.isActor() && sp._battler.isAlive() &&
+                    sp.playState) {
+                sp.playState('victory');
+            }
+        }
+
+        // Pixie victory travel also starts with the soul so its
+        // 150f sequence completes inside the 240f soul departure
+        // and cannot delay BattleEndScreen after the soul ends.
+        if (!this._pixieEndStarted && window.PixieCore &&
+                PixieCore.isUnlocked() && window.PixieBattle &&
+                PixieBattle.battler && this._spriteFor) {
+            var pixieSprite = this._spriteFor(PixieBattle.battler());
+            if (pixieSprite && pixieSprite.startEndSequence) {
+                this._pixieEndStarted = true;
+                this._pixieEndHold = true;
+                pixieSprite.startEndSequence('victory');
+                var gauge = this._gaugeFor ?
+                    this._gaugeFor(PixieBattle.battler()) : null;
+                if (gauge) gauge.visible = false;
+            }
+        }
+        return true;
+    };
+
     Scene_Battle.prototype._checkDeathOutroCondition = function() {
         if (this._phase === 'death_anim' || this._phase === 'end') return false;
         var hasEnemies = typeof $gameTroop !== 'undefined' && $gameTroop && $gameTroop.members().length > 0;
@@ -1037,6 +1114,9 @@
                 }
             });
         }
+        if (result === 'victory') {
+            this._maybeStartVictoryPresentation();
+        }
     };
 
     var _BDA_Scene_Battle_update = Scene_Battle.prototype.update;
@@ -1053,6 +1133,28 @@
                     this._deathOutroDone = true;
                     if (typeof this.endBattle === 'function') {
                         this.endBattle(res);
+                    }
+                    if (res === 'victory' && this._phase === 'end') {
+                        // Battle End Delay is zero and the last soul
+                        // has just completed. Do not add BattleEngine's
+                        // generic 20f outro before BattleEndScreen.
+                        // Pixie normally started with the soul and is
+                        // already done; if a no-soul/short death left
+                        // its sequence running, its updateEndPhase
+                        // hold remains authoritative.
+                        this._outroTimer = 0;
+                        var pixieSprite = null;
+                        if (window.PixieBattle && PixieBattle.battler &&
+                                this._spriteFor) {
+                            pixieSprite = this._spriteFor(
+                                PixieBattle.battler());
+                        }
+                        var pixieDone = !this._pixieEndHold ||
+                            !pixieSprite || !pixieSprite.endSequenceDone ||
+                            pixieSprite.endSequenceDone();
+                        if (pixieDone && this.updateEndPhase) {
+                            this.updateEndPhase();
+                        }
                     }
                 }
             }

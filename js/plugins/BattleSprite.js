@@ -887,7 +887,9 @@
     // ================================================================
     var _BS_Scene_endBattle = Scene_Battle.prototype.endBattle;
     Scene_Battle.prototype.endBattle = function(result) {
-        if (result === 'victory' || result === 'escape') {
+        if ((result === 'victory' &&
+                !this._victoryPresentationStarted) ||
+                result === 'escape') {
             var stateName = (result === 'victory') ? 'victory' : 'escape';
             for (var i = 0; i < this._battlerSprites.length; i++) {
                 var sp = this._battlerSprites[i];

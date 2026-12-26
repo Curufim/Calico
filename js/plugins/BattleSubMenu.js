@@ -74,6 +74,7 @@
                 typeof window.BattleEngine.dispatchInputIntent !== 'function' ||
                 !window.BattlePresentationSelector ||
                 typeof BattlePresentationSelector.select !== 'function' ||
+                typeof BattlePresentationSelector.battler !== 'function' ||
                 typeof Scene_Battle === 'undefined' ||
                 !Scene_Battle.prototype ||
                 typeof Scene_Battle.prototype.create !== 'function' ||
@@ -830,6 +831,7 @@
         }
 
         if (!actor) return list;
+        var actorFacts = BattlePresentationSelector.battler(actor);
         var skills = actor.skills ? actor.skills() : [];
 
         for (var s = 0; s < skills.length; s++) {
@@ -865,7 +867,7 @@
                 costText: costLabel,
                 mpCost: mpCost,
                 tpCost: tpCost,
-                enabled: !!(canUse && !(mode === 'magic' && actor.hasSvStatus && actor.hasSvStatus('silence'))),
+                enabled: !!(canUse && !(mode === 'magic' && actorFacts.silenced)),
                 category: resolveEntryCategory(sk, mode)
             });
         }

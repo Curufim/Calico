@@ -69,12 +69,11 @@
                 typeof Scene_Battle.prototype.terminate !== 'function') {
             errors.push('BattleEngine Scene_Battle hooks are unavailable');
         }
-        if (!window.BattleHUDIsBoss ||
-                typeof window.BattleHUDIsBoss !== 'function') {
-            errors.push('BattleUI boss API is unavailable');
-        }
         if (!window.BattlePresentationSelector ||
-                typeof BattlePresentationSelector.select !== 'function') {
+                typeof BattlePresentationSelector.select !== 'function' ||
+                typeof BattlePresentationSelector.battler !== 'function' ||
+                typeof BattlePresentationSelector.troopMembers !==
+                    'function') {
             errors.push('BattlePresentationSelector is unavailable');
         }
         if (errors.length > 0) {
@@ -86,6 +85,10 @@
     }
 
     validateRequiredBattleHooks();
+
+    function battlerPresentation(battler) {
+        return BattlePresentationSelector.battler(battler);
+    }
 
     var params = PluginManager.parameters('BattleEnemyHealth');
     var HEART_DIR       = String(params['Heart Directory']     || 'img/battle/');
@@ -139,7 +142,6 @@
     var HP_TRAIL_LERP_SPEED  = 0.06;
     var HP_TRAIL_HOLD_FRAMES = 14;
     var HP_TRAIL_OPACITY     = 130;
-    var LOW_HP_THRESHOLD     = 0.3;
     var LOW_HP_PULSE_SPEED   = 0.14;
     var LOW_HP_OPACITY_DELTA = 95;
     var HP_RATIO_EPSILON     = 0.001;
@@ -418,13 +420,18 @@
         }
     };
 
-    Sprite_EnemyHearts.prototype._targetRatio = function() {
-        if (!this._battler || this._battler.isDead() || this._battler.mhp <= 0) return 0;
-        return Math.max(0, Math.min(1, this._battler.hp / this._battler.mhp));
+    Sprite_EnemyHearts.prototype._facts = function() {
+        return battlerPresentation(this._battler);
     };
 
-    Sprite_EnemyHearts.prototype._layers = function() {
-        var maxHP = this._battler.mhp;
+    Sprite_EnemyHearts.prototype._targetRatio = function(facts) {
+        facts = facts || this._facts();
+        return facts.dead ? 0 : facts.hpRatio;
+    };
+
+    Sprite_EnemyHearts.prototype._layers = function(facts) {
+        facts = facts || this._facts();
+        var maxHP = facts.mhp;
         var cacheKey = maxHP + '|' + HEART_SIZE + '|' + HEART_GAP +
             '|' + LAYER_COLORS.join(',');
         if (this._layerCacheKey === cacheKey && this._layerCache) {
@@ -450,12 +457,14 @@
     // extends left by its content width (see _refreshLayerLabel).
     // Single-layer enemies have no numeral gauge, so the status
     // row starts at the hearts row left edge instead.
-    Sprite_EnemyHearts.prototype._statusRowLeftX = function() {
-        var layers = this._layers();
+    Sprite_EnemyHearts.prototype._statusRowLeftX = function(facts) {
+        facts = facts || this._facts();
+        var layers = this._layers(facts);
         if (layers.length === 0) return 0;
         // Display ratio, matching _refreshLayerLabel's rendered
         // gauge during HP lerp (settles to the target layer).
-        var rounded = this._roundedHPFromRatio(this._displayRatio);
+        var rounded = this._roundedHPFromRatio(
+            this._displayRatio, facts);
         var layer = this._visibleLayer(rounded, layers) || layers[0];
         var layerSpan = layer.maxHearts * HEART_SIZE +
             (layer.maxHearts - 1) * HEART_GAP;
@@ -469,17 +478,17 @@
         return heartsStartX - 4 - contentW;
     };
 
-    Sprite_EnemyHearts.prototype._isBoss = function() {
-        return !!(window.BattleHUDIsBoss &&
-            window.BattleHUDIsBoss(this._battler));
+    Sprite_EnemyHearts.prototype._isBoss = function(facts) {
+        return !!(facts || this._facts()).isBoss;
     };
 
     // Bosses keep the status row (OP order 2026-12-24) in the
     // regular slot above the hidden hearts/action gauge, but the
     // hearts, layer label, exact HP and ticks stay suppressed:
     // boss HP reads only from the BattleUI boss gauge + ??/??.
-    Sprite_EnemyHearts.prototype._applyBossSuppression = function() {
-        if (!this._isBoss()) return;
+    Sprite_EnemyHearts.prototype._applyBossSuppression =
+            function(facts) {
+        if (!this._isBoss(facts)) return;
         this._shadowSprite.visible = false;
         this._trailSprite.visible = false;
         this._layerSprite.visible = false;
@@ -490,13 +499,15 @@
         }
     };
 
-    Sprite_EnemyHearts.prototype._refreshStatusIcons = function() {
+    Sprite_EnemyHearts.prototype._refreshStatusIcons =
+            function(facts) {
         if (!this._statusSprite || !this._statusSprite.bitmap) return;
+        facts = facts || this._facts();
         // Boss: no layer gauge, so the row starts at the hearts
         // span left edge (aligned with the action gauge below).
-        this._statusSprite.x = this._isBoss() ? 0 :
-            this._statusRowLeftX();
-        if (!this._battler || !this._battler.isAlive()) {
+        this._statusSprite.x = facts.isBoss ? 0 :
+            this._statusRowLeftX(facts);
+        if (!facts.alive) {
             this._statusIconCount = 0;
             this._statusPageCount = 1;
             this._statusSprite.opacity = 255;
@@ -508,14 +519,7 @@
             return;
         }
 
-        var states = this._battler.states ? this._battler.states() : [];
-        var allIcons = [];
-        for (var i = 0; i < states.length; i++) {
-            var st = states[i];
-            if (st && st.iconIndex > 0) {
-                allIcons.push(st.iconIndex);
-            }
-        }
+        var allIcons = facts.statusIcons;
         this._statusIconCount = allIcons.length;
         var pageCount = Math.max(1,
             Math.ceil(allIcons.length / ENEMY_STATUS_MAX_ICONS));
@@ -568,11 +572,13 @@
         bmp._setDirty();
     };
 
-    Sprite_EnemyHearts.prototype._roundedHPFromRatio = function(ratio) {
-        if (!this._battler || this._battler.isDead() || ratio <= 0) return 0;
-        var approxHP = ratio * this._battler.mhp;
+    Sprite_EnemyHearts.prototype._roundedHPFromRatio =
+            function(ratio, facts) {
+        facts = facts || this._facts();
+        if (facts.dead || ratio <= 0) return 0;
+        var approxHP = ratio * facts.mhp;
         var r = Math.round(approxHP / 5) * 5;
-        return Math.max(5, Math.min(this._battler.mhp, r));
+        return Math.max(5, Math.min(facts.mhp, r));
     };
 
     Sprite_EnemyHearts.prototype._renderHeartsToBitmap = function(targetBmp, roundedHP, layers, silhouette) {
@@ -721,8 +727,10 @@
         return false;
     };
 
-    Sprite_EnemyHearts.prototype._refreshExactHp = function(show) {
-        var key = show ? this._battler.hp + '/' + this._battler.mhp : '';
+    Sprite_EnemyHearts.prototype._refreshExactHp =
+            function(show, facts) {
+        facts = facts || this._facts();
+        var key = show ? facts.hp + '/' + facts.mhp : '';
         this._exactSprite.visible = !!show;
         // N50: exact HP (x46..110) overlapped the status row
         // (y-26..-2) at 2+ icons. With icons present it rides
@@ -805,8 +813,9 @@
         });
     };
 
-    Sprite_EnemyHearts.prototype._redraw = function() {
-        if (this._battler.isDead() || this._displayRatio <= 0) {
+    Sprite_EnemyHearts.prototype._redraw = function(facts) {
+        facts = facts || this._facts();
+        if (facts.dead || this._displayRatio <= 0) {
             this._lastRenderedKey = null;
             this._activeHeartCount = 0;
             this._heartBasePositions = [];
@@ -818,16 +827,18 @@
             return;
         }
 
-        var layers = this._layers();
-        var dispRounded = this._roundedHPFromRatio(this._displayRatio);
-        var trailRounded = this._roundedHPFromRatio(this._trailRatio);
+        var layers = this._layers(facts);
+        var dispRounded = this._roundedHPFromRatio(
+            this._displayRatio, facts);
+        var trailRounded = this._roundedHPFromRatio(
+            this._trailRatio, facts);
         // N51: readiness in the render key. Before the heart
         // sheets load, placeholder squares render; without this
         // the key latched and placeholders stayed until HP
         // changed. The ready flip now forces one real redraw.
         var heartsReady = BASE_FULL.isReady() && BASE_HALF.isReady() &&
             BASE_EMPTY.isReady();
-        var key = this._battler.mhp + '|' + dispRounded + '|' +
+        var key = facts.mhp + '|' + dispRounded + '|' +
             trailRounded + '|' + (heartsReady ? 'ready' : 'loading');
 
         if (key === this._lastRenderedKey) return;
@@ -848,9 +859,11 @@
         }
     };
 
-    Sprite_EnemyHearts.prototype._updateHeartCascade = function(isLowHp) {
+    Sprite_EnemyHearts.prototype._updateHeartCascade =
+            function(isLowHp, facts) {
+        facts = facts || this._facts();
         var count = this._activeHeartCount || 0;
-        if (count <= 0 || this._battler.isDead() || this._displayRatio <= 0) {
+        if (count <= 0 || facts.dead || this._displayRatio <= 0) {
             for (var k = 0; k < MAX_HEARTS; k++) {
                 this._heartSprites[k].scale.x = 1;
                 this._heartSprites[k].scale.y = 1;
@@ -959,7 +972,8 @@
     };
 
     Sprite_EnemyHearts.prototype.update = function() {
-        if (this._battler.isDead()) {
+        var facts = this._facts();
+        if (facts.dead) {
             this._deathFadeTimer = (this._deathFadeTimer || 0) + 1;
             var p = Math.min(1, this._deathFadeTimer / HEARTS_DEATH_FADE_FRAMES);
             this.opacity = Math.max(0, Math.round(255 * (1 - p)));
@@ -968,8 +982,8 @@
                 this.x = Math.round(this._battlerSprite.x - SLOT_SPAN / 2);
             }
             this.visible = this.opacity > 0;
-            this._refreshStatusIcons();
-            this._applyBossSuppression();
+            this._refreshStatusIcons(facts);
+            this._applyBossSuppression(facts);
             return;
         }
         this._deathFadeTimer = 0;
@@ -988,7 +1002,7 @@
 
         var introComplete = this._introHudAlpha >= 255;
 
-        var targetRatio = this._targetRatio();
+        var targetRatio = this._targetRatio(facts);
         var prevDisplay = this._displayRatio;
         var diff = targetRatio - this._displayRatio;
 
@@ -1014,14 +1028,14 @@
                 : this._trailRatio - trailDiff * HP_TRAIL_LERP_SPEED;
         }
 
-        var isLowHp = introComplete && targetRatio > 0 && targetRatio <= LOW_HP_THRESHOLD;
+        var isLowHp = introComplete && facts.lowHp;
         this._pulseFrame = isLowHp ? this._pulseFrame + 1 : 0;
-        this._redraw();
-        this._updateHeartCascade(isLowHp);
+        this._redraw(facts);
+        this._updateHeartCascade(isLowHp, facts);
 
         var scene = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
         var targeted = this._isTargetedOrHovered(scene);
-        var isBoss = this._isBoss();
+        var isBoss = facts.isBoss;
         var dimCtx = window.BattleTargetDimContext ?
             window.BattleTargetDimContext(scene) : null;
         if (dimCtx && dimCtx.active &&
@@ -1036,16 +1050,16 @@
         // child opacities (shadow, trail, page-flip dip) stand.
         this.opacity = this._introHudAlpha;
         this._targetTicks.visible = false;
-        this._refreshStatusIcons();
-        this._refreshExactHp(targeted && !isBoss);
-        this._applyBossSuppression();
+        this._refreshStatusIcons(facts);
+        this._refreshExactHp(targeted && !isBoss, facts);
+        this._applyBossSuppression(facts);
 
         if (this._battlerSprite) {
             this.x = Math.round(this._battlerSprite.x - SLOT_SPAN / 2);
             this.y = Math.round(this._battlerSprite.y + HEARTS_Y_OFFSET);
             // Boss container stays visible for the status row;
             // _applyBossSuppression hides the hearts themselves.
-            this.visible = this._battlerSprite.visible && this._battler.isAlive();
+            this.visible = this._battlerSprite.visible && facts.alive;
         }
     };
 
@@ -1058,7 +1072,8 @@
         this._enemyHeartsSprites = [];
         var self = this;
         if (!this._battleField) return;
-        $gameTroop.members().forEach(function(enemy) {
+        BattlePresentationSelector.troopMembers()
+                .forEach(function(enemy) {
             var sp = self._spriteFor ? self._spriteFor(enemy) : null;
             if (sp) {
                 var hearts = new Sprite_EnemyHearts(enemy, sp);

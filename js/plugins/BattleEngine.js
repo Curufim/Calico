@@ -139,10 +139,6 @@
             globals: [
                 { name: 'Window_BattleCommand', type: 'function' },
                 {
-                    name: 'BattleHUDActionSpeedState',
-                    type: 'function'
-                },
-                {
                     name: 'BattleHUDActionSpeedPalettes',
                     type: 'object'
                 }
@@ -2026,8 +2022,7 @@
     var _enemyGaugeBitmapCache = {};
 
     function enemyActionSpeedState(battler) {
-        if (window.BattleHUDActionSpeedState) return BattleHUDActionSpeedState(battler);
-        return 'normal';
+        return selectorBattlerFacts(battler).speedState;
     }
     function enemyActionPalette(state) {
         var palettes = window.BattleHUDActionSpeedPalettes || {
@@ -2163,8 +2158,8 @@
     };
 
     Sprite_ChargeGauge.prototype._getTargetRatio = function() {
-        if (!this._battler || (this._battler.hasFled && this._battler.hasFled())) return 0;
-        return Math.max(0, Math.min(1, this._battler._charge || 0));
+        var facts = selectorBattlerFacts(this._battler);
+        return facts.fled ? 0 : facts.chargeRatio;
     };
 
     Sprite_ChargeGauge.prototype._spawnParticles = function(count, speedYMin, speedYMax, life) {
@@ -2212,12 +2207,13 @@
 
     Sprite_ChargeGauge.prototype.update = function() {
         Sprite.prototype.update.call(this);
-        if (this._battler && this._battler.hasFled && this._battler.hasFled()) {
+        var battlerFacts = selectorBattlerFacts(this._battler);
+        if (battlerFacts.fled) {
             this.visible = false;
             return;
         }
 
-        var nextSpeedState = enemyActionSpeedState(this._battler);
+        var nextSpeedState = battlerFacts.speedState;
         if (nextSpeedState !== this._speedState) {
             this._prevSpeedState = this._speedState;
             this._speedState = nextSpeedState;
@@ -2301,7 +2297,7 @@
             this._flashSprite.opacity = Math.round(180 * this._flashTimer / 12);
         } else this._flashSprite.visible = false;
         this._updateParticles();
-        this._drawQueuePip(battleHudQueueRank(this._battler));
+        this._drawQueuePip(battlerFacts.queueRank);
 
         this._targetTicks.visible = false;
 
@@ -2316,7 +2312,7 @@
         if (this._battlerSprite) {
             this.x = Math.round(this._battlerSprite.x);
             this.y = Math.round(this._battlerSprite.y + ENEMY_ACTION_OFFSET_Y);
-            this.visible = this._battlerSprite.visible && this._battler.isAlive();
+            this.visible = this._battlerSprite.visible && battlerFacts.alive;
         }
     };
 
@@ -5333,19 +5329,266 @@
     }
 
     // ================================================================
-    // Battle presentation selector (phases 1-2)
+    // Battle presentation selector (phases 1-3)
     // BattleEngine owns battle-state interpretation. BattleUI and
     // other presentation plugins consume these facts instead of
-    // reconstructing participant, dimming, turn-ownership, and
-    // target-selection rules from Scene_Battle internals. Input
-    // producers likewise send intents through the dispatcher below;
-    // BattleEngine validates the current state before routing an
-    // intent to the existing command/submenu/target execution hooks.
-    // Later selector phases can add boss, gauge, and status facts
-    // here without changing the consumer boundary.
+    // reconstructing participant, dimming, turn-ownership,
+    // target-selection, boss, gauge, and status rules from
+    // Scene_Battle or battler internals. Input producers likewise
+    // send intents through the dispatcher below; BattleEngine
+    // validates the current state before routing an intent to the
+    // existing command/submenu/target execution hooks.
     // ================================================================
     function selectorIsEnemy(battler) {
         return !!(battler && battler.isEnemy && battler.isEnemy());
+    }
+
+    function selectorIsActor(battler) {
+        return !!(battler && battler.isActor && battler.isActor());
+    }
+
+    function selectorNumber(value) {
+        var number = Number(value);
+        return isFinite(number) ? number : 0;
+    }
+
+    function selectorRatio(value, max) {
+        max = selectorNumber(max);
+        if (max <= 0) return 0;
+        return Math.max(0, Math.min(1, selectorNumber(value) / max));
+    }
+
+    function selectorPartyMembers() {
+        if (typeof $gameParty === 'undefined' || !$gameParty) return [];
+        if ($gameParty.formationMembers) {
+            return $gameParty.formationMembers().filter(function(member) {
+                return !!member;
+            });
+        }
+        return $gameParty.battleMembers ?
+            $gameParty.battleMembers().slice() : [];
+    }
+
+    function selectorBattleMembers() {
+        if (typeof $gameParty === 'undefined' || !$gameParty ||
+                !$gameParty.battleMembers) {
+            return [];
+        }
+        return $gameParty.battleMembers().slice();
+    }
+
+    function selectorTroopMembers() {
+        if (typeof $gameTroop === 'undefined' || !$gameTroop ||
+                !$gameTroop.members) {
+            return [];
+        }
+        return $gameTroop.members().slice();
+    }
+
+    function selectorIsBoss(battler) {
+        if (!selectorIsEnemy(battler)) return false;
+        var data = (typeof $dataEnemies !== 'undefined' &&
+            battler._enemyId) ? $dataEnemies[battler._enemyId] : null;
+        var note = data && data.note ? String(data.note) : '';
+        return /\$boss\b/i.test(note);
+    }
+
+    function selectorFindBoss() {
+        var members = selectorTroopMembers().filter(function(enemy) {
+            return enemy && enemy.isAlive && enemy.isAlive() &&
+                selectorIsBoss(enemy);
+        });
+        members.sort(function(a, b) {
+            return selectorNumber(b.mhp) - selectorNumber(a.mhp);
+        });
+        return members[0] || null;
+    }
+
+    function selectorSpeedState(battler) {
+        if (!battler || !battler.hasSvStatus) return 'normal';
+        var haste = battler.hasSvStatus('haste');
+        var slow = battler.hasSvStatus('slow');
+        if (haste && slow) {
+            // BattleStatus enforces exclusivity on application;
+            // if a stale pair reaches presentation, last applied
+            // wins exactly as in the AGI calculation.
+            var order = battler._svStatusOrder || [];
+            return order.indexOf('slow') > order.indexOf('haste') ?
+                'slow' : 'haste';
+        }
+        if (haste) return 'haste';
+        if (slow) return 'slow';
+        return 'normal';
+    }
+
+    function selectorRankedBattlers() {
+        return selectorBattleMembers().concat(selectorTroopMembers())
+            .filter(function(battler) {
+                return battler && battler.isAlive && battler.isAlive() &&
+                    (!battler.hasFled || !battler.hasFled());
+            }).sort(function(a, b) {
+                return selectorNumber(b._charge) -
+                    selectorNumber(a._charge);
+            });
+    }
+
+    function selectorQueueRank(battler, rankedBattlers) {
+        if (!battler || battler._isPixie || !battler.isAlive ||
+                !battler.isAlive()) {
+            return 0;
+        }
+        var ranked = rankedBattlers || selectorRankedBattlers();
+        var index = ranked.indexOf(battler);
+        return index >= 0 && index < 3 &&
+            selectorNumber(battler._charge) >= 0.5 ? index + 1 : 0;
+    }
+
+    function selectorBattlerFacts(battler, rankedBattlers) {
+        if (!battler) {
+            return Object.freeze({
+                battler: null,
+                actorId: 0,
+                enemyId: 0,
+                name: '',
+                isActor: false,
+                isEnemy: false,
+                isPixie: false,
+                isBoss: false,
+                alive: false,
+                dead: false,
+                fled: false,
+                guarding: false,
+                hp: 0,
+                mhp: 0,
+                hpRatio: 0,
+                lowHp: false,
+                mp: 0,
+                mmp: 0,
+                mpRatio: 0,
+                charge: 0,
+                chargeRatio: 0,
+                chargeFull: false,
+                ready: false,
+                queueRank: 0,
+                speedState: 'normal',
+                states: Object.freeze([]),
+                svStatuses: Object.freeze([]),
+                silenced: false,
+                statusIcons: Object.freeze([]),
+                partyStatusIcons: Object.freeze([])
+            });
+        }
+        var hp = selectorNumber(battler.hp);
+        var mhp = selectorNumber(battler.mhp);
+        var mp = selectorNumber(battler.mp);
+        var mmp = selectorNumber(battler.mmp);
+        var charge = selectorNumber(battler._charge);
+        var hpRatio = selectorRatio(hp, mhp);
+        var dead = !!(battler.isDead && battler.isDead());
+        var alive = !!(battler.isAlive && battler.isAlive());
+        var states = (battler.states ? battler.states() : [])
+            .filter(Boolean)
+            .map(function(state) {
+                return Object.freeze({
+                    id: selectorNumber(state.id),
+                    iconIndex: selectorNumber(state.iconIndex),
+                    name: state.name ? String(state.name) : ''
+                });
+            });
+        var svStatusTurns = battler._svStatusTurns || {};
+        var svStatusTags = [];
+        (battler._svStatusOrder || []).forEach(function(tag) {
+            if (selectorNumber(svStatusTurns[tag]) > 0 &&
+                    svStatusTags.indexOf(tag) < 0) {
+                svStatusTags.push(tag);
+            }
+        });
+        Object.keys(svStatusTurns).forEach(function(tag) {
+            if (selectorNumber(svStatusTurns[tag]) > 0 &&
+                    svStatusTags.indexOf(tag) < 0) {
+                svStatusTags.push(tag);
+            }
+        });
+        var svStatuses = svStatusTags.map(function(tag) {
+            return Object.freeze({
+                tag: String(tag),
+                turns: selectorNumber(svStatusTurns[tag])
+            });
+        });
+        var statusIcons = states.filter(function(state) {
+            return state.iconIndex > 0;
+        }).map(function(state) { return state.iconIndex; });
+        var partyStatusIcons = states.filter(function(state) {
+            return state.iconIndex > 0 && state.id !== 1;
+        }).map(function(state) { return state.iconIndex; });
+        return Object.freeze({
+            battler: battler,
+            actorId: selectorNumber(battler._actorId),
+            enemyId: selectorNumber(battler._enemyId),
+            name: battler.name ? String(battler.name()) : '',
+            isActor: selectorIsActor(battler),
+            isEnemy: selectorIsEnemy(battler),
+            isPixie: !!battler._isPixie,
+            isBoss: selectorIsBoss(battler),
+            alive: alive,
+            dead: dead,
+            fled: !!(battler.hasFled && battler.hasFled()),
+            guarding: !!(battler._guarding ||
+                (battler.isGuard && battler.isGuard())),
+            hp: hp,
+            mhp: mhp,
+            hpRatio: hpRatio,
+            lowHp: !dead && hpRatio > 0 && hpRatio <= 0.30,
+            mp: mp,
+            mmp: mmp,
+            mpRatio: selectorRatio(mp, mmp),
+            charge: charge,
+            chargeRatio: Math.max(0, Math.min(1, charge)),
+            chargeFull: charge >= 1,
+            ready: !dead && charge >= 1,
+            queueRank: selectorQueueRank(battler, rankedBattlers),
+            speedState: selectorSpeedState(battler),
+            states: Object.freeze(states),
+            svStatuses: Object.freeze(svStatuses),
+            silenced: !!(battler.hasSvStatus &&
+                battler.hasSvStatus('silence')),
+            statusIcons: Object.freeze(statusIcons),
+            partyStatusIcons: Object.freeze(partyStatusIcons)
+        });
+    }
+
+    function selectorBossFacts(scene, rankedBattlers) {
+        var boss = selectorFindBoss();
+        var facts = selectorBattlerFacts(boss, rankedBattlers);
+        return Object.freeze({
+            active: !!boss,
+            battler: boss,
+            facts: facts,
+            name: facts.name,
+            hpRatio: facts.hpRatio,
+            numericLabel: boss ? '??/??' : '',
+            exactHpHidden: true,
+            revealReady: !scene || !scene._phase ||
+                scene._phase !== 'start'
+        });
+    }
+
+    function selectorPartyTpFacts() {
+        var value = (typeof $gameParty !== 'undefined' && $gameParty &&
+            $gameParty.groupTp) ? selectorNumber($gameParty.groupTp()) : 0;
+        return Object.freeze({
+            value: value,
+            max: 999,
+            ratio: selectorRatio(value, 999),
+            segments: value >= 999 ? 3 :
+                value >= 666 ? 2 : value >= 333 ? 1 : 0
+        });
+    }
+
+    function selectorBattlerFactList(members, rankedBattlers) {
+        return Object.freeze(members.map(function(member) {
+            return selectorBattlerFacts(member, rankedBattlers);
+        }));
     }
 
     function selectorInputBattler(scene) {
@@ -5535,11 +5778,18 @@
         Object.freeze(participantDimming.targets);
         Object.freeze(participantDimming.participants);
         Object.freeze(participantDimming);
+        var partyMembers = selectorPartyMembers();
+        var battleMembers = selectorBattleMembers();
+        var troopMembers = selectorTroopMembers();
+        var rankedBattlers = selectorRankedBattlers();
         return Object.freeze({
             phase: scene ? (scene._phase || null) : null,
             turnOwner: turnOwner,
+            turnOwnerFacts: selectorBattlerFacts(
+                turnOwner, rankedBattlers),
             inputBattler: inputBattler,
             selectingBattler: selectingBattler,
+            partyChoosingTarget: selectorIsActor(selectingBattler),
             allySelectionActive: allySelectionActive,
             commandAvailable: selectorCommandAvailable(
                 scene, inputBattler, targetSelection),
@@ -5551,7 +5801,18 @@
                 (!turnOwner.isAlive || turnOwner.isAlive()) &&
                 (!turnOwner.hasFled || !turnOwner.hasFled())) ?
                 turnOwner : null,
-            participantDimming: participantDimming
+            participantDimming: participantDimming,
+            partyMembers: Object.freeze(partyMembers),
+            battleMembers: Object.freeze(battleMembers),
+            troopMembers: Object.freeze(troopMembers),
+            party: selectorBattlerFactList(
+                partyMembers, rankedBattlers),
+            battleParty: selectorBattlerFactList(
+                battleMembers, rankedBattlers),
+            troop: selectorBattlerFactList(
+                troopMembers, rankedBattlers),
+            boss: selectorBossFacts(scene, rankedBattlers),
+            partyTp: selectorPartyTpFacts()
         });
     }
 
@@ -5708,6 +5969,14 @@
 
     var BattlePresentationSelector = Object.freeze({
         select: selectBattlePresentation,
+        battler: selectorBattlerFacts,
+        isBoss: selectorIsBoss,
+        findBoss: selectorFindBoss,
+        boss: selectorBossFacts,
+        partyTp: selectorPartyTpFacts,
+        partyMembers: selectorPartyMembers,
+        battleMembers: selectorBattleMembers,
+        troopMembers: selectorTroopMembers,
         isParticipant: selectorIsParticipant,
         dispatchInputIntent: dispatchBattleInputIntent
     });

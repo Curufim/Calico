@@ -222,7 +222,6 @@
     var BAR_TRAIL_LERP_SPEED  = 0.06;
     var BAR_TRAIL_HOLD_FRAMES = 14;
     var BAR_TRAIL_OPACITY     = 130;
-    var LOW_HP_THRESHOLD      = 0.30;
     var LOW_HP_PULSE_SPEED    = 0.10;
     var LOW_HP_OPACITY_DELTA  = 35;
     var HURT_PORTRAIT_FADE_FRAMES = 12; // 200ms standard transition
@@ -428,20 +427,30 @@
     var TARGET_DIM_DESAT    = 0.80;
     var TARGET_DIM_TINT     = 0x8a8a8a;
 
-    // Selector phases 1-2: participant/dimming, turn-ownership,
-    // and target-selection interpretation lives in BattleEngine.
-    // BattleUI consumes the resulting presentation facts, sends
-    // command input as intents, and owns only layout, animation,
-    // opacity/desaturation values, and rendering.
-    function battlePresentation(scene) {
+    // Selector phases 1-3: participant/dimming, turn-ownership,
+    // target-selection, boss, gauge, and status interpretation
+    // lives in BattleEngine. BattleUI consumes the resulting
+    // presentation facts, sends command input as intents, and owns
+    // only layout, animation, opacity/desaturation values, and
+    // rendering.
+    function requireBattlePresentationSelector() {
         if (!window.BattlePresentationSelector ||
                 typeof BattlePresentationSelector.select !== 'function' ||
+                typeof BattlePresentationSelector.battler !== 'function' ||
                 typeof BattlePresentationSelector.dispatchInputIntent !==
                     'function') {
             throw new Error('[BattleUI] BattlePresentationSelector ' +
                 'is required; BattleEngine must load before BattleUI.');
         }
-        return BattlePresentationSelector.select(scene);
+        return BattlePresentationSelector;
+    }
+
+    function battlePresentation(scene) {
+        return requireBattlePresentationSelector().select(scene);
+    }
+
+    function battlerPresentation(battler) {
+        return requireBattlePresentationSelector().battler(battler);
     }
 
     function dispatchBattleInputIntent(scene, intent) {
@@ -720,58 +729,23 @@
     // Battle HUD shared helpers
     // ================================================================
     function hudQueueRank(battler) {
-        if (!battler || battler._isPixie) return 0;
-        if (window.BattleEngine && BattleEngine.queueRank) {
-            return BattleEngine.queueRank(battler);
-        }
-        if (!battler || !battler.isAlive || !battler.isAlive()) return 0;
-        var all = [];
-        if (typeof $gameParty !== 'undefined' && $gameParty.battleMembers) {
-            all = all.concat($gameParty.battleMembers());
-        }
-        if (typeof $gameTroop !== 'undefined' && $gameTroop.members) {
-            all = all.concat($gameTroop.members());
-        }
-        all = all.filter(function(b) {
-            return b && b.isAlive && b.isAlive() && (!b.hasFled || !b.hasFled());
-        }).sort(function(a, b) { return (b._charge || 0) - (a._charge || 0); });
-        var idx = all.indexOf(battler);
-        return idx >= 0 && idx < 3 && (battler._charge || 0) >= 0.5 ? idx + 1 : 0;
+        return battlerPresentation(battler).queueRank;
     }
 
     // Actor panels read formation order top-to-bottom (slot
-    // 1,2,3), matching Scene_PartyMenu formation column.
-    // BattleEngine owns the slot API; fall back to battle
-    // members when it is absent (load-order safety).
+    // 1,2,3), matching Scene_PartyMenu formation column. The
+    // selector owns roster interpretation; BattleUI only lays
+    // out the resulting members.
     function formationMembers() {
-        if (typeof $gameParty !== 'undefined' && $gameParty &&
-                $gameParty.formationMembers) {
-            return $gameParty.formationMembers().filter(function(a) {
-                return !!a;
-            });
-        }
-        if (typeof $gameParty !== 'undefined' && $gameParty &&
-                $gameParty.battleMembers) {
-            return $gameParty.battleMembers();
-        }
-        return [];
+        return requireBattlePresentationSelector().partyMembers();
     }
 
     function isBossEnemy(enemy) {
-        if (!enemy || !enemy.isEnemy || !enemy.isEnemy()) return false;
-        var data = (typeof $dataEnemies !== 'undefined' && enemy._enemyId)
-            ? $dataEnemies[enemy._enemyId] : null;
-        var note = data && data.note ? String(data.note) : '';
-        return /\$boss\b/i.test(note);
+        return requireBattlePresentationSelector().isBoss(enemy);
     }
 
     function findBossEnemy() {
-        if (typeof $gameTroop === 'undefined' || !$gameTroop.members) return null;
-        var members = $gameTroop.members().filter(function(e) {
-            return e && e.isAlive && e.isAlive() && isBossEnemy(e);
-        });
-        members.sort(function(a, b) { return (b.mhp || 0) - (a.mhp || 0); });
-        return members[0] || null;
+        return requireBattlePresentationSelector().findBoss();
     }
     window.BattleHUDQueueRank = hudQueueRank;
     window.BattleHUDIsBoss = isBossEnemy;
@@ -788,7 +762,7 @@
             !window.Sprite_ChargeGauge.prototype._battleUiQueueNormalized) {
         window.Sprite_ChargeGauge.prototype._battleUiQueueNormalized = true;
         window.Sprite_ChargeGauge.prototype._drawQueuePip = function(rank) {
-            if (this._battler && this._battler._isPixie) rank = 0;
+            if (battlerPresentation(this._battler).isPixie) rank = 0;
             if (this._lastQueueRank === rank) return;
             this._lastQueueRank = rank;
             if (!this._queueSprite) return;
@@ -808,20 +782,7 @@
         slow: DoctrineCore.gauge.palettes.slow
     };
     function actionSpeedState(battler) {
-        if (!battler || !battler.hasSvStatus) return 'normal';
-        var haste = battler.hasSvStatus('haste');
-        var slow = battler.hasSvStatus('slow');
-        if (haste && slow) {
-            // BattleStatus enforces exclusivity on application;
-            // if a stale pair ever reaches the HUD, last applied
-            // wins here exactly as in the AGI calculation.
-            var order = battler._svStatusOrder || [];
-            return order.indexOf('slow') > order.indexOf('haste')
-                ? 'slow' : 'haste';
-        }
-        if (haste) return 'haste';
-        if (slow) return 'slow';
-        return 'normal';
+        return battlerPresentation(battler).speedState;
     }
     window.BattleHUDActionSpeedState = actionSpeedState;
     window.BattleHUDActionSpeedPalettes = ACTION_SPEED_PALETTES;
@@ -898,8 +859,9 @@
         this.contentsOpacity = hudAlpha;
         if (!this.visible) return;
 
-        var tp = $gameParty.groupTp();
-        var newSeg = tp >= 999 ? 3 : tp >= 666 ? 2 : tp >= 333 ? 1 : 0;
+        var partyTp = requireBattlePresentationSelector().partyTp();
+        var tp = partyTp.value;
+        var newSeg = partyTp.segments;
         if (newSeg > this._lastSegmentLevel) {
             this._triggerSegmentAnim(newSeg);
             this._lastSegmentLevel = newSeg;
@@ -968,8 +930,8 @@
     };
 
     Window_TPGauge.prototype.refresh = function() {
-        var tp = $gameParty.groupTp();
-        this._currentRatio = Math.max(0, Math.min(1, tp / 999));
+        this._currentRatio =
+            requireBattlePresentationSelector().partyTp().ratio;
     };
 
     // Slanted fill path ending at fillRight, echoing the gauge skew.
@@ -1227,8 +1189,8 @@
         }
     };
 
-    Sprite_BossHpGauge.prototype._refreshText = function(boss) {
-        var name = boss && boss.name ? boss.name() : '';
+    Sprite_BossHpGauge.prototype._refreshText = function(bossFacts) {
+        var name = bossFacts ? bossFacts.name : '';
         if (name !== this._lastName) {
             this._lastName = name;
             var bmp = this._nameSprite.bitmap;
@@ -1242,7 +1204,7 @@
             bmp.drawText(name, 0, 0, 220, 15, 'center');
             bmp._setDirty();
         }
-        var numeric = boss ? '??/??' : '';
+        var numeric = bossFacts ? bossFacts.numericLabel : '';
         if (numeric !== this._lastNumeric) {
             this._lastNumeric = numeric;
             var nbmp = this._numericSprite.bitmap;
@@ -1260,9 +1222,11 @@
 
     Sprite_BossHpGauge.prototype.update = function() {
         Sprite.prototype.update.call(this);
-        var boss = findBossEnemy();
+        var scene0 = (typeof SceneManager !== 'undefined') ?
+            SceneManager._scene : null;
+        var bossFacts = battlePresentation(scene0).boss;
+        var boss = bossFacts.battler;
         var hudAlpha = updateHudRevealAlpha();
-        window._battleHudBossActive = !!boss;
         if (!boss) {
             this.visible = false;
             this._boss = null;
@@ -1271,7 +1235,7 @@
         }
         if (this._boss !== boss) {
             this._boss = boss;
-            this._displayRatio = boss.mhp > 0 ? boss.hp / boss.mhp : 0;
+            this._displayRatio = bossFacts.hpRatio;
             this._trailRatio = this._displayRatio;
             this._lastName = '';
             this._lastNumeric = '';
@@ -1280,11 +1244,10 @@
         // Entrance waits until the battle has settled: HUD reveal
         // complete and start/transition phase finished. Starting the
         // expansion at scene creation burned it behind the transition.
-        var scene0 = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
         var transitionActive = !!(window.BattleTransition &&
             BattleTransition.isActive && BattleTransition.isActive());
         var settled = hudAlpha >= 255 && !transitionActive &&
-            (!scene0 || !scene0._phase || scene0._phase !== 'start');
+            bossFacts.revealReady;
         if (!settled) {
             this.visible = false;
             this._resetEntrance();
@@ -1330,7 +1293,7 @@
         this.opacity = hudAlpha;
         this.y = TP_TOP_MARGIN + TP_BAR_H + 2 + settleY;
 
-        var target = boss.mhp > 0 ? Math.max(0, Math.min(1, boss.hp / boss.mhp)) : 0;
+        var target = bossFacts.hpRatio;
         var prev = this._displayRatio;
         this._displayRatio += (target - this._displayRatio) * 0.18;
         if (Math.abs(target - this._displayRatio) < 0.001) this._displayRatio = target;
@@ -1393,7 +1356,7 @@
         } else {
             this._fallbackSprite.visible = false;
         }
-        this._refreshText(boss);
+        this._refreshText(bossFacts);
         var scene = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
         var bossSprite = (scene && scene._spriteFor) ? scene._spriteFor(boss) : null;
         // OP order 2026-12-24: boss HP gauge, name and ??/??
@@ -1605,10 +1568,10 @@
         var ann = BattleManager.announcement ? BattleManager.announcement() : { name: '', action: '', timer: 0 };
         var introDone = !(BattleManager.isIntroRevealDone && !BattleManager.isIntroRevealDone());
         var scene = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
-        var selectingBattler = scene ?
-            battlePresentation(scene).selectingBattler : null;
-        var partyChoosingTarget = !!(selectingBattler &&
-            selectingBattler.isActor && selectingBattler.isActor());
+        var presentation = scene ? battlePresentation(scene) : null;
+        var partyChoosingTarget = !!(presentation &&
+            presentation.partyChoosingTarget);
+        var bossActive = !!(presentation && presentation.boss.active);
         var shouldShow = !!(introDone &&
             (partyChoosingTarget || (ann && ann.timer > 0 && ann.action)));
         var nextAction = partyChoosingTarget
@@ -1638,13 +1601,13 @@
 
         this.visible = this.opacity > 0;
         if (!this.visible) {
-            this._currentY = ANN_TOP_Y - 5 + (window._battleHudBossActive ? 24 : 0);
+            this._currentY = ANN_TOP_Y - 5 + (bossActive ? 24 : 0);
             this.y = this._currentY;
             return;
         }
 
         this._bobPhase += ANN_BOB_SPEED;
-        var bossOffset = window._battleHudBossActive ? 24 : 0;
+        var bossOffset = bossActive ? 24 : 0;
         var targetY = ANN_TOP_Y + bossOffset + Math.sin(this._bobPhase) * ANN_BOB_AMP;
         this._currentY += (targetY - this._currentY) * ANN_SLIDE_LERP;
         this.y = this._currentY;
@@ -1911,11 +1874,8 @@
     };
 
     Sprite_AllyBar.prototype._getTargetRatio = function() {
-        if (!this._actor) return 0;
-        if (this._kind === 'hp') {
-            return this._actor.mhp > 0 ? Math.max(0, Math.min(1, this._actor.hp / this._actor.mhp)) : 0;
-        }
-        return Math.max(0, Math.min(1, this._actor._charge || 0));
+        var facts = battlerPresentation(this._actor);
+        return this._kind === 'hp' ? facts.hpRatio : facts.chargeRatio;
     };
 
     Sprite_AllyBar.prototype._spawnParticles = function(count, speedYMin, speedYMax, life) {
@@ -2118,7 +2078,8 @@
             this._ghostSprite.opacity = Math.round(180 * this._ghostTimer / 12);
         } else this._ghostSprite.visible = false;
 
-        var lowHp = this._kind === 'hp' && targetRatio > 0 && targetRatio <= LOW_HP_THRESHOLD;
+        var lowHp = this._kind === 'hp' &&
+            battlerPresentation(this._actor).lowHp;
         if (lowHp) {
             // Borderless gauge: low-HP warning pulses fill opacity
             // instead of drawing an outline (S10; the portrait
@@ -2139,9 +2100,7 @@
             // already-spawned motes finish their fade. _wasFull
             // tracks this gated state, so a revive at full charge
             // replays the burst (paired with the ready SE, S9).
-            var dead = !!(this._actor && this._actor.isDead &&
-                this._actor.isDead());
-            var isFull = !dead && targetRatio >= 1.0;
+            var isFull = battlerPresentation(this._actor).ready;
             if (this._readyDiamond) {
                 this._readyDiamond.visible = isFull;
                 var diamondScale = isFull && this._wasFull ? 1 :
@@ -2215,11 +2174,11 @@
         this._layout();
     };
     Sprite_ManaStars.prototype._slots = function() {
-        var mmp = this._actor ? (this._actor.mmp || 0) : 0;
+        var mmp = battlerPresentation(this._actor).mmp;
         return Math.max(0, Math.min(MANA_STAR_MAX, Math.ceil(mmp / 2)));
     };
     Sprite_ManaStars.prototype._units = function() {
-        var mp = this._actor ? (this._actor.mp || 0) : 0;
+        var mp = battlerPresentation(this._actor).mp;
         return Math.max(0, Math.min(MANA_STAR_MAX * 2, mp));
     };
     Sprite_ManaStars.prototype._layout = function() {
@@ -2241,7 +2200,7 @@
         this._slotCount = slots;
     };
     Sprite_ManaStars.prototype.setPreview = function(deltaRatio, frames) {
-        var mmp = this._actor ? (this._actor.mmp || 0) : 0;
+        var mmp = battlerPresentation(this._actor).mmp;
         this._previewUnits = Math.round((Number(deltaRatio) || 0) * mmp);
         this._previewTimer = Math.max(this._previewTimer, frames || 8);
     };
@@ -2478,12 +2437,11 @@
         // can crossfade immediately. A missing file stays not-ready/
         // errored and update() falls back to the normal portrait.
         this._hurtPortraitBmp = loadHurtPortrait(this._portraitName);
-        var initialRatio = actor && actor.mhp > 0 ? actor.hp / actor.mhp : 0;
-        var initialLowHp = !!(actor && !(actor.isDead && actor.isDead()) &&
-            initialRatio > 0 && initialRatio <= LOW_HP_THRESHOLD);
-        this._hurtBlend = initialLowHp && portraitBitmapReady(this._hurtPortraitBmp) ? 1 : 0;
-        this._lastHp = actor ? actor.hp : 0;
-        this._lastCharge = actor ? (actor._charge || 0) : 0;
+        var initialFacts = battlerPresentation(actor);
+        this._hurtBlend = initialFacts.lowHp &&
+            portraitBitmapReady(this._hurtPortraitBmp) ? 1 : 0;
+        this._lastHp = initialFacts.hp;
+        this._lastCharge = initialFacts.charge;
         this._reactionTimer = 0;
         this._reactionKind = '';
         this._stateKey = '';
@@ -2625,10 +2583,10 @@
             this._faceSprite.visible = true;
         } else this._faceSprite.visible = false;
 
-        var hpRatio = actor.mhp > 0 ? actor.hp / actor.mhp : 0;
-        var dead = actor.isDead && actor.isDead();
-        var lowHp = !dead && hpRatio > 0 && hpRatio <= LOW_HP_THRESHOLD;
-        var ready = !dead && (actor._charge || 0) >= 1;
+        var actorFacts = battlerPresentation(actor);
+        var dead = actorFacts.dead;
+        var lowHp = actorFacts.lowHp;
+        var ready = actorFacts.ready;
 
         // Hurt portrait: $portrait:adam -> img/faces/adam_hurt.png.
         // Missing/errored/still-loading art leaves the normal face
@@ -2652,10 +2610,10 @@
             this._hurtFaceSprite.visible = false;
         }
 
-        if (actor.hp < this._lastHp) {
+        if (actorFacts.hp < this._lastHp) {
             this._reactionKind = 'damage';
             this._reactionTimer = 12;
-        } else if (actor.hp > this._lastHp) {
+        } else if (actorFacts.hp > this._lastHp) {
             this._reactionKind = 'heal';
             this._reactionTimer = 12;
         }
@@ -2663,8 +2621,8 @@
             this._reactionKind = 'ready';
             this._reactionTimer = 12;
         }
-        this._lastHp = actor.hp;
-        this._lastCharge = actor._charge || 0;
+        this._lastHp = actorFacts.hp;
+        this._lastCharge = actorFacts.charge;
 
         var offsetX = 0;
         var offsetY = 0;
@@ -2723,8 +2681,7 @@
             this._readyDiamond.scale.y = scale;
         }
 
-        var guarding = !!(actor._guarding || (actor.isGuard && actor.isGuard()));
-        this._guardBadge.visible = guarding && !dead;
+        this._guardBadge.visible = actorFacts.guarding && !dead;
 
 
         var key = [this._hudActive, this._hudTargeted, lowHp, dead, ready,
@@ -2762,17 +2719,25 @@
         this.refresh();
     };
 
-    Window_PartyStatus.prototype._formationSignature = function(members) {
+    Window_PartyStatus.prototype._formationSignature =
+            function(members, partyFacts) {
         var parts = [];
         for (var i = 0; i < members.length && i < PARTY_MAX_MEMBERS; i++) {
-            parts.push(members[i] ? members[i]._actorId : 0);
+            if (partyFacts && partyFacts[i] &&
+                    partyFacts[i].battler === members[i]) {
+                parts.push(partyFacts[i].actorId);
+            } else {
+                parts.push(members[i] ?
+                    battlerPresentation(members[i]).actorId : 0);
+            }
         }
         return parts.join(',');
     };
 
-    Window_PartyStatus.prototype._reconcileRows = function() {
-        var members = formationMembers();
-        var signature = this._formationSignature(members);
+    Window_PartyStatus.prototype._reconcileRows =
+            function(members, partyFacts) {
+        members = members || formationMembers();
+        var signature = this._formationSignature(members, partyFacts);
         if (signature === this._rowFormationSignature) return;
         this._rowFormationSignature = signature;
         this._initRowSprites();
@@ -2780,12 +2745,17 @@
 
     Window_PartyStatus.prototype.standardPadding = function() { return 4; };
 
-    Window_PartyStatus.prototype._computeStatusSignature = function(members) {
+    Window_PartyStatus.prototype._computeStatusSignature =
+            function(partyFacts) {
         var parts = [];
-        for (var i = 0; i < members.length && i < PARTY_MAX_MEMBERS; i++) {
-            var a = members[i];
-            var st = a.states().map(function(s) { return s.id; }).join(',');
-            parts.push(a._actorId + ':' + a.hp + '/' + a.mhp + ':' + a.mp + '/' + a.mmp + ':' + st);
+        for (var i = 0; i < partyFacts.length &&
+                i < PARTY_MAX_MEMBERS; i++) {
+            var facts = partyFacts[i];
+            var st = facts.states.map(function(state) {
+                return state.id;
+            }).join(',');
+            parts.push(facts.actorId + ':' + facts.hp + '/' +
+                facts.mhp + ':' + facts.mp + '/' + facts.mmp + ':' + st);
         }
         return parts.join('|');
     };
@@ -2898,24 +2868,30 @@
             else if (obj.damage.type === 3) result.hp += Math.max(0, value);
             else if (obj.damage.type === 4) result.mp += Math.max(0, value);
         }
+        var targetFacts = battlerPresentation(target);
         (obj.effects || []).forEach(function(effect) {
             if (effect.code === 11) {
-                result.hp += Math.round(target.mhp * (effect.value1 || 0) + (effect.value2 || 0));
+                result.hp += Math.round(targetFacts.mhp *
+                    (effect.value1 || 0) + (effect.value2 || 0));
             } else if (effect.code === 12) {
-                result.mp += Math.round(target.mmp * (effect.value1 || 0) + (effect.value2 || 0));
+                result.mp += Math.round(targetFacts.mmp *
+                    (effect.value1 || 0) + (effect.value2 || 0));
             }
         });
         return result;
     };
 
-    Window_PartyStatus.prototype._applyPreviews = function(scene) {
+    Window_PartyStatus.prototype._applyPreviews =
+            function(scene, presentation) {
         var self = this;
         function preview(actor, kind, delta) {
             if (!actor || !delta) return;
+            var actorFacts = battlerPresentation(actor);
             self._rowSprites.forEach(function(row) {
                 if (row.actor !== actor) return;
                 var bar = kind === 'hp' ? row.hpBar : kind === 'mp' ? row.manaStars : row.actionBar;
-                var max = kind === 'hp' ? actor.mhp : kind === 'mp' ? actor.mmp : 1;
+                var max = kind === 'hp' ? actorFacts.mhp :
+                    kind === 'mp' ? actorFacts.mmp : 1;
                 if (bar && max > 0) bar.setPreview(delta / max, 8);
             });
         }
@@ -2927,7 +2903,8 @@
         });
 
         if (!scene) return;
-        var actor = battlePresentation(scene).turnOwner;
+        presentation = presentation || battlePresentation(scene);
+        var actor = presentation.turnOwner;
         if (scene._subMenuWindow && scene._subMenuWindow.visible &&
                 scene._subMenuWindow._getSelectedEntry && actor) {
             var entry = scene._subMenuWindow._getSelectedEntry();
@@ -2937,7 +2914,7 @@
             }
         }
 
-        var targetSelection = battlePresentation(scene).targetSelection;
+        var targetSelection = presentation.targetSelection;
         var pending = targetSelection.action;
         if (targetSelection.active && pending) {
             var caster = targetSelection.caster || actor;
@@ -2945,7 +2922,7 @@
                 preview(caster, 'mp', -pending.mpCost);
             }
             targetSelection.selectedTargets.forEach(function(target) {
-                if (!target || !target.isActor || !target.isActor()) return;
+                if (!battlerPresentation(target).isActor) return;
                 var delta = self._estimateActionDelta(pending, caster, target);
                 preview(target, 'hp', delta.hp);
                 preview(target, 'mp', delta.mp);
@@ -2964,14 +2941,10 @@
         }
     };
 
-    Window_PartyStatus.prototype._drawStatusIcons = function(row) {
-        var states = row.actor.states ? row.actor.states() : [];
-        var allIcons = [];
-        states.forEach(function(state) {
-            if (state && state.iconIndex > 0 && state.id !== 1) {
-                allIcons.push(state.iconIndex);
-            }
-        });
+    Window_PartyStatus.prototype._drawStatusIcons =
+            function(row, actorFacts) {
+        actorFacts = actorFacts || battlerPresentation(row.actor);
+        var allIcons = actorFacts.partyStatusIcons;
         // Overflow page flip (OP order): cap 4 shown; when more
         // states exist, pages cycle every STATUS_PAGE_FRAMES:
         // current page hides (fade dip), overflow page shows,
@@ -3011,23 +2984,33 @@
         if (this._windowBackSprite) this._windowBackSprite.visible = false;
         if (this._windowFrameSprite) this._windowFrameSprite.visible = false;
 
-        var members = formationMembers();
-        this._reconcileRows();
-        var sig = this._computeStatusSignature(members);
+        var scene = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
+        var presentation = battlePresentation(scene);
+        var members = presentation.partyMembers;
+        this._reconcileRows(members, presentation.party);
+        var sig = this._computeStatusSignature(presentation.party);
         if (sig !== this._lastStateSig) {
             this._lastStateSig = sig;
             this.refresh();
         }
 
-        var scene = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
-        var current = scene ? battlePresentation(scene).turnOwner : null;
+        var current = presentation.turnOwner;
+        var currentFacts = presentation.turnOwnerFacts;
         var activeActor = this._highlightedActor ||
-            (current && current.isActor && current.isActor() && current.isAlive() ? current : null);
-        var targetActors = scene ?
-            battlePresentation(scene).targetSelection.selectedTargets : [];
+            (currentFacts.isActor && currentFacts.alive ? current : null);
+        var targetActors = presentation.targetSelection.selectedTargets;
+        var partyFactsByBattler = presentation.party;
 
         var self = this;
         this._rowSprites.forEach(function(row) {
+            var actorFacts = null;
+            for (var fi = 0; fi < partyFactsByBattler.length; fi++) {
+                if (partyFactsByBattler[fi].battler === row.actor) {
+                    actorFacts = partyFactsByBattler[fi];
+                    break;
+                }
+            }
+            actorFacts = actorFacts || battlerPresentation(row.actor);
             var active = row.actor === activeActor;
             var targeted = targetActors.indexOf(row.actor) >= 0;
             var slideTarget = active ? 1 : 0;
@@ -3048,10 +3031,10 @@
             }
             row.container.x = Math.round(row.baseX +
                 row.slideAmount * PARTY_ACTIVE_SLIDE_X);
-            var queueRank = hudQueueRank(row.actor);
+            var queueRank = actorFacts.queueRank;
             row.portrait.setHudState(active, targeted, queueRank);
             self._drawQueuePip(row, queueRank);
-            self._drawStatusIcons(row);
+            self._drawStatusIcons(row, actorFacts);
             // Page-flip dip: fade out/in across the flip frame
             // when overflow pages exist (S1 ease, no hard cut).
             if (row.statusPageCount > 1) {
@@ -3066,7 +3049,7 @@
             }
 
             if (!row._satCache) row._satCache = { lastSat: null, filter: null };
-            var dimCtx = targetDimContext(scene);
+            var dimCtx = presentation.participantDimming;
             var dimmed;
             var targetAlpha;
             var dimDesat;
@@ -3075,7 +3058,7 @@
                 targetAlpha = dimmed ? TARGET_DIM_OPACITY : 255;
                 dimDesat = dimmed ? TARGET_DIM_DESAT : 0;
             } else {
-                dimmed = !!(activeActor && !active && row.actor.isAlive());
+                dimmed = !!(activeActor && !active && actorFacts.alive);
                 targetAlpha = dimmed ? ALLY_DIM_OPACITY : 255;
                 dimDesat = dimmed ? ALLY_DIM_DESAT : 0;
             }
@@ -3086,16 +3069,15 @@
             applyDesaturation(row.container, row._satCache, dimDesat);
         });
 
-        this._applyPreviews(scene);
+        this._applyPreviews(scene, presentation);
 
-        for (var j = 0; j < members.length; j++) {
-            var a = members[j];
+        for (var j = 0; j < presentation.party.length; j++) {
+            var memberFacts = presentation.party[j];
             // N53: ready SE keys on the same living-and-full
             // state as the gauge marker/particles (S9 pairing);
             // a revive at full charge replays it with the burst.
-            var isFull = !(a.isDead && a.isDead()) &&
-                (a._charge || 0) >= 1.0;
-            var wasFull = !!this._lastFull[a._actorId];
+            var isFull = memberFacts.ready;
+            var wasFull = !!this._lastFull[memberFacts.actorId];
             if (isFull && !wasFull) {
                 AudioManager.playSe({
                     name: ALLY_READY_SE || 'Cursor2',
@@ -3104,7 +3086,7 @@
                     pan: 0
                 });
             }
-            this._lastFull[a._actorId] = isFull;
+            this._lastFull[memberFacts.actorId] = isFull;
         }
     };
 
@@ -4391,12 +4373,11 @@
         }
 
         var dimCtx = presentation.participantDimming;
-        var members = $gameParty.battleMembers ? $gameParty.battleMembers() : [];
-        for (var i = 0; i < members.length; i++) {
-            var member = members[i];
+        for (var i = 0; i < presentation.battleParty.length; i++) {
+            var memberFacts = presentation.battleParty[i];
+            var member = memberFacts.battler;
             var sp = (member && this._spriteFor) ? this._spriteFor(member) : null;
-            if (!sp || sp._deathStarted ||
-                    (member.isDead && member.isDead())) continue;
+            if (!sp || sp._deathStarted || memberFacts.dead) continue;
 
             var dimState = this._ensureBattlerDimState(sp);
             if (dimCtx.active) {
@@ -4407,7 +4388,7 @@
                     TARGET_DIM_TINT);
             } else {
                 var shouldDim = !!(activeHighlightAlly &&
-                    member !== activeHighlightAlly && member.isAlive());
+                    member !== activeHighlightAlly && memberFacts.alive);
                 this._applyBattlerDim(sp, dimState,
                     shouldDim ? ALLY_DIM_FACTOR : 1,
                     shouldDim ? ALLY_DIM_DESAT : 0,
@@ -4432,13 +4413,13 @@
     };
 
     Scene_Battle.prototype._updateEnemyTargetDimming = function() {
-        var dimCtx = targetDimContext(this);
-        var enemies = ($gameTroop && $gameTroop.members) ? $gameTroop.members() : [];
-        for (var i = 0; i < enemies.length; i++) {
-            var enemy = enemies[i];
+        var presentation = battlePresentation(this);
+        var dimCtx = presentation.participantDimming;
+        for (var i = 0; i < presentation.troop.length; i++) {
+            var enemyFacts = presentation.troop[i];
+            var enemy = enemyFacts.battler;
             var sp = (enemy && this._spriteFor) ? this._spriteFor(enemy) : null;
-            if (!sp || sp._deathStarted ||
-                    (enemy.isDead && enemy.isDead())) continue;
+            if (!sp || sp._deathStarted || enemyFacts.dead) continue;
             var state = this._ensureEnemyTargetDimState(sp);
             var participant = !dimCtx.active ||
                 isTargetDimParticipant(dimCtx, enemy);
