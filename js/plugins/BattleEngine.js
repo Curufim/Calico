@@ -2317,9 +2317,12 @@
     };
 
     // ================================================================
-    // Scene_Battle state-machine migration, phase 01: observation
-    // only. No transition is enforced, blocked, or recovered here;
-    // queues/timers remain payloads owned by the existing code.
+    // Scene_Battle state-machine migration, phase 02: explicit
+    // transition table, per-state guards, and cleanup hooks in
+    // warning-only / dry-run mode. No transition is enforced,
+    // blocked, recovered, or cleaned up here; queues/timers remain
+    // payloads owned by the existing code. Phase 03 switches the
+    // same table/guard/cleanup masks to enforcement/recovery.
     //
     // Mutation inventory (enabled plugins, 2026-12-26):
     //   BattleEngine: _phase/_currentBattler/_pendingAction/
@@ -2357,9 +2360,15 @@
     // terminate, plus explicit calls at BattleTarget,
     // BattleDeathAnim, PixieBattle, BattleEndScreen boundaries.
     // S24: one preallocated ring per scene; per-frame work is a
-    // scalar derive/compare at two update boundaries. No string,
-    // array, or object allocation unless state/invalid/payload
-    // flags actually change; snapshot APIs allocate only on call.
+    // scalar derive/compare at two update boundaries. Table,
+    // guard, and cleanup metadata are static/frozen; transition
+    // validation is one bit test, and guard/cleanup evaluation
+    // runs only when an entry is actually logged (state, invalid
+    // mask, or payload flags changed). No string, array, or
+    // object allocation in steady state; warning text is built
+    // only for a logged entry, snapshot APIs only on call. No
+    // console output by default: warnings live in the bounded
+    // ring plus per-scene counters.
     // ================================================================
     var BATTLE_STATE_LOG_CAPACITY = 128;
     var BATTLE_STATE_NAMES = Object.freeze([
@@ -2386,7 +2395,10 @@
         [16384, 'unknown_end_result'],
         [32768, 'queue_not_array'],
         [65536, 'countered_not_object'],
-        [131072, 'resolve_timer_invalid']
+        [131072, 'resolve_timer_invalid'],
+        [262144, 'battler_missing'],
+        [524288, 'action_attacker_missing'],
+        [1048576, 'result_mismatch']
     ]);
     var BATTLE_STATE_INVENTORY = Object.freeze([
         'BattleEngine:_phase,_currentBattler,_pendingAction,' +
@@ -2404,6 +2416,271 @@
         'BattleEnemyAI:_phase',
         'BattleEndScreen:_battleEndScreen,_battleEndState'
     ]);
+
+    // Phase 02 transition table. Rows are derived-state names in
+    // BATTLE_STATE_NAMES order; each row lists every legal target
+    // including the self/payload transition. Terminal entry
+    // (victory/defeat/escape via endBattle/death outro, battle_end
+    // via finishBattle/end screen/terminate) is legal from every
+    // active state because those entry points are authoritative
+    // from any phase. Re-entry to start is legal only from a
+    // terminal state or battle_end (scene reuse). unknown is a
+    // diagnostic sink only: it is never a legal target, and the
+    // next known state is a legal diagnostic exit so one bad
+    // observation does not cascade warnings. A null from-state
+    // (first observation, log clear) may enter any known state.
+    var BATTLE_STATE_TRANSITIONS = Object.freeze({
+        start: Object.freeze(['start', 'charge', 'victory',
+            'defeat', 'escape', 'battle_end']),
+        charge: Object.freeze(['charge', 'turn_start', 'victory',
+            'defeat', 'escape', 'battle_end']),
+        turn_start: Object.freeze(['turn_start', 'input',
+            'enemy_think', 'turn_end', 'charge', 'victory',
+            'defeat', 'escape', 'battle_end']),
+        input: Object.freeze(['input', 'target_select',
+            'enemy_think', 'action_resolve', 'turn_end', 'charge',
+            'victory', 'defeat', 'escape', 'battle_end']),
+        target_select: Object.freeze(['target_select', 'input',
+            'enemy_think', 'action_resolve', 'turn_end', 'charge',
+            'victory', 'defeat', 'escape', 'battle_end']),
+        enemy_think: Object.freeze(['enemy_think',
+            'action_resolve', 'turn_end', 'charge', 'victory',
+            'defeat', 'escape', 'battle_end']),
+        action_resolve: Object.freeze(['action_resolve',
+            'counter_resolve', 'turn_end', 'input', 'charge',
+            'victory', 'defeat', 'escape', 'battle_end']),
+        counter_resolve: Object.freeze(['counter_resolve',
+            'turn_end', 'input', 'charge', 'victory', 'defeat',
+            'escape', 'battle_end']),
+        turn_end: Object.freeze(['turn_end', 'charge', 'victory',
+            'defeat', 'escape', 'battle_end']),
+        victory: Object.freeze(['victory', 'battle_end', 'start']),
+        defeat: Object.freeze(['defeat', 'battle_end', 'start']),
+        escape: Object.freeze(['escape', 'battle_end', 'start']),
+        battle_end: Object.freeze(['battle_end', 'start']),
+        unknown: Object.freeze(['start', 'charge', 'turn_start',
+            'input', 'target_select', 'enemy_think',
+            'action_resolve', 'counter_resolve', 'turn_end',
+            'victory', 'defeat', 'escape', 'battle_end'])
+    });
+    var BATTLE_STATE_INDEX = Object.freeze({
+        start: 0, charge: 1, turn_start: 2, input: 3,
+        target_select: 4, enemy_think: 5, action_resolve: 6,
+        counter_resolve: 7, turn_end: 8, victory: 9, defeat: 10,
+        escape: 11, battle_end: 12, unknown: 13
+    });
+    // Load-time only: fold the literal table into one target
+    // bitmask per from-state so validation is a scalar bit test.
+    var BATTLE_STATE_TRANSITION_MASKS = (function() {
+        var masks = [];
+        for (var i = 0; i < BATTLE_STATE_NAMES.length; i++) {
+            var targets =
+                BATTLE_STATE_TRANSITIONS[BATTLE_STATE_NAMES[i]];
+            var mask = 0;
+            for (var j = 0; j < targets.length; j++) {
+                mask |= 1 << BATTLE_STATE_INDEX[targets[j]];
+            }
+            masks.push(mask);
+        }
+        return Object.freeze(masks);
+    })();
+
+    // Phase 02 guards: required fields per derived state. Guard
+    // failure reuses the phase 01 invalid-combination codes and
+    // adds battler_missing / action_attacker_missing /
+    // result_mismatch. Queues and timers are payloads: they are
+    // type/range checked, never required to be empty here.
+    var BATTLE_STATE_GUARDS = Object.freeze({
+        start: Object.freeze(['_turnQueue:array',
+            '_hitQueue:array', '_counteredBattlerIds:object']),
+        charge: Object.freeze(['_turnQueue:array',
+            '_hitQueue:array', '_counteredBattlerIds:object',
+            '_resolveTimer:valid']),
+        turn_start: Object.freeze(['battler',
+            '_currentBattler', '_turnQueue:array']),
+        input: Object.freeze(['battler', '_currentBattler']),
+        target_select: Object.freeze(['battler',
+            '_pendingTargetAction', '_targetPool:nonempty']),
+        enemy_think: Object.freeze(['battler',
+            '_currentBattler']),
+        action_resolve: Object.freeze(['battler', 'action',
+            'action.attacker', '_resolveTimer:valid']),
+        counter_resolve: Object.freeze(['battler',
+            'counterer+originalAttacker|action.attacker',
+            '_resolveTimer:valid']),
+        turn_end: Object.freeze(['battler', '_currentBattler']),
+        victory: Object.freeze(['result:victory']),
+        defeat: Object.freeze(['result:defeat']),
+        escape: Object.freeze(['result:escape']),
+        battle_end: Object.freeze(['_battleStateFinished|' +
+            '_battleEndScreen|_endResult']),
+        unknown: Object.freeze(['diagnostic_only'])
+    });
+
+    // Phase 02 cleanup hooks, dry-run only. Field bits name the
+    // transient scene fields a hook would clear; entry/exit masks
+    // per state (BATTLE_STATE_NAMES order) are the deterministic
+    // hook definition phase 03 will apply. In phase 02 the masks
+    // are only intersected with the fields still present at the
+    // observation boundary and reported as would-clear; nothing
+    // is mutated. Fields that legitimately carry over a boundary
+    // are excluded from that boundary's masks: _activeStep and
+    // _pendingTargetAction into target/action states,
+    // _counteredBattlerIds and _basicDashState (goal_hold) into
+    // turn_end/terminal states, _endResult into battle_end.
+    var BATTLE_STATE_CLEANUP_FIELDS = Object.freeze([
+        [1, '_pendingAction'], [2, '_activeStep'],
+        [4, '_magicalCastState'], [8, '_itemUseState'],
+        [16, '_pendingTargetAction'], [32, '_counteredBattlerIds'],
+        [64, '_fleeSucceeded'], [128, '_actionStarted'],
+        [256, '_hitQueue'], [512, '_resolveTimer'],
+        [1024, '_basicDashState'], [2048, '_endResult'],
+        [4096, '_pendingDeathResult'], [8192, '_targetPool'],
+        [16384, '_battleEndScreen']
+    ]);
+    var BS_CLEAN_TRANSIENT = 1 | 4 | 8 | 16 | 64 | 128 | 256 | 512;
+    var BATTLE_STATE_ENTRY_CLEANUP = Object.freeze([
+        32767, // start: every transient/result field
+        BS_CLEAN_TRANSIENT | 2 | 32 | 1024 | 8192, // charge
+        BS_CLEAN_TRANSIENT | 32 | 1024 | 8192, // turn_start
+        BS_CLEAN_TRANSIENT | 1024 | 8192, // input
+        1 | 4 | 8 | 64 | 128 | 256 | 512 | 1024, // target_select
+        BS_CLEAN_TRANSIENT | 1024 | 8192, // enemy_think
+        4 | 8 | 16 | 64 | 128 | 256 | 512 | 1024 | 8192, // action
+        BS_CLEAN_TRANSIENT | 8192, // counter_resolve
+        BS_CLEAN_TRANSIENT | 8192, // turn_end
+        BS_CLEAN_TRANSIENT | 2 | 8192, // victory
+        BS_CLEAN_TRANSIENT | 2 | 8192, // defeat
+        BS_CLEAN_TRANSIENT | 2 | 8192, // escape
+        BS_CLEAN_TRANSIENT | 2 | 4096 | 8192, // battle_end
+        0 // unknown: diagnostic only, no cleanup claim
+    ]);
+    var BATTLE_STATE_EXIT_CLEANUP = Object.freeze([
+        0, // start: charge entry mask governs
+        0, // charge: turn_start entry mask governs
+        0, // turn_start: step payload carries over
+        4 | 8 | 64 | 128 | 256 | 512 | 1024, // input
+        4 | 8 | 16 | 64 | 128 | 256 | 512 | 1024 | 8192, // target
+        4 | 8 | 64 | 128 | 256 | 512 | 1024, // enemy_think
+        BS_CLEAN_TRANSIENT | 8192, // action_resolve
+        BS_CLEAN_TRANSIENT | 8192, // counter_resolve
+        BS_CLEAN_TRANSIENT | 2 | 8192, // turn_end
+        BS_CLEAN_TRANSIENT | 2 | 4096 | 8192, // victory
+        BS_CLEAN_TRANSIENT | 2 | 4096 | 8192, // defeat
+        BS_CLEAN_TRANSIENT | 2 | 4096 | 8192, // escape
+        BS_CLEAN_TRANSIENT | 2 | 32 | 1024 | 4096 | 8192 | 16384,
+        0 // unknown
+    ]);
+    var BATTLE_STATE_WARNING_KINDS = Object.freeze([
+        [1, 'illegal_transition'], [2, 'guard_failure'],
+        [4, 'cleanup_dry_run']
+    ]);
+
+    function battleStateIndex(state) {
+        var idx = BATTLE_STATE_INDEX[state];
+        return idx == null ? 13 : idx;
+    }
+
+    function battleStateValidateTransition(from, to) {
+        var toIdx = BATTLE_STATE_INDEX[to];
+        if (toIdx == null || toIdx === 13) return false;
+        if (!from) return true;
+        var fromIdx = BATTLE_STATE_INDEX[from];
+        if (fromIdx == null) return false;
+        return !!(BATTLE_STATE_TRANSITION_MASKS[fromIdx] &
+            (1 << toIdx));
+    }
+
+    function battleStateGuardMask(scene, derived) {
+        var mask = derived.invalidMask;
+        var idx = battleStateIndex(derived.state);
+        if (idx >= 2 && idx <= 8 && !derived.battler) {
+            mask |= 262144;
+        }
+        if ((idx === 6 || idx === 7) && derived.action &&
+                !derived.action.attacker) {
+            mask |= 524288;
+        }
+        if (idx >= 9 && idx <= 11 &&
+                (scene._endResult ||
+                 scene._pendingDeathResult) !== derived.state) {
+            mask |= 1048576;
+        }
+        return mask;
+    }
+
+    function battleStatePresentMask(scene, counteredCount) {
+        var mask = 0;
+        if (scene._pendingAction) mask |= 1;
+        if (scene._activeStep) mask |= 2;
+        if (scene._magicalCastState) mask |= 4;
+        if (scene._itemUseState) mask |= 8;
+        if (scene._pendingTargetAction) mask |= 16;
+        if (counteredCount > 0 || !scene._counteredBattlerIds ||
+                typeof scene._counteredBattlerIds !== 'object') {
+            mask |= 32;
+        }
+        if (scene._fleeSucceeded) mask |= 64;
+        if (scene._actionStarted) mask |= 128;
+        if (!Array.isArray(scene._hitQueue) ||
+                scene._hitQueue.length > 0) mask |= 256;
+        if (scene._resolveTimer != null) mask |= 512;
+        if (scene._basicDashState) mask |= 1024;
+        if (scene._endResult) mask |= 2048;
+        if (scene._pendingDeathResult) mask |= 4096;
+        if ((Array.isArray(scene._targetPool) &&
+                scene._targetPool.length > 0) ||
+                (scene._targetPool &&
+                 !Array.isArray(scene._targetPool))) mask |= 8192;
+        if (scene._battleEndScreen) mask |= 16384;
+        return mask;
+    }
+
+    // Dry-run cleanup evaluation. Phase 03 applies exactly this
+    // mask (null/false/[]/{} per field) instead of reporting it;
+    // the mode switch needs no redesign of table or masks.
+    function battleStateCleanupWouldClear(scene, from, to,
+            counteredCount) {
+        if (!scene || !from || !to || from === to) return 0;
+        var mask = BATTLE_STATE_EXIT_CLEANUP[
+                battleStateIndex(from)] |
+            BATTLE_STATE_ENTRY_CLEANUP[battleStateIndex(to)];
+        return mask & battleStatePresentMask(
+            scene, counteredCount || 0);
+    }
+
+    function battleStateMaskText(mask, table) {
+        if (!mask) return '';
+        var parts = [];
+        for (var i = 0; i < table.length; i++) {
+            if (mask & table[i][0]) parts.push(table[i][1]);
+        }
+        return parts.join(',');
+    }
+
+    // Load-time only: readable cleanup metadata for API consumers,
+    // generated from the same masks the dry-run evaluates.
+    var BATTLE_STATE_CLEANUP = (function() {
+        function namesFor(mask) {
+            var text = battleStateMaskText(
+                mask, BATTLE_STATE_CLEANUP_FIELDS);
+            return Object.freeze(text ? text.split(',') : []);
+        }
+        var entry = {}, exit = {};
+        for (var i = 0; i < BATTLE_STATE_NAMES.length; i++) {
+            entry[BATTLE_STATE_NAMES[i]] =
+                namesFor(BATTLE_STATE_ENTRY_CLEANUP[i]);
+            exit[BATTLE_STATE_NAMES[i]] =
+                namesFor(BATTLE_STATE_EXIT_CLEANUP[i]);
+        }
+        return Object.freeze({
+            mode: 'dry_run',
+            fields: Object.freeze(BATTLE_STATE_CLEANUP_FIELDS.map(
+                function(pair) { return pair[1]; })),
+            entry: Object.freeze(entry),
+            exit: Object.freeze(exit)
+        });
+    })();
 
     function battleStateResultName(result) {
         if (result === 'victory') return 'victory';
@@ -2578,14 +2855,7 @@
     }
 
     function battleStateInvalidText(mask) {
-        if (!mask) return '';
-        var parts = [];
-        for (var i = 0; i < BATTLE_STATE_INVALID.length; i++) {
-            if (mask & BATTLE_STATE_INVALID[i][0]) {
-                parts.push(BATTLE_STATE_INVALID[i][1]);
-            }
-        }
-        return parts.join(',');
+        return battleStateMaskText(mask, BATTLE_STATE_INVALID);
     }
 
     function battleStateNewEntry() {
@@ -2599,6 +2869,9 @@
             magicalCast: 'none', itemUse: 'none',
             fleeSucceeded: false, counteredCount: 0,
             endResult: null, invalidMask: 0, invalid: '',
+            legal: true, guardMask: 0, guard: '',
+            cleanupMask: 0, cleanup: '',
+            warningMask: 0, warning: '',
             flags: 0
         };
     }
@@ -2615,6 +2888,10 @@
         scene._battleStateLast = null;
         scene._battleStateLastInvalidMask = -1;
         scene._battleStateLastFlags = -1;
+        scene._battleStateWarningCount = 0;
+        scene._battleStateIllegalCount = 0;
+        scene._battleStateGuardCount = 0;
+        scene._battleStateCleanupCount = 0;
         scene._battleStateFinished = false;
         scene._battleStateScratch = {
             state: null, phase: null, step: null,
@@ -2652,6 +2929,24 @@
                         scene._counteredBattlerIds, uid)) {
                     counteredCount++;
                 }
+            }
+        }
+        var fromState = scene._battleStateLast;
+        var legal = battleStateValidateTransition(
+            fromState, derived.state);
+        var guardMask = battleStateGuardMask(scene, derived);
+        var cleanupMask = battleStateCleanupWouldClear(
+            scene, fromState, derived.state, counteredCount);
+        var warningMask = (legal ? 0 : 1) |
+            (guardMask ? 2 : 0) | (cleanupMask ? 4 : 0);
+        if (warningMask) {
+            scene._battleStateWarningCount++;
+            if (warningMask & 1) {
+                scene._battleStateIllegalCount++;
+            }
+            if (warningMask & 2) scene._battleStateGuardCount++;
+            if (warningMask & 4) {
+                scene._battleStateCleanupCount++;
             }
         }
         entry.seq = ++scene._battleStateSeq;
@@ -2697,6 +2992,15 @@
         entry.invalidMask = derived.invalidMask;
         entry.invalid = battleStateInvalidText(
             derived.invalidMask);
+        entry.legal = legal;
+        entry.guardMask = guardMask;
+        entry.guard = battleStateInvalidText(guardMask);
+        entry.cleanupMask = cleanupMask;
+        entry.cleanup = battleStateMaskText(
+            cleanupMask, BATTLE_STATE_CLEANUP_FIELDS);
+        entry.warningMask = warningMask;
+        entry.warning = battleStateMaskText(
+            warningMask, BATTLE_STATE_WARNING_KINDS);
         entry.flags = derived.flags;
         scene._battleStateLogHead =
             (scene._battleStateLogHead + 1) %
@@ -2719,6 +3023,7 @@
             activeStep: null, nextStep: null, action: null,
             battler: null, invalidMask: 0, flags: 0
         });
+        var guardMask = battleStateGuardMask(scene, derived);
         return {
             state: derived.state,
             phase: derived.phase,
@@ -2728,10 +3033,22 @@
                 (derived.nextStep.kind || null) : null,
             invalidMask: derived.invalidMask,
             invalid: battleStateInvalidText(derived.invalidMask),
+            guardMask: guardMask,
+            guard: battleStateInvalidText(guardMask),
             flags: derived.flags,
             logCount: scene._battleStateLogCount,
             logCapacity: BATTLE_STATE_LOG_CAPACITY,
-            seq: scene._battleStateSeq
+            seq: scene._battleStateSeq,
+            phase: 2,
+            enforcement: false,
+            warningOnly: true,
+            cleanupMode: 'dry_run',
+            warningCount: scene._battleStateWarningCount || 0,
+            illegalTransitionCount:
+                scene._battleStateIllegalCount || 0,
+            guardFailureCount: scene._battleStateGuardCount || 0,
+            cleanupDryRunCount:
+                scene._battleStateCleanupCount || 0
         };
     }
 
@@ -2758,6 +3075,39 @@
         return result;
     }
 
+    function battleStateWarningsSnapshot(scene) {
+        var log = battleStateLogSnapshot(scene);
+        var result = [];
+        for (var i = 0; i < log.length; i++) {
+            if (log[i].warningMask) result.push(log[i]);
+        }
+        return result;
+    }
+
+    function battleStateCleanupReport(scene, from, to) {
+        var counteredCount = 0;
+        if (scene && scene._counteredBattlerIds &&
+                typeof scene._counteredBattlerIds === 'object') {
+            for (var uid in scene._counteredBattlerIds) {
+                if (Object.prototype.hasOwnProperty.call(
+                        scene._counteredBattlerIds, uid)) {
+                    counteredCount++;
+                }
+            }
+        }
+        var mask = battleStateCleanupWouldClear(
+            scene, from, to, counteredCount);
+        var text = battleStateMaskText(
+            mask, BATTLE_STATE_CLEANUP_FIELDS);
+        return {
+            mode: 'dry_run',
+            from: from || null,
+            to: to || null,
+            mask: mask,
+            fields: text ? text.split(',') : []
+        };
+    }
+
     function clearBattleStateLog(scene) {
         if (!scene) return null;
         ensureBattleStateLog(scene);
@@ -2767,18 +3117,30 @@
         scene._battleStateLast = null;
         scene._battleStateLastInvalidMask = -1;
         scene._battleStateLastFlags = -1;
+        scene._battleStateWarningCount = 0;
+        scene._battleStateIllegalCount = 0;
+        scene._battleStateGuardCount = 0;
+        scene._battleStateCleanupCount = 0;
         return observeBattleState(scene, 'log_clear', null);
     }
 
     var BattleStateMachine = Object.freeze({
-        phase: 1,
+        phase: 2,
         enforcement: false,
+        warningOnly: true,
+        cleanupMode: 'dry_run',
         capacity: BATTLE_STATE_LOG_CAPACITY,
         states: BATTLE_STATE_NAMES,
         inventory: BATTLE_STATE_INVENTORY,
+        transitions: BATTLE_STATE_TRANSITIONS,
+        guards: BATTLE_STATE_GUARDS,
+        cleanup: BATTLE_STATE_CLEANUP,
+        validateTransition: battleStateValidateTransition,
+        cleanupWouldClear: battleStateCleanupReport,
         derive: battleStateSnapshot,
         observe: observeBattleState,
         log: battleStateLogSnapshot,
+        warnings: battleStateWarningsSnapshot,
         clear: clearBattleStateLog
     });
 
@@ -2798,6 +3160,9 @@
     };
     Scene_Battle.prototype.clearBattleStateLog = function() {
         return clearBattleStateLog(this);
+    };
+    Scene_Battle.prototype.battleStateWarnings = function() {
+        return battleStateWarningsSnapshot(this);
     };
 
     Scene_Battle.prototype.initialize = function() {
