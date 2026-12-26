@@ -2317,12 +2317,20 @@
     };
 
     // ================================================================
-    // Scene_Battle state-machine migration, phase 02: explicit
-    // transition table, per-state guards, and cleanup hooks in
-    // warning-only / dry-run mode. No transition is enforced,
-    // blocked, recovered, or cleaned up here; queues/timers remain
-    // payloads owned by the existing code. Phase 03 switches the
-    // same table/guard/cleanup masks to enforcement/recovery.
+    // Scene_Battle state-machine migration, phase 03: the phase
+    // 02 transition table, guards, and cleanup masks are now
+    // enforced at the existing observation boundaries. Mutations
+    // still happen before those boundaries, so enforcement is
+    // not pre-mutation blocking: a legal transition applies its
+    // stale-field cleanup mask (a no-op on normal legal paths),
+    // and an illegal transition or guard failure runs one
+    // deterministic safe recovery (terminal result preserved,
+    // else input/enemy_think, turn_start/queue resume, charge,
+    // or battle_end fallback). Queues/timers remain payloads
+    // owned by the existing code; recovery preserves HP/MP/
+    // status/CTB charge and valid queue payload. Phase 04
+    // (flag removal, invariant probes, native regression) is
+    // not started here.
     //
     // Mutation inventory (enabled plugins, 2026-12-26):
     //   BattleEngine: _phase/_currentBattler/_pendingAction/
@@ -2360,15 +2368,18 @@
     // terminate, plus explicit calls at BattleTarget,
     // BattleDeathAnim, PixieBattle, BattleEndScreen boundaries.
     // S24: one preallocated ring per scene; per-frame work is a
-    // scalar derive/compare at two update boundaries. Table,
-    // guard, and cleanup metadata are static/frozen; transition
-    // validation is one bit test, and guard/cleanup evaluation
-    // runs only when an entry is actually logged (state, invalid
-    // mask, or payload flags changed). No string, array, or
-    // object allocation in steady state; warning text is built
-    // only for a logged entry, snapshot APIs only on call. No
-    // console output by default: warnings live in the bounded
-    // ring plus per-scene counters.
+    // scalar derive/guard/compare at two update boundaries.
+    // Table, guard, and cleanup metadata are static/frozen;
+    // transition validation is one bit test. Cleanup present-
+    // mask evaluation, cleanup application, recovery, string
+    // building, and selector invalidation run only on a logged
+    // transition or a recovery trigger, never in settled state.
+    // No string, array, or object allocation in steady state;
+    // snapshot APIs allocate only on call. No console output:
+    // warnings/recoveries live in the bounded ring plus
+    // per-scene counters. A repeated unchanged invalid
+    // signature is suppressed after one recovery attempt until
+    // a valid observation re-arms enforcement.
     // ================================================================
     var BATTLE_STATE_LOG_CAPACITY = 128;
     var BATTLE_STATE_NAMES = Object.freeze([
@@ -2485,45 +2496,61 @@
         return Object.freeze(masks);
     })();
 
-    // Phase 02 guards: required fields per derived state. Guard
-    // failure reuses the phase 01 invalid-combination codes and
-    // adds battler_missing / action_attacker_missing /
+    // Guards: required fields per derived state. Guard failure
+    // reuses the phase 01 invalid-combination codes and adds
+    // battler_missing / action_attacker_missing /
     // result_mismatch. Queues and timers are payloads: they are
     // type/range checked, never required to be empty here.
+    // Phase 03 defect fix: a valid _endResult or
+    // _pendingDeathResult present in an active state (or a
+    // pending death result surviving into battle_end) is a
+    // result_mismatch; phase 02 never flagged it, so terminal
+    // preservation could not trigger. Start-entry cleanup
+    // clears stale results before this guard is evaluated on
+    // scene reuse, so normal restart is unaffected.
     var BATTLE_STATE_GUARDS = Object.freeze({
         start: Object.freeze(['_turnQueue:array',
-            '_hitQueue:array', '_counteredBattlerIds:object']),
+            '_hitQueue:array', '_counteredBattlerIds:object',
+            'result:none']),
         charge: Object.freeze(['_turnQueue:array',
             '_hitQueue:array', '_counteredBattlerIds:object',
-            '_resolveTimer:valid']),
+            '_resolveTimer:valid', 'result:none']),
         turn_start: Object.freeze(['battler',
-            '_currentBattler', '_turnQueue:array']),
-        input: Object.freeze(['battler', '_currentBattler']),
+            '_currentBattler', '_turnQueue:array',
+            'result:none']),
+        input: Object.freeze(['battler', '_currentBattler',
+            'result:none']),
         target_select: Object.freeze(['battler',
-            '_pendingTargetAction', '_targetPool:nonempty']),
+            '_pendingTargetAction', '_targetPool:nonempty',
+            'result:none']),
         enemy_think: Object.freeze(['battler',
-            '_currentBattler']),
+            '_currentBattler', 'result:none']),
         action_resolve: Object.freeze(['battler', 'action',
-            'action.attacker', '_resolveTimer:valid']),
+            'action.attacker', '_resolveTimer:valid',
+            'result:none']),
         counter_resolve: Object.freeze(['battler',
             'counterer+originalAttacker|action.attacker',
-            '_resolveTimer:valid']),
-        turn_end: Object.freeze(['battler', '_currentBattler']),
+            '_resolveTimer:valid', 'result:none']),
+        turn_end: Object.freeze(['battler', '_currentBattler',
+            'result:none']),
         victory: Object.freeze(['result:victory']),
         defeat: Object.freeze(['result:defeat']),
         escape: Object.freeze(['result:escape']),
         battle_end: Object.freeze(['_battleStateFinished|' +
-            '_battleEndScreen|_endResult']),
+            '_battleEndScreen|_endResult',
+            '_pendingDeathResult:none', '_phase:end']),
         unknown: Object.freeze(['diagnostic_only'])
     });
 
-    // Phase 02 cleanup hooks, dry-run only. Field bits name the
-    // transient scene fields a hook would clear; entry/exit masks
+    // Cleanup hooks, applied in phase 03. Field bits name the
+    // transient scene fields a hook clears; entry/exit masks
     // per state (BATTLE_STATE_NAMES order) are the deterministic
-    // hook definition phase 03 will apply. In phase 02 the masks
-    // are only intersected with the fields still present at the
-    // observation boundary and reported as would-clear; nothing
-    // is mutated. Fields that legitimately carry over a boundary
+    // hook definition. On a legal transition the masks are
+    // intersected with the fields still present at the
+    // observation boundary and exactly those stale fields are
+    // cleared; on normal legal paths the intersection is empty
+    // and application is a no-op. Fields that legitimately
+    // carry over a boundary
     // are excluded from that boundary's masks: _activeStep and
     // _pendingTargetAction into target/action states,
     // _counteredBattlerIds and _basicDashState (goal_hold) into
@@ -2573,8 +2600,22 @@
     ]);
     var BATTLE_STATE_WARNING_KINDS = Object.freeze([
         [1, 'illegal_transition'], [2, 'guard_failure'],
-        [4, 'cleanup_dry_run']
+        [4, 'cleanup_applied']
     ]);
+    // Phase 03 recovery policy metadata. Targets are tried in
+    // this order; one attempt per observation boundary, with
+    // unchanged-signature suppression and a battle_end
+    // fallback if the chosen safe state still fails its guard.
+    var BATTLE_STATE_RECOVERY_POLICY = Object.freeze({
+        mode: 'safe_recovery',
+        maxAttemptsPerBoundary: 1,
+        signatureSuppression: true,
+        targets: Object.freeze(['terminal_result',
+            'battle_end_preserve', 'start_normalize',
+            'normalize_payload', 'roster_terminal', 'input',
+            'enemy_think', 'turn_start', 'queue_resume',
+            'charge', 'fallback_battle_end'])
+    });
 
     function battleStateIndex(state) {
         var idx = BATTLE_STATE_INDEX[state];
@@ -2604,6 +2645,21 @@
         if (idx >= 9 && idx <= 11 &&
                 (scene._endResult ||
                  scene._pendingDeathResult) !== derived.state) {
+            mask |= 1048576;
+        }
+        if (idx <= 8 &&
+                (battleStateResultName(scene._endResult) ||
+                 battleStateResultName(
+                     scene._pendingDeathResult))) {
+            mask |= 1048576;
+        }
+        if (idx === 12 && scene._pendingDeathResult) {
+            mask |= 1048576;
+        }
+        if (idx === 12 && scene._phase !== 'end') {
+            // Finished/end-screen flag over an active phase:
+            // derived battle_end must not let the active
+            // phase keep updating behind the end screen.
             mask |= 1048576;
         }
         return mask;
@@ -2636,9 +2692,11 @@
         return mask;
     }
 
-    // Dry-run cleanup evaluation. Phase 03 applies exactly this
-    // mask (null/false/[]/{} per field) instead of reporting it;
-    // the mode switch needs no redesign of table or masks.
+    // Cleanup evaluation: exit mask of the from-state union
+    // entry mask of the to-state, intersected with fields
+    // still present. Phase 03 applies exactly this mask on a
+    // legal transition; the diagnostic report API evaluates
+    // it without applying.
     function battleStateCleanupWouldClear(scene, from, to,
             counteredCount) {
         if (!scene || !from || !to || from === to) return 0;
@@ -2658,8 +2716,9 @@
         return parts.join(',');
     }
 
-    // Load-time only: readable cleanup metadata for API consumers,
-    // generated from the same masks the dry-run evaluates.
+    // Load-time only: readable cleanup metadata for API
+    // consumers, generated from the same masks enforcement
+    // applies.
     var BATTLE_STATE_CLEANUP = (function() {
         function namesFor(mask) {
             var text = battleStateMaskText(
@@ -2674,13 +2733,1043 @@
                 namesFor(BATTLE_STATE_EXIT_CLEANUP[i]);
         }
         return Object.freeze({
-            mode: 'dry_run',
+            mode: 'apply',
             fields: Object.freeze(BATTLE_STATE_CLEANUP_FIELDS.map(
                 function(pair) { return pair[1]; })),
             entry: Object.freeze(entry),
             exit: Object.freeze(exit)
         });
     })();
+
+    function battleStateCounteredCount(scene) {
+        var count = 0;
+        if (scene && scene._counteredBattlerIds &&
+                typeof scene._counteredBattlerIds === 'object') {
+            for (var uid in scene._counteredBattlerIds) {
+                if (Object.prototype.hasOwnProperty.call(
+                        scene._counteredBattlerIds, uid)) {
+                    count++;
+                }
+            }
+        }
+        return count;
+    }
+
+    function battleStateNoteField(rec, name) {
+        if (rec && rec.fields.indexOf(name) < 0) {
+            rec.fields.push(name);
+        }
+    }
+
+    // Apply an already-intersected cleanup mask. Only stale
+    // fields named by the mask are touched; empty queues/pools
+    // and empty counter maps are not present in the mask, so
+    // their identity survives a no-op legal transition. The
+    // selector cache is invalidated after any applied cleanup.
+    function battleStateApplyCleanup(scene, mask) {
+        if (!mask) return 0;
+        if (mask & 1024) {
+            // Dash sprite cancellation lives in the
+            // BattleDashFX _resetActionState wrapper; use the
+            // existing reset helper only when a stale dash is
+            // actually being cleared.
+            if (typeof scene._resetActionState === 'function') {
+                try { scene._resetActionState(); } catch (e) {}
+            }
+            scene._basicDashState = null;
+        }
+        if (mask & 1) scene._pendingAction = null;
+        if (mask & 2) scene._activeStep = null;
+        if (mask & 4) scene._magicalCastState = null;
+        if (mask & 8) scene._itemUseState = null;
+        if (mask & 16) scene._pendingTargetAction = null;
+        if (mask & 32) scene._counteredBattlerIds = {};
+        if (mask & 64) scene._fleeSucceeded = false;
+        if (mask & 128) scene._actionStarted = false;
+        if (mask & 256) scene._hitQueue = [];
+        if (mask & 512) scene._resolveTimer = null;
+        if (mask & 2048) scene._endResult = null;
+        if (mask & 4096) scene._pendingDeathResult = null;
+        if (mask & 8192) scene._targetPool = [];
+        if (mask & 16384) {
+            if (scene._battleEndScreen &&
+                    typeof scene._battleEndScreen.destroy ===
+                        'function') {
+                try {
+                    scene._battleEndScreen.destroy();
+                } catch (e2) {}
+            }
+            scene._battleEndScreen = null;
+            scene._battleEndState = null;
+            scene._battleEndExiting = false;
+        }
+        if (mask & (16 | 8192)) {
+            scene._targetEnemy = null;
+            scene._targetAllMode = false;
+            scene._aliveEnemies = [];
+            scene._targetAutoTargets = null;
+            if (scene._targetCursorSprite &&
+                    scene._targetCursorSprite.hideAll) {
+                try {
+                    scene._targetCursorSprite.hideAll();
+                } catch (e3) {}
+            }
+            if (scene._targetLineSprite &&
+                    scene._targetLineSprite.hide) {
+                try { scene._targetLineSprite.hide(); } catch (e4) {}
+            }
+        }
+        invalidateBattlePresentationCache();
+        return mask;
+    }
+
+    function battleStateClearMask(scene, mask, rec) {
+        var applied = mask & battleStatePresentMask(
+            scene, battleStateCounteredCount(scene));
+        if (applied) {
+            battleStateApplyCleanup(scene, applied);
+            if (rec) rec.mask |= applied;
+        }
+        return applied;
+    }
+
+    function battleStateBattlerActive(battler) {
+        if (!battler || typeof battler !== 'object') return false;
+        try {
+            return !!(battler.isActiveCombatant &&
+                battler.isActiveCombatant());
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function battleStateBattlerIsActor(battler) {
+        try {
+            return !!(battler && battler.isActor &&
+                battler.isActor());
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function battleStateBattlerIsEnemy(battler) {
+        try {
+            return !!(battler && battler.isEnemy &&
+                battler.isEnemy());
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function battleStateRoster(scene) {
+        if (typeof $gameParty === 'undefined' || !$gameParty ||
+                typeof $gameParty.battleMembers !== 'function' ||
+                typeof $gameTroop === 'undefined' || !$gameTroop ||
+                typeof $gameTroop.members !== 'function') {
+            return null;
+        }
+        var party, troop;
+        try {
+            party = $gameParty.battleMembers();
+            troop = $gameTroop.members();
+        } catch (e) {
+            return null;
+        }
+        if (!Array.isArray(party) || !Array.isArray(troop)) {
+            return null;
+        }
+        var activeParty = false, activeEnemy = false, i;
+        try {
+            activeParty = typeof scene._hasActiveAllies ===
+                'function' ? !!scene._hasActiveAllies() : false;
+        } catch (e2) { activeParty = false; }
+        try {
+            activeEnemy = typeof scene._hasActiveEnemies ===
+                'function' ? !!scene._hasActiveEnemies() : false;
+        } catch (e3) { activeEnemy = false; }
+        if (typeof scene._hasActiveAllies !== 'function') {
+            for (i = 0; i < party.length; i++) {
+                if (battleStateBattlerActive(party[i])) {
+                    activeParty = true;
+                    break;
+                }
+            }
+        }
+        if (typeof scene._hasActiveEnemies !== 'function') {
+            for (i = 0; i < troop.length; i++) {
+                if (battleStateBattlerActive(troop[i])) {
+                    activeEnemy = true;
+                    break;
+                }
+            }
+        }
+        return {
+            party: party, troop: troop,
+            activeParty: activeParty, activeEnemy: activeEnemy
+        };
+    }
+
+    // Mirrors finishTurn precedence: a troop with no active
+    // combatants is victory even if the party also fell.
+    function battleStateRosterResult(roster) {
+        if (!roster) return null;
+        if (roster.troop.length > 0 && !roster.activeEnemy) {
+            return 'victory';
+        }
+        if (roster.party.length > 0 && !roster.activeParty) {
+            return 'defeat';
+        }
+        if (roster.troop.length === 0 && roster.activeParty) {
+            return 'victory';
+        }
+        if (roster.party.length === 0 && roster.activeEnemy) {
+            return 'defeat';
+        }
+        return null;
+    }
+
+    function battleStateCandidateKind(battler, roster) {
+        if (!battleStateBattlerActive(battler)) return null;
+        if (battler._isPixie) return 'enemy';
+        if (battleStateBattlerIsActor(battler)) {
+            if (roster && roster.party.length > 0 &&
+                    roster.party.indexOf(battler) < 0) {
+                return null;
+            }
+            return 'actor';
+        }
+        if (battleStateBattlerIsEnemy(battler)) {
+            if (roster && roster.troop.length > 0 &&
+                    roster.troop.indexOf(battler) < 0) {
+                return null;
+            }
+            return 'enemy';
+        }
+        return null;
+    }
+
+    function battleStateClearBogusResults(scene, rec) {
+        if (scene._endResult &&
+                !battleStateResultName(scene._endResult)) {
+            scene._endResult = null;
+            if (rec) rec.mask |= 2048;
+        }
+        if (scene._pendingDeathResult &&
+                !battleStateResultName(
+                    scene._pendingDeathResult)) {
+            scene._pendingDeathResult = null;
+            if (rec) rec.mask |= 4096;
+        }
+    }
+
+    function battleStateClearTargetExtras(scene, rec) {
+        if (scene._targetEnemy) {
+            scene._targetEnemy = null;
+            battleStateNoteField(rec, '_targetEnemy');
+        }
+        if (scene._targetAllMode) {
+            scene._targetAllMode = false;
+            battleStateNoteField(rec, '_targetAllMode');
+        }
+        if (Array.isArray(scene._aliveEnemies) &&
+                scene._aliveEnemies.length > 0) {
+            scene._aliveEnemies = [];
+            battleStateNoteField(rec, '_aliveEnemies');
+        }
+        if (scene._targetAutoTargets) {
+            scene._targetAutoTargets = null;
+            battleStateNoteField(rec, '_targetAutoTargets');
+        }
+        if (scene._targetCursorSprite &&
+                scene._targetCursorSprite.hideAll) {
+            try { scene._targetCursorSprite.hideAll(); } catch (e) {}
+        }
+        if (scene._targetLineSprite &&
+                scene._targetLineSprite.hide) {
+            try { scene._targetLineSprite.hide(); } catch (e2) {}
+        }
+    }
+
+    function battleStateCloseWindows(scene) {
+        if (scene._commandWindow &&
+                typeof scene._commandWindow.close === 'function') {
+            try { scene._commandWindow.close(); } catch (e) {}
+        }
+        if (scene._subMenuWindow &&
+                typeof scene._subMenuWindow.close === 'function') {
+            try { scene._subMenuWindow.close(); } catch (e2) {}
+            if (typeof scene._subMenuWindow.deactivate ===
+                    'function') {
+                try {
+                    scene._subMenuWindow.deactivate();
+                } catch (e3) {}
+            }
+        }
+        if (scene._targetCursorSprite) {
+            scene._targetCursorSprite.visible = false;
+        }
+    }
+
+    // Preserve the existing turn_end step object for the turn
+    // owner when it is still queued; drop aborted execute,
+    // counter, and select steps so they cannot run twice.
+    function battleStateTurnEndTail(scene, battler) {
+        var queue = Array.isArray(scene._turnQueue) ?
+            scene._turnQueue : [];
+        var limit = Math.min(queue.length, 64);
+        for (var i = 0; i < limit; i++) {
+            var step = queue[i];
+            if (step && step.kind === 'turn_end_status' &&
+                    step.battler === battler) {
+                return [step];
+            }
+        }
+        return [{ kind: 'turn_end_status', battler: battler }];
+    }
+
+    function battleStateNormalizePayloadTypes(scene, rec) {
+        if (!Array.isArray(scene._turnQueue)) {
+            scene._turnQueue = [];
+            battleStateNoteField(rec, '_turnQueue');
+        }
+        if (!Array.isArray(scene._hitQueue)) {
+            scene._hitQueue = [];
+            if (rec) rec.mask |= 256;
+        }
+        if (!scene._counteredBattlerIds ||
+                typeof scene._counteredBattlerIds !== 'object') {
+            scene._counteredBattlerIds = {};
+            if (rec) rec.mask |= 32;
+        }
+        if (scene._resolveTimer != null &&
+                (!isFinite(scene._resolveTimer) ||
+                 scene._resolveTimer < 0)) {
+            scene._resolveTimer = null;
+            if (rec) rec.mask |= 512;
+        }
+    }
+
+    var BS_RECOVERY_TRANSIENT = 1 | 2 | 4 | 8 | 16 | 32 | 64 |
+        128 | 256 | 512 | 1024 | 8192;
+
+    function battleStateRecoverInput(scene, actor, rec) {
+        battleStateClearMask(scene, BS_RECOVERY_TRANSIENT, rec);
+        battleStateClearBogusResults(scene, rec);
+        battleStateClearTargetExtras(scene, rec);
+        scene._turnQueue = battleStateTurnEndTail(scene, actor);
+        scene._phase = 'turn_queue';
+        scene._currentBattler = actor;
+        scene._enemyThinkTimer = null;
+        scene._activeStep = {
+            kind: 'action_select_target',
+            battler: actor,
+            menuOpened: false
+        };
+        battleStateNoteField(rec, '_phase');
+        battleStateNoteField(rec, '_currentBattler');
+        battleStateNoteField(rec, '_activeStep');
+        battleStateNoteField(rec, '_turnQueue');
+        if (scene._subMenuWindow &&
+                typeof scene._subMenuWindow.close === 'function') {
+            try { scene._subMenuWindow.close(); } catch (e) {}
+            if (typeof scene._subMenuWindow.deactivate ===
+                    'function') {
+                try {
+                    scene._subMenuWindow.deactivate();
+                } catch (e2) {}
+            }
+        }
+        // Mirror target-cancel: reopen the command menu now;
+        // menuOpened stays false so the next select-step update
+        // reopens idempotently if this call was unavailable.
+        if (typeof scene.openCommandMenu === 'function') {
+            try { scene.openCommandMenu(); } catch (e3) {}
+            scene._phase = 'turn_queue';
+        }
+        invalidateBattlePresentationCache();
+    }
+
+    function battleStateRecoverEnemyThink(scene, battler, rec) {
+        battleStateClearMask(scene, BS_RECOVERY_TRANSIENT, rec);
+        battleStateClearBogusResults(scene, rec);
+        battleStateClearTargetExtras(scene, rec);
+        scene._turnQueue = battleStateTurnEndTail(scene, battler);
+        scene._phase = 'turn_queue';
+        scene._currentBattler = battler;
+        scene._enemyThinkTimer = null;
+        scene._activeStep = {
+            kind: 'action_select_target',
+            battler: battler,
+            menuOpened: false,
+            thinkTimer: null,
+            _chosenAction: null,
+            _forcedTarget: null
+        };
+        battleStateNoteField(rec, '_phase');
+        battleStateNoteField(rec, '_currentBattler');
+        battleStateNoteField(rec, '_activeStep');
+        battleStateNoteField(rec, '_turnQueue');
+        battleStateCloseWindows(scene);
+        invalidateBattlePresentationCache();
+    }
+
+    function battleStateRecoverTurnStart(scene, battler, rec) {
+        // Preserve the active/queued turn_start step payload.
+        battleStateClearMask(scene,
+            BS_RECOVERY_TRANSIENT & ~2, rec);
+        battleStateClearBogusResults(scene, rec);
+        battleStateClearTargetExtras(scene, rec);
+        if (!Array.isArray(scene._turnQueue)) {
+            scene._turnQueue = battleStateTurnEndTail(
+                scene, battler);
+            battleStateNoteField(rec, '_turnQueue');
+        }
+        scene._phase = 'turn_queue';
+        scene._currentBattler = battler;
+        scene._enemyThinkTimer = null;
+        battleStateNoteField(rec, '_phase');
+        battleStateNoteField(rec, '_currentBattler');
+        invalidateBattlePresentationCache();
+    }
+
+    // Resume a valid queued step (execute not yet started,
+    // counter with both participants, turn_end, turn_start),
+    // dropping invalid head steps. Bounded scan; a queue
+    // longer than any legitimate turn queue is corrupt and
+    // falls through to charge recovery.
+    function battleStateRecoverQueueResume(scene, roster, rec) {
+        if (!Array.isArray(scene._turnQueue) ||
+                scene._turnQueue.length > 64) {
+            return false;
+        }
+        var dropped = 0;
+        while (scene._turnQueue.length > 0 && dropped < 16) {
+            var step = scene._turnQueue[0];
+            if (!step || typeof step !== 'object') {
+                scene._turnQueue.shift();
+                dropped++;
+                continue;
+            }
+            if (step.kind === 'turn_start_negative_status' ||
+                    step.kind === 'turn_start_positive_status') {
+                if (!battleStateCandidateKind(
+                        step.battler, roster)) {
+                    scene._turnQueue.shift();
+                    dropped++;
+                    continue;
+                }
+                rec.route = 'turn_start';
+                battleStateRecoverTurnStart(
+                    scene, step.battler, rec);
+                return true;
+            }
+            if (step.kind === 'action_select_target') {
+                var kind = battleStateCandidateKind(
+                    step.battler, roster);
+                if (!kind) {
+                    scene._turnQueue.shift();
+                    dropped++;
+                    continue;
+                }
+                if (kind === 'actor') {
+                    rec.route = 'input';
+                    battleStateRecoverInput(
+                        scene, step.battler, rec);
+                } else {
+                    rec.route = 'enemy_think';
+                    battleStateRecoverEnemyThink(
+                        scene, step.battler, rec);
+                }
+                return true;
+            }
+            if (step.kind === 'action_execute') {
+                var action = step.action;
+                if (step.started || !action ||
+                        !battleStateBattlerActive(
+                            action.attacker) ||
+                        !battleStateCandidateKind(
+                            step.battler || action.attacker,
+                            roster)) {
+                    scene._turnQueue.shift();
+                    dropped++;
+                    continue;
+                }
+                rec.route = 'queue_resume';
+                battleStateClearMask(scene,
+                    BS_RECOVERY_TRANSIENT & ~2, rec);
+                battleStateClearBogusResults(scene, rec);
+                battleStateClearTargetExtras(scene, rec);
+                scene._activeStep = null;
+                scene._phase = 'turn_queue';
+                scene._currentBattler =
+                    battleStateQueueOwner(scene) ||
+                    step.battler || action.attacker;
+                battleStateNoteField(rec, '_phase');
+                battleStateNoteField(rec, '_currentBattler');
+                invalidateBattlePresentationCache();
+                return true;
+            }
+            if (step.kind === 'counter_attack') {
+                if (!battleStateBattlerActive(step.counterer) ||
+                        !battleStateBattlerActive(
+                            step.originalAttacker) ||
+                        (typeof areSameSideBattlers ===
+                            'function' &&
+                         areSameSideBattlers(step.counterer,
+                             step.originalAttacker))) {
+                    scene._turnQueue.shift();
+                    dropped++;
+                    continue;
+                }
+                var owner = battleStateQueueOwner(scene);
+                if (!owner) {
+                    // No turn owner to consume at finishTurn;
+                    // dropping the counter is safer than
+                    // consuming the counterer's charge.
+                    scene._turnQueue.shift();
+                    dropped++;
+                    continue;
+                }
+                rec.route = 'queue_resume';
+                battleStateClearMask(scene,
+                    BS_RECOVERY_TRANSIENT & ~2, rec);
+                battleStateClearBogusResults(scene, rec);
+                battleStateClearTargetExtras(scene, rec);
+                scene._activeStep = null;
+                scene._phase = 'turn_queue';
+                scene._currentBattler = owner;
+                battleStateNoteField(rec, '_phase');
+                battleStateNoteField(rec, '_currentBattler');
+                invalidateBattlePresentationCache();
+                return true;
+            }
+            if (step.kind === 'turn_end_status') {
+                if (!battleStateBattlerActive(step.battler)) {
+                    scene._turnQueue.shift();
+                    dropped++;
+                    continue;
+                }
+                rec.route = 'queue_resume';
+                battleStateClearMask(scene,
+                    BS_RECOVERY_TRANSIENT & ~2, rec);
+                battleStateClearBogusResults(scene, rec);
+                battleStateClearTargetExtras(scene, rec);
+                scene._activeStep = null;
+                scene._phase = 'turn_queue';
+                scene._currentBattler = step.battler;
+                battleStateNoteField(rec, '_phase');
+                battleStateNoteField(rec, '_currentBattler');
+                invalidateBattlePresentationCache();
+                return true;
+            }
+            scene._turnQueue.shift();
+            dropped++;
+        }
+        if (dropped > 0) {
+            battleStateNoteField(rec, '_turnQueue');
+        }
+        return false;
+    }
+
+    function battleStateQueueOwner(scene) {
+        var queue = Array.isArray(scene._turnQueue) ?
+            scene._turnQueue : [];
+        var limit = Math.min(queue.length, 64);
+        for (var i = 0; i < limit; i++) {
+            var step = queue[i];
+            if (step && step.kind === 'turn_end_status' &&
+                    battleStateBattlerActive(step.battler)) {
+                return step.battler;
+            }
+        }
+        return null;
+    }
+
+    function battleStateRecoverCharge(scene, rec) {
+        battleStateClearMask(scene, BS_RECOVERY_TRANSIENT, rec);
+        battleStateClearBogusResults(scene, rec);
+        battleStateClearTargetExtras(scene, rec);
+        if (scene._currentBattler &&
+                (typeof scene._currentBattler !== 'object' ||
+                 typeof scene._currentBattler
+                     .isActiveCombatant !== 'function')) {
+            scene._currentBattler = null;
+            battleStateNoteField(rec, '_currentBattler');
+        }
+        var routed = false;
+        if (typeof scene.finishTurn === 'function' &&
+                scene._phase !== 'end' &&
+                scene._phase !== 'death_anim') {
+            try {
+                scene.finishTurn();
+                routed = scene._phase === 'charge' ||
+                    scene._phase === 'end' ||
+                    scene._phase === 'death_anim';
+            } catch (e) {
+                routed = false;
+            }
+        }
+        if (!routed) {
+            scene._phase = 'charge';
+            scene._chargeDelayTimer = 0;
+            scene._currentBattler = null;
+            scene._enemyThinkTimer = null;
+            scene._turnQueue = [];
+            scene._activeStep = null;
+            scene._counteredBattlerIds = {};
+            battleStateNoteField(rec, '_phase');
+            battleStateNoteField(rec, '_currentBattler');
+            battleStateNoteField(rec, '_turnQueue');
+        }
+        invalidateBattlePresentationCache();
+    }
+
+    function battleStateRecoverTerminal(scene, result, rec) {
+        // Clear action/input transients only; countered ids,
+        // goal-hold dash, and the terminal result carry over.
+        battleStateClearMask(scene,
+            (BS_RECOVERY_TRANSIENT & ~32 & ~1024) | 2, rec);
+        battleStateClearTargetExtras(scene, rec);
+        if (scene._phase === 'death_anim' &&
+                scene._pendingDeathResult !== result) {
+            scene._pendingDeathResult = result;
+            battleStateNoteField(rec, '_pendingDeathResult');
+        }
+        if (scene._phase === 'end' &&
+                scene._endResult !== result) {
+            scene._endResult = result;
+            battleStateNoteField(rec, '_endResult');
+        }
+        if (scene._phase === 'death_anim' &&
+                scene._pendingDeathResult === result) {
+            if (!isFinite(scene._deathOutroTimer) ||
+                    scene._deathOutroTimer < 0) {
+                scene._deathOutroTimer = 0;
+                battleStateNoteField(rec, '_deathOutroTimer');
+            }
+            battleStateCloseWindows(scene);
+            invalidateBattlePresentationCache();
+            return;
+        }
+        if (scene._phase === 'end' &&
+                scene._endResult === result) {
+            if (scene._outroTimer != null &&
+                    (!isFinite(scene._outroTimer) ||
+                     scene._outroTimer < 0)) {
+                scene._outroTimer = 20;
+                battleStateNoteField(rec, '_outroTimer');
+            }
+            battleStateCloseWindows(scene);
+            invalidateBattlePresentationCache();
+            return;
+        }
+        var routed = false;
+        if (typeof scene.endBattle === 'function') {
+            try {
+                scene.endBattle(result);
+                routed = scene._phase === 'end' ||
+                    scene._phase === 'death_anim';
+            } catch (e) {
+                routed = false;
+            }
+        }
+        if (!routed) {
+            scene._endResult = result;
+            if (scene._pendingDeathResult) {
+                scene._pendingDeathResult = null;
+                rec.mask |= 4096;
+            }
+            scene._phase = 'end';
+            scene._outroTimer = 20;
+            battleStateNoteField(rec, '_phase');
+            battleStateNoteField(rec, '_endResult');
+            battleStateNoteField(rec, '_outroTimer');
+            battleStateCloseWindows(scene);
+        }
+        invalidateBattlePresentationCache();
+    }
+
+    function battleStateRecoverBattleEnd(scene, roster, rec) {
+        battleStateClearMask(scene,
+            (BS_RECOVERY_TRANSIENT & ~32 & ~1024) | 4096, rec);
+        battleStateClearTargetExtras(scene, rec);
+        battleStateNormalizePayloadTypes(scene, rec);
+        if (!battleStateResultName(scene._endResult)) {
+            scene._endResult =
+                battleStateRosterResult(roster) || 'escape';
+            battleStateNoteField(rec, '_endResult');
+        }
+        if (scene._phase !== 'end') {
+            scene._phase = 'end';
+            battleStateNoteField(rec, '_phase');
+        }
+        if (scene._outroTimer != null &&
+                (!isFinite(scene._outroTimer) ||
+                 scene._outroTimer < 0)) {
+            scene._outroTimer = 20;
+            battleStateNoteField(rec, '_outroTimer');
+        }
+        battleStateCloseWindows(scene);
+        invalidateBattlePresentationCache();
+    }
+
+    function battleStateRecoverStart(scene, rec) {
+        battleStateClearMask(scene, 32767, rec);
+        battleStateClearTargetExtras(scene, rec);
+        battleStateNormalizePayloadTypes(scene, rec);
+        if (scene._phase !== 'init' &&
+                scene._phase !== 'start') {
+            scene._phase = 'start';
+            battleStateNoteField(rec, '_phase');
+        }
+        if (scene._currentBattler) {
+            scene._currentBattler = null;
+            battleStateNoteField(rec, '_currentBattler');
+        }
+        scene._enemyThinkTimer = null;
+        scene._chargeDelayTimer = 0;
+        scene._battleStateFinished = false;
+        scene._battleEndState = null;
+        scene._battleEndExiting = false;
+        invalidateBattlePresentationCache();
+    }
+
+    function battleStateRecoverFallback(scene, roster, rec) {
+        battleStateClearMask(scene,
+            (BS_RECOVERY_TRANSIENT & ~32 & ~1024) | 4096, rec);
+        battleStateClearTargetExtras(scene, rec);
+        battleStateNormalizePayloadTypes(scene, rec);
+        var result = battleStateResultName(scene._endResult) ||
+            battleStateRosterResult(roster) || 'escape';
+        scene._endResult = result;
+        scene._phase = 'end';
+        scene._outroTimer = 20;
+        scene._battleStateFinished = true;
+        battleStateNoteField(rec, '_phase');
+        battleStateNoteField(rec, '_endResult');
+        battleStateNoteField(rec, '_outroTimer');
+        battleStateCloseWindows(scene);
+        invalidateBattlePresentationCache();
+    }
+
+    var BS_NORMALIZABLE_GUARD = 32768 | 65536 | 131072 | 32 |
+        512 | 1024 | 2048 | 16384;
+
+    function battleStateNormalizeInPlace(scene, observed,
+            guardMask, rec) {
+        var idx = battleStateIndex(observed.state);
+        if (idx === 13) return false;
+        if (!guardMask ||
+                (guardMask & ~BS_NORMALIZABLE_GUARD)) {
+            return false;
+        }
+        if ((guardMask & 16384) && idx > 8) return false;
+        if (!Array.isArray(scene._turnQueue) &&
+                scene._phase === 'turn_queue' &&
+                !scene._activeStep) {
+            return false;
+        }
+        if (!Array.isArray(scene._hitQueue)) {
+            scene._hitQueue = [];
+            rec.mask |= 256;
+        }
+        if (!Array.isArray(scene._turnQueue)) {
+            var owner = (scene._activeStep &&
+                (scene._activeStep.battler ||
+                 scene._activeStep.counterer)) ||
+                scene._currentBattler;
+            if (scene._phase === 'turn_queue' && owner &&
+                    scene._activeStep &&
+                    scene._activeStep.kind !==
+                        'turn_end_status') {
+                scene._turnQueue = [{
+                    kind: 'turn_end_status', battler: owner
+                }];
+            } else {
+                scene._turnQueue = [];
+            }
+            battleStateNoteField(rec, '_turnQueue');
+        }
+        if (!scene._counteredBattlerIds ||
+                typeof scene._counteredBattlerIds !== 'object') {
+            scene._counteredBattlerIds = {};
+            rec.mask |= 32;
+        }
+        if (scene._resolveTimer != null &&
+                (!isFinite(scene._resolveTimer) ||
+                 scene._resolveTimer < 0)) {
+            scene._resolveTimer = null;
+            rec.mask |= 512;
+        }
+        if (guardMask & 32) {
+            battleStateClearMask(scene, 16 | 8192, rec);
+            battleStateClearTargetExtras(scene, rec);
+        }
+        if (guardMask & 512) {
+            battleStateClearMask(scene, 4 | 8, rec);
+        }
+        if (guardMask & 1024) {
+            battleStateClearMask(scene, 256, rec);
+        }
+        if (guardMask & 2048) {
+            battleStateClearMask(scene, 64, rec);
+        }
+        if (guardMask & 16384) {
+            scene._endResult = null;
+            rec.mask |= 2048;
+        }
+        invalidateBattlePresentationCache();
+        return true;
+    }
+
+    function battleStateRecover(scene, fromState, observed,
+            guardMask, legal, event) {
+        var rec = {
+            status: 'applied', route: '', reason: '',
+            mask: 0, fields: [], to: observed.state,
+            error: null
+        };
+        invalidateBattlePresentationCache();
+        var roster = battleStateRoster(scene);
+        try {
+            var result =
+                battleStateResultName(scene._endResult) ||
+                battleStateResultName(
+                    scene._pendingDeathResult) ||
+                (battleStateIndex(observed.state) >= 9 &&
+                 battleStateIndex(observed.state) <= 11 ?
+                    observed.state : null);
+            if (observed.state === 'start' &&
+                    (legal || event === 'initialize' ||
+                     event === 'create' || event === 'start')) {
+                // Scene (re)start boundary: stale results are
+                // cleared, never routed back to terminal.
+                rec.route = 'start_normalize';
+                battleStateRecoverStart(scene, rec);
+            } else if (scene._battleEndScreen) {
+                rec.route = 'battle_end_preserve';
+                battleStateRecoverBattleEnd(scene, roster, rec);
+            } else if (result) {
+                rec.route = 'terminal_result';
+                battleStateRecoverTerminal(scene, result, rec);
+            } else if (observed.state === 'battle_end') {
+                rec.route = 'battle_end_preserve';
+                battleStateRecoverBattleEnd(scene, roster, rec);
+            } else if (!legal && fromState &&
+                    battleStateIndex(fromState) >= 9) {
+                // Terminal/battle_end exit to an active state
+                // with the result lost: never resurrect.
+                rec.route = 'terminal_result';
+                battleStateRecoverTerminal(scene,
+                    battleStateRosterResult(roster) || 'escape',
+                    rec);
+            } else {
+                var normalized = false;
+                if (legal && battleStateNormalizeInPlace(
+                        scene, observed, guardMask, rec)) {
+                    var check = battleStateDerive(scene,
+                        scene._battleStateRecoveryScratch);
+                    if (check.state === observed.state &&
+                            !battleStateGuardMask(scene, check)) {
+                        rec.route = 'normalize_payload';
+                        normalized = true;
+                    }
+                }
+                if (!normalized) {
+                    var rosterResult =
+                        battleStateRosterResult(roster);
+                    if (rosterResult) {
+                        rec.route = 'roster_terminal';
+                        battleStateRecoverTerminal(
+                            scene, rosterResult, rec);
+                    } else if (roster &&
+                            !roster.activeParty &&
+                            !roster.activeEnemy) {
+                        rec.route = 'terminal_result';
+                        battleStateRecoverTerminal(
+                            scene, 'escape', rec);
+                    } else if (!battleStateRecoverActiveStep(
+                            scene, roster, rec) &&
+                            !battleStateRecoverCandidate(
+                                scene, roster, rec) &&
+                            !battleStateRecoverQueueResume(
+                                scene, roster, rec)) {
+                        rec.route = 'charge';
+                        battleStateRecoverCharge(scene, rec);
+                    }
+                }
+            }
+        } catch (e) {
+            rec.error = String(e && e.message || e).slice(0, 80);
+            try {
+                battleStateRecoverFallback(scene, roster, rec);
+                rec.route = 'fallback_battle_end';
+                rec.status = 'fallback';
+            } catch (e2) {
+                rec.status = 'failed';
+            }
+        }
+        var finalDerived = battleStateDerive(scene,
+            scene._battleStateRecoveryScratch);
+        var finalGuard = battleStateGuardMask(
+            scene, finalDerived);
+        if ((finalDerived.state === 'unknown' || finalGuard) &&
+                rec.route !== 'fallback_battle_end' &&
+                rec.status !== 'failed') {
+            try {
+                battleStateRecoverFallback(scene, roster, rec);
+                rec.route = 'fallback_battle_end';
+                rec.status = 'fallback';
+                finalDerived = battleStateDerive(scene,
+                    scene._battleStateRecoveryScratch);
+                finalGuard = battleStateGuardMask(
+                    scene, finalDerived);
+            } catch (e3) {
+                rec.status = 'failed';
+            }
+        }
+        if (finalDerived.state === 'unknown' || finalGuard) {
+            rec.status = 'failed';
+        }
+        rec.to = finalDerived.state;
+        rec.finalInvalidMask = finalDerived.invalidMask;
+        rec.finalFlags = finalDerived.flags;
+        rec.finalGuardMask = finalGuard;
+        rec.reason = (legal ? 'guard_failure' :
+            'illegal_transition') + ':' + rec.route +
+            (rec.error ? ':' + rec.error : '');
+        invalidateBattlePresentationCache();
+        return rec;
+    }
+
+    // Resume a valid active step whose payload survived;
+    // aborted execute steps fall through to candidate input.
+    function battleStateRecoverActiveStep(scene, roster, rec) {
+        var step = scene._activeStep;
+        if (!step || typeof step !== 'object') return false;
+        if (step.kind === 'turn_start_negative_status' ||
+                step.kind === 'turn_start_positive_status') {
+            if (!battleStateCandidateKind(step.battler, roster)) {
+                return false;
+            }
+            rec.route = 'turn_start';
+            battleStateRecoverTurnStart(scene, step.battler, rec);
+            return true;
+        }
+        if (step.kind === 'action_execute' && !step.started &&
+                step.action &&
+                battleStateBattlerActive(step.action.attacker) &&
+                battleStateCandidateKind(
+                    step.battler || step.action.attacker,
+                    roster)) {
+            rec.route = 'queue_resume';
+            battleStateClearMask(scene,
+                BS_RECOVERY_TRANSIENT & ~2, rec);
+            battleStateClearBogusResults(scene, rec);
+            battleStateClearTargetExtras(scene, rec);
+            if (!Array.isArray(scene._turnQueue)) {
+                scene._turnQueue = battleStateTurnEndTail(
+                    scene, step.battler || step.action.attacker);
+                battleStateNoteField(rec, '_turnQueue');
+            }
+            scene._phase = 'turn_queue';
+            scene._currentBattler =
+                battleStateQueueOwner(scene) ||
+                step.battler || step.action.attacker;
+            battleStateNoteField(rec, '_phase');
+            battleStateNoteField(rec, '_currentBattler');
+            invalidateBattlePresentationCache();
+            return true;
+        }
+        if (step.kind === 'counter_attack' &&
+                battleStateBattlerActive(step.counterer) &&
+                battleStateBattlerActive(step.originalAttacker) &&
+                !(typeof areSameSideBattlers === 'function' &&
+                  areSameSideBattlers(step.counterer,
+                      step.originalAttacker))) {
+            rec.route = 'queue_resume';
+            battleStateClearMask(scene,
+                BS_RECOVERY_TRANSIENT & ~2, rec);
+            battleStateClearBogusResults(scene, rec);
+            battleStateClearTargetExtras(scene, rec);
+            if (!Array.isArray(scene._turnQueue)) {
+                scene._turnQueue = battleStateTurnEndTail(
+                    scene, step.originalAttacker);
+                battleStateNoteField(rec, '_turnQueue');
+            }
+            scene._phase = 'turn_queue';
+            scene._currentBattler =
+                battleStateQueueOwner(scene) || step.counterer;
+            battleStateNoteField(rec, '_phase');
+            battleStateNoteField(rec, '_currentBattler');
+            invalidateBattlePresentationCache();
+            return true;
+        }
+        if (step.kind === 'turn_end_status' &&
+                battleStateBattlerActive(step.battler)) {
+            rec.route = 'queue_resume';
+            battleStateClearMask(scene,
+                BS_RECOVERY_TRANSIENT & ~2, rec);
+            battleStateClearBogusResults(scene, rec);
+            battleStateClearTargetExtras(scene, rec);
+            if (!Array.isArray(scene._turnQueue)) {
+                scene._turnQueue = [];
+                battleStateNoteField(rec, '_turnQueue');
+            }
+            scene._phase = 'turn_queue';
+            scene._currentBattler = step.battler;
+            battleStateNoteField(rec, '_phase');
+            battleStateNoteField(rec, '_currentBattler');
+            invalidateBattlePresentationCache();
+            return true;
+        }
+        return false;
+    }
+
+    function battleStateRecoverCandidate(scene, roster, rec) {
+        var head = (Array.isArray(scene._turnQueue) &&
+            scene._turnQueue.length > 0) ?
+            scene._turnQueue[0] : null;
+        var candidates = [
+            scene._activeStep &&
+                (scene._activeStep.battler ||
+                 scene._activeStep.counterer),
+            scene._currentBattler,
+            head && (head.battler || head.counterer),
+            scene._pendingTargetAction &&
+                scene._pendingTargetAction.attacker,
+            scene._pendingAction &&
+                scene._pendingAction.attacker
+        ];
+        for (var i = 0; i < candidates.length; i++) {
+            var battler = candidates[i];
+            var kind = battleStateCandidateKind(battler, roster);
+            if (!kind) continue;
+            if (i === 2 && head &&
+                    (head.kind === 'action_execute' ||
+                     head.kind === 'counter_attack' ||
+                     head.kind === 'turn_end_status' ||
+                     head.kind ===
+                         'turn_start_negative_status' ||
+                     head.kind ===
+                         'turn_start_positive_status')) {
+                // Queue payload resume is tried by the caller
+                // after candidate recovery; do not fabricate
+                // input over a valid queued step.
+                return false;
+            }
+            if (kind === 'actor') {
+                rec.route = 'input';
+                battleStateRecoverInput(scene, battler, rec);
+            } else {
+                rec.route = 'enemy_think';
+                battleStateRecoverEnemyThink(
+                    scene, battler, rec);
+            }
+            return true;
+        }
+        return false;
+    }
 
     function battleStateResultName(result) {
         if (result === 'victory') return 'victory';
@@ -2872,6 +3961,10 @@
             legal: true, guardMask: 0, guard: '',
             cleanupMask: 0, cleanup: '',
             warningMask: 0, warning: '',
+            recovery: '', recoveryFrom: null,
+            recoveryTo: null, recoveryReason: null,
+            recoveryMask: 0, recoveryFields: '',
+            finalState: null,
             flags: 0
         };
     }
@@ -2888,12 +3981,24 @@
         scene._battleStateLast = null;
         scene._battleStateLastInvalidMask = -1;
         scene._battleStateLastFlags = -1;
+        scene._battleStateLastGuardMask = -1;
         scene._battleStateWarningCount = 0;
         scene._battleStateIllegalCount = 0;
         scene._battleStateGuardCount = 0;
         scene._battleStateCleanupCount = 0;
+        scene._battleStateRecoveryCount = 0;
+        scene._battleStateRecoverySuppressedCount = 0;
+        scene._battleStateRecoveryFailureCount = 0;
+        scene._battleStateLastRecovery = null;
+        scene._battleStateRecoverySignature = null;
+        scene._battleStateEnforcing = false;
         scene._battleStateFinished = false;
         scene._battleStateScratch = {
+            state: null, phase: null, step: null,
+            activeStep: null, nextStep: null, action: null,
+            battler: null, invalidMask: 0, flags: 0
+        };
+        scene._battleStateRecoveryScratch = {
             state: null, phase: null, step: null,
             activeStep: null, nextStep: null, action: null,
             battler: null, invalidMask: 0, flags: 0
@@ -2902,41 +4007,168 @@
 
     function ensureBattleStateLog(scene) {
         if (!scene._battleStateLogEntries ||
-                !scene._battleStateScratch) {
+                !scene._battleStateScratch ||
+                !scene._battleStateRecoveryScratch) {
             resetBattleStateLog(scene);
         }
     }
 
+    function battleStateRecoverySignature(scene, fromState,
+            derived, guardMask, legal) {
+        var battler = '';
+        try {
+            battler = !derived.battler ? '' :
+                derived.battler._isPixie ? 'pixie' :
+                (scene._battlerUid ?
+                    scene._battlerUid(derived.battler) : '');
+        } catch (e) {
+            battler = '';
+        }
+        return [derived.state, guardMask,
+            derived.phase || '',
+            derived.step ? (derived.step.kind || '') : '',
+            battler,
+            derived.action ? (derived.action.type || '') : '',
+            derived.action ? (derived.action.source || '') : '',
+            derived.action ? (derived.action.skillId || 0) : 0,
+            derived.action ? (derived.action.itemId || 0) : 0,
+            Array.isArray(scene._turnQueue) ?
+                scene._turnQueue.length : -1,
+            Array.isArray(scene._hitQueue) ?
+                scene._hitQueue.length : -1].join('|');
+        // Result fields are excluded: a failed recovery may
+        // itself set _endResult before failing, and that
+        // mutation must not re-arm the same invalid signature.
+    }
+
+    // Enforcement boundary. Legal transition: apply the
+    // stale-field cleanup mask, then evaluate guards on the
+    // cleaned state. Illegal transition or guard failure:
+    // one safe recovery attempt, suppressed for a repeated
+    // unchanged invalid signature until a valid observation
+    // re-arms it. Nested observations raised by recovery
+    // mechanisms (endBattle/finishTurn) derive only; the
+    // outer boundary logs the single ring entry.
     function observeBattleState(scene, event, reason) {
         if (!scene) return null;
         ensureBattleStateLog(scene);
+        if (scene._battleStateEnforcing) {
+            return battleStateDerive(scene,
+                scene._battleStateRecoveryScratch).state;
+        }
         var derived = battleStateDerive(
             scene, scene._battleStateScratch);
+        var guardMask = battleStateGuardMask(scene, derived);
         if (scene._battleStateLast === derived.state &&
                 scene._battleStateLastInvalidMask ===
                     derived.invalidMask &&
-                scene._battleStateLastFlags === derived.flags) {
+                scene._battleStateLastFlags === derived.flags &&
+                scene._battleStateLastGuardMask === guardMask) {
             return derived.state;
         }
-        var entry = scene._battleStateLogEntries[
-            scene._battleStateLogHead];
-        var action = derived.action;
-        var counteredCount = 0;
-        if (scene._counteredBattlerIds &&
-                typeof scene._counteredBattlerIds === 'object') {
-            for (var uid in scene._counteredBattlerIds) {
-                if (Object.prototype.hasOwnProperty.call(
-                        scene._counteredBattlerIds, uid)) {
-                    counteredCount++;
-                }
-            }
-        }
         var fromState = scene._battleStateLast;
+        var observedState = derived.state;
+        var observedPhase = derived.phase;
+        var observedStepKind = derived.step ?
+            (derived.step.kind || null) : null;
+        var observedNextStepKind = derived.nextStep ?
+            (derived.nextStep.kind || null) : null;
+        var observedInvalidMask = derived.invalidMask;
+        var observedFlags = derived.flags;
+        var action = derived.action;
+        var battlerText = '';
+        try {
+            battlerText = !derived.battler ? '' :
+                derived.battler._isPixie ? 'pixie' :
+                (scene._battlerUid ?
+                    scene._battlerUid(derived.battler) : '');
+        } catch (e) {
+            battlerText = '';
+        }
+        var counteredCount = battleStateCounteredCount(scene);
         var legal = battleStateValidateTransition(
-            fromState, derived.state);
-        var guardMask = battleStateGuardMask(scene, derived);
-        var cleanupMask = battleStateCleanupWouldClear(
-            scene, fromState, derived.state, counteredCount);
+            fromState, observedState);
+        var cleanupMask = legal ?
+            battleStateCleanupWouldClear(scene, fromState,
+                observedState, counteredCount) : 0;
+        var entryTurnQueueLength =
+            Array.isArray(scene._turnQueue) ?
+                scene._turnQueue.length : -1;
+        var entryHitQueueLength =
+            Array.isArray(scene._hitQueue) ?
+                scene._hitQueue.length : -1;
+        var entryResolveTimer = scene._resolveTimer == null ?
+            null : scene._resolveTimer;
+        var entryMagicalCast = !scene._magicalCastState ?
+            'none' : scene._magicalCastState.completed ?
+                'completed' : 'active';
+        var entryItemUse = !scene._itemUseState ? 'none' :
+            scene._itemUseState.completed ?
+                'completed' : 'active';
+        var entryFleeSucceeded = !!scene._fleeSucceeded;
+        var entryEndResult = scene._endResult ||
+            scene._pendingDeathResult || null;
+
+        scene._battleStateEnforcing = true;
+        var recovery = null;
+        var finalState = observedState;
+        var finalInvalidMask = observedInvalidMask;
+        var finalFlags = observedFlags;
+        var finalGuardMask = guardMask;
+        try {
+            if (cleanupMask) {
+                battleStateApplyCleanup(scene, cleanupMask);
+                var cleaned = battleStateDerive(scene,
+                    scene._battleStateRecoveryScratch);
+                finalState = cleaned.state;
+                finalInvalidMask = cleaned.invalidMask;
+                finalFlags = cleaned.flags;
+                guardMask = battleStateGuardMask(scene, cleaned);
+                finalGuardMask = guardMask;
+            }
+            if (!legal || guardMask) {
+                var signature = battleStateRecoverySignature(
+                    scene, fromState, derived, guardMask, legal);
+                if (signature ===
+                        scene._battleStateRecoverySignature) {
+                    recovery = {
+                        status: 'suppressed', route: '',
+                        reason: (legal ? 'guard_failure' :
+                            'illegal_transition') +
+                            ':suppressed',
+                        mask: 0, fields: [], to: finalState
+                    };
+                    scene._battleStateRecoverySuppressedCount++;
+                } else {
+                    scene._battleStateRecoverySignature =
+                        signature;
+                    recovery = battleStateRecover(scene,
+                        fromState, derived, guardMask, legal,
+                        event);
+                    scene._battleStateRecoveryCount++;
+                    if (recovery.status === 'failed') {
+                        scene._battleStateRecoveryFailureCount++;
+                    }
+                    finalState = recovery.to;
+                    finalInvalidMask = recovery.finalInvalidMask;
+                    finalFlags = recovery.finalFlags;
+                    finalGuardMask = recovery.finalGuardMask;
+                    if (!finalGuardMask &&
+                            finalState !== 'unknown') {
+                        // Recovery reached a guard-valid safe
+                        // state; a later identical corruption
+                        // is a new event, not a loop.
+                        scene._battleStateRecoverySignature =
+                            null;
+                    }
+                }
+            } else {
+                scene._battleStateRecoverySignature = null;
+            }
+        } finally {
+            scene._battleStateEnforcing = false;
+        }
+
         var warningMask = (legal ? 0 : 1) |
             (guardMask ? 2 : 0) | (cleanupMask ? 4 : 0);
         if (warningMask) {
@@ -2949,23 +4181,20 @@
                 scene._battleStateCleanupCount++;
             }
         }
+        var entry = scene._battleStateLogEntries[
+            scene._battleStateLogHead];
         entry.seq = ++scene._battleStateSeq;
         entry.frame = (typeof Graphics !== 'undefined' &&
             Graphics && isFinite(Graphics.frameCount)) ?
             Graphics.frameCount : null;
-        entry.from = scene._battleStateLast;
-        entry.to = derived.state;
+        entry.from = fromState;
+        entry.to = observedState;
         entry.event = event || 'observe';
         entry.reason = reason || null;
-        entry.phase = derived.phase;
-        entry.stepKind = derived.step ?
-            (derived.step.kind || null) : null;
-        entry.nextStepKind = derived.nextStep ?
-            (derived.nextStep.kind || null) : null;
-        entry.battler = !derived.battler ? '' :
-            derived.battler._isPixie ? 'pixie' :
-            (scene._battlerUid ?
-                scene._battlerUid(derived.battler) : '');
+        entry.phase = observedPhase;
+        entry.stepKind = observedStepKind;
+        entry.nextStepKind = observedNextStepKind;
+        entry.battler = battlerText;
         entry.actionType = action ? (action.type || null) : null;
         entry.actionSource = action ?
             (action.source || null) : null;
@@ -2974,24 +4203,17 @@
         entry.targetCount = (action &&
             Array.isArray(action.targets)) ?
             action.targets.length : 0;
-        entry.turnQueueLength = Array.isArray(scene._turnQueue) ?
-            scene._turnQueue.length : -1;
-        entry.hitQueueLength = Array.isArray(scene._hitQueue) ?
-            scene._hitQueue.length : -1;
-        entry.resolveTimer = scene._resolveTimer == null ?
-            null : scene._resolveTimer;
-        entry.magicalCast = !scene._magicalCastState ? 'none' :
-            scene._magicalCastState.completed ?
-                'completed' : 'active';
-        entry.itemUse = !scene._itemUseState ? 'none' :
-            scene._itemUseState.completed ? 'completed' : 'active';
-        entry.fleeSucceeded = !!scene._fleeSucceeded;
+        entry.turnQueueLength = entryTurnQueueLength;
+        entry.hitQueueLength = entryHitQueueLength;
+        entry.resolveTimer = entryResolveTimer;
+        entry.magicalCast = entryMagicalCast;
+        entry.itemUse = entryItemUse;
+        entry.fleeSucceeded = entryFleeSucceeded;
         entry.counteredCount = counteredCount;
-        entry.endResult = scene._endResult ||
-            scene._pendingDeathResult || null;
-        entry.invalidMask = derived.invalidMask;
+        entry.endResult = entryEndResult;
+        entry.invalidMask = observedInvalidMask;
         entry.invalid = battleStateInvalidText(
-            derived.invalidMask);
+            observedInvalidMask);
         entry.legal = legal;
         entry.guardMask = guardMask;
         entry.guard = battleStateInvalidText(guardMask);
@@ -3001,7 +4223,44 @@
         entry.warningMask = warningMask;
         entry.warning = battleStateMaskText(
             warningMask, BATTLE_STATE_WARNING_KINDS);
-        entry.flags = derived.flags;
+        entry.recovery = recovery ? recovery.status : '';
+        entry.recoveryFrom = recovery ? observedState : null;
+        entry.recoveryTo = recovery ? recovery.to : null;
+        entry.recoveryReason = recovery ?
+            recovery.reason : null;
+        entry.recoveryMask = recovery ? recovery.mask : 0;
+        entry.recoveryFields = '';
+        if (recovery) {
+            var fieldNames = [];
+            var maskText = battleStateMaskText(recovery.mask,
+                BATTLE_STATE_CLEANUP_FIELDS);
+            if (maskText) {
+                fieldNames = maskText.split(',');
+            }
+            for (var fi = 0; fi < recovery.fields.length;
+                    fi++) {
+                if (fieldNames.indexOf(
+                        recovery.fields[fi]) < 0) {
+                    fieldNames.push(recovery.fields[fi]);
+                }
+            }
+            entry.recoveryFields = fieldNames.join(',');
+        }
+        entry.finalState = finalState;
+        entry.flags = observedFlags;
+        if (recovery && recovery.status !== 'suppressed') {
+            scene._battleStateLastRecovery = {
+                seq: entry.seq,
+                frame: entry.frame,
+                from: observedState,
+                to: recovery.to,
+                status: recovery.status,
+                route: recovery.route,
+                reason: recovery.reason,
+                mask: recovery.mask,
+                fields: entry.recoveryFields
+            };
+        }
         scene._battleStateLogHead =
             (scene._battleStateLogHead + 1) %
             BATTLE_STATE_LOG_CAPACITY;
@@ -3009,10 +4268,25 @@
                 BATTLE_STATE_LOG_CAPACITY) {
             scene._battleStateLogCount++;
         }
-        scene._battleStateLast = derived.state;
-        scene._battleStateLastInvalidMask = derived.invalidMask;
-        scene._battleStateLastFlags = derived.flags;
-        return derived.state;
+        scene._battleStateLast = finalState;
+        scene._battleStateLastInvalidMask = finalInvalidMask;
+        scene._battleStateLastFlags = finalFlags;
+        scene._battleStateLastGuardMask = finalGuardMask;
+        return finalState;
+    }
+
+    function battleStateLastRecoverySnapshot(scene) {
+        if (!scene || !scene._battleStateLastRecovery) {
+            return null;
+        }
+        var last = scene._battleStateLastRecovery;
+        return {
+            seq: last.seq, frame: last.frame,
+            from: last.from, to: last.to,
+            status: last.status, route: last.route,
+            reason: last.reason, mask: last.mask,
+            fields: last.fields
+        };
     }
 
     function battleStateSnapshot(scene) {
@@ -3026,7 +4300,11 @@
         var guardMask = battleStateGuardMask(scene, derived);
         return {
             state: derived.state,
-            phase: derived.phase,
+            // Phase 02 snapshot defect: a duplicate phase key
+            // overwrote the derived battle phase with the
+            // migration phase number. battlePhase carries the
+            // derived phase; phase keeps the numeric value.
+            battlePhase: derived.phase,
             stepKind: derived.step ?
                 (derived.step.kind || null) : null,
             nextStepKind: derived.nextStep ?
@@ -3039,16 +4317,25 @@
             logCount: scene._battleStateLogCount,
             logCapacity: BATTLE_STATE_LOG_CAPACITY,
             seq: scene._battleStateSeq,
-            phase: 2,
-            enforcement: false,
-            warningOnly: true,
-            cleanupMode: 'dry_run',
+            phase: 3,
+            enforcement: true,
+            warningOnly: false,
+            cleanupMode: 'apply',
             warningCount: scene._battleStateWarningCount || 0,
             illegalTransitionCount:
                 scene._battleStateIllegalCount || 0,
             guardFailureCount: scene._battleStateGuardCount || 0,
+            cleanupAppliedCount:
+                scene._battleStateCleanupCount || 0,
             cleanupDryRunCount:
-                scene._battleStateCleanupCount || 0
+                scene._battleStateCleanupCount || 0,
+            recoveryCount:
+                scene._battleStateRecoveryCount || 0,
+            recoverySuppressedCount:
+                scene._battleStateRecoverySuppressedCount || 0,
+            recoveryFailureCount:
+                scene._battleStateRecoveryFailureCount || 0,
+            lastRecovery: battleStateLastRecoverySnapshot(scene)
         };
     }
 
@@ -3085,22 +4372,14 @@
     }
 
     function battleStateCleanupReport(scene, from, to) {
-        var counteredCount = 0;
-        if (scene && scene._counteredBattlerIds &&
-                typeof scene._counteredBattlerIds === 'object') {
-            for (var uid in scene._counteredBattlerIds) {
-                if (Object.prototype.hasOwnProperty.call(
-                        scene._counteredBattlerIds, uid)) {
-                    counteredCount++;
-                }
-            }
-        }
+        var counteredCount = battleStateCounteredCount(scene);
         var mask = battleStateCleanupWouldClear(
             scene, from, to, counteredCount);
         var text = battleStateMaskText(
             mask, BATTLE_STATE_CLEANUP_FIELDS);
         return {
-            mode: 'dry_run',
+            mode: 'apply',
+            applied: false,
             from: from || null,
             to: to || null,
             mask: mask,
@@ -3117,30 +4396,38 @@
         scene._battleStateLast = null;
         scene._battleStateLastInvalidMask = -1;
         scene._battleStateLastFlags = -1;
+        scene._battleStateLastGuardMask = -1;
         scene._battleStateWarningCount = 0;
         scene._battleStateIllegalCount = 0;
         scene._battleStateGuardCount = 0;
         scene._battleStateCleanupCount = 0;
+        scene._battleStateRecoveryCount = 0;
+        scene._battleStateRecoverySuppressedCount = 0;
+        scene._battleStateRecoveryFailureCount = 0;
+        scene._battleStateLastRecovery = null;
+        scene._battleStateRecoverySignature = null;
         return observeBattleState(scene, 'log_clear', null);
     }
 
     var BattleStateMachine = Object.freeze({
-        phase: 2,
-        enforcement: false,
-        warningOnly: true,
-        cleanupMode: 'dry_run',
+        phase: 3,
+        enforcement: true,
+        warningOnly: false,
+        cleanupMode: 'apply',
         capacity: BATTLE_STATE_LOG_CAPACITY,
         states: BATTLE_STATE_NAMES,
         inventory: BATTLE_STATE_INVENTORY,
         transitions: BATTLE_STATE_TRANSITIONS,
         guards: BATTLE_STATE_GUARDS,
         cleanup: BATTLE_STATE_CLEANUP,
+        recoveryPolicy: BATTLE_STATE_RECOVERY_POLICY,
         validateTransition: battleStateValidateTransition,
         cleanupWouldClear: battleStateCleanupReport,
         derive: battleStateSnapshot,
         observe: observeBattleState,
         log: battleStateLogSnapshot,
         warnings: battleStateWarningsSnapshot,
+        lastRecovery: battleStateLastRecoverySnapshot,
         clear: clearBattleStateLog
     });
 
@@ -3163,6 +4450,9 @@
     };
     Scene_Battle.prototype.battleStateWarnings = function() {
         return battleStateWarningsSnapshot(this);
+    };
+    Scene_Battle.prototype.battleStateRecovery = function() {
+        return battleStateLastRecoverySnapshot(this);
     };
 
     Scene_Battle.prototype.initialize = function() {
