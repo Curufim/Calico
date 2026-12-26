@@ -70,10 +70,6 @@
         return BattleEngine.getActionScope(action, attacker);
     }
 
-    function isAllTargetScope(scope) {
-        return BattleEngine.isAllTargetScope(scope);
-    }
-
     function isAllyTargetScope(scope) {
         return BattleEngine.isAllyTargetScope(scope);
     }
@@ -406,8 +402,6 @@
         if (typeof _BT_Scene_Battle_init === 'function') _BT_Scene_Battle_init.call(this);
         this._targetPool = [];
         this._targetIndex = 0;
-        this._targetEnemy = null;
-        this._targetAllMode = false;
         this._pendingTargetAction = null;
         this._targetReturnSource = 'command';
     };
@@ -527,10 +521,7 @@
         this._pendingTargetAction = actionData;
         this._targetReturnSource = returnSource || 'command';
         this._targetPool = sortedPool;
-        this._aliveEnemies = sortedPool;
-        this._targetAllMode = isAllTargetScope(scope);
         this._targetIndex = 0;
-        this._targetEnemy = sortedPool[0];
         // N14: hover movement before this phase must not move selection.
         DoctrineCore.pointer.consumeMoved();
 
@@ -580,7 +571,6 @@
             return;
         }
         this._targetIndex = index;
-        this._targetEnemy = targetSelection.pool[index];
         DoctrineCore.audio.hover();
         this._updateTargetCursor();
     };
@@ -783,9 +773,6 @@
         var inTurnQueue = this._phase === 'turn_queue';
         this._pendingTargetAction = null;
         this._targetPool = [];
-        this._aliveEnemies = [];
-        this._targetEnemy = null;
-        this._targetAllMode = false;
 
         if (inTurnQueue) {
             this.onTurnQueueTargetConfirmed(action);
@@ -819,9 +806,6 @@
         var inTurnQueue = this._phase === 'turn_queue';
         this._pendingTargetAction = null;
         this._targetPool = [];
-        this._aliveEnemies = [];
-        this._targetEnemy = null;
-        this._targetAllMode = false;
 
         if (inTurnQueue) {
             this.onTurnQueueTargetCancelled(returnSource);

@@ -2317,20 +2317,23 @@
     };
 
     // ================================================================
-    // Scene_Battle state-machine migration, phase 03: the phase
-    // 02 transition table, guards, and cleanup masks are now
-    // enforced at the existing observation boundaries. Mutations
-    // still happen before those boundaries, so enforcement is
-    // not pre-mutation blocking: a legal transition applies its
-    // stale-field cleanup mask (a no-op on normal legal paths),
-    // and an illegal transition or guard failure runs one
-    // deterministic safe recovery (terminal result preserved,
-    // else input/enemy_think, turn_start/queue resume, charge,
-    // or battle_end fallback). Queues/timers remain payloads
+    // Scene_Battle state-machine migration, phase 04 (final):
+    // the phase 02 transition table, guards, and cleanup masks
+    // are enforced at the existing observation boundaries
+    // (phase 03), redundant derived flags proven safe by grep
+    // plus runtime probes are removed, and an on-demand
+    // invariant probe reports bounded failure codes without
+    // mutating state. Mutations still happen before those
+    // boundaries, so enforcement is not pre-mutation blocking:
+    // a legal transition applies its stale-field cleanup mask
+    // (a no-op on normal legal paths), and an illegal
+    // transition or guard failure runs one deterministic safe
+    // recovery (terminal result preserved, else
+    // input/enemy_think, turn_start/queue resume, charge, or
+    // battle_end fallback). Queues/timers remain payloads
     // owned by the existing code; recovery preserves HP/MP/
-    // status/CTB charge and valid queue payload. Phase 04
-    // (flag removal, invariant probes, native regression) is
-    // not started here.
+    // status/CTB charge and valid queue payload. Native
+    // regression remains OP pending after this phase.
     //
     // Mutation inventory (enabled plugins, 2026-12-26):
     //   BattleEngine: _phase/_currentBattler/_pendingAction/
@@ -2342,9 +2345,14 @@
     //     queueing, finishTurn/endBattle/finishBattle/terminate,
     //     _resetActionState.
     //   BattleTarget: _phase command/target_select/resolve,
-    //     _pendingTargetAction/_targetPool/_targetEnemy/
-    //     _targetAllMode, _pendingAction/_hitQueue on legacy
-    //     confirm, _activeStep.menuOpened on cancel.
+    //     _pendingTargetAction/_targetPool/_targetIndex,
+    //     _pendingAction/_hitQueue on legacy confirm,
+    //     _activeStep.menuOpened on cancel. Phase 04 removed
+    //     the derived _targetEnemy/_targetAllMode latches and
+    //     the unread _aliveEnemies pool alias; selected target
+    //     and all-mode derive from pool/index and pending
+    //     action scope. _enemyThinkTimer was write-only and
+    //     is removed; step.thinkTimer owns think timing.
     //   BattleDashFX: _basicDashState, _actionStarted,
     //     _hitQueue/_resolveTimer inside _updateDashResolve.
     //   BattleDeathAnim: _phase death_anim, _pendingDeathResult,
@@ -2417,7 +2425,7 @@
             '_magicalCastState,_itemUseState,_fleeSucceeded,' +
             '_counteredBattlerIds,_endResult,_actionStarted',
         'BattleTarget:_phase,_pendingTargetAction,_targetPool,' +
-            '_targetEnemy,_targetAllMode,_pendingAction,_hitQueue,' +
+            '_targetIndex,_pendingAction,_hitQueue,' +
             '_activeStep.menuOpened',
         'BattleDashFX:_basicDashState,_actionStarted,_hitQueue,' +
             '_resolveTimer',
@@ -2804,9 +2812,6 @@
             scene._battleEndExiting = false;
         }
         if (mask & (16 | 8192)) {
-            scene._targetEnemy = null;
-            scene._targetAllMode = false;
-            scene._aliveEnemies = [];
             scene._targetAutoTargets = null;
             if (scene._targetCursorSprite &&
                     scene._targetCursorSprite.hideAll) {
@@ -2963,19 +2968,6 @@
     }
 
     function battleStateClearTargetExtras(scene, rec) {
-        if (scene._targetEnemy) {
-            scene._targetEnemy = null;
-            battleStateNoteField(rec, '_targetEnemy');
-        }
-        if (scene._targetAllMode) {
-            scene._targetAllMode = false;
-            battleStateNoteField(rec, '_targetAllMode');
-        }
-        if (Array.isArray(scene._aliveEnemies) &&
-                scene._aliveEnemies.length > 0) {
-            scene._aliveEnemies = [];
-            battleStateNoteField(rec, '_aliveEnemies');
-        }
         if (scene._targetAutoTargets) {
             scene._targetAutoTargets = null;
             battleStateNoteField(rec, '_targetAutoTargets');
@@ -3059,7 +3051,6 @@
         scene._turnQueue = battleStateTurnEndTail(scene, actor);
         scene._phase = 'turn_queue';
         scene._currentBattler = actor;
-        scene._enemyThinkTimer = null;
         scene._activeStep = {
             kind: 'action_select_target',
             battler: actor,
@@ -3096,7 +3087,6 @@
         scene._turnQueue = battleStateTurnEndTail(scene, battler);
         scene._phase = 'turn_queue';
         scene._currentBattler = battler;
-        scene._enemyThinkTimer = null;
         scene._activeStep = {
             kind: 'action_select_target',
             battler: battler,
@@ -3126,7 +3116,6 @@
         }
         scene._phase = 'turn_queue';
         scene._currentBattler = battler;
-        scene._enemyThinkTimer = null;
         battleStateNoteField(rec, '_phase');
         battleStateNoteField(rec, '_currentBattler');
         invalidateBattlePresentationCache();
@@ -3313,7 +3302,6 @@
             scene._phase = 'charge';
             scene._chargeDelayTimer = 0;
             scene._currentBattler = null;
-            scene._enemyThinkTimer = null;
             scene._turnQueue = [];
             scene._activeStep = null;
             scene._counteredBattlerIds = {};
@@ -3426,7 +3414,6 @@
             scene._currentBattler = null;
             battleStateNoteField(rec, '_currentBattler');
         }
-        scene._enemyThinkTimer = null;
         scene._chargeDelayTimer = 0;
         scene._battleStateFinished = false;
         scene._battleEndState = null;
@@ -4317,7 +4304,7 @@
             logCount: scene._battleStateLogCount,
             logCapacity: BATTLE_STATE_LOG_CAPACITY,
             seq: scene._battleStateSeq,
-            phase: 3,
+            phase: 4,
             enforcement: true,
             warningOnly: false,
             cleanupMode: 'apply',
@@ -4336,6 +4323,341 @@
             recoveryFailureCount:
                 scene._battleStateRecoveryFailureCount || 0,
             lastRecovery: battleStateLastRecoverySnapshot(scene)
+        };
+    }
+
+    // Phase 04 invariant probe. On-demand only: allocation is
+    // confined to this call, state is never mutated (the
+    // selector is read only through its existing cache, never
+    // rebuilt), and failures are bounded by the fixed code
+    // table below. Legal settled states return ok:true; a
+    // probe taken between a mutation and its observation
+    // boundary may legitimately report the transient it sees.
+    var BATTLE_STATE_INVARIANT_CODES = Object.freeze([
+        [1, 'scene_missing'],
+        [2, 'state_unknown'],
+        [4, 'guard_failure'],
+        [8, 'turn_queue_not_array'],
+        [16, 'hit_queue_not_array'],
+        [32, 'target_pool_not_array'],
+        [64, 'countered_not_object'],
+        [128, 'timer_invalid'],
+        [256, 'pending_action_outside_resolve'],
+        [512, 'pending_action_attacker_missing'],
+        [1024, 'pending_target_outside_select'],
+        [2048, 'target_index_out_of_range'],
+        [4096, 'target_pool_without_pending'],
+        [8192, 'cast_without_action'],
+        [16384, 'item_without_action'],
+        [32768, 'cast_and_item_both'],
+        [65536, 'action_started_without_action'],
+        [131072, 'flee_outside_resolve'],
+        [262144, 'counter_participants_missing'],
+        [524288, 'result_in_active_state'],
+        [1048576, 'terminal_result_mismatch'],
+        [2097152, 'end_screen_without_result'],
+        [4194304, 'selector_phase_mismatch'],
+        [8388608, 'ring_bound_exceeded'],
+        [16777216, 'counter_negative'],
+        [33554432, 'dash_without_action'],
+        [67108864, 'hit_queue_without_action'],
+        [134217728, 'queue_step_unknown'],
+        [268435456, 'countered_value_invalid']
+    ]);
+    // Phase 04 flag audit. Removed flags were proven redundant
+    // by grep across enabled plugins plus runtime probes:
+    // _targetAllMode duplicated isAllTargetScope(scope) of the
+    // pending target action (selector now derives it from the
+    // scope it already computes); _targetEnemy duplicated
+    // _targetPool[_targetIndex]; _aliveEnemies aliased the
+    // target pool with no enabled reader; _enemyThinkTimer
+    // was write-only after think timing moved to
+    // step.thinkTimer. Every retained field below is
+    // authoritative payload, a one-shot latch with no
+    // derivable equivalent, or a compatibility surface.
+    var BATTLE_STATE_FLAG_AUDIT = Object.freeze({
+        removed: Object.freeze([
+            '_targetAllMode:derived_from_pending_action_scope',
+            '_targetEnemy:derived_from_target_pool_index',
+            '_aliveEnemies:pool_alias_no_enabled_reader',
+            '_enemyThinkTimer:write_only_step_think_timer_owns'
+        ]),
+        retained: Object.freeze([
+            '_phase:authoritative_phase_payload',
+            '_currentBattler:turn_owner_payload',
+            '_pendingAction:resolving_action_payload',
+            '_activeStep:current_step_payload',
+            '_turnQueue:queued_steps_payload',
+            '_hitQueue:scheduled_hits_payload',
+            '_resolveTimer:resolve_deadline_payload',
+            '_magicalCastState:cast_clock_payload',
+            '_itemUseState:item_clock_payload',
+            '_fleeSucceeded:flee_outcome_latch',
+            '_counteredBattlerIds:counter_once_map_payload',
+            '_actionStarted:begin_once_latch_beams_reader',
+            '_pendingTargetAction:selection_action_payload',
+            '_targetPool:selection_pool_payload',
+            '_targetIndex:selection_cursor_payload',
+            '_targetAutoTargets:random_scope_targets_payload',
+            '_targetReturnSource:cancel_return_payload',
+            '_basicDashState:dash_clock_payload',
+            '_endResult:terminal_result_payload',
+            '_pendingDeathResult:death_outro_result_payload',
+            '_battleEndScreen:end_screen_object_payload',
+            '_battleEndState:end_screen_mode_payload',
+            '_battleEndExiting:exit_once_latch',
+            '_deathOutroDone:outro_once_latch',
+            '_rewardsGranted:rewards_once_latch',
+            '_battleStateFinished:terminal_latch',
+            '_pixieEndHold:end_sequence_hold_latch',
+            'menuOpened:menu_open_once_latch',
+            '_pendingRightClickCancel:input_edge_latch'
+        ])
+    });
+
+    function battleStateTimerValid(value) {
+        return value == null ||
+            (isFinite(value) && value >= 0);
+    }
+
+    function battleStateInvariants(scene) {
+        if (!scene) {
+            return {
+                ok: false, state: null, battlePhase: null,
+                phase: 4, failureMask: 1,
+                failures: ['scene_missing'],
+                guardMask: 0, guardFailures: [],
+                invalidMask: 0, selectorChecked: false,
+                logCount: 0,
+                logCapacity: BATTLE_STATE_LOG_CAPACITY,
+                seq: 0
+            };
+        }
+        var derived = battleStateDerive(scene, {
+            state: null, phase: null, step: null,
+            activeStep: null, nextStep: null, action: null,
+            battler: null, invalidMask: 0, flags: 0
+        });
+        var guardMask = battleStateGuardMask(scene, derived);
+        var idx = battleStateIndex(derived.state);
+        var mask = 0;
+        if (derived.state === 'unknown') mask |= 2;
+        if (guardMask) mask |= 4;
+        if (!Array.isArray(scene._turnQueue)) mask |= 8;
+        if (!Array.isArray(scene._hitQueue)) mask |= 16;
+        if (scene._targetPool != null &&
+                !Array.isArray(scene._targetPool)) {
+            mask |= 32;
+        }
+        if (!scene._counteredBattlerIds ||
+                typeof scene._counteredBattlerIds !== 'object' ||
+                Array.isArray(scene._counteredBattlerIds)) {
+            mask |= 64;
+        }
+        if (!battleStateTimerValid(scene._resolveTimer) ||
+                !battleStateTimerValid(scene._outroTimer) ||
+                !battleStateTimerValid(scene._deathOutroTimer) ||
+                !battleStateTimerValid(scene._chargeDelayTimer)) {
+            mask |= 128;
+        }
+        var resolving = idx === 6 || idx === 7;
+        var executeStep = !!(derived.activeStep &&
+            derived.activeStep.kind === 'action_execute');
+        if (scene._pendingAction && !resolving) mask |= 256;
+        if (scene._pendingAction &&
+                !scene._pendingAction.attacker) {
+            mask |= 512;
+        }
+        if (scene._pendingTargetAction &&
+                derived.state !== 'target_select') {
+            mask |= 1024;
+        }
+        if (derived.state === 'target_select' &&
+                Array.isArray(scene._targetPool) &&
+                scene._targetPool.length > 0 &&
+                (!isFinite(scene._targetIndex) ||
+                 scene._targetIndex < 0 ||
+                 scene._targetIndex >=
+                     scene._targetPool.length)) {
+            mask |= 2048;
+        }
+        if (Array.isArray(scene._targetPool) &&
+                scene._targetPool.length > 0 &&
+                !scene._pendingTargetAction) {
+            mask |= 4096;
+        }
+        if (scene._magicalCastState && !scene._pendingAction &&
+                !executeStep) {
+            mask |= 8192;
+        }
+        if (scene._itemUseState && !scene._pendingAction &&
+                !executeStep) {
+            mask |= 16384;
+        }
+        if (scene._magicalCastState && scene._itemUseState) {
+            mask |= 32768;
+        }
+        if (scene._actionStarted && !scene._pendingAction &&
+                !executeStep) {
+            mask |= 65536;
+        }
+        if (scene._fleeSucceeded && !resolving &&
+                scene._phase !== 'end') {
+            mask |= 131072;
+        }
+        var counterStep = derived.step &&
+            derived.step.kind === 'counter_attack' ?
+            derived.step : null;
+        var queuedCounter = derived.nextStep &&
+            derived.nextStep.kind === 'counter_attack' ?
+            derived.nextStep : null;
+        if ((counterStep && (!counterStep.counterer ||
+                !counterStep.originalAttacker)) ||
+                (queuedCounter && (!queuedCounter.counterer ||
+                 !queuedCounter.originalAttacker))) {
+            mask |= 262144;
+        }
+        if (Array.isArray(scene._turnQueue)) {
+            for (var qi = 0; qi < scene._turnQueue.length;
+                    qi++) {
+                var queued = scene._turnQueue[qi];
+                var kind = queued && queued.kind;
+                if (kind !== 'turn_start_negative_status' &&
+                        kind !== 'turn_start_positive_status' &&
+                        kind !== 'action_select_target' &&
+                        kind !== 'action_execute' &&
+                        kind !== 'counter_attack' &&
+                        kind !== 'turn_end_status') {
+                    mask |= 134217728;
+                    break;
+                }
+            }
+        }
+        if (scene._counteredBattlerIds &&
+                typeof scene._counteredBattlerIds === 'object') {
+            for (var uid in scene._counteredBattlerIds) {
+                if (Object.prototype.hasOwnProperty.call(
+                        scene._counteredBattlerIds, uid) &&
+                        scene._counteredBattlerIds[uid] !== true) {
+                    mask |= 268435456;
+                    break;
+                }
+            }
+        }
+        if (Array.isArray(scene._hitQueue)) {
+            for (var hi = 0; hi < scene._hitQueue.length;
+                    hi++) {
+                var hit = scene._hitQueue[hi];
+                if (!hit || !isFinite(hit.triggerFrame) ||
+                        hit.triggerFrame < 0) {
+                    mask |= 128;
+                    break;
+                }
+            }
+        }
+        var endName = battleStateResultName(scene._endResult);
+        var deathName = battleStateResultName(
+            scene._pendingDeathResult);
+        if (idx <= 8 && (endName || deathName)) mask |= 524288;
+        if ((scene._endResult && !endName) ||
+                (scene._pendingDeathResult && !deathName) ||
+                (endName && deathName && endName !== deathName) ||
+                (idx >= 9 && idx <= 11 &&
+                 (endName || deathName) !== derived.state) ||
+                (derived.state === 'battle_end' &&
+                 scene._pendingDeathResult)) {
+            mask |= 1048576;
+        }
+        if ((scene._battleEndScreen || scene._battleEndState) &&
+                !endName) {
+            mask |= 2097152;
+        }
+        if (scene._basicDashState && !scene._pendingAction &&
+                !executeStep &&
+                scene._basicDashState.phase !== 'goal_hold' &&
+                scene._basicDashState.phase !== 'done') {
+            mask |= 33554432;
+        }
+        if (Array.isArray(scene._hitQueue) &&
+                scene._hitQueue.length > 0 &&
+                !scene._pendingAction && !executeStep &&
+                !scene._basicDashState) {
+            mask |= 67108864;
+        }
+        // Selector consistency, cache-read only: a settled
+        // cached presentation must agree with derived target
+        // selection. No cache means not checked, never built.
+        var selectorChecked = false;
+        var cached = (typeof selectorCachedPresentation ===
+            'function') ? selectorCachedPresentation(scene) :
+            null;
+        if (cached && cached.targetSelection) {
+            selectorChecked = true;
+            var selection = cached.targetSelection;
+            var expectActive =
+                derived.state === 'target_select';
+            if (!!selection.active !== expectActive) {
+                mask |= 4194304;
+            } else if (expectActive) {
+                var caster = derived.battler;
+                var scope = getActionScope(
+                    scene._pendingTargetAction, caster);
+                if (!!selection.allMode !==
+                        isAllTargetScope(scope) ||
+                        selection.selectedIndex !==
+                            scene._targetIndex) {
+                    mask |= 4194304;
+                }
+            }
+        }
+        var logCount = scene._battleStateLogCount || 0;
+        if (logCount < 0 ||
+                logCount > BATTLE_STATE_LOG_CAPACITY ||
+                (scene._battleStateLogEntries &&
+                 scene._battleStateLogEntries.length !==
+                     BATTLE_STATE_LOG_CAPACITY) ||
+                (scene._battleStateLogHead != null &&
+                 (scene._battleStateLogHead < 0 ||
+                  scene._battleStateLogHead >=
+                      BATTLE_STATE_LOG_CAPACITY))) {
+            mask |= 8388608;
+        }
+        var counters = [
+            scene._battleStateWarningCount,
+            scene._battleStateIllegalCount,
+            scene._battleStateGuardCount,
+            scene._battleStateCleanupCount,
+            scene._battleStateRecoveryCount,
+            scene._battleStateRecoverySuppressedCount,
+            scene._battleStateRecoveryFailureCount,
+            scene._battleStateSeq
+        ];
+        for (var ci = 0; ci < counters.length; ci++) {
+            if (counters[ci] != null &&
+                    (!isFinite(counters[ci]) ||
+                     counters[ci] < 0)) {
+                mask |= 16777216;
+                break;
+            }
+        }
+        var failureText = battleStateMaskText(
+            mask, BATTLE_STATE_INVARIANT_CODES);
+        var guardText = battleStateInvalidText(guardMask);
+        return {
+            ok: mask === 0,
+            state: derived.state,
+            battlePhase: derived.phase,
+            phase: 4,
+            failureMask: mask,
+            failures: failureText ? failureText.split(',') : [],
+            guardMask: guardMask,
+            guardFailures: guardText ?
+                guardText.split(',') : [],
+            invalidMask: derived.invalidMask,
+            selectorChecked: selectorChecked,
+            logCount: logCount,
+            logCapacity: BATTLE_STATE_LOG_CAPACITY,
+            seq: scene._battleStateSeq || 0
         };
     }
 
@@ -4410,7 +4732,7 @@
     }
 
     var BattleStateMachine = Object.freeze({
-        phase: 3,
+        phase: 4,
         enforcement: true,
         warningOnly: false,
         cleanupMode: 'apply',
@@ -4421,9 +4743,13 @@
         guards: BATTLE_STATE_GUARDS,
         cleanup: BATTLE_STATE_CLEANUP,
         recoveryPolicy: BATTLE_STATE_RECOVERY_POLICY,
+        invariantCodes: BATTLE_STATE_INVARIANT_CODES,
+        flagAudit: BATTLE_STATE_FLAG_AUDIT,
         validateTransition: battleStateValidateTransition,
         cleanupWouldClear: battleStateCleanupReport,
         derive: battleStateSnapshot,
+        invariants: battleStateInvariants,
+        validateInvariants: battleStateInvariants,
         observe: observeBattleState,
         log: battleStateLogSnapshot,
         warnings: battleStateWarningsSnapshot,
@@ -4454,6 +4780,9 @@
     Scene_Battle.prototype.battleStateRecovery = function() {
         return battleStateLastRecoverySnapshot(this);
     };
+    Scene_Battle.prototype.battleStateInvariants = function() {
+        return battleStateInvariants(this);
+    };
 
     Scene_Battle.prototype.initialize = function() {
         Scene_Base.prototype.initialize.call(this);
@@ -4463,7 +4792,6 @@
         this._currentBattler = null;
         this._pendingAction = null;
         this._endResult = null;
-        this._enemyThinkTimer = null;
         this._resolveTimer = null;
         this._chargeDelayTimer = 0;
         this._actionStarted = false;
@@ -5621,7 +5949,6 @@
         var ready = BattleManager.ctb.update();
         if (!ready) return;
         this._currentBattler = ready;
-        this._enemyThinkTimer = null;
         this._resolveTimer = null;
         this._turnQueue = this._buildTurnQueueForBattler(ready);
         this._activeStep = null;
@@ -7301,7 +7628,6 @@
         BattleManager._announcement.action = '';
         if (this._currentBattler) BattleManager.ctb.consume(this._currentBattler);
         this._currentBattler = null;
-        this._enemyThinkTimer = null;
 
         if (didEscape) {
             this._resetActionState();
@@ -8086,7 +8412,12 @@
             (scene._phase === 'target_select' ||
              (scene._phase === 'turn_queue' && scene._activeStep &&
               scene._activeStep.kind === 'action_select_target')));
-        var allMode = !!(active && scene._targetAllMode);
+        // Phase 04: all-mode derives from the pending action
+        // scope computed here; no duplicate scene latch and no
+        // second scope lookup (S24).
+        var scope = active ? getActionScope(pending, caster) :
+            null;
+        var allMode = !!(active && isAllTargetScope(scope));
         var selectedIndex = scene && isFinite(scene._targetIndex) ?
             Math.floor(scene._targetIndex) : 0;
         var selectedTargets = [];
@@ -8108,7 +8439,7 @@
             active: active,
             caster: active ? caster : null,
             action: active ? selectorActionSnapshot(pending) : null,
-            scope: active ? getActionScope(pending, caster) : null,
+            scope: scope,
             pool: Object.freeze(active ? pool : []),
             selectedIndex: selectedIndex,
             selectedTargets: Object.freeze(selectedTargets),

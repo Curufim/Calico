@@ -192,7 +192,14 @@
         if (typeof scene._isInTargetSelectionPhase === 'function' &&
                 scene._isInTargetSelectionPhase() &&
                 scene._targetPool && scene._targetPool.length > 0) {
-            if (scene._targetAllMode) return 'enemy';
+            // Phase 04: all-mode derived by selector from the
+            // pending action scope; no duplicate scene latch.
+            var targetSelection = (window.BattlePresentationSelector &&
+                BattlePresentationSelector.select(scene)
+                    .targetSelection) || null;
+            if (targetSelection && targetSelection.allMode) {
+                return 'enemy';
+            }
             var first = scene._targetPool[0];
             return (first && first.isActor && first.isActor()) ? 'ally' : 'enemy';
         }

@@ -371,7 +371,11 @@
         // live sprite x: panel slide, dash travel/return, recoil and
         // intro motion are presentation transients and must not drag
         // the near foreground layer with them (N97-N99).
-        var focusBattler = this._currentBattler || this._targetEnemy || null;
+        // Phase 04: selected target is derived payload
+        // (_targetPool[_targetIndex]); no duplicate latch.
+        var focusBattler = this._currentBattler ||
+            (Array.isArray(this._targetPool) &&
+             this._targetPool[this._targetIndex]) || null;
         var spr = (focusBattler && this._spriteFor) ? this._spriteFor(focusBattler) : null;
         var focusHomeX = spr
             ? (spr._targetX != null ? spr._targetX : spr.x)
