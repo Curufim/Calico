@@ -4444,7 +4444,8 @@
         for (var i = 0; i < members.length; i++) {
             var member = members[i];
             var sp = (member && this._spriteFor) ? this._spriteFor(member) : null;
-            if (!sp || sp._deathStarted) continue;
+            if (!sp || sp._deathStarted ||
+                    (member.isDead && member.isDead())) continue;
 
             var dimState = this._ensureBattlerDimState(sp);
             if (dimCtx.active) {
@@ -4485,7 +4486,8 @@
         for (var i = 0; i < enemies.length; i++) {
             var enemy = enemies[i];
             var sp = (enemy && this._spriteFor) ? this._spriteFor(enemy) : null;
-            if (!sp || sp._deathStarted) continue;
+            if (!sp || sp._deathStarted ||
+                    (enemy.isDead && enemy.isDead())) continue;
             var state = this._ensureEnemyTargetDimState(sp);
             var participant = !dimCtx.active ||
                 isTargetDimParticipant(dimCtx, enemy);

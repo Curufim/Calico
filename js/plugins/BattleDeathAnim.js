@@ -52,7 +52,9 @@
  * parameters, note tags and every integration point are unchanged
  * from v1.1.
  *
- * Enemy and boss deaths also release the soul_departure particle
+ * Enemy sequence: BattleSprite dead row plays once, freezes greyed
+ * on its last frame, then this effect starts immediately. Enemy
+ * and boss deaths also release the soul_departure particle
  * preset (bright core light plus large rainbow motes carried up on
  * a breeze from the body center, no SE) starting just after the
  * anticipation flash. The death effect then stays alive until the
@@ -619,9 +621,10 @@
                 var w = Math.round(200 * flash);
                 sp.setBlendColor([w, w, w, w]);
             }
-            // Desaturates to the former gray=160 tone at antT=1 and
-            // stays through the style motion, as before.
-            DC.state.setDesaturation(sp, (160 / 255) * antT);
+            // BattleSprite's dead row already froze at gray=160.
+            // Maintain that exact desaturation through anticipation
+            // and style motion; do not ramp back toward color.
+            DC.state.setDesaturation(sp, 160 / 255);
             return;
         }
         if (sp.setBlendColor && this._style !== 'flash' && this._style !== 'glitch') {

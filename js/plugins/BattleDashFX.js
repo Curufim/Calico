@@ -12,8 +12,10 @@
  * Default attack only (basic command incl. relic $attack swap,
  * party counters, confusion-forced attack) never fades: at arrival
  * BattleSprite row 11 'attack' starts with database/preset action,
- * loops only if that action outlasts one 8x18f loop, finishes the
- * current loop, then returns. Missing row 11 loops 'dashing'.
+ * loops only if that action outlasts one loop, finishes the
+ * current loop, then returns. Echoes run continuously through
+ * outbound dash, attack hold, and return dash. Missing row 11
+ * loops 'dashing'.
  * Non-default ally $melee skills retain distance fade/invisible goal.
  * All-target default attacks dash/attack once at one primary target.
  * Enemy troop $melee actions do not use
@@ -311,9 +313,9 @@
             this._dashFadeAlpha = this._dashVisibleAttack ? 255 : 0;
             this._dashFlipActive = false;
             if (this._dashVisibleAttack) {
-                // Echoes belong to outbound/return travel only;
-                // none may linger into the attack hold.
-                this._clearDashEchoSprites();
+                // Echoes continue through the attack hold; the
+                // outbound snapshots fade naturally while new
+                // attack-frame snapshots replace them.
                 this.opacity = 255;
                 this.visible = true;
                 if (typeof this.startAttackAnimation === 'function') {
@@ -335,7 +337,8 @@
             if (typeof this.stopAttackAnimation === 'function') {
                 this.stopAttackAnimation();
             }
-            this._clearDashEchoSprites();
+            // Keep attack-hold echoes alive into return travel;
+            // return snapshots replace them on the same cadence.
             if (typeof this.playState === 'function') {
                 this._oneShotPlaying = false;
                 this.playState('dashing');
@@ -343,6 +346,15 @@
         };
 
         BattlerSV.prototype.cancelBasicAttackAnim = function() {
+            var wasDashActive = !!(this._dashPhase ||
+                this._attackAnimActive || this._dashVisibleAttack);
+            var deathVisualActive = !!(
+                (typeof this._isDeathVisualActive === 'function' &&
+                    this._isDeathVisualActive()) ||
+                this._pendingShatter || this._allyDeathHold ||
+                this._deathRowComplete ||
+                (this._battler && this._battler.isDead &&
+                    this._battler.isDead()));
             this._dashPhase = null;
             this._dashTimer = 0;
             this._dashDuration = 0;
@@ -351,10 +363,21 @@
             this._dashFadeAlpha = 255;
             this._dashFlipActive = false;
             this._dashVisibleAttack = false;
+            this._clearDashEchoSprites();
+
+            // _resetActionState calls this for every battler at
+            // turn end. It must only cancel an actual dash/attack;
+            // resetting every sprite truncated hit/crit rows and
+            // restarted/froze the dead row at frame 0.
+            if (deathVisualActive) {
+                this._attackAnimActive = false;
+                this._attackAnimState = null;
+                return;
+            }
+            if (!wasDashActive) return;
             if (typeof this.stopAttackAnimation === 'function') {
                 this.stopAttackAnimation();
             }
-            this._clearDashEchoSprites();
             if (typeof this.playState === 'function') {
                 this._oneShotPlaying = false;
                 this._persistentState = typeof this.determinePersistentState ===
@@ -437,11 +460,15 @@
 
         BattlerSV.prototype._updateDashEchoes = function(curX, curY) {
             var isMovingDash = (this._dashPhase === 'dash_out' || this._dashPhase === 'dash_return');
+            var isAttackHold = (this._dashPhase === 'at_goal' &&
+                this._dashVisibleAttack);
+            var echoesActive = isMovingDash || isAttackHold;
             var actorOpacityFactor = (this.opacity != null) ? (this.opacity / 255) : 1;
             var distFromOrigin = Math.sqrt((curX - this._targetX)*(curX - this._targetX)+(curY - this._targetY)*(curY - this._targetY));
+            var farEnough = isAttackHold || distFromOrigin > 8;
 
             if (!this._dashEchoSprites || this._dashEchoSprites.length === 0) {
-                if (isMovingDash && actorOpacityFactor > 0.03 && distFromOrigin > 8) {
+                if (echoesActive && actorOpacityFactor > 0.03 && farEnough) {
                     this._ensureDashEchoSprites();
                 } else {
                     return;
@@ -449,7 +476,7 @@
             }
 
             this._dashEchoFrameTick++;
-            if (isMovingDash && actorOpacityFactor > 0.03 && distFromOrigin > 8 &&
+            if (echoesActive && actorOpacityFactor > 0.03 && farEnough &&
                 this._dashEchoFrameTick % Math.max(1, DASH_ECHO_STEP_FRAMES) === 0) {
                 var srcBmp = this._usePlaceholder ? this._placeholderBitmap : this.bitmap;
                 var echoBmp = getDashEchoBitmap(srcBmp, this._frame, DASH_ECHO_TINT_COLOR);
@@ -520,7 +547,7 @@
                 }
             }
 
-            if (!isMovingDash && !anyVisible) {
+            if (!echoesActive && !anyVisible) {
                 this._clearDashEchoSprites();
             }
         };

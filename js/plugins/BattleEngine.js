@@ -3673,9 +3673,19 @@
 
     Scene_Battle.prototype._startBattlerCastingState = function(attackerSpr) {
         if (!attackerSpr || (attackerSpr._isLegacySheet && attackerSpr._isLegacySheet())) return;
-        attackerSpr._oneShotPlaying = false;
-        attackerSpr._frozen = false;
+        var damagePlaying = attackerSpr._oneShotPlaying &&
+            (attackerSpr._currentState === 'damageGraze' ||
+             attackerSpr._currentState === 'damageHit' ||
+             attackerSpr._currentState === 'damageCrit');
+        var deathPlaying = typeof attackerSpr._isDeathVisualActive ===
+            'function' && attackerSpr._isDeathVisualActive();
+        if (!damagePlaying && !deathPlaying) {
+            attackerSpr._oneShotPlaying = false;
+            attackerSpr._frozen = false;
+        }
         if (typeof attackerSpr.playState === 'function') {
+            // BattleSprite queues casting behind hit/crit so the
+            // damage row reaches all 8 frames.
             attackerSpr.playState('casting');
         }
         if (typeof attackerSpr._updateFrame === 'function') {
@@ -3685,6 +3695,9 @@
 
     Scene_Battle.prototype._isSpriteCastingDone = function(attackerSpr) {
         if (!attackerSpr || (attackerSpr._isLegacySheet && attackerSpr._isLegacySheet())) return true;
+        if (attackerSpr._queuedOneShotState === 'casting') {
+            return false;
+        }
         if (attackerSpr._oneShotPlaying && attackerSpr._currentState === 'casting') {
             return false;
         }
@@ -3734,8 +3747,9 @@
         if (!mState.animsDone) {
             if ((mState.elapsed >= mState.minFrames && spriteDone && !dbAnimPlaying) || safetyHit) {
                 mState.animsDone = true;
-                if (attackerSpr && !(attackerSpr._isLegacySheet && attackerSpr._isLegacySheet())) {
-                    attackerSpr._oneShotPlaying = false;
+                if (attackerSpr && !(attackerSpr._isLegacySheet && attackerSpr._isLegacySheet()) &&
+                        attackerSpr._currentState === 'casting' &&
+                        !attackerSpr._oneShotPlaying) {
                     attackerSpr._currentState = attackerSpr._persistentState || 'idle';
                     attackerSpr._spritePattern = 0;
                     attackerSpr._spriteTimer = 0;

@@ -28,7 +28,8 @@
  *   Row 10: Item usage    (one-shot)
  *   Row 11: Attack        (default melee attack; loops while held)
  *   Row 12: Victory       (loop, on victory)
- *   Row 13: Dead          (8-frame collapse, holds on last frame for allies)
+ *   Row 13: Dead          (one-shot collapse; freezes greyed on last
+ *                          frame, then enemy BattleDeathAnim + soul)
  *
  * NOTETAGS
  * --------
@@ -115,6 +116,15 @@
 
     var LOW_HP_THRESHOLD = 0.30;
     var MAX_ROWS = 32;
+    // Matches BattleDeathAnim's former gray=160 tone. The dead row
+    // ramps to this value and freezes there; the death effect then
+    // maintains it instead of ramping down from full color.
+    var DEATH_DESATURATION = 160 / 255;
+    var DAMAGE_STATE_SEVERITY = {
+        damageGraze: 1,
+        damageHit: 2,
+        damageCrit: 3
+    };
 
     var POSITIVE_STATUS_TAGS = ['regen', 'haste', 'fury', 'immune', 'counter'];
 
@@ -162,6 +172,8 @@
         this._deadStatePlayed = false;
         this._pendingShatter = false;
         this._allyDeathHold = false;
+        this._deathRowComplete = false;
+        this._queuedOneShotState = null;
         this._attackAnimActive = false;
         this._attackAnimState = null;
     };
@@ -228,6 +240,49 @@
         return frames;
     };
 
+    BattlerSV.prototype._isDamageState = function(stateName) {
+        return !!DAMAGE_STATE_SEVERITY[stateName];
+    };
+
+    BattlerSV.prototype._isDeathVisualActive = function() {
+        return !!(this._deadStatePlayed || this._pendingShatter ||
+            this._allyDeathHold || this._deathRowComplete ||
+            (this._deathStarted && this._deathEffect &&
+                !this._deathEffect._done) ||
+            (this._battler && this._battler.isDead &&
+                this._battler.isDead()));
+    };
+
+    BattlerSV.prototype._applyDeathDesaturation = function(progress) {
+        var p = Math.max(0, Math.min(1, Number(progress) || 0));
+        this.tint = 0xffffff;
+        if (window.DoctrineCore && DoctrineCore.state &&
+                DoctrineCore.state.setDesaturation) {
+            DoctrineCore.state.setDesaturation(
+                this, DEATH_DESATURATION * p);
+        }
+    };
+
+    BattlerSV.prototype._clearDeathDesaturation = function() {
+        this.tint = 0xffffff;
+        if (window.DoctrineCore && DoctrineCore.state &&
+                DoctrineCore.state.clearDesaturation) {
+            DoctrineCore.state.clearDesaturation(this);
+        }
+    };
+
+    BattlerSV.prototype._hasStateRow = function(stateName) {
+        var cfg = STATES[stateName];
+        if (!cfg || this._isLegacySheet() || !this.bitmap ||
+                !this.bitmap.isReady() || this._usePlaceholder) {
+            return false;
+        }
+        var fs = this._computeFrameSize();
+        if (!fs || !fs.fh) return false;
+        var maxRow = Math.floor(this.bitmap.height / fs.fh) - 1;
+        return cfg.row <= maxRow;
+    };
+
     // ================================================================
     // State machine
     // ================================================================
@@ -249,11 +304,40 @@
                 stateName === 'escape') {
             this._attackAnimActive = false;
             this._attackAnimState = null;
+            this._queuedOneShotState = null;
+        }
+
+        // Death owns the sprite from the first dead-row frame
+        // through the frozen last frame and BattleDeathAnim.
+        // Turn-end/action resets must never restart it at frame 0
+        // or replace it with a persistent state.
+        if (this._isDeathVisualActive()) {
+            if (stateName !== 'dead') return false;
+            if (this._currentState === 'dead') return true;
         }
 
         if (!cfg.loop) {
             if (this._oneShotPlaying && this._currentState === stateName) {
                 return true;
+            }
+            if (this._oneShotPlaying &&
+                    this._isDamageState(this._currentState)) {
+                if (this._isDamageState(stateName)) {
+                    // Equal/lower-severity hits do not truncate the
+                    // current row. A crit may upgrade a graze/hit
+                    // and then plays its full row.
+                    if (DAMAGE_STATE_SEVERITY[stateName] <=
+                            DAMAGE_STATE_SEVERITY[this._currentState]) {
+                        return true;
+                    }
+                } else if (stateName === 'casting' ||
+                        stateName === 'itemUsage' ||
+                        stateName === 'dashing') {
+                    // Own-action rows queue behind hit/crit instead
+                    // of cutting it short at turn/action transition.
+                    this._queuedOneShotState = stateName;
+                    return true;
+                }
             }
         }
 
@@ -287,14 +371,7 @@
     };
 
     BattlerSV.prototype._hasAttackRow = function() {
-        if (this._isLegacySheet() || !this.bitmap ||
-                !this.bitmap.isReady() || this._usePlaceholder) {
-            return false;
-        }
-        var fs = this._computeFrameSize();
-        if (!fs || !fs.fh) return false;
-        var maxRow = Math.floor(this.bitmap.height / fs.fh) - 1;
-        return STATES.attack.row <= maxRow;
+        return this._hasStateRow('attack');
     };
 
     // Starts row 11 once at dash arrival. BattleDashFX owns the
@@ -302,8 +379,11 @@
     // stopAttackAnimation() at a loop boundary. Sheets without
     // row 11 fall back to looping row 1 'dashing' at the goal.
     BattlerSV.prototype.startAttackAnimation = function() {
-        if (this._isLegacySheet()) return false;
+        if (this._isLegacySheet() || this._isDeathVisualActive()) {
+            return false;
+        }
         var stateName = this._hasAttackRow() ? 'attack' : 'dashing';
+        this._queuedOneShotState = null;
         this._attackAnimActive = true;
         this._attackAnimState = stateName;
         this._oneShotPlaying = true;
@@ -319,6 +399,7 @@
         if (!this._attackAnimActive) return false;
         this._attackAnimActive = false;
         this._attackAnimState = null;
+        if (this._isDeathVisualActive()) return true;
         this._oneShotPlaying = false;
         this._persistentState = this.determinePersistentState();
         this._currentState = this._persistentState;
@@ -339,7 +420,16 @@
 
     BattlerSV.prototype.updateSpriteAnimation = function() {
         if (this._isLegacySheet()) return;
-        if (this._frozen) return;
+        if (this._frozen) {
+            if (this._currentState === 'dead') {
+                this._spritePattern =
+                    this._stateFrameCount('dead') - 1;
+                this._spriteTimer = 0;
+                this._oneShotPlaying = false;
+                this._applyDeathDesaturation(1);
+            }
+            return;
+        }
 
         var isDashMoving = (this._dashPhase === 'dash_out' || this._dashPhase === 'dash_return');
         if (this._currentState === 'dashing' && isDashMoving) {
@@ -366,15 +456,42 @@
                     this._oneShotPlaying = true;
                 } else if (cfg.holdOnComplete) {
                     this._spritePattern = frames - 1;
+                    this._spriteTimer = 0;
+                    this._oneShotPlaying = false;
                     this._frozen = true;
                     this._onOneShotComplete(this._currentState);
                 } else {
+                    var completedState = this._currentState;
                     this._oneShotPlaying = false;
-                    this._onOneShotComplete(this._currentState);
-                    this._currentState = this._persistentState || 'idle';
-                    this._spritePattern = 0;
+                    this._onOneShotComplete(completedState);
+                    if (!this._isDeathVisualActive() &&
+                            this._queuedOneShotState) {
+                        var queuedState = this._queuedOneShotState;
+                        this._queuedOneShotState = null;
+                        this._oneShotPlaying = true;
+                        this._currentState = queuedState;
+                        this._spritePattern = 0;
+                        this._spriteTimer = 0;
+                        this._frozen = false;
+                    } else if (!this._isDeathVisualActive()) {
+                        this._currentState =
+                            this._persistentState || 'idle';
+                        this._spritePattern = 0;
+                        this._spriteTimer = 0;
+                    }
                 }
             }
+        }
+
+        if (this._currentState === 'dead') {
+            var deadFrames = Math.max(1, frames);
+            var deadDuration = Math.max(1,
+                this._stateDuration('dead') || 18);
+            var deadProgress = this._frozen ? 1 :
+                (this._spritePattern * deadDuration +
+                    this._spriteTimer) /
+                    (deadFrames * deadDuration);
+            this._applyDeathDesaturation(deadProgress);
         }
 
         if (!this._attackAnimActive && !this._oneShotPlaying && !isDashMoving && this._battler && !this._battler.isDead()) {
@@ -413,10 +530,24 @@
     };
 
     BattlerSV.prototype._onOneShotComplete = function(stateName) {
-        if (stateName === 'dead' && !this._isEnemy) {
+        if (stateName !== 'dead') return;
+        this._deathRowComplete = true;
+        this._queuedOneShotState = null;
+        this._spritePattern = this._stateFrameCount('dead') - 1;
+        this._spriteTimer = 0;
+        this._oneShotPlaying = false;
+        this._frozen = true;
+        this._applyDeathDesaturation(1);
+        this._updateFrame();
+
+        if (!this._isEnemy) {
             this._allyDeathHold = true;
+            return;
         }
-        if (stateName === 'dead' && this._isEnemy && this._pendingShatter) {
+        if (this._pendingShatter) {
+            // Exact sequence: dead row complete/frozen/greyed,
+            // then BattleDeathAnim immediately (its soul_departure
+            // spawn timing inside the effect is unchanged).
             this._pendingShatter = false;
             this._deathStarted = false;
             this._deathFinished = false;
@@ -435,16 +566,40 @@
 
         if (!this._isLegacySheet()) {
             if (this._deathStarted && this._deathEffect && !this._deathEffect._done) {
+                // BattleDeathAnim owns motion/opacity/desaturation,
+                // but the frozen dead-row last frame remains the
+                // sprite frame throughout the effect.
+                if (this._currentState === 'dead') {
+                    this._spritePattern =
+                        this._stateFrameCount('dead') - 1;
+                    this._spriteTimer = 0;
+                    this._oneShotPlaying = false;
+                    this._frozen = true;
+                }
+                this._updateFrame();
                 return;
             }
 
             if (this._allyDeathHold) {
+                this._spritePattern =
+                    this._stateFrameCount('dead') - 1;
+                this._spriteTimer = 0;
+                this._oneShotPlaying = false;
+                this._frozen = true;
+                this._applyDeathDesaturation(1);
                 this._updateFrame();
                 return;
             }
 
             this.updateSpriteAnimation();
             this._updateFrame();
+            if (this._pendingShatter) {
+                this.visible = true;
+                this.opacity = 255;
+                this.tint = 0xffffff;
+                if (this._targetX != null) this.x = this._targetX;
+                if (this._targetY != null) this.y = this._targetY;
+            }
         }
 
         if (this._dashPhase === 'at_goal') {
@@ -487,6 +642,8 @@
         this._deadStatePlayed = false;
         this._pendingShatter = false;
         this._allyDeathHold = false;
+        this._deathRowComplete = false;
+        this._queuedOneShotState = null;
         this._frozen = false;
         this._oneShotPlaying = false;
         this._attackAnimActive = false;
@@ -495,6 +652,8 @@
         this._persistentState = 'idle';
         this._spritePattern = 0;
         this._spriteTimer = 0;
+        this._clearDeathDesaturation();
+        this._updateFrame();
     };
 
     // ================================================================
@@ -506,17 +665,35 @@
             return false;
         }
         this._deadStatePlayed = true;
-        if (this._isLegacySheet()) {
-            if (typeof _BS_startCustomDeathAnim === 'function') {
-                return _BS_startCustomDeathAnim.call(this);
+        this._deathRowComplete = false;
+        this._queuedOneShotState = null;
+        if (this._isLegacySheet() || !this._hasStateRow('dead')) {
+            // No authored dead row: do not animate row 0 as a
+            // substitute. Enemy BattleDeathAnim starts immediately;
+            // ally freezes greyed on its current frame.
+            this._deathRowComplete = true;
+            this._frozen = true;
+            this._oneShotPlaying = false;
+            this._applyDeathDesaturation(1);
+            if (this._isEnemy) {
+                if (typeof _BS_startCustomDeathAnim === 'function') {
+                    return _BS_startCustomDeathAnim.call(this);
+                }
+                return false;
             }
+            this._allyDeathHold = true;
             return false;
         }
+        this._applyDeathDesaturation(0);
         this.playState('dead');
+        this._updateFrame();
 
         if (this._isEnemy) {
             this._pendingShatter = true;
             this._deathStarted = true;
+            this._deathFinished = false;
+            this.visible = true;
+            this.opacity = 255;
             return false;
         }
         return false;
@@ -537,8 +714,21 @@
                 sp._deadStatePlayed = false;
                 sp._pendingShatter = false;
                 sp._allyDeathHold = false;
+                sp._deathRowComplete = false;
+                sp._queuedOneShotState = null;
                 sp._deathStarted = false;
                 sp._deathFinished = false;
+                sp._frozen = false;
+                sp._oneShotPlaying = false;
+                sp._attackAnimActive = false;
+                sp._attackAnimState = null;
+                sp._currentState = 'idle';
+                sp._persistentState = 'idle';
+                sp._spritePattern = 0;
+                sp._spriteTimer = 0;
+                if (sp._clearDeathDesaturation) {
+                    sp._clearDeathDesaturation();
+                }
                 if (sp._deathEffect && sp._deathEffect.parent) {
                     sp._deathEffect.parent.removeChild(sp._deathEffect);
                 }
