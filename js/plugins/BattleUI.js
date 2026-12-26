@@ -50,6 +50,8 @@
  * Actor note $portrait:<name> loads img/faces/<name>.png; at low HP
  * (30% or below, alive) it crossfades to img/faces/<name>_hurt.png
  * when present, otherwise the normal portrait remains.
+ * Boss HP reveal duration/SE are top-of-code vars
+ * BOSS_HP_REVEAL_SECONDS and BOSS_HP_REVEAL_SE.
  * The announcement banner shows "choose target" for the full duration of
  * party target selection. Pairs with BattleSubMenu.js and requires
  * BattleEngine.js. Requires DoctrineCore.js loaded before it;
@@ -94,6 +96,18 @@
         return Graphics.height || 540;
     }
     var BATTLE_SPRITE_DIR = 'img/battle/';
+
+    // Boss HP reveal tuning. Duration is authored in seconds;
+    // set BOSS_HP_REVEAL_SE.name to '' for a silent reveal.
+    var BOSS_HP_REVEAL_SECONDS = 5;
+    var BOSS_HP_REVEAL_FRAMES = Math.max(1,
+        Math.round(BOSS_HP_REVEAL_SECONDS * 60));
+    var BOSS_HP_REVEAL_SE = {
+        name: 'Darkness1',
+        volume: 65,
+        pitch: 85,
+        pan: 0
+    };
 
     // Top HUD layout (960x540 base)
     var TP_X = 72,   TP_Y = 8,   TP_W = 816, TP_H = 24;
@@ -1339,29 +1353,42 @@
             this._resetEntrance();
             return;
         }
-        // Dramatic entrance, 180 frames / 3 seconds staged (OP
-        // order): center diamond flash + hairline, frame draws
+        // Dramatic entrance staged over BOSS_HP_REVEAL_SECONDS
+        // (OP order): center diamond flash + hairline, frame draws
         // outward from center, fill sweeps in behind a bright
         // leading edge, name fades/slides in, gauge settles.
         // Purely presentational: battle flow and input never wait on
         // it, and boss death / battle end resets it with no residue.
-        var ENTRANCE_FRAMES = 180;
+        var ENTRANCE_FRAMES = BOSS_HP_REVEAL_FRAMES;
         if (this._entranceFrame < ENTRANCE_FRAMES) this._entranceFrame++;
         var ef = this._entranceFrame;
         this._entrance = Math.min(1, ef / ENTRANCE_FRAMES);
         if (!this._entranceSePlayed && ef >= 1) {
             this._entranceSePlayed = true;
-            AudioManager.playSe({ name: 'Darkness1', volume: 65, pitch: 85, pan: 0 });
+            if (BOSS_HP_REVEAL_SE && BOSS_HP_REVEAL_SE.name) {
+                AudioManager.playSe({
+                    name: BOSS_HP_REVEAL_SE.name,
+                    volume: BOSS_HP_REVEAL_SE.volume,
+                    pitch: BOSS_HP_REVEAL_SE.pitch,
+                    pan: BOSS_HP_REVEAL_SE.pan
+                });
+            }
         }
-        function stageT(start, len) {
-            var t = (ef - start) / len;
+        function stageT(startRatio, lenRatio) {
+            var t = (ef - ENTRANCE_FRAMES * startRatio) /
+                Math.max(1, ENTRANCE_FRAMES * lenRatio);
             return t < 0 ? 0 : t > 1 ? 1 : t;
         }
-        var frameEase = DoctrineCore.motion.easeOutCubic(stageT(20, 100));
-        var sweepEase = DoctrineCore.motion.easeOutCubic(stageT(80, 80));
-        var nameEase = DoctrineCore.motion.easeOutCubic(stageT(107, 67));
-        var settleY = ef >= 147 && ef < ENTRANCE_FRAMES
-            ? Math.sin((ef - 147) / 33 * Math.PI) * 1.5 : 0;
+        var frameEase = DoctrineCore.motion.easeOutCubic(
+            stageT(20 / 180, 100 / 180));
+        var sweepEase = DoctrineCore.motion.easeOutCubic(
+            stageT(80 / 180, 80 / 180));
+        var nameEase = DoctrineCore.motion.easeOutCubic(
+            stageT(107 / 180, 67 / 180));
+        var settleStart = ENTRANCE_FRAMES * 147 / 180;
+        var settleLen = Math.max(1, ENTRANCE_FRAMES * 33 / 180);
+        var settleY = ef >= settleStart && ef < ENTRANCE_FRAMES
+            ? Math.sin((ef - settleStart) / settleLen * Math.PI) * 1.5 : 0;
         this.visible = true;
         this.opacity = hudAlpha;
         this.y = TP_TOP_MARGIN + TP_BAR_H + 2 + settleY;

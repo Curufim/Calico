@@ -40,7 +40,9 @@
  *
  * Party default melee attacks (including counters/confusion) hold
  * row 11 'attack' at the dash goal; missing row 11 falls back to
- * looping 'dashing'. Enemy troop sprites use 'casting' for $magical and $ranged skills
+ * looping 'dashing'. Item row 10 plays in full before item
+ * animation/effect, like casting. Victory/escape supersede attack
+ * and persist. Enemy troop sprites use 'casting' for $magical and $ranged skills
  * and 'dashing' once in place for $melee skills; troop sprites do
  * not move or return. Party sprites cast only for $magical.
  * Dashing duration is split: durationParty for game party sprites and
@@ -341,9 +343,15 @@
             }
         }
 
-        if (cfg.loop) {
+        if (cfg.loop || stateName === 'victory' ||
+                stateName === 'escape') {
             this._persistentState = stateName;
-            if (!this._oneShotPlaying) {
+            if (!this._oneShotPlaying || stateName === 'victory' ||
+                    stateName === 'escape') {
+                // Victory/escape supersede an attack/damage
+                // one-shot immediately; otherwise the attack row
+                // kept looping behind the persistent victory state.
+                this._oneShotPlaying = false;
                 this._currentState = stateName;
                 this._spritePattern = 0;
                 this._spriteTimer = 0;
@@ -363,6 +371,11 @@
     BattlerSV.prototype.castingDurationFrames = function() {
         return Math.max(1, this._stateFrameCount('casting') *
             Math.max(1, this._stateDuration('casting') || 14));
+    };
+
+    BattlerSV.prototype.itemDurationFrames = function() {
+        return Math.max(1, this._stateFrameCount('itemUsage') *
+            Math.max(1, this._stateDuration('itemUsage') || 18));
     };
 
     BattlerSV.prototype.attackDurationFrames = function() {
@@ -449,8 +462,29 @@
             this._spritePattern++;
 
             if (this._spritePattern >= frames) {
-                if (this._attackAnimActive || cfg.loop) {
+                var scene = (typeof SceneManager !== 'undefined')
+                    ? SceneManager._scene : null;
+                var finalKillHold = this._attackAnimActive &&
+                    this._dashVisibleAttack && !this._isEnemy && scene &&
+                    typeof scene._hasActiveEnemies === 'function' &&
+                    !scene._hasActiveEnemies() &&
+                    typeof this.finishBasicAttackAtGoal === 'function';
+                if (finalKillHold) {
+                    // Final enemy died during this attack cycle:
+                    // complete that one cycle, do not loop, and
+                    // remain at the goal for death outro/victory.
+                    this.finishBasicAttackAtGoal();
+                } else if (this._attackAnimActive || cfg.loop) {
                     this._spritePattern = 0;
+                } else if (this._currentState === 'victory' ||
+                        this._currentState === 'escape') {
+                    // Terminal rows persist after one cycle when
+                    // configured non-looping; freeze the last frame
+                    // instead of reverting to idle.
+                    this._spritePattern = frames - 1;
+                    this._spriteTimer = 0;
+                    this._oneShotPlaying = false;
+                    this._frozen = true;
                 } else if (this._currentState === 'dashing' && isDashMoving) {
                     this._spritePattern = frames - 1;
                     this._oneShotPlaying = true;
@@ -494,7 +528,9 @@
             this._applyDeathDesaturation(deadProgress);
         }
 
-        if (!this._attackAnimActive && !this._oneShotPlaying && !isDashMoving && this._battler && !this._battler.isDead()) {
+        if (!this._attackAnimActive && !this._oneShotPlaying && !isDashMoving && this._battler && !this._battler.isDead() &&
+                this._persistentState !== 'victory' &&
+                this._persistentState !== 'escape') {
             var desired = this.determinePersistentState();
             if (desired !== this._persistentState) {
                 this._persistentState = desired;
@@ -811,7 +847,12 @@
         }
 
         if (action.type === 'item') {
-            attackerSpr.playState('itemUsage');
+            // BattleEngine's item-use hold plays row 10 to
+            // completion before _beginAction; do not replay it
+            // alongside the item animation/effect.
+            if (!action._itemRowCompleted) {
+                attackerSpr.playState('itemUsage');
+            }
             if (typeof _BS_Scene_beginAction === 'function') {
                 _BS_Scene_beginAction.call(this, action);
             }
@@ -899,6 +940,13 @@
             }
             var st = STATES.casting;
             return Math.max(1, (Number(st.frames) || 8) * (Number(st.duration) || 14));
+        },
+        itemDurationFrames: function(sprite) {
+            if (sprite && typeof sprite.itemDurationFrames === 'function') {
+                return sprite.itemDurationFrames();
+            }
+            var st = STATES.itemUsage;
+            return Math.max(1, (Number(st.frames) || 8) * (Number(st.duration) || 18));
         },
         playState: function(stateName) {
             var scene = SceneManager._scene;

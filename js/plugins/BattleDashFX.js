@@ -18,6 +18,11 @@
  * loops 'dashing'.
  * Non-default ally $melee skills retain distance fade/invisible goal.
  * All-target default attacks dash/attack once at one primary target.
+ * Dashing party sprite + echoes ride a scene overlay above enemy
+ * sprites/gauges and HUD for outbound, attack hold, and return;
+ * home layer/index restore after return/cancel. A final-enemy
+ * default-melee kill completes the current attack cycle once,
+ * skips return, and holds at the goal through victory.
  * Enemy troop $melee actions do not use
  * BattleDashFX movement; BattleSprite plays their dashing row once in
  * place. Ranged skills/attacks default to ranged (no dash FX). Items use
@@ -246,6 +251,11 @@
             this._dashEchoSprites = [];
             this._dashHistory = [];
             this._dashEchoFrameTick = 0;
+            this._dashHomeParent = null;
+            this._dashHomeNextSibling = null;
+            this._dashHomeIndex = -1;
+            this._dashOverlayActive = false;
+            this._dashFinalGoalHold = false;
         };
 
         BattlerSV.prototype._ensureDashEchoSprites = function() {
@@ -282,6 +292,136 @@
             this._dashEchoFrameTick = 0;
         };
 
+        // BattleDashFX travel crosses most of the screen. Raise
+        // the party sprite (and its echoes, immediately beneath
+        // it) into a scene overlay for the whole dash sequence so
+        // it passes above enemy sprites, hearts/action gauges,
+        // BattleBack near layer, target lines and scene HUD.
+        // Coordinates stay in battle-field space; the overlay
+        // mirrors _battleField shake offset in Scene_Battle.update.
+        BattlerSV.prototype._raiseDashLayer = function() {
+            var scene = (typeof SceneManager !== 'undefined')
+                ? SceneManager._scene : null;
+            if (!scene || !scene.addChild || !this.parent) return false;
+            if (!scene._dashOverlayLayer) {
+                scene._dashOverlayLayer = new Sprite();
+                scene._dashOverlayLayer.name = 'BattleDashOverlay';
+            }
+            var overlay = scene._dashOverlayLayer;
+            if (this.parent !== overlay) {
+                this._dashHomeParent = this.parent;
+                this._dashHomeIndex = this.parent.children
+                    ? this.parent.children.indexOf(this) : -1;
+                this._dashHomeNextSibling = (this.parent.children &&
+                    this._dashHomeIndex >= 0)
+                    ? (this.parent.children[this._dashHomeIndex + 1] || null)
+                    : null;
+                this.parent.removeChild(this);
+                for (var i = 0; i < this._dashEchoSprites.length; i++) {
+                    var echo = this._dashEchoSprites[i];
+                    if (echo && echo.parent !== overlay) {
+                        if (echo.parent) echo.parent.removeChild(echo);
+                        overlay.addChild(echo);
+                    }
+                }
+                overlay.addChild(this);
+            }
+            if (overlay.parent) overlay.parent.removeChild(overlay);
+            // Insert above every battle HUD surface, while leaving
+            // damage popups, target cursor, message/dialogue,
+            // transition and particle overlay above the actor.
+            var hudChildren = [
+                scene._commandWindow,
+                scene._tpGaugeWindow,
+                scene._bossHpGauge,
+                scene._announcementBanner,
+                scene._comboFloating,
+                scene._partyStatusWindow,
+                scene._subMenuWindow
+            ];
+            var insertIndex = scene.children ? scene.children.length : 0;
+            var highestHudIndex = -1;
+            for (var h = 0; h < hudChildren.length; h++) {
+                var hudIndex = scene.children && hudChildren[h]
+                    ? scene.children.indexOf(hudChildren[h]) : -1;
+                if (hudIndex > highestHudIndex) {
+                    highestHudIndex = hudIndex;
+                }
+            }
+            if (highestHudIndex >= 0) insertIndex = highestHudIndex + 1;
+            if (scene.addChildAt && scene.children) {
+                scene.addChildAt(overlay, Math.min(
+                    insertIndex, scene.children.length));
+            } else {
+                scene.addChild(overlay);
+            }
+            if (scene._battleField) {
+                overlay.x = scene._battleField.x || 0;
+                overlay.y = scene._battleField.y || 0;
+            }
+            this._dashOverlayActive = true;
+            return true;
+        };
+
+        BattlerSV.prototype._restoreDashLayer = function() {
+            if (!this._dashOverlayActive) return;
+            var scene = (typeof SceneManager !== 'undefined')
+                ? SceneManager._scene : null;
+            var overlay = scene ? scene._dashOverlayLayer : null;
+            var home = this._dashHomeParent ||
+                (scene ? scene._battleField : null);
+            this._dashOverlayActive = false;
+            if (!home || this.parent === home) {
+                this._dashHomeParent = null;
+                this._dashHomeNextSibling = null;
+                this._dashHomeIndex = -1;
+                return;
+            }
+            if (this.parent) this.parent.removeChild(this);
+            var next = this._dashHomeNextSibling;
+            if (next && next.parent === home && home.children) {
+                home.addChildAt(this, home.children.indexOf(next));
+            } else if (home.children && this._dashHomeIndex >= 0) {
+                home.addChildAt(this, Math.min(
+                    this._dashHomeIndex, home.children.length));
+            } else {
+                home.addChild(this);
+            }
+            this._dashHomeParent = null;
+            this._dashHomeNextSibling = null;
+            this._dashHomeIndex = -1;
+            if (overlay && overlay.children &&
+                    overlay.children.length === 0 && overlay.parent) {
+                overlay.parent.removeChild(overlay);
+            }
+        };
+
+        BattlerSV.prototype.finishBasicAttackAtGoal = function() {
+            // Final-enemy kill: no return dash. Stop the attack
+            // row at its loop boundary and retain goal offset +
+            // overlay layer through death outro/victory.
+            this._dashPhase = 'goal_hold';
+            this._dashTimer = 0;
+            this._dashDuration = 0;
+            this._dashOffsetX = this._dashGoalX - this._targetX;
+            this._dashOffsetY = this._dashGoalY - this._targetY;
+            this._dashFadeAlpha = 255;
+            this._dashFlipActive = false;
+            this._dashFinalGoalHold = true;
+            this.opacity = 255;
+            this.visible = true;
+            if (typeof this.stopAttackAnimation === 'function') {
+                this.stopAttackAnimation();
+            }
+            var scene = (typeof SceneManager !== 'undefined')
+                ? SceneManager._scene : null;
+            if (scene && scene._basicDashState &&
+                    scene._basicDashState.actorSpr === this) {
+                scene._basicDashState.phase = 'goal_hold';
+                scene._basicDashState.timer = 0;
+            }
+        };
+
         BattlerSV.prototype.startBasicAttackDashOut = function(goalX, goalY, frames, visibleAttack) {
             this._dashPhase = 'dash_out';
             this._dashTimer = 0;
@@ -295,7 +435,9 @@
             this._dashFadeAlpha = 255;
             this._dashFlipActive = false;
             this._dashVisibleAttack = !!visibleAttack;
+            this._dashFinalGoalHold = false;
             this._clearDashEchoSprites();
+            this._raiseDashLayer();
             if (typeof this.playState === 'function') {
                 this.playState('dashing');
             }
@@ -346,6 +488,27 @@
         };
 
         BattlerSV.prototype.cancelBasicAttackAnim = function() {
+            if (this._dashFinalGoalHold && this._dashPhase === 'goal_hold') {
+                var scene = (typeof SceneManager !== 'undefined')
+                    ? SceneManager._scene : null;
+                var noActiveEnemies = scene &&
+                    typeof scene._hasActiveEnemies === 'function'
+                    ? !scene._hasActiveEnemies()
+                    : (typeof $gameTroop !== 'undefined' && $gameTroop &&
+                        typeof $gameTroop.isAllDead === 'function' &&
+                        $gameTroop.isAllDead());
+                if (noActiveEnemies) {
+                    // Turn-end/reset during death outro must not
+                    // snap the final-kill attacker home or restore
+                    // its layer before victory.
+                    this._clearDashEchoSprites();
+                    if (typeof this.stopAttackAnimation === 'function') {
+                        this.stopAttackAnimation();
+                    }
+                    return;
+                }
+                this._dashFinalGoalHold = false;
+            }
             var wasDashActive = !!(this._dashPhase ||
                 this._attackAnimActive || this._dashVisibleAttack);
             var deathVisualActive = !!(
@@ -363,7 +526,9 @@
             this._dashFadeAlpha = 255;
             this._dashFlipActive = false;
             this._dashVisibleAttack = false;
+            this._dashFinalGoalHold = false;
             this._clearDashEchoSprites();
+            this._restoreDashLayer();
 
             // _resetActionState calls this for every battler at
             // turn end. It must only cancel an actual dash/attack;
@@ -422,10 +587,12 @@
                     this._dashFadeAlpha = 0;
                     this._dashPhase = 'at_goal';
                 }
-            } else if (this._dashPhase === 'at_goal') {
+            } else if (this._dashPhase === 'at_goal' ||
+                    this._dashPhase === 'goal_hold') {
                 this._dashOffsetX = goalOffX;
                 this._dashOffsetY = goalOffY;
-                this._dashFadeAlpha = 0;
+                this._dashFadeAlpha = this._dashPhase === 'goal_hold'
+                    ? 255 : 0;
             } else if (this._dashPhase === 'dash_return') {
                 var pRet = Math.min(1, this._dashTimer / Math.max(1, this._dashDuration));
                 var easedRet = _easeInOutSine(pRet);
@@ -562,6 +729,20 @@
         if (typeof _BDF_Scene_Battle_create === 'function') {
             _BDF_Scene_Battle_create.call(this);
         }
+        this._dashOverlayLayer = new Sprite();
+        this._dashOverlayLayer.name = 'BattleDashOverlay';
+        this.addChild(this._dashOverlayLayer);
+    };
+
+    var _BDF_Scene_Battle_update = Scene_Battle.prototype.update;
+    Scene_Battle.prototype.update = function() {
+        if (typeof _BDF_Scene_Battle_update === 'function') {
+            _BDF_Scene_Battle_update.call(this);
+        }
+        if (this._dashOverlayLayer && this._battleField) {
+            this._dashOverlayLayer.x = this._battleField.x || 0;
+            this._dashOverlayLayer.y = this._battleField.y || 0;
+        }
     };
 
     var _BDF_Scene_Battle_resetActionState = Scene_Battle.prototype._resetActionState;
@@ -606,6 +787,12 @@
             return false;
         }
 
+        if (st && st.phase === 'goal_hold') {
+            // Final-kill attacker remains at goal; let the action
+            // step conclude into death outro/victory normally.
+            return false;
+        }
+
         if (!_isAllyMeleeDashAction(action, attacker)) {
             return false;
         }
@@ -639,6 +826,7 @@
                 timer: 0,
                 actionTriggered: false,
                 actionComplete: false,
+                finalKill: false,
                 visibleAttack: _isDefaultMeleeAttackAction(action, attacker),
                 attackLoopFrames: (typeof actorSpr.attackDurationFrames === 'function')
                     ? actorSpr.attackDurationFrames() : 144,
@@ -673,6 +861,25 @@
 
         if (st.phase === 'action_wait') {
             if (completeAction) st.actionComplete = true;
+            if (st.visibleAttack && typeof this._hasActiveEnemies ===
+                    'function' && !this._hasActiveEnemies()) {
+                st.finalKill = true;
+            }
+            if (st.finalKill) {
+                var finalLoopFrames = Math.max(1,
+                    st.attackLoopFrames || 144);
+                // Complete the current attack cycle once, then
+                // hold at goal instead of returning. This cap
+                // overrides longer presentation/death-outro time;
+                // BattleSprite also stops at the same wrap if
+                // death_anim phase freezes turn-queue updates.
+                var finalRequiredFrames = Math.max(finalLoopFrames,
+                    Math.ceil(st.timer / finalLoopFrames) *
+                        finalLoopFrames);
+                if (st.timer < finalRequiredFrames) return true;
+                actorSpr.finishBasicAttackAtGoal();
+                return false;
+            }
             if (!st.actionComplete) return false;
             if (st.visibleAttack) {
                 var loopFrames = Math.max(1, st.attackLoopFrames || 144);

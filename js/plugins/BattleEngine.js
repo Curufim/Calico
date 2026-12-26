@@ -47,6 +47,10 @@
  *   4. action_execute (plus queued counter_attack steps when applicable)
  *   5. turn_end_status ($gameParty recovers 10% max MP + end-of-turn status hooks)
  *
+ * Item actions mirror $magical casting presentation: BattleSprite
+ * row 10 'itemUsage' plays in full first, then the item database/
+ * preset animation and effect begin.
+ *
  * Note tags:
  *   $undead                  - Marks actor/enemy as undead; reverses HP healing into damage.
  *   $magical                 - Skill tag: plays sprite 'casting' row + DB animation #0001,
@@ -2345,6 +2349,7 @@
         this._activeBattleAnims = [];
         this._animFxJobs = [];
         this._magicalCastState = null;
+        this._itemUseState = null;
         this._fleeSucceeded = false;
         this._turnQueue = [];
         this._activeStep = null;
@@ -2909,6 +2914,8 @@
             this._multiHitElapsedFrames = 0;
             this._hitQueue = [];
             this._magicalCastState = null;
+            this._itemUseState = null;
+            delete action._itemRowCompleted;
             this._fleeSucceeded = false;
             this._resolveTimer = null;
             if (!Array.isArray(action.targets) || action.targets.length === 0) {
@@ -2917,6 +2924,10 @@
         }
 
         if (this._updateDashResolve && this._updateDashResolve()) {
+            return;
+        }
+
+        if (this._updateItemUseResolve && this._updateItemUseResolve()) {
             return;
         }
 
@@ -2996,6 +3007,7 @@
         this._multiHitElapsedFrames = 0;
         this._actionStarted = false;
         this._magicalCastState = null;
+        this._itemUseState = null;
         this._pendingAction = null;
         this._fleeSucceeded = false;
         this._activeStep = null;
@@ -3700,6 +3712,105 @@
         }
         if (attackerSpr._oneShotPlaying && attackerSpr._currentState === 'casting') {
             return false;
+        }
+        return true;
+    };
+
+    Scene_Battle.prototype._computeItemRowDuration = function(attackerSpr) {
+        if (attackerSpr && typeof attackerSpr.itemDurationFrames === 'function') {
+            var fromSprite = attackerSpr.itemDurationFrames();
+            if (fromSprite > 0) return fromSprite;
+        }
+        if (window.BattleSprite && typeof BattleSprite.itemDurationFrames === 'function') {
+            var fromApi = BattleSprite.itemDurationFrames(attackerSpr);
+            if (fromApi > 0) return fromApi;
+        }
+        if (window.BattleSprite && window.BattleSprite.STATES &&
+                window.BattleSprite.STATES.itemUsage) {
+            var st = window.BattleSprite.STATES.itemUsage;
+            return Math.max(1, (Number(st.frames) || 8) *
+                (Number(st.duration) || 18));
+        }
+        return 144;
+    };
+
+    Scene_Battle.prototype._startBattlerItemState = function(attackerSpr) {
+        if (!attackerSpr || (attackerSpr._isLegacySheet &&
+                attackerSpr._isLegacySheet())) return;
+        var damagePlaying = attackerSpr._oneShotPlaying &&
+            (attackerSpr._currentState === 'damageGraze' ||
+             attackerSpr._currentState === 'damageHit' ||
+             attackerSpr._currentState === 'damageCrit');
+        var deathPlaying = typeof attackerSpr._isDeathVisualActive ===
+            'function' && attackerSpr._isDeathVisualActive();
+        if (!damagePlaying && !deathPlaying) {
+            attackerSpr._oneShotPlaying = false;
+            attackerSpr._frozen = false;
+        }
+        if (typeof attackerSpr.playState === 'function') {
+            // BattleSprite queues itemUsage behind hit/crit so the
+            // damage row reaches all 8 frames first.
+            attackerSpr.playState('itemUsage');
+        }
+        if (typeof attackerSpr._updateFrame === 'function') {
+            attackerSpr._updateFrame();
+        }
+    };
+
+    Scene_Battle.prototype._isSpriteItemDone = function(attackerSpr) {
+        if (!attackerSpr || (attackerSpr._isLegacySheet &&
+                attackerSpr._isLegacySheet())) return true;
+        if (attackerSpr._queuedOneShotState === 'itemUsage') {
+            return false;
+        }
+        if (attackerSpr._oneShotPlaying &&
+                attackerSpr._currentState === 'itemUsage') {
+            return false;
+        }
+        return true;
+    };
+
+    // Item presentation mirrors $magical casting: BattleSprite
+    // row 10 plays in full first; only then _beginAction starts
+    // the database/preset item animation and queues its effect.
+    Scene_Battle.prototype._updateItemUseResolve = function() {
+        var action = this._pendingAction;
+        if (!action || action.type !== 'item') return false;
+        var attacker = (this._activeStep && this._activeStep.battler) ||
+            action.attacker || this._currentBattler;
+        if (!attacker) return false;
+        var attackerSpr = this._spriteFor ? this._spriteFor(attacker) : null;
+        if (!attackerSpr || (attackerSpr._isLegacySheet &&
+                attackerSpr._isLegacySheet())) {
+            return false;
+        }
+
+        if (!this._itemUseState) {
+            var itemFrames = this._computeItemRowDuration(attackerSpr);
+            this._itemUseState = {
+                elapsed: 0,
+                minFrames: itemFrames,
+                // Allow a full hit/crit row queued ahead of itemUsage.
+                safetyFrames: itemFrames + MAGICAL_CAST_SAFETY_MAX_FRAMES,
+                completed: false
+            };
+            this._startBattlerItemState(attackerSpr);
+            return true;
+        }
+
+        var iState = this._itemUseState;
+        if (iState.completed) return false;
+        iState.elapsed++;
+        var spriteDone = this._isSpriteItemDone(attackerSpr);
+        var safetyHit = iState.elapsed >= iState.safetyFrames;
+        if ((iState.elapsed >= iState.minFrames && spriteDone) ||
+                safetyHit) {
+            iState.completed = true;
+            action._itemRowCompleted = true;
+            this._actionStarted = true;
+            this._multiHitElapsedFrames = 0;
+            this._hitQueue = [];
+            this._beginAction(action);
         }
         return true;
     };
@@ -5160,6 +5271,7 @@
         this._resolveTimer = null;
         this._multiHitMaxFrames = MAX_ACTION_WAIT_FRAMES;
         this._magicalCastState = null;
+        this._itemUseState = null;
         this._fleeSucceeded = false;
     };
 
