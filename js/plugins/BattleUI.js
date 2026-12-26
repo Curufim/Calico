@@ -1470,12 +1470,21 @@
         this._midContainer = new Sprite();
         this.addChild(this._midContainer);
         this._midSprites = [];
+        var maxMidSprites = Math.ceil(
+            (ANN_MAX_W - ANN_LEFT_W - ANN_RIGHT_W) / ANN_MID_W);
+        for (var i = 0; i < maxMidSprites; i++) {
+            this._midSprites.push(new Sprite(ANNOUNCE_BMP));
+        }
 
         this._rightSprite = new Sprite(ANNOUNCE_BMP);
         this._rightSprite.setFrame(ANN_LEFT_W + ANN_MID_W, 0, ANN_RIGHT_W, ANN_SLICE_H);
         this.addChild(this._rightSprite);
 
         this._textBitmap = new Bitmap(ANN_MAX_W, ANN_SLICE_H);
+        this._textBitmap.fontSize = 14;
+        this._textBitmap.textColor = '#f4f4f4';
+        this._textBitmap.outlineColor = 'rgba(38,43,68,0.85)';
+        this._textBitmap.outlineWidth = 3;
         this._textSprite = new Sprite(this._textBitmap);
         this._textSprite.anchor.x = 0.5;
         this._textSprite.anchor.y = 0.5;
@@ -1486,16 +1495,12 @@
         this._rebuildSlices(ANN_LEFT_W + ANN_MID_W + ANN_RIGHT_W);
     };
 
-    Sprite_AnnouncementBanner.prototype._clearMidSlices = function() {
-        for (var i = 0; i < this._midSprites.length; i++) {
-            this._midContainer.removeChild(this._midSprites[i]);
-        }
-        this._midSprites = [];
-    };
-
     Sprite_AnnouncementBanner.prototype._rebuildSlices = function(totalW) {
         var minW = ANN_LEFT_W + ANN_MIN_MID_W + ANN_RIGHT_W;
         var safeTotalW = Math.max(minW, Math.min(ANN_MAX_W, Math.round(totalW)));
+        if (safeTotalW === this._sliceWidth) return safeTotalW;
+        this._sliceWidth = safeTotalW;
+
         var innerW = Math.max(ANN_MIN_MID_W, safeTotalW - ANN_LEFT_W - ANN_RIGHT_W);
         var fullW = ANN_LEFT_W + innerW + ANN_RIGHT_W;
         var startX = -fullW * 0.5;
@@ -1503,50 +1508,60 @@
         this._leftSprite.x = startX;
         this._leftSprite.y = 0;
 
-        this._clearMidSlices();
         var cursorX = startX + ANN_LEFT_W;
         var remaining = innerW;
+        var index = 0;
+        var needed = Math.min(this._midSprites.length,
+            Math.ceil(innerW / ANN_MID_W));
 
-        while (remaining > 0) {
+        while (this._midContainer.children.length > needed) {
+            this._midContainer.removeChildAt(
+                this._midContainer.children.length - 1);
+        }
+        while (this._midContainer.children.length < needed) {
+            this._midContainer.addChild(
+                this._midSprites[this._midContainer.children.length]);
+        }
+
+        while (remaining > 0 && index < needed) {
             var segW = Math.min(ANN_MID_W, remaining);
-            var midSpr = new Sprite(ANNOUNCE_BMP);
+            var midSpr = this._midSprites[index++];
             midSpr.setFrame(ANN_LEFT_W, 0, segW, ANN_SLICE_H);
             midSpr.x = cursorX;
             midSpr.y = 0;
-            this._midContainer.addChild(midSpr);
-            this._midSprites.push(midSpr);
             cursorX += segW;
             remaining -= segW;
         }
 
         this._rightSprite.x = cursorX;
         this._rightSprite.y = 0;
+        return fullW;
     };
 
     Sprite_AnnouncementBanner.prototype._refreshText = function(actionText) {
-        var bmp = this._textBitmap;
-        bmp.clear();
+        var minW = ANN_LEFT_W + ANN_MIN_MID_W + ANN_RIGHT_W;
         if (!actionText) {
-            this._rebuildSlices(ANN_LEFT_W + ANN_MID_W + ANN_RIGHT_W);
+            if (this._renderedText === '' && this._renderedWidth === minW) return;
+            this._textBitmap.clear();
+            this._renderedText = '';
+            this._renderedWidth = this._rebuildSlices(minW);
             return;
         }
 
         var maxTextW = ANN_MAX_W - (ANN_LEFT_W + ANN_RIGHT_W) - ANN_PAD_X * 2;
         var displayText = DoctrineCore.text.truncate(actionText, 14, maxTextW);
-
         var textW = DoctrineCore.text.width(displayText, 14);
         var desiredW = ANN_LEFT_W + Math.max(ANN_MIN_MID_W, textW + ANN_PAD_X * 2) + ANN_RIGHT_W;
-        this._rebuildSlices(desiredW);
+        desiredW = Math.max(minW, Math.min(ANN_MAX_W, Math.round(desiredW)));
+        if (displayText === this._renderedText &&
+                desiredW === this._renderedWidth) return;
 
-        bmp = new Bitmap(desiredW, ANN_SLICE_H);
-        this._textBitmap = bmp;
-        this._textSprite.bitmap = bmp;
-        bmp.fontSize = 14;
-        bmp.textColor = '#f4f4f4';
-        bmp.outlineColor = 'rgba(38,43,68,0.85)';
-        bmp.outlineWidth = 3;
-        bmp.drawText(displayText, 0, 0, desiredW, ANN_SLICE_H, 'center');
-        bmp._setDirty();
+        this._renderedWidth = this._rebuildSlices(desiredW);
+        this._renderedText = displayText;
+        this._textBitmap.clear();
+        this._textBitmap.drawText(displayText,
+            (ANN_MAX_W - desiredW) * 0.5, 0,
+            desiredW, ANN_SLICE_H, 'center');
     };
 
     Sprite_AnnouncementBanner.prototype.update = function() {
@@ -1564,17 +1579,14 @@
             ? ANN_CHOOSE_TARGET_TEXT
             : (shouldShow ? String(ann.action) : '');
 
-        // N46: refresh only when the displayed text changes or
-        // the announce sheet readiness flips. The timer
-        // decrements every frame for the whole announcement and
-        // must not key the rebuild (new mid slices + text Bitmap
-        // per frame). A repeated identical action after a gap
-        // still refreshes via the intervening '' text.
-        var announceReady = !!(ANNOUNCE_BMP && ANNOUNCE_BMP.isReady());
-        if (nextAction !== this._lastAction ||
-                announceReady !== this._lastAnnounceReady) {
+        // Refresh only when displayed text changes. The timer
+        // decrements every frame and must not key layout/text
+        // redraw. Slice sprites are pooled and the text Bitmap is
+        // fixed-size; sheet loading refreshes existing frames via
+        // Sprite._onBitmapLoad. A repeated identical action after
+        // a gap still refreshes via the intervening '' text.
+        if (nextAction !== this._lastAction) {
             this._lastAction = nextAction;
-            this._lastAnnounceReady = announceReady;
             this._refreshText(nextAction);
         }
 
@@ -3363,6 +3375,15 @@
             textSprR.y = -halfIcon;
             this._partsContainer.addChild(textSprR);
         }
+        // N58: rebuilt body/label sprites have no canvas gray tone
+        // yet. Force the current saturation through DoctrineCore
+        // immediately; its structural reconciliation tones only
+        // the replacement descendants in canvas mode.
+        if (this._lastFilterSat != null) {
+            var currentSat = this._lastFilterSat;
+            this._lastFilterSat = null;
+            this._applySaturationFilter(currentSat);
+        }
     };
 
     Sprite_DiamondActionNode.prototype.getFocusBounds = function() {
@@ -4184,6 +4205,8 @@
     // ================================================================
     var _BUI_Scene_Battle_create = Scene_Battle.prototype.create;
     Scene_Battle.prototype.create = function() {
+        // Module-scoped reveal state belongs to one battle only.
+        _hudRevealAlpha = 0;
         if (typeof _BUI_Scene_Battle_create === 'function') _BUI_Scene_Battle_create.call(this);
         this.addChild(this._tpGaugeWindow      = new Window_TPGauge());
         this.addChild(this._bossHpGauge        = new Sprite_BossHpGauge());
@@ -4229,6 +4252,7 @@
         if (this._commandWindow && typeof this._commandWindow.detachListeners === 'function') {
             this._commandWindow.detachListeners();
         }
+        _hudRevealAlpha = 0;
         if (typeof _BUI_Scene_Battle_terminate === 'function') {
             _BUI_Scene_Battle_terminate.call(this);
         }

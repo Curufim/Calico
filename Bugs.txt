@@ -27,7 +27,7 @@ M9. CTB roster snapshot; AoE FX N² jobs
   Confidence: confirmed by reading.
 
 M15. Relic state no save migration/validation; unlock-point farming
-  STATUS: RESOLVED (partial) in 09bbc6d, 2026-12-18. Remaining: Grid-resize equipped relics dropped without inventory return; shape-note changes not revalidated. In-game verification pending.
+  STATUS: FIXED-IN-CODE locally unpushed 2026-12-26: grid resize preserves placements that still fit and returns displaced relics to inventory; authored shape/rotation/attack-tag and fixed-relic shape changes revalidate placements and rebuild occupancy; malformed saved state is repaired. OP in-game confirmation pending.
   Location: RelicGridCore.js:460-472, :545, :1043-1049; Scene_PartyMenu.js:832-855;
             PartyMenu_RelicGridSubView.js:2044-2052. Confirmed staleness/farming; suspected crash by
             save vintage.
@@ -61,7 +61,7 @@ M24. Particle state not persisted; unknown preset silent
   Confidence: confirmed by reading.
 
 m1. Hot loops
-  STATUS: FIXED-IN-CODE 2026-12-21: caches added (BattleSprite regex, beam anchors/crosshair, menu/relic dirty checks); announcement rebuild residual noted in summary.
+  STATUS: FIXED-IN-CODE 2026-12-21: caches added (BattleSprite regex, beam anchors/crosshair, menu/relic dirty checks); announcement rebuild residual optimized 2026-12-26 (pooled slices, fixed text Bitmap, text-change-only refresh), OP native confirmation pending.
   Mechanism: BattleUI diamond rebuild + probe Bitmaps/frame (BattleUI.js:1537-1593, :1805-1815,
              :2047); announcement rebuild/frame, attacker name never shown (:741-813); note regex
              scans, TP gauge redraw, HUD signature/frame (BattleSprite.js:169-279,
@@ -79,7 +79,7 @@ m1. Hot loops
   Confidence: confirmed by reading.
 
 m2. Note-tag parsing
-  STATUS: FIXED-IN-CODE 2026-12-21: tag parsing hardened, malformed tags warn; percent-param semantics design-held (warned).
+  STATUS: FIXED-IN-CODE 2026-12-26: tag parsing hardened, malformed tags warn; percent relic params implemented as additive percentage points through paramRate. OP native confirmation pending.
   Mechanism: $lb:10 → tier 1 (BattleEngine :247-251, SkillsSubView :222-228); $svscale:abc NaN
              invisible sprite (:465-483); $fxanchor:hand->chest split breaks anchor (:1751-1756);
              relic blank shape rows compress, empty tokens shift, >6×6 truncates, all-zero → phantom
@@ -95,7 +95,7 @@ m2. Note-tag parsing
   Confidence: confirmed by reading.
 
 m4. Teardown/state leaks
-  STATUS: FIXED-IN-CODE 2026-12-21 (see correction summary at end; residuals noted there).
+  STATUS: FIXED-IN-CODE 2026-12-21; residuals A+B+C fixed locally unpushed 2026-12-26 (ParticleCore layer detach/reparent validation, ParticleDecals layer detach/reparent validation, BattleUI HUD reveal alpha reset), OP native confirmation pending. Residual D remains: ParticleCore bitmap cache unbounded by distinct authored/dynamic names.
   Mechanism: battle terminate leaves _activeBattleAnims, announcement, combo, HUD alpha, bound
              emitters; unbounded bitmap caches; save-serialized
              _svCache/_svStatusTurns/_charge/_groupTp unversioned (BattleEngine.js:3106-3126 etc.).
@@ -166,8 +166,9 @@ N8. BattleSubMenu close: ESC flickers, submenu stays visible/accessible
 
 N13. Fixed relic cells exempt from equip-mode grayscale
   STATUS: FIXED-IN-CODE 2026-12-21 overnight audit (minor) - fixed_locked
-          term reachable in dimInEdit. Placed fixed piece tone still
-          separate (see audit report). OP in-game test pending.
+          term reachable in dimInEdit. Placed fixed piece tone and
+          transition aligned with its cell locally unpushed 2026-12-26.
+          OP in-game test pending.
   Mechanism: Equip mode desaturates locked/possible cells to
              grayscale, but fixed_locked cells and the placed fixed
              piece stay saturated. Grayscale condition requires no
@@ -229,6 +230,12 @@ N57. Enemy formation and sprite size extremes [Conditional]
              ring overlaps formation-5 hearts. Authored troops at most 3 enemies.
 
 N58. Canvas renderer and shared snake bitmap [Conditional]
+  STATUS: FIXED-IN-CODE locally unpushed 2026-12-26: canvas
+          desaturation reconciles rebuilt descendants at unchanged
+          amount, diamond rebuild reapplies current saturation, and
+          rect-snake bitmaps are leased exclusively per visible
+          snake from a bounded pool. OP native canvas/WebGL
+          confirmation pending.
   Mechanism: Canvas fallback desaturation is recursive tone on amount change; diamond
              parts rebuilt every frame (N45) are new sprites without tone and
              _applySaturationFilter early-returns on unchanged amount, unselected
@@ -249,14 +256,14 @@ N64. Midpoint conductor unprotected, non-critical [Major, audit M4]
              unprotected.
 
 N72. Action wait double-counts trigger, ~39f dead tail [Major, audit MAJOR-02]
-  STATUS: OPEN.
+  STATUS: FIXED-IN-CODE locally unpushed 2026-12-26: resolve deadline counts concurrently from action begin; OP in-game confirmation pending.
   Mechanism: _resolveTimer=maxTrigger+16 decrements only after hit queue
              drains; [30:1] action ~255f vs preset 216f. Counter/victory/
              next action delayed. Pre-existing $multihit pacing, magnified
              by 120f rise; fix scope OP decision.
 
 N79. Action resolve tail double-counts trigger, beam magnitudes [Major, audit MAJOR-02]
-  STATUS: OPEN.
+  STATUS: FIXED-IN-CODE locally unpushed 2026-12-26: same concurrent resolve deadline as N72; OP in-game confirmation pending.
   Mechanism: same mechanism as N72. Skill 26 conclude 167f vs preset 106f,
              61f dead stage, 91f after last damage. CEIL tags 151f/45f
              dead. No $multihit: damage frame 0, action ends ~30f, beams
@@ -268,24 +275,24 @@ N84. First-bolt asymmetry and stale documentation [Minor, audit MINOR-04]
              of tip. ParticlePresets header still "no skill hookup";
              tutorial tint default 0x9fd8ff vs code 0xa3d4fb.
 
-N97 [OPEN] BattleUI turn panel right drift also pushes BattleBack near layer right.
+N97 [FIXED-IN-CODE locally unpushed 2026-12-26, OP confirmation pending] BattleUI turn panel right drift also pushes BattleBack near layer right.
 -----------------------------------------------------------------------------------------------------
 When the BattleUI character panel for the actor taking a turn drifts right,
 the BattleBack 'near' foreground layer is also pushed right. Near layer must
 remain independent of panel drift. Reported OP 2026-12-24.
 
-N98 [OPEN] BattleBack near layer fast movement at battle start before settling.
+N98 [FIXED-IN-CODE locally unpushed 2026-12-26, OP confirmation pending] BattleBack near layer fast movement at battle start before settling.
 -----------------------------------------------------------------------------------------------------
 During battle start, BattleBack 'near' layer moves fast for a split second
 before settling to actual drift speed. Reported OP 2026-12-24.
 
-N99 [OPEN] BattleDashFX return movement drifts BattleBack near layer.
+N99 [FIXED-IN-CODE locally unpushed 2026-12-26, OP confirmation pending] BattleDashFX return movement drifts BattleBack near layer.
 -----------------------------------------------------------------------------------------------------
 When BattleDashFX is active, during return-to-position half, BattleBack
 'near' layer drifts according to battler movement. Reported OP 2026-12-24.
 
 
-N100 [OPEN] RelicGridSubView R key does not rotate.
+N100 [FIXED-IN-CODE locally unpushed 2026-12-26, OP confirmation pending] RelicGridSubView R key does not rotate.
 -----------------------------------------------------------------------------------------------------
 Inside RelicGridSubView, pressing 'R' does not work as rotate button.
 Reported OP 2026-12-24.

@@ -2948,6 +2948,12 @@
         }
 
         this._multiHitElapsedFrames = (this._multiHitElapsedFrames || 0) + 1;
+        // Resolve deadline counts concurrently with the hit queue
+        // (N72/N79): it is a duration from action begin, not a tail
+        // added after the last trigger fires.
+        if (this._resolveTimer != null && this._resolveTimer > 0) {
+            this._resolveTimer--;
+        }
         if (this._hitQueue && this._hitQueue.length > 0) {
             while (this._hitQueue.length > 0 && this._hitQueue[0].triggerFrame <= this._multiHitElapsedFrames) {
                 var nextHit = this._hitQueue.shift();
@@ -2964,7 +2970,8 @@
         var animsPlaying = this._isAnyBattleAnimPlaying &&
             this._isAnyBattleAnimPlaying();
         var dashActionComplete = !animsPlaying &&
-            (!this._hitQueue || this._hitQueue.length === 0);
+            (!this._hitQueue || this._hitQueue.length === 0) &&
+            (this._resolveTimer == null || this._resolveTimer <= 0);
 
         if (dashActionComplete && this._updateDashResolve &&
                 this._updateDashResolve(true)) {
@@ -2972,7 +2979,6 @@
         }
 
         if (this._resolveTimer == null) this._resolveTimer = 20;
-        this._resolveTimer--;
         if (this._resolveTimer > 0) {
             return;
         }
@@ -4806,8 +4812,6 @@
             });
         }
 
-        var baseTail = (multiHitEntries && multiHitEntries.length > 0) ? 24 : 30;
-        this._resolveTimer = Math.max(baseTail, maxTriggerRef.value + 16);
         // BattleDashFX default-melee attack hold reads this exact
         // database/preset presentation length. Hit timing itself
         // is unchanged; this only decides attack-row loop count.
@@ -4817,6 +4821,15 @@
             (animData && Array.isArray(animData.frames))
                 ? animData.frames.length * frameStep : 0);
         action._presentationDurationFrames = presentationFrames;
+        // Deadline from action begin, decremented concurrently with
+        // the hit queue in _runActionExecuteStep (N72/N79). Formerly
+        // maxTrigger+16 only started counting after the queue
+        // drained, double-counting the trigger span as dead tail.
+        // The action concludes at the latest of: base tail, last
+        // hit + 16f settle, or full database/preset presentation.
+        var baseTail = (multiHitEntries && multiHitEntries.length > 0) ? 24 : 30;
+        this._resolveTimer = Math.max(baseTail,
+            maxTriggerRef.value + 16, presentationFrames);
     };
 
     Scene_Battle.prototype._fireHit = function(hit) {

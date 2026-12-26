@@ -43,6 +43,29 @@
     var KEY_RIGHT_TAB  = Number(params['Right Arrow Key'] != null ? params['Right Arrow Key'] : 69); // E
     var KEY_ROTATE     = Number(params['Rotate Key'] != null ? params['Rotate Key'] : 82);         // R
 
+    // Input._currentState is keyed by mapped symbol, not key code.
+    // Resolve through Input.keyMapper at poll time so keys claimed
+    // by later plugins (R -> particlePreviewR) still read correctly;
+    // an unclaimed configured code gets a fallback symbol on first
+    // poll, after every plugin has registered its mappings (N100).
+    function configuredKeyHeld(code, fallbackSymbol) {
+        if (typeof Input === 'undefined' || !Input._currentState) {
+            return false;
+        }
+        var symbol = Input.keyMapper ? Input.keyMapper[code] : null;
+        if (!symbol && Input.keyMapper && fallbackSymbol) {
+            Input.keyMapper[code] = fallbackSymbol;
+            symbol = fallbackSymbol;
+        }
+        return !!(symbol && Input._currentState[symbol]);
+    }
+
+    function formatRelicPercent(value) {
+        var rounded = Math.round(Number(value) * 100) / 100;
+        var text = String(rounded);
+        return (rounded > 0 ? '+' : '') + text + '%';
+    }
+
     var UNLOCK_INV_DIM_OPACITY    = 180;
     // Unlock mode: window skin desaturates fully with a green cast
     // composed into the desaturation matrix (P5 light green
@@ -746,6 +769,21 @@
         this._isGhost = false;
         this._showPivotDot = false;
         this._fixedLocked = false;
+        this._dimInEdit = false;
+        this._desatAmt = 0;
+        this._targetOpacity = 255;
+        this._targetDesatAmt = 0;
+    };
+
+    Sprite_RelicBlockPiece.prototype.resetVisuals = function() {
+        this._dimInEdit = false;
+        this._desatAmt = 0;
+        this._targetOpacity = 255;
+        this._targetDesatAmt = 0;
+        this.opacity = 255;
+        DC.state.clearDesaturation(this);
+        this.setColorTone([0, 0, 0, 0]);
+        this.setBlendColor([0, 0, 0, 0]);
     };
 
     Sprite_RelicBlockPiece.prototype.triggerWiggle = function() {
@@ -786,8 +824,6 @@
             this._isGhost ? 1 : 0,
             isValidPlacement === false ? 0 : 1,
             drawDot ? 1 : 0,
-            this._fixedLocked ? 1 : 0,
-            dimInEdit ? 1 : 0,
             hasIcon ? ('icon:' + String(iconName)) : ('color:' + String(relic && relic.color ? relic.color : '#f7b643'))
         ].join('|');
 
@@ -796,19 +832,23 @@
             this._rebuildBitmap(relic, shapeData, boxW, boxH, this._isGhost, isValidPlacement, drawDot, hasIcon, iBmp);
         }
 
-        // MAJOR-14/23: fixed_locked piece keeps its muted tone in
-        // both modes (locked-fixed identity); equip mode adds no
-        // grayscale, only lower opacity matching its cell below.
-        // Tone applied only on change (drag ghost configures per frame).
-        var toneKey = this._fixedLocked ? 'fixed-muted' : 'none';
-        if (this._appliedToneKey !== toneKey) {
-            this._appliedToneKey = toneKey;
-            if (toneKey === 'fixed-muted') {
-                DC.state.setDesaturation(this, 225 / 255);
-                this.setBlendColor([135, 142, 152, 95]);
-            } else {
+        // N13: fixed_locked piece uses the exact cell tone targets:
+        // equip opacity/desaturation match fixed_locked cells;
+        // unlock restores full opacity/color. update() eases both
+        // values at the cell transition rate. No separate slate
+        // blend or stronger fixed-piece desaturation remains.
+        this._dimInEdit = !!dimInEdit;
+        this._targetOpacity = this._isGhost ? 225
+            : (this._dimInEdit ? EDIT_DIM_CELL_OPACITY : 255);
+        this._targetDesatAmt = (!this._isGhost && this._dimInEdit)
+            ? EDIT_DIM_CELL_DESATURATION : 0;
+        this.setBlendColor([0, 0, 0, 0]);
+        if (this._isGhost) {
+            this.opacity = this._targetOpacity;
+            if (this._desatAmt !== 0) {
+                this._desatAmt = 0;
                 DC.state.clearDesaturation(this);
-                this.setBlendColor([0, 0, 0, 0]);
+                this.setColorTone([0, 0, 0, 0]);
             }
         }
 
@@ -816,9 +856,6 @@
             this.x = Math.round(this._baseX);
             this.y = Math.round(this._baseY + this._dropOffsetY);
         }
-        this.opacity = this._isGhost ? 225
-            : (dimInEdit ? EDIT_DIM_CELL_OPACITY
-            : (this._fixedLocked ? 195 : 255));
     };
 
     Sprite_RelicBlockPiece.prototype._rebuildBitmap = function(relic, shapeData, boxW, boxH, isGhost, isValidPlacement, drawDot, hasIcon, iBmp) {
@@ -871,6 +908,31 @@
 
     Sprite_RelicBlockPiece.prototype.update = function() {
         Sprite.prototype.update.call(this);
+
+        // N13: identical opacity/desaturation cadence to grid cells.
+        if (!this._isGhost && this.opacity !== this._targetOpacity) {
+            var opacityDiff = this._targetOpacity - this.opacity;
+            var opacityStep = opacityDiff > 0
+                ? Math.min(opacityDiff, EDIT_DIM_FADE_STEP)
+                : Math.max(opacityDiff, -EDIT_DIM_FADE_STEP);
+            this.opacity += opacityStep;
+        }
+        if (!this._isGhost &&
+                Math.abs(this._desatAmt - this._targetDesatAmt) > 0.001) {
+            var desatDiff = this._targetDesatAmt - this._desatAmt;
+            var desatStep = EDIT_DIM_CELL_DESATURATION *
+                EDIT_DIM_FADE_STEP / (255 - EDIT_DIM_CELL_OPACITY);
+            this._desatAmt += desatDiff > 0
+                ? Math.min(desatDiff, desatStep)
+                : Math.max(desatDiff, -desatStep);
+            if (this._desatAmt <= 0.001) {
+                this._desatAmt = 0;
+                DC.state.clearDesaturation(this);
+                this.setColorTone([0, 0, 0, 0]);
+            } else {
+                DC.state.setDesaturation(this, this._desatAmt);
+            }
+        }
 
         if (this._dropOffsetY < 0) {
             this._dropVelY += 0.45;
@@ -1395,6 +1457,11 @@
                 }
             }
         }
+        var placedIds = Object.keys(this._placedRelicSprites);
+        for (var p = 0; p < placedIds.length; p++) {
+            this._placedRelicSprites[placedIds[p]].resetVisuals();
+        }
+        this._dragRelicSpr.resetVisuals();
 
         if (this._scene._contentRoot) this._scene._contentRoot.visible = false;
         if (this._scene._snakeSprite) this._scene._snakeSprite.visible = false;
@@ -2031,8 +2098,12 @@
         for (var i = 0; i < order.length; i++) {
             var k = order[i];
             var v = meta.params ? (meta.params[k] || 0) : 0;
+            var pct = meta.paramPercents ? (meta.paramPercents[k] || 0) : 0;
             if (v !== 0) {
                 statParts.push((v > 0 ? '+' : '') + v + ' ' + labels[k]);
+            }
+            if (pct !== 0) {
+                statParts.push(formatRelicPercent(pct) + ' ' + labels[k]);
             }
         }
 
@@ -2083,8 +2154,12 @@
         for (var i = 0; i < order.length; i++) {
             var k = order[i];
             var v = meta.params ? (meta.params[k] || 0) : 0;
+            var pct = meta.paramPercents ? (meta.paramPercents[k] || 0) : 0;
             if (v !== 0) {
                 parts.push((v > 0 ? '+' : '') + v + ' ' + shortLabels[k]);
+            }
+            if (pct !== 0) {
+                parts.push(formatRelicPercent(pct) + ' ' + shortLabels[k]);
             }
         }
         if (Array.isArray(meta.skills) && window.$dataSkills) {
@@ -2509,21 +2584,23 @@
 
     PartyMenu_RelicGridSubViewController.prototype._pollActorSwapKeys = function() {
         if (Input.isTriggered('pageup')) {
+            // Q also maps to pageup; mark held so the configured-key
+            // edge below does not swap a second time next poll.
+            this._prevLeftHeld = true;
             this._swapActorInPlace(-1);
             return;
         }
         if (Input.isTriggered('pagedown')) {
+            this._prevRightHeld = true;
             this._swapActorInPlace(1);
             return;
         }
-        if (Input._currentState) {
-            var lHeld = !!Input._currentState[KEY_LEFT_TAB];
-            var rHeld = !!Input._currentState[KEY_RIGHT_TAB];
-            if (lHeld && !this._prevLeftHeld) this._swapActorInPlace(-1);
-            if (rHeld && !this._prevRightHeld) this._swapActorInPlace(1);
-            this._prevLeftHeld = lHeld;
-            this._prevRightHeld = rHeld;
-        }
+        var lHeld = configuredKeyHeld(KEY_LEFT_TAB, 'relicGridPrevActor');
+        var rHeld = configuredKeyHeld(KEY_RIGHT_TAB, 'relicGridNextActor');
+        if (lHeld && !this._prevLeftHeld) this._swapActorInPlace(-1);
+        if (rHeld && !this._prevRightHeld) this._swapActorInPlace(1);
+        this._prevLeftHeld = lHeld;
+        this._prevRightHeld = rHeld;
     };
 
     PartyMenu_RelicGridSubViewController.prototype._moveDirectional = function(dir) {
@@ -2712,13 +2789,11 @@
 
         this._pollActorSwapKeys();
 
-        if (Input._currentState) {
-            var rotHeld = !!Input._currentState[KEY_ROTATE];
-            if (rotHeld && !this._prevRotateHeld) {
-                this._triggerRotate();
-            }
-            this._prevRotateHeld = rotHeld;
+        var rotHeld = configuredKeyHeld(KEY_ROTATE, 'relicGridRotate');
+        if (rotHeld && !this._prevRotateHeld) {
+            this._triggerRotate();
         }
+        this._prevRotateHeld = rotHeld;
 
         if (Input.isRepeated('up'))    { this._moveDirectional('up'); }
         else if (Input.isRepeated('down'))  { this._moveDirectional('down'); }

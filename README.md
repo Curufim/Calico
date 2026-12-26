@@ -25,7 +25,7 @@ Calico is a systems-engineering project: a charge-time battle engine with its ow
 
 The centerpiece progression system. Character growth is spatial: power comes from fitting shaped relics into a personal grid, not from flat level-up numbers alone.
 
-- **Shapes are the build.** Relics are polyominoes up to 6×6, defined by note tags on ordinary database items: `<RelicShape>…</RelicShape>` for the footprint, `<RelicParam: …>` for flat stat bonuses, `<RelicSkill: …>` for granted skills, `<RelicRot: false>` to lock rotation, `<RelicIcon: …>` and `<RelicColor: …>` for appearance.
+- **Shapes are the build.** Relics are polyominoes up to 6×6, defined by note tags on ordinary database items: `<RelicShape>…</RelicShape>` for the footprint, `<RelicParam: …>` for flat and percent stat bonuses, `<RelicSkill: …>` for granted skills, `<RelicRot: false>` to lock rotation, `<RelicIcon: …>` and `<RelicColor: …>` for appearance.
 - **The grid grows with the actor.** Each actor owns a 20×20 grid (configurable) starting from a small unlocked center patch. Level-ups award unlock points; unlocking cells expands where relics can be placed, so progression is partly about claiming territory.
 - **Placement is a puzzle.** Pivot-anchored placement (pivot = filled cell nearest the shape centroid), rotation with **R**, edge nudging, and swap checks. A stronger relic with an awkward shape competes against a weaker one that fits.
 - **Fixed relics** can be pre-placed via plugin parameters: immovable, and unlocking any cell of their footprint activates their bonuses — long-term targets embedded in the grid.
