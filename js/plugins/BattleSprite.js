@@ -97,18 +97,18 @@
     var STATES = {
         idle:            { row: 0,  frames: 8, duration: 14, loop: true },
         dashing:         { row: 1,  frames: 8, durationParty: 4, durationTroop: 6, loop: false },
-        casting:         { row: 2,  frames: 8, duration: 14, loop: false },
-        damageGraze:     { row: 3,  frames: 8, duration: 7,  loop: false },
-        damageHit:       { row: 4,  frames: 8, duration: 8,  loop: false },
-        damageCrit:      { row: 5,  frames: 8, duration: 10, loop: false },
+        casting:         { row: 2,  frames: 8, duration: 18, loop: false },
+        damageGraze:     { row: 3,  frames: 8, duration: 18,  loop: false },
+        damageHit:       { row: 4,  frames: 8, duration: 18,  loop: false },
+        damageCrit:      { row: 5,  frames: 8, duration: 18, loop: false },
         lowHP:           { row: 6,  frames: 8, duration: 18, loop: true },
         statusNegative:  { row: 7,  frames: 8, duration: 18, loop: true },
         statusPositive:  { row: 8,  frames: 8, duration: 18, loop: true },
-        escape:          { row: 9,  frames: 8, duration: 20, loop: true },
+        escape:          { row: 9,  frames: 8, duration: 18, loop: true },
         itemUsage:       { row: 10, frames: 8, duration: 18, loop: false },
         guard:           { row: 11, frames: 8, duration: 18, loop: true },
         victory:         { row: 12, frames: 8, duration: 20, loop: true },
-        dead:            { row: 13, frames: 8, duration: 9,  loop: false, holdOnComplete: true }
+        dead:            { row: 13, frames: 8, duration: 18,  loop: false, holdOnComplete: true }
     };
 
     var LOW_HP_THRESHOLD = 0.30;

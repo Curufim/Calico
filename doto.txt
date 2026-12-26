@@ -30,6 +30,7 @@
 [DONE] Some abilities in database do no damage only apply status effects but in game they do 1 damage + apply status effects, correct that, remove the damage.
 [DONE] Counter state: Only trigger on damaging abilities, even full counter only trigger when damage is dealt abilities that only apply status effects dont trigger counter.
 [DONE] BattleUI: When deceased character portraits get a red line diagonally, make it two to form an X. same position just mirror the existing one and overlap.
+BattleSprite: Just like 'casting' animation 'item' animation plays out entirely then item is actually used(item animation+effect).
 BattleUI:It contains both presentation logic and battle-state interpretation.
 BattleEngine Scene_Battle state-machine migration (review later; do not implement until OP calls phase):
 Problem: Scene_Battle has a large independently mutating state surface: _pendingAction, _activeStep, _hitQueue, _resolveTimer, _magicalCastState, _fleeSucceeded, _turnQueue, _counteredBattlerIds. Invalid combinations can leave scene stuck or produce stale state across input, target selection, enemy thinking, action resolution, counters, flee, victory/defeat, battle end.
