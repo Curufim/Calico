@@ -1334,6 +1334,38 @@
         return _Game_Enemy_makeDropItems.call(this);
     };
 
+    // Mid-battle summon entry point. The returned enemy is a full
+    // troop member: Scene_Battle synchronization creates its sprite,
+    // BattleEnemyHealth creates hearts/status, and BattleCTB starts
+    // charging it from zero at the normal 1x pace. Like Pixie, a
+    // summon has no visible action gauge or queue rank; unlike
+    // Pixie, an enemy summon retains fake thinking and target
+    // lines. Optional x/y are the battle-screen home position;
+    // omitted coordinates use the next enemy formation slot.
+    // Existing battlers never move.
+    Game_Troop.prototype.addEnemy = function(enemyId, x, y, hidden) {
+        if (typeof $dataEnemies === 'undefined' ||
+                !$dataEnemies[enemyId]) return null;
+        var enemy = new Game_Enemy(enemyId,
+            Number(x) || 0, Number(y) || 0);
+        enemy._isSummoned = true;
+        if (x != null && y != null) {
+            enemy._summonHomePos = {
+                x: Math.round(Number(x) || 0),
+                y: Math.round(Number(y) || 0)
+            };
+        }
+        if (hidden) enemy.hide();
+        this._enemies.push(enemy);
+        this.makeUniqueNames();
+        var scene = (typeof SceneManager !== 'undefined')
+            ? SceneManager._scene : null;
+        if (scene && scene._syncSummonedBattlers) {
+            scene._syncSummonedBattlers();
+        }
+        return enemy;
+    };
+
     Game_Enemy.prototype._ensureSvCache = function() {
         if (this._svCache) return;
         var note = (this.enemy && this.enemy().note) ? this.enemy().note : '';
@@ -1482,6 +1514,43 @@
         return result;
     };
 
+    // Actor summons use the stock party roster. If the actor enters
+    // battleMembers during Scene_Battle, mark it summoned and
+    // synchronize sprite/HUD/CTB immediately instead of waiting for
+    // the next scene update. Its HP, mana, and status row remain;
+    // only the action gauge and queue rank are suppressed.
+    var _Game_Party_addActor = Game_Party.prototype.addActor;
+    Game_Party.prototype.addActor = function(actorId) {
+        var scene = (typeof SceneManager !== 'undefined')
+            ? SceneManager._scene : null;
+        var inBattle = !!(scene && typeof Scene_Battle === 'function' &&
+            scene instanceof Scene_Battle);
+        var actor = (typeof $gameActors !== 'undefined' && $gameActors)
+            ? $gameActors.actor(actorId) : null;
+        var wasBattleMember = !!(actor && this.battleMembers &&
+            this.battleMembers().indexOf(actor) >= 0);
+        _Game_Party_addActor.call(this, actorId);
+        actor = actor || ((typeof $gameActors !== 'undefined' &&
+            $gameActors) ? $gameActors.actor(actorId) : null);
+        if (inBattle && actor && !wasBattleMember && this.battleMembers &&
+                this.battleMembers().indexOf(actor) >= 0) {
+            actor._isSummoned = true;
+        }
+        if (scene && scene._syncSummonedBattlers) {
+            scene._syncSummonedBattlers();
+        }
+    };
+
+    var _Game_Party_removeActor = Game_Party.prototype.removeActor;
+    Game_Party.prototype.removeActor = function(actorId) {
+        _Game_Party_removeActor.call(this, actorId);
+        var scene = (typeof SceneManager !== 'undefined')
+            ? SceneManager._scene : null;
+        if (scene && scene._syncSummonedBattlers) {
+            scene._syncSummonedBattlers();
+        }
+    };
+
     var _Game_Actor_gainHp = Game_Actor.prototype.gainHp;
     Game_Actor.prototype.gainHp = function(value) {
         var before = this._hp;
@@ -1511,27 +1580,48 @@
         }
     };
 
-    var _cachedScreenScale = { w: 0, h: 0, sx: 1, sy: 1 };
-    function getScreenScale() {
-        var gw = Graphics.width || 960;
-        var gh = Graphics.height || 540;
-        if (_cachedScreenScale.w !== gw || _cachedScreenScale.h !== gh) {
-            _cachedScreenScale.w = gw;
-            _cachedScreenScale.h = gh;
-            _cachedScreenScale.sx = gw / 960;
-            _cachedScreenScale.sy = gh / 540;
+    // Formation coordinates are authored against the 960x540
+    // battle stage. Alternate logical resolutions map that stage
+    // with one uniform scale and center it, preserving relative
+    // spacing instead of stretching x/y independently. HUD
+    // elements remain native-size and edge-anchored in BattleUI.
+    var BATTLE_BASE_W = 960;
+    var BATTLE_BASE_H = 540;
+    var _cachedScreenStage = {
+        w: 0, h: 0, scale: 1, offsetX: 0, offsetY: 0
+    };
+    function getScreenStage() {
+        var gw = Graphics.width || BATTLE_BASE_W;
+        var gh = Graphics.height || BATTLE_BASE_H;
+        if (_cachedScreenStage.w !== gw ||
+                _cachedScreenStage.h !== gh) {
+            var scale = Math.min(gw / BATTLE_BASE_W,
+                gh / BATTLE_BASE_H);
+            _cachedScreenStage.w = gw;
+            _cachedScreenStage.h = gh;
+            _cachedScreenStage.scale = scale;
+            _cachedScreenStage.offsetX =
+                (gw - BATTLE_BASE_W * scale) / 2;
+            _cachedScreenStage.offsetY =
+                (gh - BATTLE_BASE_H * scale) / 2;
         }
-        return _cachedScreenScale;
+        return _cachedScreenStage;
+    }
+
+    function mapBattleBasePoint(x, y) {
+        var stage = getScreenStage();
+        return {
+            x: Math.round(stage.offsetX + x * stage.scale),
+            y: Math.round(stage.offsetY + y * stage.scale)
+        };
     }
 
     function formationPos(isActor, index, total, isPixie) {
         if (isActor && isPixie &&
                 PARTY_FORMATIONS.pixie) {
-            var psc = getScreenScale();
-            return {
-                x: Math.round(PARTY_FORMATIONS.pixie[0] * psc.sx),
-                y: Math.round(PARTY_FORMATIONS.pixie[1] * psc.sy)
-            };
+            return mapBattleBasePoint(
+                PARTY_FORMATIONS.pixie[0],
+                PARTY_FORMATIONS.pixie[1]);
         }
         var table = isActor ? PARTY_FORMATIONS : ENEMY_FORMATIONS;
         var count = Math.max(1, total || 1);
@@ -1551,11 +1641,7 @@
                 ? { x: 215 - (index % 2) * 20, y: 245 + index * 52 }
                 : { x: 715 + (index % 2) * 20, y: 245 + index * 52 });
 
-        var sc = getScreenScale();
-        return {
-            x: Math.round(basePt.x * sc.sx),
-            y: Math.round(basePt.y * sc.sy)
-        };
+        return mapBattleBasePoint(basePt.x, basePt.y);
     }
 
     function BattleCTB() { this.initialize.apply(this, arguments); }
@@ -1572,14 +1658,36 @@
         return roster;
     }
 
+    BattleCTB.prototype.addBattler = function(battler, reset) {
+        if (!battler) return null;
+        if (reset || battler._charge == null) battler._charge = 0;
+        if (reset || battler._fled == null) battler._fled = false;
+        if (reset || battler._battleTurnCount == null) {
+            battler._battleTurnCount = 0;
+        }
+        if (reset || battler._itemUsedThisTurn == null) {
+            battler._itemUsedThisTurn = false;
+        }
+        if (reset || !battler._chargeJitter) {
+            battler._chargeJitter = 1 + (Math.random() - 0.5) * 0.3;
+        }
+        if (this._battlers.indexOf(battler) < 0) {
+            this._battlers.push(battler);
+        }
+        return battler;
+    };
+
+    BattleCTB.prototype.removeBattler = function(battler) {
+        var index = this._battlers.indexOf(battler);
+        if (index >= 0) this._battlers.splice(index, 1);
+        if (this._active === battler) this._active = null;
+    };
+
     BattleCTB.prototype.setup = function() {
-        this._battlers = battleRoster();
-        this._battlers.forEach(function(b) {
-            b._charge = 0;
-            b._fled = false;
-            b._battleTurnCount = 0;
-            b._itemUsedThisTurn = false;
-            b._chargeJitter = 1 + (Math.random() - 0.5) * 0.3;
+        this._battlers = [];
+        var self = this;
+        battleRoster().forEach(function(b) {
+            self.addBattler(b, true);
         });
         this._active = null;
     };
@@ -1591,14 +1699,7 @@
     BattleCTB.prototype.update = function() {
         var roster = battleRoster();
         for (var ri = 0; ri < roster.length; ri++) {
-            if (this._battlers.indexOf(roster[ri]) < 0) {
-                roster[ri]._charge = roster[ri]._charge || 0;
-                roster[ri]._fled = !!roster[ri]._fled;
-                roster[ri]._battleTurnCount = roster[ri]._battleTurnCount || 0;
-                roster[ri]._itemUsedThisTurn = false;
-                roster[ri]._chargeJitter = roster[ri]._chargeJitter || 1;
-                this._battlers.push(roster[ri]);
-            }
+            this.addBattler(roster[ri], false);
         }
         if (this._active) {
             if (!this._active.isActiveCombatant || !this._active.isActiveCombatant()) {
@@ -1813,7 +1914,16 @@
 
     Sprite_BattlerSV.prototype._setupPosition = function() {
         var pos = null;
-        if (this._isEnemy) pos = this._battler.svCustomPos();
+        if (this._isEnemy) {
+            // Explicit summon coordinates are actual screen
+            // coordinates. $svpos is authored on the 960x540
+            // battle stage and follows alternate resolutions.
+            pos = this._battler._summonHomePos;
+            if (!pos && this._battler.svCustomPos()) {
+                var authored = this._battler.svCustomPos();
+                pos = mapBattleBasePoint(authored.x, authored.y);
+            }
+        }
         if (pos) { this.x = this._targetX = pos.x; this.y = this._targetY = pos.y; return; }
         var p;
         if (this._isEnemy) {
@@ -2419,26 +2529,122 @@
         sprite.y = (gh - sh * scale) / 2;
     };
 
+    Scene_Battle.prototype._removeChargeGauge = function(battler) {
+        if (!Array.isArray(this._gaugeSprites)) return;
+        for (var i = this._gaugeSprites.length - 1; i >= 0; i--) {
+            if (this._gaugeSprites[i]._battler !== battler) continue;
+            var gauge = this._gaugeSprites[i];
+            this._gaugeSprites.splice(i, 1);
+            if (gauge.parent) gauge.parent.removeChild(gauge);
+        }
+    };
+
+    Scene_Battle.prototype._addBattlerSprite = function(battler, isEnemy,
+            summoned) {
+        if (!battler) return null;
+        if (summoned) battler._isSummoned = true;
+        var existing = this._spriteFor(battler);
+        if (existing) {
+            if (battler._isSummoned) {
+                existing._summoned = true;
+                this._removeChargeGauge(battler);
+            }
+            return existing;
+        }
+        var sprite = new Sprite_BattlerSV(battler, isEnemy);
+        if (summoned || battler._isSummoned) {
+            sprite._summoned = true;
+            // Existing battlers keep their homes. A summoned battler
+            // takes its roster-index formation slot unless an enemy
+            // summon supplied an explicit home or authored $svpos.
+            var roster = isEnemy ? $gameTroop.members() :
+                $gameParty.battleMembers();
+            var index = roster.indexOf(battler);
+            var hasCustomPos = isEnemy &&
+                (battler._summonHomePos || battler.svCustomPos());
+            if (index >= 0 && !hasCustomPos) {
+                var pos = formationPos(!isEnemy, index, roster.length);
+                sprite.x = sprite._targetX = pos.x;
+                sprite.y = sprite._targetY = pos.y;
+            }
+        }
+        this._battlerSprites.push(sprite);
+        if (this._battleField) this._battleField.addChild(sprite);
+        if (isEnemy && !battler._isSummoned) {
+            var gauge = new Sprite_ChargeGauge(battler, sprite);
+            this._gaugeSprites.push(gauge);
+            if (this._battleField) this._battleField.addChild(gauge);
+        }
+        if (BattleManager.ctb) BattleManager.ctb.addBattler(battler, false);
+        return sprite;
+    };
+
+    Scene_Battle.prototype._removeBattlerSprite = function(sprite) {
+        if (!sprite) return;
+        var battler = sprite._battler;
+        var spriteIndex = this._battlerSprites.indexOf(sprite);
+        if (spriteIndex >= 0) this._battlerSprites.splice(spriteIndex, 1);
+        if (sprite._clearDashEchoSprites) sprite._clearDashEchoSprites();
+        if (sprite.parent) sprite.parent.removeChild(sprite);
+        this._removeChargeGauge(battler);
+        if (BattleManager.ctb) BattleManager.ctb.removeBattler(battler);
+    };
+
+    // Roster reconciliation for summons/additions/removals after
+    // battle start. Party HUD rows and enemy hearts reconcile in
+    // their owning plugins; this owns battler sprites, non-summon
+    // enemy action gauges, and CTB membership. A roster member with
+    // no sprite after battle start is a direct addition and is
+    // therefore treated as a summon.
+    Scene_Battle.prototype._syncSummonedBattlers = function() {
+        if (!this._battleField || !Array.isArray(this._battlerSprites)) {
+            return;
+        }
+        var party = ($gameParty && $gameParty.battleMembers) ?
+            $gameParty.battleMembers() : [];
+        var troop = ($gameTroop && $gameTroop.members) ?
+            $gameTroop.members() : [];
+        var roster = party.concat(troop);
+        for (var i = this._battlerSprites.length - 1; i >= 0; i--) {
+            var sprite = this._battlerSprites[i];
+            if (!sprite || sprite._isPixie ||
+                    (sprite._battler && sprite._battler._isPixie)) {
+                continue;
+            }
+            if (roster.indexOf(sprite._battler) < 0) {
+                this._removeBattlerSprite(sprite);
+            }
+        }
+        var self = this;
+        party.forEach(function(actor) {
+            self._addBattlerSprite(actor, false,
+                !!actor._isSummoned || !self._spriteFor(actor));
+        });
+        troop.forEach(function(enemy) {
+            self._addBattlerSprite(enemy, true,
+                !!enemy._isSummoned || !self._spriteFor(enemy));
+        });
+    };
+
     Scene_Battle.prototype.createBattlerSprites = function() {
         var self = this;
         $gameParty.battleMembers().forEach(function(actor) {
-            var sprite = new Sprite_BattlerSV(actor, false);
-            self._battlerSprites.push(sprite);
+            // An actor present at battle start is a normal party
+            // member even if it was summoned in a previous battle.
+            actor._isSummoned = false;
+            self._addBattlerSprite(actor, false, false);
         });
         $gameTroop.members().forEach(function(enemy) {
-            var sprite = new Sprite_BattlerSV(enemy, true);
-            self._battlerSprites.push(sprite);
-            self._gaugeSprites.push(new Sprite_ChargeGauge(enemy, sprite));
+            self._addBattlerSprite(enemy, true, false);
         });
         if (window.PixieBattle && PixieBattle.isActive()) {
             var pixiePos = formationPos(true, 3, 4, true);
             var pixieSprite = PixieBattle.createSprite(pixiePos);
             self._battlerSprites.push(pixieSprite);
+            this._battleField.addChild(pixieSprite);
             // No Pixie action gauge / upcoming-turn diamond:
             // CTB charge still drives her turn internally.
         }
-        this._battlerSprites.forEach(function(s) { self._battleField.addChild(s); });
-        this._gaugeSprites.forEach(function(g) { self._battleField.addChild(g); });
     };
 
     Scene_Battle.prototype.createCommandWindow = function() {
@@ -2561,6 +2767,7 @@
         if (this._updateHitStop()) return;
 
         this._updateScreenShake();
+        this._syncSummonedBattlers();
         Scene_Base.prototype.update.call(this);
         if ($gameTroop && $gameTroop.updateInterpreter) $gameTroop.updateInterpreter();
         if ($gameTroop && $gameTroop.setupBattleEvent) $gameTroop.setupBattleEvent();
@@ -2948,6 +3155,12 @@
         }
 
         this._multiHitElapsedFrames = (this._multiHitElapsedFrames || 0) + 1;
+        // Resolve deadline counts concurrently with the hit queue
+        // (N72/N79): it is a duration from action begin, not a tail
+        // added after the last trigger fires.
+        if (this._resolveTimer != null && this._resolveTimer > 0) {
+            this._resolveTimer--;
+        }
         if (this._hitQueue && this._hitQueue.length > 0) {
             while (this._hitQueue.length > 0 && this._hitQueue[0].triggerFrame <= this._multiHitElapsedFrames) {
                 var nextHit = this._hitQueue.shift();
@@ -2964,7 +3177,8 @@
         var animsPlaying = this._isAnyBattleAnimPlaying &&
             this._isAnyBattleAnimPlaying();
         var dashActionComplete = !animsPlaying &&
-            (!this._hitQueue || this._hitQueue.length === 0);
+            (!this._hitQueue || this._hitQueue.length === 0) &&
+            (this._resolveTimer == null || this._resolveTimer <= 0);
 
         if (dashActionComplete && this._updateDashResolve &&
                 this._updateDashResolve(true)) {
@@ -2972,7 +3186,6 @@
         }
 
         if (this._resolveTimer == null) this._resolveTimer = 20;
-        this._resolveTimer--;
         if (this._resolveTimer > 0) {
             return;
         }
@@ -4806,8 +5019,6 @@
             });
         }
 
-        var baseTail = (multiHitEntries && multiHitEntries.length > 0) ? 24 : 30;
-        this._resolveTimer = Math.max(baseTail, maxTriggerRef.value + 16);
         // BattleDashFX default-melee attack hold reads this exact
         // database/preset presentation length. Hit timing itself
         // is unchanged; this only decides attack-row loop count.
@@ -4817,6 +5028,15 @@
             (animData && Array.isArray(animData.frames))
                 ? animData.frames.length * frameStep : 0);
         action._presentationDurationFrames = presentationFrames;
+        // Deadline from action begin, decremented concurrently with
+        // the hit queue in _runActionExecuteStep (N72/N79). Formerly
+        // maxTrigger+16 only started counting after the queue
+        // drained, double-counting the trigger span as dead tail.
+        // The action concludes at the latest of: base tail, last
+        // hit + 16f settle, or full database/preset presentation.
+        var baseTail = (multiHitEntries && multiHitEntries.length > 0) ? 24 : 30;
+        this._resolveTimer = Math.max(baseTail,
+            maxTriggerRef.value + 16, presentationFrames);
     };
 
     Scene_Battle.prototype._fireHit = function(hit) {
@@ -5425,7 +5645,8 @@
     function selectorRankedBattlers() {
         return selectorBattleMembers().concat(selectorTroopMembers())
             .filter(function(battler) {
-                return battler && battler.isAlive && battler.isAlive() &&
+                return battler && !battler._isSummoned &&
+                    battler.isAlive && battler.isAlive() &&
                     (!battler.hasFled || !battler.hasFled());
             }).sort(function(a, b) {
                 return selectorNumber(b._charge) -
@@ -5434,8 +5655,8 @@
     }
 
     function selectorQueueRank(battler, rankedBattlers) {
-        if (!battler || battler._isPixie || !battler.isAlive ||
-                !battler.isAlive()) {
+        if (!battler || battler._isPixie || battler._isSummoned ||
+                !battler.isAlive || !battler.isAlive()) {
             return 0;
         }
         var ranked = rankedBattlers || selectorRankedBattlers();
@@ -5476,6 +5697,8 @@
                 isActor: false,
                 isEnemy: false,
                 isPixie: false,
+                isSummoned: false,
+                actionGaugeVisible: false,
                 isBoss: false,
                 alive: false,
                 dead: false,
@@ -5556,6 +5779,9 @@
             isActor: selectorIsActor(battler),
             isEnemy: selectorIsEnemy(battler),
             isPixie: !!battler._isPixie,
+            isSummoned: !!battler._isSummoned,
+            actionGaugeVisible: !battler._isPixie &&
+                !battler._isSummoned,
             isBoss: selectorIsBoss(battler),
             alive: alive,
             dead: dead,
@@ -6003,9 +6229,40 @@
             dimming.participants.indexOf(battler) >= 0);
     }
 
+    function resetSubmenuSelectMenuLatch(scene, preserveActiveStep) {
+        var steps = [];
+        if (scene._activeStep) steps.push(scene._activeStep);
+        if (Array.isArray(scene._turnQueue)) {
+            steps = steps.concat(scene._turnQueue);
+        }
+        for (var i = 0; i < steps.length; i++) {
+            var step = steps[i];
+            if (!step || step.kind !== 'action_select_target') continue;
+            if (preserveActiveStep && step === scene._activeStep) {
+                continue;
+            }
+            step.menuOpened = false;
+        }
+    }
+
+    function closeOpenSubmenu(scene) {
+        var submenu = scene._subMenuWindow;
+        if (!submenu) return;
+        if (typeof submenu.close === 'function') {
+            submenu.close();
+        } else {
+            submenu.visible = false;
+            if (typeof submenu.deactivate === 'function') {
+                submenu.deactivate();
+            }
+        }
+    }
+
     // Input intent boundary: presentation plugins report what the
     // player asked for, never which Scene_Battle fields to mutate.
-    // Stale or malformed intents return false and leave state alone.
+    // Stale or malformed intents return false and leave state alone,
+    // except cancelling a submenu that is still open: that cleanup
+    // always unlatches select steps so command input can recover.
     // Valid intents route to the established execution hooks, whose
     // behavior (costs, audio, animation, queue insertion) is
     // unchanged by this phase.
@@ -6070,7 +6327,27 @@
         }
 
         if (intent.type === 'submenu_cancel') {
-            if (!presentation.commandAvailable) return false;
+            var submenu = scene._subMenuWindow;
+            var submenuOpen = intent.submenuOpen === true ||
+                !!(submenu && submenu.visible &&
+                   (!submenu.isOpen || submenu.isOpen()));
+            if (!presentation.commandAvailable) {
+                if (!submenuOpen) return false;
+                // N8 stale-state fallback: the submenu was open when
+                // cancel was pressed, but battle state no longer
+                // permits command input (phase moved on, actor became
+                // unavailable, or target selection took over). Close
+                // the stale submenu and clear the select-step menu
+                // latch; otherwise menuOpened stays true and the
+                // command menu can never reopen. During target
+                // selection the active latch is preserved so the
+                // command menu does not reopen over the cursor.
+                closeOpenSubmenu(scene);
+                resetSubmenuSelectMenuLatch(
+                    scene, targetSelection.active);
+                return true;
+            }
+            closeOpenSubmenu(scene);
             if (presentation.phase === 'turn_queue' &&
                     typeof scene.onTurnQueueSubmenuCancelled ===
                         'function') {
@@ -6078,7 +6355,12 @@
                 return true;
             }
             if (typeof scene.openCommandMenu === 'function') {
+                var hasCommandWindow = !!(scene._commandWindow ||
+                    scene._actorCommandWindow);
                 scene.openCommandMenu();
+                if (!hasCommandWindow) {
+                    resetSubmenuSelectMenuLatch(scene, false);
+                }
                 return true;
             }
             if (scene._commandWindow) {
@@ -6086,7 +6368,8 @@
                 scene._commandWindow.activate();
                 return true;
             }
-            return false;
+            resetSubmenuSelectMenuLatch(scene, false);
+            return true;
         }
 
         if (intent.type === 'target_move') {
@@ -6203,6 +6486,9 @@
         styleMultiplier: styleMultiplier,
         getCounterStanceForBattler: getCounterStanceForBattler,
         queueRank: battleHudQueueRank,
+        screenStage: getScreenStage,
+        mapBasePoint: mapBattleBasePoint,
+        formationPos: formationPos,
         presentationSelector: BattlePresentationSelector,
         selectPresentation: selectBattlePresentation,
         dispatchInputIntent: dispatchBattleInputIntent

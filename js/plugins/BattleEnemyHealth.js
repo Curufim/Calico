@@ -1066,21 +1066,48 @@
     // ================================================================
     // Scene Hook
     // ================================================================
+    Scene_Battle.prototype._syncEnemyHearts = function() {
+        if (!this._battleField) return;
+        if (!Array.isArray(this._enemyHeartsSprites)) {
+            this._enemyHeartsSprites = [];
+        }
+        var troop = BattlePresentationSelector.troopMembers();
+        for (var i = this._enemyHeartsSprites.length - 1; i >= 0; i--) {
+            var existing = this._enemyHeartsSprites[i];
+            if (troop.indexOf(existing._battler) >= 0) continue;
+            this._enemyHeartsSprites.splice(i, 1);
+            if (existing.disposeHearts) existing.disposeHearts();
+            if (existing.parent) existing.parent.removeChild(existing);
+        }
+        var self = this;
+        troop.forEach(function(enemy) {
+            for (var j = 0; j < self._enemyHeartsSprites.length; j++) {
+                if (self._enemyHeartsSprites[j]._battler === enemy) return;
+            }
+            var sp = self._spriteFor ? self._spriteFor(enemy) : null;
+            if (!sp) return;
+            var hearts = new Sprite_EnemyHearts(enemy, sp);
+            self._battleField.addChild(hearts);
+            self._enemyHeartsSprites.push(hearts);
+        });
+    };
+
     var _BEH_Scene_Battle_create = Scene_Battle.prototype.create;
     Scene_Battle.prototype.create = function() {
         if (typeof _BEH_Scene_Battle_create === 'function') _BEH_Scene_Battle_create.call(this);
         this._enemyHeartsSprites = [];
-        var self = this;
-        if (!this._battleField) return;
-        BattlePresentationSelector.troopMembers()
-                .forEach(function(enemy) {
-            var sp = self._spriteFor ? self._spriteFor(enemy) : null;
-            if (sp) {
-                var hearts = new Sprite_EnemyHearts(enemy, sp);
-                self._battleField.addChild(hearts);
-                self._enemyHeartsSprites.push(hearts);
-            }
-        });
+        this._syncEnemyHearts();
+    };
+
+    var _BEH_Scene_Battle_update = Scene_Battle.prototype.update;
+    Scene_Battle.prototype.update = function() {
+        if (typeof _BEH_Scene_Battle_update === 'function') {
+            _BEH_Scene_Battle_update.call(this);
+        }
+        // BattleEngine roster sync runs inside the wrapped update;
+        // summoned enemies therefore gain hearts/status the same
+        // frame their sprite appears. Summons have no action gauge.
+        this._syncEnemyHearts();
     };
 
     var _BEH_Scene_Battle_terminate = Scene_Battle.prototype.terminate;

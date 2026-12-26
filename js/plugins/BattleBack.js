@@ -340,6 +340,7 @@
         }
         this._bbFocusX = 0;
         this._bbFocusTargetX = 0;
+        this._bbFocusInitialized = false;
         placeNearAboveBattlers(this);
         startBattleFog(this);
     };
@@ -361,14 +362,32 @@
         if (this._battleEndScreen) stopBattleBackFireflies(this);
         if (!this._bbLayers) return;
         placeNearAboveBattlers(this);
-        // Focus target: acting battler, else selected target, else center.
+        // Focus target: acting battler, else selected target, else
+        // center. Use the battler's stable formation home, never its
+        // live sprite x: panel slide, dash travel/return, recoil and
+        // intro motion are presentation transients and must not drag
+        // the near foreground layer with them (N97-N99).
         var focusBattler = this._currentBattler || this._targetEnemy || null;
         var spr = (focusBattler && this._spriteFor) ? this._spriteFor(focusBattler) : null;
+        var focusHomeX = spr
+            ? (spr._targetX != null ? spr._targetX : spr.x)
+            : Graphics.width * 0.5;
         this._bbFocusTargetX = spr
-            ? Math.max(-1, Math.min(1, (spr.x - Graphics.width * 0.5) / (Graphics.width * 0.5)))
+            ? Math.max(-1, Math.min(1,
+                (focusHomeX - Graphics.width * 0.5) /
+                (Graphics.width * 0.5)))
             : 0;
-        // Ease focus over ~200ms (S19 standard, S20 ease-out family).
-        this._bbFocusX += (this._bbFocusTargetX - this._bbFocusX) * 0.0833 * 2;
+        if (!this._bbFocusInitialized) {
+            // Snap the first focus sample instead of sweeping from
+            // center during battle start (N98).
+            this._bbFocusX = this._bbFocusTargetX;
+            this._bbFocusInitialized = true;
+        } else {
+            // Slow ambient ease (~0.5s settle): focus changes read as
+            // parallax, not as the foreground being pushed.
+            this._bbFocusX +=
+                (this._bbFocusTargetX - this._bbFocusX) * 0.035;
+        }
         for (var i = 0; i < this._bbLayers.length; i++) {
             var layer = this._bbLayers[i];
             var cfg = layer._bbCfg;

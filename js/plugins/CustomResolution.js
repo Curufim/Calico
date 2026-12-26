@@ -42,6 +42,8 @@
  * - Optionally enters fullscreen on startup via "Start Fullscreen".
  * - Displays a static, non-flickering grey box in the top-right corner with
  *   only the current resolution ("960 x 540").
+ * - Battle formation/HUD layout adapts to ScreenWidth/ScreenHeight;
+ *   960x540 remains the authored default.
  * ============================================================================
  */
 
@@ -69,6 +71,12 @@
 
     var _fullscreenApplied = false;
 
+    window.CustomResolution = {
+        width: TARGET_WIDTH,
+        height: TARGET_HEIGHT,
+        apply: applyGameResolution
+    };
+
     function isNwjsDesktop() {
         return typeof Utils !== 'undefined' && typeof Utils.isNwjs === 'function' && Utils.isNwjs();
     }
@@ -84,6 +92,8 @@
         if (typeof Graphics !== 'undefined') {
             Graphics.width  = TARGET_WIDTH;
             Graphics.height = TARGET_HEIGHT;
+            Graphics.boxWidth = TARGET_WIDTH;
+            Graphics.boxHeight = TARGET_HEIGHT;
             if (Graphics._renderer && typeof Graphics._renderer.resize === 'function') {
                 try {
                     Graphics._renderer.resize(TARGET_WIDTH, TARGET_HEIGHT);

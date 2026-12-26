@@ -1382,11 +1382,17 @@
     };
 
     Sprite_BattleSubMenu.prototype._onCancel = function() {
+        // Capture open state before closing: BattleEngine needs it
+        // to distinguish a real cancel from a stale submenu whose
+        // battle state no longer permits command input (N8), so it
+        // can unlatch the select step instead of dropping the intent.
+        var wasOpen = !!this._active;
         this.close();
         var scene = SceneManager._scene;
         if (!scene) return;
         BattleEngine.dispatchInputIntent(scene, {
-            type: 'submenu_cancel'
+            type: 'submenu_cancel',
+            submenuOpen: wasOpen
         });
     };
 
