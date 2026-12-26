@@ -173,9 +173,10 @@
     var COLOR_LERP_SPD    = 0.26;
     var DIMMED_PANEL_OPAC = 148;
     // Single-layer paper parallax: 2px/s is the diagonal vector
-    // magnitude, so each axis advances sqrt(2)px/s. At 60fps the
-    // fractional origin accumulates and TilingSprite rounds the
-    // rendered tile position to whole pixels (S13/S23/S24).
+    // magnitude, so each axis advances sqrt(2)px/s. Fractional
+    // tile phase renders every frame for continuous motion;
+    // native scale and bounded wrapped phase are retained
+    // (S13/S23/S24).
     var PAPER_BG_DRIFT_STEP = 2 / Math.sqrt(2) / 60;
     var HOVER_LIFT_Y      = 2;
     var HOVER_TONE        = 13; // +5% brightness (S7)
@@ -433,6 +434,11 @@
         this._paperBgDriftX = 0;
         this._paperBgDriftY = 0;
         this._paperBgSprite = new TilingSprite(this._paperBgBmp);
+        if (window.CalicoPixelGrid &&
+                window.CalicoPixelGrid.continuousParallax) {
+            window.CalicoPixelGrid.continuousParallax(
+                this._paperBgSprite);
+        }
         this._paperBgSprite.move(0, 0, SCREEN_W, SCREEN_H);
         this._paperBgSprite.visible = false;
         this.addChild(this._paperBgSprite);

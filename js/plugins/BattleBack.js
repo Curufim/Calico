@@ -325,6 +325,10 @@
                 spr = new Sprite(bmp); // static anchor, no tiling needed
             } else {
                 spr = new TilingSprite(bmp);
+                if (window.CalicoPixelGrid &&
+                        window.CalicoPixelGrid.continuousParallax) {
+                    window.CalicoPixelGrid.continuousParallax(spr);
+                }
                 spr.move(0, 0, Graphics.width, Graphics.height);
             }
             spr._bbCfg = cfg;
@@ -393,7 +397,15 @@
             var cfg = layer._bbCfg;
             if (layer instanceof TilingSprite) {
                 layer.origin.x += cfg.drift || 0;
-                layer.x = Math.round(-this._bbFocusX * FOCUS_SHIFT * (cfg.depth || 0));
+                var layerBmp = layer.bitmap;
+                if (layerBmp && layerBmp.isReady() &&
+                        layerBmp.width > 0) {
+                    // Bounded phase preserves fractional precision
+                    // during long battles; drift speed is unchanged.
+                    layer.origin.x %= layerBmp.width;
+                }
+                layer.x = -this._bbFocusX * FOCUS_SHIFT *
+                    (cfg.depth || 0);
             }
         }
     };

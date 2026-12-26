@@ -570,8 +570,13 @@
             var cfg = layer._bbCfg;
             if (!cfg || !layer.origin) continue;
             layer.origin.x += cfg.drift || 0;
+            var layerBmp = layer.bitmap;
+            if (layerBmp && layerBmp.isReady() &&
+                    layerBmp.width > 0) {
+                layer.origin.x %= layerBmp.width;
+            }
             if (scene._bbFocusX != null) {
-                layer.x = Math.round(-scene._bbFocusX * 18 * (cfg.depth || 0));
+                layer.x = -scene._bbFocusX * 18 * (cfg.depth || 0);
             }
         }
     };

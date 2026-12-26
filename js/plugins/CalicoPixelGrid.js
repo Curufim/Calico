@@ -78,6 +78,8 @@
  *   CalicoPixelGrid.snap(node)    force render snapping
  *   CalicoPixelGrid.smooth(node)  force sub-pixel exemption
  *   CalicoPixelGrid.auto(node)    restore automatic policy
+ *   CalicoPixelGrid.continuousParallax(node)
+ *                                 fractional TilingSprite origin
  *   CalicoPixelGrid.mark(node, 'snap'|'smooth'|'auto')
  *   CalicoPixelGrid.state()       display/filter diagnostics
  *   DoctrineCore.pixelGrid        same API, when DoctrineCore
@@ -586,8 +588,19 @@
         var _TilingSprite_updateTransform =
             TilingSprite.prototype.updateTransform;
         TilingSprite.prototype.updateTransform = function() {
-            return withRenderSnap(this, false,
+            var result = withRenderSnap(this, false,
                 _TilingSprite_updateTransform);
+            if (this._continuousParallax && this.origin &&
+                    this.tilePosition) {
+                // Stock MV rounds tilePosition to whole pixels.
+                // Continuous parallax restores the fractional phase
+                // after transform calculation; renderers consume
+                // tilePosition directly, so motion advances every
+                // frame without allocation or texture churn (S24).
+                this.tilePosition.x = -this.origin.x;
+                this.tilePosition.y = -this.origin.y;
+            }
+            return result;
         };
     }
 
@@ -623,9 +636,18 @@
         return node;
     }
 
+    function continuousParallax(node) {
+        if (!node) return null;
+        node._continuousParallax = true;
+        node._pixelGridMode = 'smooth';
+        if (node.bitmap) node.bitmap.smooth = true;
+        return node;
+    }
+
     var api = {
         version: '1.0.0',
         mark: mark,
+        continuousParallax: continuousParallax,
         snap: function(node) { return mark(node, 'snap'); },
         smooth: function(node) { return mark(node, 'smooth'); },
         auto: function(node) { return mark(node, 'auto'); },
