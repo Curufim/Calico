@@ -52,10 +52,12 @@
  *     no charge, no dot. Dots follow the battler sprite.
  *
  * Sprite sheet contract is PixieMap's: img/characters/pixie.png
- * and pixie_<element>.png, 32x32 cells, 6x9. Battle uses row 4
- * (battle idle side), rows 5/6/7 (fire/water/earth action) and
- * row 8 (retreat). Missing art falls back to a procedural
- * four-wing pixie tinted by dominant element.
+ * and pixie_<element>.png, 32x32 cells, 8x9 (256x288), with
+ * 8 frames in every row. Battle uses row 4 (battle idle side),
+ * rows 5/6/7 (fire/water/earth action) and row 8 (retreat).
+ * The former 192x288 Pixie sheet is not accepted. Missing art
+ * falls back to a procedural four-wing pixie tinted by
+ * dominant element.
  *
  * Casting motion: water/earth use pixie_beneficial_dash and
  * fire uses pixie_fire_dash (both 120f, impact 42f): Pixie
@@ -94,7 +96,15 @@
 
     var CELL = 32;
     var ROWS = { battleIdle: 4, fire: 5, water: 6, earth: 7, retreat: 8 };
-    var FRAME_COUNTS = { battleIdle: 4, fire: 6, water: 6, earth: 6, retreat: 4 };
+    var SHEET_COLUMNS = 8;
+    var SHEET_ROWS = 9;
+    var FRAME_COUNT = 8;
+    // Total cycle durations are unchanged from the former
+    // 4-frame idle/retreat and 6-frame action rows; the same
+    // duration is now redistributed across 8 frames.
+    var FRAME_CYCLES = {
+        battleIdle: 44, fire: 42, water: 42, earth: 42, retreat: 28
+    };
     var ELEMENT_COLORS = {
         water: { main: '#41a6f6', light: '#73eff7', dark: '#3b5dc9', tint: 0x41a6f6 },
         earth: { main: '#38b764', light: '#a7f070', dark: '#257179', tint: 0x38b764 },
@@ -286,6 +296,7 @@
     // Art resolution (same contract/fallback order as PixieMap).
     //-----------------------------------------------------------------
     var _bitmapCache = {};
+    var _artCache = null;
     var _glowBitmaps = {};
     var _dotBitmaps = {};
     function sheetBitmap(name) {
@@ -303,20 +314,47 @@
             !(bmp.isError && bmp.isError()));
     }
     function resolveArt() {
-        var names = [PixieCore.spriteName(), 'pixie'];
+        var desired = PixieCore.spriteName();
+        if (_artCache && _artCache.desired === desired &&
+                bitmapUsable(_artCache.art.bitmap) &&
+                _artCache.art.bitmap.width === _artCache.width &&
+                _artCache.art.bitmap.height === _artCache.height) {
+            if (_artCache.art.name === desired) return _artCache.art;
+            // Base art may be cached while the desired variant is
+            // still loading. Switch as soon as that variant becomes
+            // usable, unless it is the rejected former sheet.
+            var desiredBmp = sheetBitmap(desired);
+            if (!bitmapUsable(desiredBmp) ||
+                    (desiredBmp.width === CELL * 6 &&
+                     desiredBmp.height === CELL * 9)) {
+                return _artCache.art;
+            }
+        }
+        var names = [desired, 'pixie'];
         for (var i = 0; i < names.length; i++) {
             var bmp = sheetBitmap(names[i]);
             if (!bitmapUsable(bmp)) continue;
+            // Former 6-column Pixie sheets are intentionally
+            // rejected instead of being sliced as legacy MV art.
+            if (bmp.width === CELL * 6 && bmp.height === CELL * 9) {
+                continue;
+            }
             var kind = 'single';
-            if (bmp.width >= CELL * 6 && bmp.height >= CELL * 9 &&
-                    bmp.width % CELL === 0 && bmp.height % CELL === 0) {
+            if (bmp.width === CELL * SHEET_COLUMNS &&
+                    bmp.height === CELL * SHEET_ROWS) {
                 kind = 'sheet';
             } else if (bmp.width % 3 === 0 && bmp.height % 4 === 0 &&
                     !(bmp.width === CELL && bmp.height === CELL)) {
                 kind = 'legacy';
             }
-            return { bitmap: bmp, name: names[i], kind: kind };
+            var art = { bitmap: bmp, name: names[i], kind: kind };
+            _artCache = {
+                desired: desired, art: art,
+                width: bmp.width, height: bmp.height
+            };
+            return art;
         }
+        _artCache = null;
         return null;
     }
     function glowBitmap(el, size) {
@@ -924,9 +962,10 @@
         var el = dominant();
         var bob = Math.sin(this._tick * 0.06) * 3;
         var action = this._state !== 'battleIdle';
-        var frameCount = FRAME_COUNTS[this._state] || 4;
-        var frameDur = action ? 7 : 11;
-        this._stateFrame = Math.floor(this._tick / frameDur) % frameCount;
+        var frameCycle = FRAME_CYCLES[this._state] ||
+            FRAME_CYCLES.battleIdle;
+        this._stateFrame = Math.floor((this._tick % frameCycle) *
+            FRAME_COUNT / frameCycle);
 
         // Collapse to mote during end sequences.
         var moteT = 0;

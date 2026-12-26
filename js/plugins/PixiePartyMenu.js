@@ -26,9 +26,12 @@
  *   img/characters/pixie_water.png    dominant water variant
  *   img/characters/pixie_earth.png    dominant earth variant
  *   img/characters/pixie_fire.png     dominant fire variant
- * A 32x32 image renders whole. A standard MV character sheet
- * renders its first south-facing frame. Missing art uses a
- * procedural placeholder; locked state renders a silhouette.
+ * The Pixie sheet is 256x288: 32x32 cells, 8 columns x 9 rows,
+ * 8 frames per row; the first south-facing frame renders here.
+ * The former 192x288 Pixie sheet is not accepted. A 32x32 image
+ * renders whole. A standard MV character sheet renders its
+ * first south-facing frame. Missing art uses a procedural
+ * placeholder; locked state renders a silhouette.
  */
 
 (function() {
@@ -437,13 +440,16 @@
             var frameW, frameH, frameX = 0, frameY = 0;
             if (bmp.width === 32 && bmp.height === 32) {
                 frameW = 32; frameH = 32;
-            } else if (bmp.width >= 192 && bmp.height >= 288 &&
-                    bmp.width % 32 === 0 && bmp.height % 32 === 0) {
-                // Pixie sheet contract: 32x32 cells, 6x9. This
-                // must precede the legacy MV-sheet test, whose
-                // 12x8 division also matches 192x288 and sliced
-                // the sprite into a cut-off 16x36 frame.
+            } else if (bmp.width === 256 && bmp.height === 288) {
+                // Pixie sheet contract: 32x32 cells, 8x9.
                 frameW = 32; frameH = 32;
+            } else if (bmp.width === 192 && bmp.height === 288) {
+                // Former 6-column Pixie sheet: no compatibility.
+                // Reject it here instead of slicing it as a
+                // legacy MV sheet into a cut-off 16x36 frame.
+                this.centerSprite.visible = false;
+                this.fallback.visible = true;
+                return;
             } else if (bmp.width >= 96 && bmp.height >= 128 &&
                     bmp.width % 12 === 0 && bmp.height % 8 === 0) {
                 frameW = bmp.width / 12;
