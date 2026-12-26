@@ -1128,6 +1128,9 @@
         if (result === 'victory') {
             this._maybeStartVictoryPresentation();
         }
+        if (this._observeBattleState) {
+            this._observeBattleState('death_outro', result);
+        }
         invalidatePresentationCache();
     };
 

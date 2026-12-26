@@ -35,7 +35,7 @@ Problem: Scene_Battle has a large independently mutating state surface: _pending
 Goal: small explicit state-machine transition table improves reliability/testability. Transition table governs phases; queues/timers remain payloads, not replaced. Candidate states: start, input, target_select, enemy_think, action_resolve, counter_resolve, turn_end, victory, defeat, escape, battle_end.
 Design requirements: legal entry/exit transitions explicit; guards validate required fields per state; exit hooks deterministically clear stale _pendingAction/_activeStep/_magicalCastState/_counteredBattlerIds and related transient fields; invalid transition logs state/event/payload and recovers to safe input/end state instead of silent stall; preserve current battle behavior, Pixie, counters, magical cast, flee, target lines/dimming, preset hit timing.
 Incremental migration, approximately 4 phases:
-Phase 1: inventory/wrap existing state mutations; transition logging only; no enforcement/behavior change.
+[DONE] Phase 1: inventory/wrap existing state mutations; transition logging only; no enforcement/behavior change. BattleStateMachine/BattleEngine.stateMachine: derived states incl. observed charge/turn_start, 128-entry preallocated ring, invalid-combination codes recorded only.
 Phase 2: transition table, guards, cleanup hooks; invalid transitions warning-only.
 Phase 3: enforce legal transitions; safe recovery path.
 Phase 4: remove redundant flags where proven safe; state invariant probes; native regression pass.

@@ -515,6 +515,10 @@
             } else if (typeof this.openCommandMenu === 'function') {
                 this.openCommandMenu();
             }
+            if (this._observeBattleState) {
+                this._observeBattleState('target_begin_empty',
+                    returnSource || 'command');
+            }
             return;
         }
         this._targetInputGuardFrame = (typeof Graphics !== 'undefined') ? Graphics.frameCount : -1;
@@ -550,6 +554,10 @@
             this._targetAutoTargets = autoTargets;
             this._confirmTargetSelection();
             return;
+        }
+        if (this._observeBattleState) {
+            this._observeBattleState('target_begin',
+                returnSource || 'command');
         }
         this._updateTargetCursor();
     };
@@ -781,6 +789,10 @@
 
         if (inTurnQueue) {
             this.onTurnQueueTargetConfirmed(action);
+            if (this._observeBattleState) {
+                this._observeBattleState('target_confirm',
+                    action.type);
+            }
             return;
         }
 
@@ -788,6 +800,9 @@
         this._actionStarted = false;
         this._hitQueue = [];
         this._phase = 'resolve';
+        if (this._observeBattleState) {
+            this._observeBattleState('target_confirm', action.type);
+        }
     };
 
     Scene_Battle.prototype._cancelTargetSelection = function(fromTouch) {
@@ -810,6 +825,10 @@
 
         if (inTurnQueue) {
             this.onTurnQueueTargetCancelled(returnSource);
+            if (this._observeBattleState) {
+                this._observeBattleState('target_cancel',
+                    returnSource);
+            }
             return;
         }
 
@@ -828,6 +847,9 @@
                 this._commandWindow.open();
                 this._commandWindow.activate();
             }
+        }
+        if (this._observeBattleState) {
+            this._observeBattleState('target_cancel', returnSource);
         }
     };
 

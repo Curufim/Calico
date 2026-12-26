@@ -1333,6 +1333,10 @@
                             spr.y - 10, { space: 'screen', audio: false });
                     }
                     this._resolveTimer = 36;
+                    if (this._observeBattleState) {
+                        this._observeBattleState(
+                            'pixie_fallback', action.type);
+                    }
                     return;
                 }
             }
@@ -1344,6 +1348,10 @@
                 // Hold resolution through reform + settle (120f).
                 this._resolveTimer = Math.max(
                     this._resolveTimer || 0, 124);
+                if (this._observeBattleState) {
+                    this._observeBattleState(
+                        'pixie_action_hold', action.type);
+                }
             }
         };
 
@@ -1365,6 +1373,9 @@
             // defeat includes its 20f wait inside the sequence.
             this._pixieEndHold = true;
             this._outroTimer = Math.max(this._outroTimer || 0, 30);
+            if (this._observeBattleState) {
+                this._observeBattleState('pixie_end_hold', result);
+            }
         };
 
         var _PB_updateEndPhase = Scene_Battle.prototype.updateEndPhase;

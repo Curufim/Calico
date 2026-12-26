@@ -1012,6 +1012,9 @@
         if (state !== 'gameover') AudioManager.fadeOutBgm(1);
         this._battleEndScreen = new EndScreen(this, state, data);
         this._battleEndState = state;
+        if (this._observeBattleState) {
+            this._observeBattleState('end_screen', result);
+        }
     };
 
     var _BES_update = Scene_Battle.prototype.update;
