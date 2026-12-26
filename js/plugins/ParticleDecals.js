@@ -277,60 +277,6 @@
         _decalLayer.z = playerZ - 0.5;
     }
 
-    function decalLayerPlacement(scene) {
-        // Insert directly beneath the player sprite; z (synced in
-        // syncLayerBelowPlayer) holds that order through tilemap sorting.
-        var spriteset = scene._spriteset;
-        var charSprites = spriteset._characterSprites;
-        var playerSprite = findPlayerSprite(scene);
-
-        if (playerSprite && playerSprite.parent) {
-            return {
-                parent: playerSprite.parent,
-                index: Math.max(0,
-                    playerSprite.parent.children.indexOf(playerSprite))
-            };
-        }
-        if (Array.isArray(charSprites) && charSprites.length > 0 &&
-                charSprites[0] && charSprites[0].parent) {
-            var targetParent = charSprites[0].parent;
-            var minCharIdx = targetParent.children.length;
-            for (var i = 0; i < charSprites.length; i++) {
-                var cs = charSprites[i];
-                if (cs && cs.parent === targetParent) {
-                    var idx = targetParent.children.indexOf(cs);
-                    if (idx >= 0 && idx < minCharIdx) minCharIdx = idx;
-                }
-            }
-            return {
-                parent: targetParent,
-                index: Math.max(0, minCharIdx)
-            };
-        }
-        if (spriteset._tilemap && spriteset._tilemap.parent) {
-            var tilemapParent = spriteset._tilemap.parent;
-            var tmIdx = tilemapParent.children.indexOf(spriteset._tilemap);
-            return {
-                parent: tilemapParent,
-                index: Math.max(0, tmIdx + 1)
-            };
-        }
-        return { parent: spriteset, index: 0 };
-    }
-
-    function detachDecalLayer() {
-        if (_decalLayer) {
-            while (_decalLayer.children.length > 0) {
-                _decalLayer.removeChildAt(_decalLayer.children.length - 1);
-            }
-            if (_decalLayer.parent) {
-                _decalLayer.parent.removeChild(_decalLayer);
-            }
-        }
-        _decalLayer = null;
-        _attachedMapId = null;
-    }
-
     function ensureDecalLayer(scene) {
         if (!scene || !scene._spriteset) return null;
         var mapId = (typeof $gameMap !== 'undefined' && $gameMap && $gameMap.mapId) ? $gameMap.mapId() : null;
@@ -339,23 +285,47 @@
         }
         _attachedMapId = mapId;
 
-        if (!_decalLayer) {
-            _decalLayer = new Sprite();
-            _decalLayer.name = 'ParticleDecals_GroundLayer';
+        if (_decalLayer && _decalLayer.parent) {
+            syncLayerBelowPlayer(scene);
+            return _decalLayer;
         }
 
-        // Parent identity is part of validity. A same-scene spriteset
-        // rebuild can leave the layer under a detached old tilemap;
-        // move the existing layer and its live decal children to the
-        // current player/tilemap parent.
-        var placement = decalLayerPlacement(scene);
-        if (_decalLayer.parent !== placement.parent) {
-            if (_decalLayer.parent) {
-                _decalLayer.parent.removeChild(_decalLayer);
+        var layer = new Sprite();
+        layer.name = 'ParticleDecals_GroundLayer';
+
+        // Insert directly beneath the player sprite; z (synced in
+        // syncLayerBelowPlayer) holds that order through tilemap sorting.
+        var spriteset = scene._spriteset;
+        var charSprites = spriteset._characterSprites;
+        var targetParent = null;
+        var insertIndex = 0;
+        var playerSprite = findPlayerSprite(scene);
+
+        if (playerSprite && playerSprite.parent) {
+            targetParent = playerSprite.parent;
+            insertIndex = Math.max(0, targetParent.children.indexOf(playerSprite));
+        } else if (Array.isArray(charSprites) && charSprites.length > 0 && charSprites[0] && charSprites[0].parent) {
+            targetParent = charSprites[0].parent;
+            var minCharIdx = targetParent.children.length;
+            for (var i = 0; i < charSprites.length; i++) {
+                var cs = charSprites[i];
+                if (cs && cs.parent === targetParent) {
+                    var idx = targetParent.children.indexOf(cs);
+                    if (idx >= 0 && idx < minCharIdx) minCharIdx = idx;
+                }
             }
-            placement.parent.addChildAt(_decalLayer,
-                Math.min(placement.index, placement.parent.children.length));
+            insertIndex = Math.max(0, minCharIdx);
+        } else if (spriteset._tilemap && spriteset._tilemap.parent) {
+            targetParent = spriteset._tilemap.parent;
+            var tmIdx = targetParent.children.indexOf(spriteset._tilemap);
+            insertIndex = Math.max(0, tmIdx + 1);
+        } else {
+            targetParent = spriteset;
+            insertIndex = 0;
         }
+
+        targetParent.addChildAt(layer, Math.min(insertIndex, targetParent.children.length));
+        _decalLayer = layer;
         syncLayerBelowPlayer(scene);
         return _decalLayer;
     }
@@ -756,10 +726,8 @@
         if (typeof _SM_terminate === 'function') {
             Scene_Map.prototype.terminate = function() {
                 clearDecals();
-                // Remove the empty layer from its parent as well as
-                // clearing the reference; retained scenes otherwise
-                // accumulate one decal layer per terminate cycle.
-                detachDecalLayer();
+                _decalLayer = null;
+                _attachedMapId = null;
                 _SM_terminate.call(this);
             };
         }

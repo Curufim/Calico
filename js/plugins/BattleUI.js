@@ -95,29 +95,6 @@
     function screenHeight() {
         return Graphics.height || 540;
     }
-
-    // Battle layout is authored at 960x540. Alternate logical
-    // resolutions keep HUD sprites native-size: left/top elements
-    // retain their margins, right/bottom elements retain theirs,
-    // and wide top gauges shrink only when the screen requires it.
-    var BATTLE_BASE_W = 960;
-    var BATTLE_BASE_H = 540;
-    function topGaugeWidth(maxWidth, margin) {
-        return Math.max(160, Math.min(maxWidth,
-            screenWidth() - margin * 2));
-    }
-    function announcementMaxWidth() {
-        return Math.max(160, Math.min(ANN_MAX_W,
-            screenWidth() - 32));
-    }
-    function diamondCenter() {
-        var baseX = DIAMOND_CENTER_X + DIAMOND_OFFSET_X;
-        var baseY = DIAMOND_CENTER_Y + DIAMOND_OFFSET_Y;
-        return {
-            x: Math.round(screenWidth() - (BATTLE_BASE_W - baseX)),
-            y: Math.round(screenHeight() - (BATTLE_BASE_H - baseY))
-        };
-    }
     var BATTLE_SPRITE_DIR = 'img/battle/';
 
     // Boss HP reveal tuning. Duration is authored in seconds;
@@ -132,8 +109,8 @@
         pan: 0
     };
 
-    // Top HUD layout (960x540 base; widths resolved per screen)
-    var TP_Y = 8, TP_H = 24;
+    // Top HUD layout (960x540 base)
+    var TP_X = 72,   TP_Y = 8,   TP_W = 816, TP_H = 24;
 
     var ANN_SLICE_H        = 32;
     var ANN_LEFT_W         = 10;
@@ -166,10 +143,7 @@
     // and status-icon geometry below (after STATUS_ICON_SIZE).
     var PARTY_X = 18;
     var PARTY_W = 215;
-    var PARTY_DEFAULT_MEMBERS = 3;
-    // A fourth battle member (mid-battle actor summon) gets a full
-    // HUD row; the window grows upward only while four are present.
-    var PARTY_MAX_MEMBERS = 4;
+    var PARTY_MAX_MEMBERS = 3;
 
     var CMD_W = 220;
     var CMD_H = 168;
@@ -289,14 +263,8 @@
     var PARTY_ROW_CONTENT_H = BAR_HP_OFFSET_Y + BAR_HP_H + BAR_GAP_Y +
         BAR_ACT_H + STATUS_OFFSET_Y + STATUS_ICON_SIZE;
     var PARTY_ROW_H = PARTY_ROW_CONTENT_H + 3;
-    var PARTY_H = 4 + (PARTY_DEFAULT_MEMBERS - 1) * PARTY_ROW_H +
+    var PARTY_H = 4 + (PARTY_MAX_MEMBERS - 1) * PARTY_ROW_H +
         PARTY_ROW_CONTENT_H + 4;
-    function partyStatusHeight(memberCount) {
-        var count = Math.max(1, Math.min(PARTY_MAX_MEMBERS,
-            memberCount || PARTY_DEFAULT_MEMBERS));
-        return 4 + (count - 1) * PARTY_ROW_H +
-            PARTY_ROW_CONTENT_H + 4;
-    }
     var PARTY_ACTIVE_SLIDE_X = 18;
     var PARTY_ACTIVE_SLIDE_FRAMES = 16;
 
@@ -765,17 +733,6 @@
     function findBossEnemy() {
         return requireBattlePresentationSelector().findBoss();
     }
-    window.BattleHUDLayout = {
-        baseWidth: BATTLE_BASE_W,
-        baseHeight: BATTLE_BASE_H,
-        screenWidth: screenWidth,
-        screenHeight: screenHeight,
-        topGaugeWidth: topGaugeWidth,
-        tpBarWidth: tpBarWidth,
-        bossHpWidth: bossHpWidth,
-        announcementMaxWidth: announcementMaxWidth,
-        diamondCenter: diamondCenter
-    };
     window.BattleHUDQueueRank = hudQueueRank;
     window.BattleHUDIsBoss = isBossEnemy;
     window.BattleHUDFindBoss = findBossEnemy;
@@ -825,8 +782,7 @@
     // and procedural shimmer marking TP as a special resource.
     // No tp_empty / tp_full / flowshader sprite dependency.
     // ================================================================
-    var TP_BAR_MAX_W = 880;
-    function tpBarWidth() { return topGaugeWidth(TP_BAR_MAX_W, 40); }
+    var TP_BAR_W = 880;
     var TP_BAR_H = 11;
     var TP_TOP_MARGIN = 4;
     var TP_PALETTE = DoctrineCore.gauge.palettes.tp;
@@ -837,9 +793,8 @@
     Window_TPGauge.prototype.constructor = Window_TPGauge;
 
     Window_TPGauge.prototype.initialize = function() {
-        this._barW = tpBarWidth();
-        var x = Math.floor((screenWidth() - this._barW) / 2);
-        Window_Base.prototype.initialize.call(this, x, TP_TOP_MARGIN, this._barW, TP_BAR_H);
+        var x = Math.floor((screenWidth() - TP_BAR_W) / 2);
+        Window_Base.prototype.initialize.call(this, x, TP_TOP_MARGIN, TP_BAR_W, TP_BAR_H);
         this.padding = 0;
         this.opacity = 0;
         this.backOpacity = 0;
@@ -868,7 +823,7 @@
         this._trailHoldTimer = 0;
         this._drawKey = '';
 
-        this._gaugeSprite = new Sprite(new Bitmap(this._barW, TP_BAR_H));
+        this._gaugeSprite = new Sprite(new Bitmap(TP_BAR_W, TP_BAR_H));
         this._gaugeSprite.x = 0;
         this._gaugeSprite.y = 0;
         this.addChild(this._gaugeSprite);
@@ -937,14 +892,7 @@
             var t = this._animFrame / this._animDuration;
             shakeX = Math.sin(this._animFrame * 0.7) * 3 * (1 - t);
         }
-        var nextBarW = tpBarWidth();
-        if (nextBarW !== this._barW) {
-            this._barW = nextBarW;
-            this.width = nextBarW;
-            this._gaugeSprite.bitmap = new Bitmap(nextBarW, TP_BAR_H);
-            this._drawKey = '';
-        }
-        this.x = Math.floor((screenWidth() - this._barW) / 2) + shakeX;
+        this.x = Math.floor((screenWidth() - TP_BAR_W) / 2) + shakeX;
         this.y = TP_TOP_MARGIN;
 
         this._drawGauge(false);
@@ -984,7 +932,6 @@
 
     Window_TPGauge.prototype._drawGauge = function(force) {
         if (!this._gaugeSprite || !this._gaugeSprite.bitmap) return;
-        var TP_BAR_W = this._barW || tpBarWidth();
         var fillW = Math.floor((TP_BAR_W - 5) * this._displayRatio);
         var trailW = Math.floor((TP_BAR_W - 5) * this._trailRatio);
         var segLevel = this._lastSegmentLevel;
@@ -1164,20 +1111,13 @@
         (BOSS_ACTION_OFFSET_Y - BOSS_STATUS_BOTTOM_Y - 15) / 2);
     var BOSS_NAME_NUMERIC_GAP = 6;
 
-    var BOSS_HP_NATIVE_W = 816;
-    function bossHpWidth() {
-        return topGaugeWidth(BOSS_HP_NATIVE_W, 40);
-    }
-
     function Sprite_BossHpGauge() { this.initialize.apply(this, arguments); }
     Sprite_BossHpGauge.prototype = Object.create(Sprite.prototype);
     Sprite_BossHpGauge.prototype.constructor = Sprite_BossHpGauge;
 
     Sprite_BossHpGauge.prototype.initialize = function() {
         Sprite.prototype.initialize.call(this);
-        this._barW = bossHpWidth();
-        this._sourceX = Math.floor((BOSS_HP_NATIVE_W - this._barW) / 2);
-        this.x = Math.floor((screenWidth() - this._barW) / 2);
+        this.x = Math.floor((screenWidth() - 816) / 2);
         this.y = TP_TOP_MARGIN + TP_BAR_H + 2;
         this.visible = false;
         this._boss = null;
@@ -1190,7 +1130,7 @@
         this._entranceFrame = 0;
         this._entranceSePlayed = false;
 
-        this._fallbackSprite = new Sprite(new Bitmap(this._barW, 15));
+        this._fallbackSprite = new Sprite(new Bitmap(816, 15));
         this._fallbackSprite.visible = false;
         this.addChild(this._fallbackSprite);
 
@@ -1219,7 +1159,7 @@
 
         // Dramatic-entrance overlay: center diamond flash, hairline,
         // fill-sweep leading edge. Cleared when the entrance ends.
-        this._entranceFxSprite = new Sprite(new Bitmap(this._barW, 15));
+        this._entranceFxSprite = new Sprite(new Bitmap(816, 15));
         this._entranceFxSprite.visible = false;
         this.addChild(this._entranceFxSprite);
     };
@@ -1335,15 +1275,6 @@
         var settleLen = Math.max(1, ENTRANCE_FRAMES * 33 / 180);
         var settleY = ef >= settleStart && ef < ENTRANCE_FRAMES
             ? Math.sin((ef - settleStart) / settleLen * Math.PI) * 1.5 : 0;
-        var nextBossW = bossHpWidth();
-        if (nextBossW !== this._barW) {
-            this._barW = nextBossW;
-            this._sourceX = Math.floor(
-                (BOSS_HP_NATIVE_W - nextBossW) / 2);
-            this._fallbackSprite.bitmap = new Bitmap(nextBossW, 15);
-            this._entranceFxSprite.bitmap = new Bitmap(nextBossW, 15);
-        }
-        this.x = Math.floor((screenWidth() - this._barW) / 2);
         this.visible = true;
         this.opacity = hudAlpha;
         this.y = TP_TOP_MARGIN + TP_BAR_H + 2 + settleY;
@@ -1362,36 +1293,35 @@
             this._trailRatio -= (this._trailRatio - this._displayRatio) * 0.06;
         }
 
-        var barW = this._barW;
-        var clipW = Math.max(0, Math.min(barW, Math.round(barW * frameEase)));
-        var clipLeft = Math.floor((barW - clipW) / 2);
+        var clipW = Math.max(0, Math.min(816, Math.round(816 * frameEase)));
+        var clipLeft = Math.floor((816 - clipW) / 2);
         var clipRight = clipLeft + clipW;
         this._emptySprite.x = clipLeft;
-        this._emptySprite.setFrame(this._sourceX + clipLeft, 0, clipW, 15);
+        this._emptySprite.setFrame(clipLeft, 0, clipW, 15);
         this._emptySprite.visible = clipW > 0;
         this._clipWidth = clipW;
-        var sweepW = Math.round(barW * sweepEase);
+        var sweepW = Math.round(816 * sweepEase);
         this._sweepWidth = sweepW;
-        var fillW = Math.floor(barW * this._displayRatio);
+        var fillW = Math.floor(816 * this._displayRatio);
         var fillRight = Math.min(fillW, clipRight, sweepW);
         if (fillRight > clipLeft) {
             this._fullSprite.x = clipLeft;
-            this._fullSprite.setFrame(this._sourceX + clipLeft, 0, fillRight - clipLeft, 15);
+            this._fullSprite.setFrame(clipLeft, 0, fillRight - clipLeft, 15);
             this._fullSprite.visible = true;
         } else this._fullSprite.visible = false;
-        var trailW = Math.floor(barW * this._trailRatio);
+        var trailW = Math.floor(816 * this._trailRatio);
         var trailRight = Math.min(trailW, clipRight, sweepW);
         if (trailW > fillW && trailRight > clipLeft) {
             this._trailSprite.x = clipLeft;
-            this._trailSprite.setFrame(this._sourceX + clipLeft, 0, trailRight - clipLeft, 15);
+            this._trailSprite.setFrame(clipLeft, 0, trailRight - clipLeft, 15);
             this._trailSprite.visible = true;
         } else this._trailSprite.visible = false;
         // Procedural fallback: if either gauge bitmap is missing or
         // failed to load (git-ignored asset not extracted), draw the
         // frame/fill directly so the gauge is never absent.
         var bitmapsReady = BOSS_HP_EMPTY_BMP && BOSS_HP_EMPTY_BMP.isReady() &&
-            BOSS_HP_EMPTY_BMP.width >= BOSS_HP_NATIVE_W && BOSS_HP_FULL_BMP &&
-            BOSS_HP_FULL_BMP.isReady() && BOSS_HP_FULL_BMP.width >= BOSS_HP_NATIVE_W;
+            BOSS_HP_EMPTY_BMP.width >= 816 && BOSS_HP_FULL_BMP &&
+            BOSS_HP_FULL_BMP.isReady() && BOSS_HP_FULL_BMP.width >= 816;
         if (!bitmapsReady && clipW > 0) {
             var fbmp = this._fallbackSprite.bitmap;
             var fctx = fbmp._context;
@@ -1468,12 +1398,12 @@
         var ctx = bmp._context;
         bmp.clear();
         ctx.save();
-        var cx = (this._barW || bossHpWidth()) / 2;
+        var cx = 408;
         var cy = 7.5;
         // Hairline shoots out from center ahead of the frame.
         var lineT = Math.min(1, ef / 18);
         var lineEase = DoctrineCore.motion.easeOutCubic(lineT);
-        var lineHalf = cx * lineEase;
+        var lineHalf = 408 * lineEase;
         var lineAlpha = ef < 30 ? 0.85 : Math.max(0, 0.85 * (1 - (ef - 30) / 14));
         if (lineAlpha > 0) {
             ctx.fillStyle = 'rgba(254,242,221,' + lineAlpha.toFixed(3) + ')';
@@ -1498,7 +1428,7 @@
             }
         }
         // Bright leading edge on the fill sweep.
-        if (ef >= 24 && ef < 50 && sweepW > 0 && sweepW < (this._barW || bossHpWidth())) {
+        if (ef >= 24 && ef < 50 && sweepW > 0 && sweepW < 816) {
             var sweepAlpha = ef < 44 ? 0.95 : 0.95 * (1 - (ef - 44) / 6);
             ctx.fillStyle = 'rgba(254,244,226,' + sweepAlpha.toFixed(3) + ')';
             ctx.fillRect(sweepW - 1, 1, 2, 13);
@@ -1529,9 +1459,7 @@
         this.visible = false;
 
         this._lastAction = '';
-        this._renderedText = null;
-        this._renderedWidth = 0;
-        this._sliceWidth = 0;
+        this._lastAnnounceReady = false;
         this._bobPhase = 0;
         this._currentY = ANN_TOP_Y - 5;
 
@@ -1542,21 +1470,12 @@
         this._midContainer = new Sprite();
         this.addChild(this._midContainer);
         this._midSprites = [];
-        var maxMidSprites = Math.ceil(
-            (announcementMaxWidth() - ANN_LEFT_W - ANN_RIGHT_W) / ANN_MID_W);
-        for (var i = 0; i < maxMidSprites; i++) {
-            this._midSprites.push(new Sprite(ANNOUNCE_BMP));
-        }
 
         this._rightSprite = new Sprite(ANNOUNCE_BMP);
         this._rightSprite.setFrame(ANN_LEFT_W + ANN_MID_W, 0, ANN_RIGHT_W, ANN_SLICE_H);
         this.addChild(this._rightSprite);
 
         this._textBitmap = new Bitmap(ANN_MAX_W, ANN_SLICE_H);
-        this._textBitmap.fontSize = 14;
-        this._textBitmap.textColor = '#f4f4f4';
-        this._textBitmap.outlineColor = 'rgba(38,43,68,0.85)';
-        this._textBitmap.outlineWidth = 3;
         this._textSprite = new Sprite(this._textBitmap);
         this._textSprite.anchor.x = 0.5;
         this._textSprite.anchor.y = 0.5;
@@ -1567,12 +1486,16 @@
         this._rebuildSlices(ANN_LEFT_W + ANN_MID_W + ANN_RIGHT_W);
     };
 
+    Sprite_AnnouncementBanner.prototype._clearMidSlices = function() {
+        for (var i = 0; i < this._midSprites.length; i++) {
+            this._midContainer.removeChild(this._midSprites[i]);
+        }
+        this._midSprites = [];
+    };
+
     Sprite_AnnouncementBanner.prototype._rebuildSlices = function(totalW) {
         var minW = ANN_LEFT_W + ANN_MIN_MID_W + ANN_RIGHT_W;
-        var safeTotalW = Math.max(minW, Math.min(announcementMaxWidth(), Math.round(totalW)));
-        if (safeTotalW === this._sliceWidth) return safeTotalW;
-        this._sliceWidth = safeTotalW;
-
+        var safeTotalW = Math.max(minW, Math.min(ANN_MAX_W, Math.round(totalW)));
         var innerW = Math.max(ANN_MIN_MID_W, safeTotalW - ANN_LEFT_W - ANN_RIGHT_W);
         var fullW = ANN_LEFT_W + innerW + ANN_RIGHT_W;
         var startX = -fullW * 0.5;
@@ -1580,60 +1503,50 @@
         this._leftSprite.x = startX;
         this._leftSprite.y = 0;
 
+        this._clearMidSlices();
         var cursorX = startX + ANN_LEFT_W;
         var remaining = innerW;
-        var index = 0;
-        var needed = Math.min(this._midSprites.length,
-            Math.ceil(innerW / ANN_MID_W));
 
-        while (this._midContainer.children.length > needed) {
-            this._midContainer.removeChildAt(
-                this._midContainer.children.length - 1);
-        }
-        while (this._midContainer.children.length < needed) {
-            this._midContainer.addChild(
-                this._midSprites[this._midContainer.children.length]);
-        }
-
-        while (remaining > 0 && index < needed) {
+        while (remaining > 0) {
             var segW = Math.min(ANN_MID_W, remaining);
-            var midSpr = this._midSprites[index++];
+            var midSpr = new Sprite(ANNOUNCE_BMP);
             midSpr.setFrame(ANN_LEFT_W, 0, segW, ANN_SLICE_H);
             midSpr.x = cursorX;
             midSpr.y = 0;
+            this._midContainer.addChild(midSpr);
+            this._midSprites.push(midSpr);
             cursorX += segW;
             remaining -= segW;
         }
 
         this._rightSprite.x = cursorX;
         this._rightSprite.y = 0;
-        return fullW;
     };
 
     Sprite_AnnouncementBanner.prototype._refreshText = function(actionText) {
-        var minW = ANN_LEFT_W + ANN_MIN_MID_W + ANN_RIGHT_W;
+        var bmp = this._textBitmap;
+        bmp.clear();
         if (!actionText) {
-            if (this._renderedText === '' && this._renderedWidth === minW) return;
-            this._textBitmap.clear();
-            this._renderedText = '';
-            this._renderedWidth = this._rebuildSlices(minW);
+            this._rebuildSlices(ANN_LEFT_W + ANN_MID_W + ANN_RIGHT_W);
             return;
         }
 
-        var maxTextW = announcementMaxWidth() - (ANN_LEFT_W + ANN_RIGHT_W) - ANN_PAD_X * 2;
+        var maxTextW = ANN_MAX_W - (ANN_LEFT_W + ANN_RIGHT_W) - ANN_PAD_X * 2;
         var displayText = DoctrineCore.text.truncate(actionText, 14, maxTextW);
+
         var textW = DoctrineCore.text.width(displayText, 14);
         var desiredW = ANN_LEFT_W + Math.max(ANN_MIN_MID_W, textW + ANN_PAD_X * 2) + ANN_RIGHT_W;
-        desiredW = Math.max(minW, Math.min(announcementMaxWidth(), Math.round(desiredW)));
-        if (displayText === this._renderedText &&
-                desiredW === this._renderedWidth) return;
+        this._rebuildSlices(desiredW);
 
-        this._renderedWidth = this._rebuildSlices(desiredW);
-        this._renderedText = displayText;
-        this._textBitmap.clear();
-        this._textBitmap.drawText(displayText,
-            (ANN_MAX_W - desiredW) * 0.5, 0,
-            desiredW, ANN_SLICE_H, 'center');
+        bmp = new Bitmap(desiredW, ANN_SLICE_H);
+        this._textBitmap = bmp;
+        this._textSprite.bitmap = bmp;
+        bmp.fontSize = 14;
+        bmp.textColor = '#f4f4f4';
+        bmp.outlineColor = 'rgba(38,43,68,0.85)';
+        bmp.outlineWidth = 3;
+        bmp.drawText(displayText, 0, 0, desiredW, ANN_SLICE_H, 'center');
+        bmp._setDirty();
     };
 
     Sprite_AnnouncementBanner.prototype.update = function() {
@@ -1651,18 +1564,20 @@
             ? ANN_CHOOSE_TARGET_TEXT
             : (shouldShow ? String(ann.action) : '');
 
-        // Refresh only when displayed text changes. The timer
-        // decrements every frame and must not key layout/text
-        // redraw. Slice sprites are pooled and the text Bitmap is
-        // fixed-size; sheet loading refreshes existing frames via
-        // Sprite._onBitmapLoad. A repeated identical action after
-        // a gap still refreshes via the intervening '' text.
-        if (nextAction !== this._lastAction) {
+        // N46: refresh only when the displayed text changes or
+        // the announce sheet readiness flips. The timer
+        // decrements every frame for the whole announcement and
+        // must not key the rebuild (new mid slices + text Bitmap
+        // per frame). A repeated identical action after a gap
+        // still refreshes via the intervening '' text.
+        var announceReady = !!(ANNOUNCE_BMP && ANNOUNCE_BMP.isReady());
+        if (nextAction !== this._lastAction ||
+                announceReady !== this._lastAnnounceReady) {
             this._lastAction = nextAction;
+            this._lastAnnounceReady = announceReady;
             this._refreshText(nextAction);
         }
 
-        this.x = Math.floor(screenWidth() / 2);
         var targetOpacity = shouldShow ? 255 : 0;
         if (this.opacity < targetOpacity) {
             this.opacity = Math.min(targetOpacity, this.opacity + ANN_FADE_SPEED);
@@ -2773,9 +2688,8 @@
     Window_PartyStatus.prototype.constructor = Window_PartyStatus;
 
     Window_PartyStatus.prototype.initialize = function() {
-        var partyH = partyStatusHeight(formationMembers().length);
-        var partyY = screenHeight() - partyH - 6;
-        Window_Base.prototype.initialize.call(this, PARTY_X, partyY, PARTY_W, partyH);
+        var partyY = screenHeight() - PARTY_H - 6;
+        Window_Base.prototype.initialize.call(this, PARTY_X, partyY, PARTY_W, PARTY_H);
         this.padding = 4;
         this.createContents();
         this.openness = 255;
@@ -2799,14 +2713,10 @@
         for (var i = 0; i < members.length && i < PARTY_MAX_MEMBERS; i++) {
             if (partyFacts && partyFacts[i] &&
                     partyFacts[i].battler === members[i]) {
-                parts.push(partyFacts[i].actorId +
-                    (partyFacts[i].isSummoned ? 's' : ''));
-            } else if (members[i]) {
-                var facts = battlerPresentation(members[i]);
-                parts.push(facts.actorId +
-                    (facts.isSummoned ? 's' : ''));
+                parts.push(partyFacts[i].actorId);
             } else {
-                parts.push(0);
+                parts.push(members[i] ?
+                    battlerPresentation(members[i]).actorId : 0);
             }
         }
         return parts.join(',');
@@ -2818,22 +2728,7 @@
         var signature = this._formationSignature(members, partyFacts);
         if (signature === this._rowFormationSignature) return;
         this._rowFormationSignature = signature;
-        var partyH = partyStatusHeight(members.length);
-        if (this.height !== partyH) {
-            this.move(PARTY_X, screenHeight() - partyH - 6,
-                PARTY_W, partyH);
-            this.createContents();
-            this.opacity = 0;
-            this.backOpacity = 0;
-            if (this._windowBackSprite) {
-                this._windowBackSprite.visible = false;
-            }
-            if (this._windowFrameSprite) {
-                this._windowFrameSprite.visible = false;
-            }
-        }
-        this._initRowSprites(members);
-        this.refresh();
+        this._initRowSprites();
     };
 
     Window_PartyStatus.prototype.standardPadding = function() { return 4; };
@@ -2853,12 +2748,12 @@
         return parts.join('|');
     };
 
-    Window_PartyStatus.prototype._initRowSprites = function(members) {
+    Window_PartyStatus.prototype._initRowSprites = function() {
         for (var i = 0; i < this._rowSprites.length; i++) {
             this.removeChild(this._rowSprites[i].container);
         }
         this._rowSprites = [];
-        members = members || formationMembers();
+        var members = formationMembers();
         this._rowHeight = PARTY_ROW_H;
 
         for (var idx = 0; idx < members.length && idx < PARTY_MAX_MEMBERS; idx++) {
@@ -2892,10 +2787,6 @@
             var actionBar = new Sprite_AllyBar(actor, 'action');
             actionBar.x = GAUGE_X;
             actionBar.y = BAR_HP_OFFSET_Y + BAR_HP_H + BAR_GAP_Y;
-            // Actor summons retain portrait, mana, HP, and status;
-            // their CTB charge is internal, with no action gauge.
-            actionBar.visible =
-                battlerPresentation(actor).actionGaugeVisible;
             container.addChild(actionBar);
 
             var queueSprite = new Sprite(BAR_ASSETS.numerals);
@@ -3090,7 +2981,6 @@
             }
             row.container.x = Math.round(row.baseX +
                 row.slideAmount * PARTY_ACTIVE_SLIDE_X);
-            row.actionBar.visible = actorFacts.actionGaugeVisible;
             var queueRank = actorFacts.queueRank;
             row.portrait.setHudState(active, targeted, queueRank);
             self._drawQueuePip(row, queueRank);
@@ -3136,8 +3026,7 @@
             // N53: ready SE keys on the same living-and-full
             // state as the gauge marker/particles (S9 pairing);
             // a revive at full charge replays it with the burst.
-            var isFull = memberFacts.ready &&
-                memberFacts.actionGaugeVisible;
+            var isFull = memberFacts.ready;
             var wasFull = !!this._lastFull[memberFacts.actorId];
             if (isFull && !wasFull) {
                 AudioManager.playSe({
@@ -3474,15 +3363,6 @@
             textSprR.y = -halfIcon;
             this._partsContainer.addChild(textSprR);
         }
-        // N58: rebuilt body/label sprites have no canvas gray tone
-        // yet. Force the current saturation through DoctrineCore
-        // immediately; its structural reconciliation tones only
-        // the replacement descendants in canvas mode.
-        if (this._lastFilterSat != null) {
-            var currentSat = this._lastFilterSat;
-            this._lastFilterSat = null;
-            this._applySaturationFilter(currentSat);
-        }
     };
 
     Sprite_DiamondActionNode.prototype.getFocusBounds = function() {
@@ -3676,9 +3556,8 @@
         this._nodesContainer.visible = false;
         this.addChild(this._nodesContainer);
 
-        var center = diamondCenter();
-        var cx = center.x;
-        var cy = center.y;
+        var cx = DIAMOND_CENTER_X + DIAMOND_OFFSET_X;
+        var cy = DIAMOND_CENTER_Y + DIAMOND_OFFSET_Y;
         var rx = DIAMOND_RADIUS_X;
         var ry = DIAMOND_RADIUS_Y;
         this._diamondCenterX = cx;
@@ -4305,8 +4184,6 @@
     // ================================================================
     var _BUI_Scene_Battle_create = Scene_Battle.prototype.create;
     Scene_Battle.prototype.create = function() {
-        // Module-scoped reveal state belongs to one battle only.
-        _hudRevealAlpha = 0;
         if (typeof _BUI_Scene_Battle_create === 'function') _BUI_Scene_Battle_create.call(this);
         this.addChild(this._tpGaugeWindow      = new Window_TPGauge());
         this.addChild(this._bossHpGauge        = new Sprite_BossHpGauge());
@@ -4352,7 +4229,6 @@
         if (this._commandWindow && typeof this._commandWindow.detachListeners === 'function') {
             this._commandWindow.detachListeners();
         }
-        _hudRevealAlpha = 0;
         if (typeof _BUI_Scene_Battle_terminate === 'function') {
             _BUI_Scene_Battle_terminate.call(this);
         }

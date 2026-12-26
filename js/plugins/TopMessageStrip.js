@@ -215,8 +215,8 @@
         forceNameplate: paramBool('Force Nameplate', false)
     };
 
-    function screenWidth() { return Graphics.width || 960; }
-    function screenHeight() { return Graphics.height || 540; }
+    var SCREEN_W = Graphics.width || 960;
+    var SCREEN_H = Graphics.height || 540;
     var CARD_MIN_W = 240;
     var CARD_MAX_W = 440;
     var CARD_PAD_X = 16;
@@ -1021,8 +1021,8 @@
             result.sprite = characterSprite(scene, result.character);
         }
         result.anchor = anchorForSprite(result.sprite);
-        if (result.anchor && (result.anchor.x < -80 || result.anchor.x > screenWidth() + 80 ||
-                result.anchor.centerY < -80 || result.anchor.centerY > screenHeight() + 80)) {
+        if (result.anchor && (result.anchor.x < -80 || result.anchor.x > SCREEN_W + 80 ||
+                result.anchor.centerY < -80 || result.anchor.centerY > SCREEN_H + 80)) {
             result.anchor = null;
         }
         return result;
@@ -1035,7 +1035,7 @@
     }
 
     function placementObstacles(scene, excludeSprite) {
-        var obstacles = [{ x: screenWidth() - 92, y: 42, w: 86, h: 48 }];
+        var obstacles = [{ x: SCREEN_W - 92, y: 42, w: 86, h: 48 }];
         if (scene && scene._spriteset && scene._spriteset._characterSprites) {
             var sprites = scene._spriteset._characterSprites;
             for (var i = 0; i < sprites.length; i++) {
@@ -1045,8 +1045,8 @@
             }
         }
         if (scene && scene._battlerSprites) {
-            obstacles.push({ x: 0, y: 0, w: screenWidth(), h: 54 });
-            obstacles.push({ x: 0, y: screenHeight() - 92, w: screenWidth(), h: 92 });
+            obstacles.push({ x: 0, y: 0, w: SCREEN_W, h: 54 });
+            obstacles.push({ x: 0, y: SCREEN_H - 92, w: SCREEN_W, h: 92 });
             for (var j = 0; j < scene._battlerSprites.length; j++) {
                 if (scene._battlerSprites[j] === excludeSprite) continue;
                 var ba = anchorForSprite(scene._battlerSprites[j]);
@@ -1061,8 +1061,8 @@
         var overflow = 0;
         overflow += Math.max(0, SCREEN_MARGIN - rect.x);
         overflow += Math.max(0, SCREEN_MARGIN - rect.y);
-        overflow += Math.max(0, rect.x + rect.w - (screenWidth() - SCREEN_MARGIN));
-        overflow += Math.max(0, rect.y + rect.h - (screenHeight() - SCREEN_MARGIN));
+        overflow += Math.max(0, rect.x + rect.w - (SCREEN_W - SCREEN_MARGIN));
+        overflow += Math.max(0, rect.y + rect.h - (SCREEN_H - SCREEN_MARGIN));
         score += overflow * 100;
         for (var i = 0; i < obstacles.length; i++) {
             score += rectOverlapArea(rect, obstacles[i]) / 120;
@@ -1075,8 +1075,8 @@
         function add(side, x, y, preference) {
             var rect = {
                 side: side,
-                x: Math.round(clamp(x, SCREEN_MARGIN, screenWidth() - SCREEN_MARGIN - width)),
-                y: Math.round(clamp(y, SCREEN_MARGIN, screenHeight() - SCREEN_MARGIN - height)),
+                x: Math.round(clamp(x, SCREEN_MARGIN, SCREEN_W - SCREEN_MARGIN - width)),
+                y: Math.round(clamp(y, SCREEN_MARGIN, SCREEN_H - SCREEN_MARGIN - height)),
                 w: width,
                 h: height,
                 preference: preference
@@ -1089,10 +1089,10 @@
             add('left', anchor.left - width - ANCHOR_GAP, anchor.centerY - height / 2, 260);
             add('right', anchor.right + ANCHOR_GAP, anchor.centerY - height / 2, 260);
         }
-        var dockY = FALLBACK_POSITION === 'top' ? 28 : screenHeight() - height - 28;
-        add('docked', (screenWidth() - width) / 2, dockY, anchor ? 620 : 0);
-        add('docked-top', (screenWidth() - width) / 2, 28, anchor ? 460 : 80);
-        add('docked-bottom', (screenWidth() - width) / 2, screenHeight() - height - 28, anchor ? 460 : 80);
+        var dockY = FALLBACK_POSITION === 'top' ? 28 : SCREEN_H - height - 28;
+        add('docked', (SCREEN_W - width) / 2, dockY, anchor ? 620 : 0);
+        add('docked-top', (SCREEN_W - width) / 2, 28, anchor ? 460 : 80);
+        add('docked-bottom', (SCREEN_W - width) / 2, SCREEN_H - height - 28, anchor ? 460 : 80);
         var obstacles = placementObstacles(scene, speakerSprite);
         var best = candidates[0];
         var bestScore = Infinity;
@@ -1373,17 +1373,17 @@
         this._autoBitmap = loadDialogueBitmap('dialogue_icon_auto');
         this._skipBitmap = loadDialogueBitmap('dialogue_icon_skip');
 
-        this._letterboxTop = new Sprite(new Bitmap(screenWidth(), 54));
-        this._letterboxTop.bitmap.fillRect(0, 0, screenWidth(), 54, '#262b44');
-        this._letterboxBottom = new Sprite(new Bitmap(screenWidth(), 54));
-        this._letterboxBottom.bitmap.fillRect(0, 0, screenWidth(), 54, '#262b44');
+        this._letterboxTop = new Sprite(new Bitmap(SCREEN_W, 54));
+        this._letterboxTop.bitmap.fillRect(0, 0, SCREEN_W, 54, '#262b44');
+        this._letterboxBottom = new Sprite(new Bitmap(SCREEN_W, 54));
+        this._letterboxBottom.bitmap.fillRect(0, 0, SCREEN_W, 54, '#262b44');
         this.addChild(this._letterboxTop);
         this.addChild(this._letterboxBottom);
 
         this._toastSprite = new Sprite(new Bitmap(440, 48));
         this._toastSprite.anchor.x = 0.5;
         this._toastSprite.anchor.y = 0;
-        this._toastSprite.x = screenWidth() / 2;
+        this._toastSprite.x = SCREEN_W / 2;
         this._toastSprite.y = 56;
         this._toastSprite.visible = false;
         this.addChild(this._toastSprite);
@@ -1414,7 +1414,7 @@
         this.addChild(this._inputSprite);
 
         this._autoButton = new Sprite(new Bitmap(76, 38));
-        this._autoButton.x = screenWidth() - 88;
+        this._autoButton.x = SCREEN_W - 88;
         this._autoButton.y = 48;
         this._autoButton.visible = false;
         this.addChild(this._autoButton);
@@ -1422,8 +1422,8 @@
         this._backlogSprite = new Sprite(new Bitmap(760, 440));
         this._backlogSprite.anchor.x = 0.5;
         this._backlogSprite.anchor.y = 0.5;
-        this._backlogSprite.x = screenWidth() / 2;
-        this._backlogSprite.y = screenHeight() / 2;
+        this._backlogSprite.x = SCREEN_W / 2;
+        this._backlogSprite.y = SCREEN_H / 2;
         this._backlogSprite.visible = false;
         this.addChild(this._backlogSprite);
 
@@ -1633,8 +1633,8 @@
                 this._cutsceneCameraTarget = null;
             } else if ($gamePlayer && $gameMap) {
                 this._cutsceneCameraTarget = {
-                    x: $gamePlayer.x - screenWidth() / ($gameMap.tileWidth ? $gameMap.tileWidth() : 48) / 2 + 0.5,
-                    y: $gamePlayer.y - screenHeight() / ($gameMap.tileHeight ? $gameMap.tileHeight() : 48) / 2 + 0.5
+                    x: $gamePlayer.x - SCREEN_W / ($gameMap.tileWidth ? $gameMap.tileWidth() : 48) / 2 + 0.5,
+                    y: $gamePlayer.y - SCREEN_H / ($gameMap.tileHeight ? $gameMap.tileHeight() : 48) / 2 + 0.5
                 };
             }
         }
@@ -1671,8 +1671,8 @@
                     var tileW = $gameMap.tileWidth ? $gameMap.tileWidth() : 48;
                     var tileH = $gameMap.tileHeight ? $gameMap.tileHeight() : 48;
                     self._cutsceneCameraTarget = {
-                        x: resolved.character.x - screenWidth() / tileW / 2 + 0.5,
-                        y: resolved.character.y - screenHeight() / tileH / 2 + 0.5
+                        x: resolved.character.x - SCREEN_W / tileW / 2 + 0.5,
+                        y: resolved.character.y - SCREEN_H / tileH / 2 + 0.5
                     };
                     focused = true;
                 }
@@ -1711,8 +1711,8 @@
                 var tileW = $gameMap.tileWidth ? $gameMap.tileWidth() : 48;
                 var tileH = $gameMap.tileHeight ? $gameMap.tileHeight() : 48;
                 this._cutsceneCameraTarget = {
-                    x: speaker.character.x - screenWidth() / tileW / 2 + 0.5,
-                    y: speaker.character.y - screenHeight() / tileH / 2 + 0.5
+                    x: speaker.character.x - SCREEN_W / tileW / 2 + 0.5,
+                    y: speaker.character.y - SCREEN_H / tileH / 2 + 0.5
                 };
                 if (setting('reduceMotion') && $gameMap.setDisplayPos) {
                     $gameMap.setDisplayPos(this._cutsceneCameraTarget.x,
@@ -2294,12 +2294,12 @@
         width = Math.min(width, 440);
         var height = choices.length * rowH + 20;
         var x = clamp(this._placement.x + this._placement.w - width,
-            SCREEN_MARGIN, screenWidth() - SCREEN_MARGIN - width);
+            SCREEN_MARGIN, SCREEN_W - SCREEN_MARGIN - width);
         var y = this._placement.y + this._placement.h + 10;
-        if (y + height > screenHeight() - SCREEN_MARGIN) {
+        if (y + height > SCREEN_H - SCREEN_MARGIN) {
             y = this._placement.y - height - 10;
         }
-        y = clamp(y, SCREEN_MARGIN, screenHeight() - SCREEN_MARGIN - height);
+        y = clamp(y, SCREEN_MARGIN, SCREEN_H - SCREEN_MARGIN - height);
         var bmp = new Bitmap(width, height);
         var ctx = bmp._context;
         ctx.save();
@@ -2527,10 +2527,10 @@
 
     Sprite_FloatingDialogue.prototype._inputPanelRect = function(width, height) {
         var x = clamp(this._placement.x + this._placement.w - width,
-            SCREEN_MARGIN, screenWidth() - SCREEN_MARGIN - width);
+            SCREEN_MARGIN, SCREEN_W - SCREEN_MARGIN - width);
         var y = this._placement.y + this._placement.h + 10;
-        if (y + height > screenHeight() - SCREEN_MARGIN) y = this._placement.y - height - 10;
-        y = clamp(y, SCREEN_MARGIN, screenHeight() - SCREEN_MARGIN - height);
+        if (y + height > SCREEN_H - SCREEN_MARGIN) y = this._placement.y - height - 10;
+        y = clamp(y, SCREEN_MARGIN, SCREEN_H - SCREEN_MARGIN - height);
         return { x: Math.round(x), y: Math.round(y), w: width, h: height };
     };
 
@@ -3206,15 +3206,15 @@
             { side: 'above', x: anchor.x - width / 2, y: anchor.headY - height - 82 },
             { side: 'below', x: anchor.x - width / 2, y: anchor.feetY + 82 }
         ];
-        var obstacles = [{ x: screenWidth() - 92, y: 42, w: 86, h: 48 }];
+        var obstacles = [{ x: SCREEN_W - 92, y: 42, w: 86, h: 48 }];
         if (this._placement && this._card.visible) obstacles.push(this._placement);
         this._barks.forEach(function(bark) { obstacles.push(bark.rect); });
         var best = null;
         var bestScore = Infinity;
         candidates.forEach(function(candidate, index) {
             var rect = {
-                x: Math.round(clamp(candidate.x, SCREEN_MARGIN, screenWidth() - SCREEN_MARGIN - width)),
-                y: Math.round(clamp(candidate.y, SCREEN_MARGIN, screenHeight() - SCREEN_MARGIN - height)),
+                x: Math.round(clamp(candidate.x, SCREEN_MARGIN, SCREEN_W - SCREEN_MARGIN - width)),
+                y: Math.round(clamp(candidate.y, SCREEN_MARGIN, SCREEN_H - SCREEN_MARGIN - height)),
                 w: width,
                 h: height,
                 side: candidate.side
@@ -3295,7 +3295,7 @@
         }
         var eased = easeOutCubic(this._letterboxProgress);
         this._letterboxTop.y = Math.round(DC.motion.lerp(-54, 0, eased));
-        this._letterboxBottom.y = Math.round(DC.motion.lerp(screenHeight(), screenHeight() - 54, eased));
+        this._letterboxBottom.y = Math.round(DC.motion.lerp(SCREEN_H, SCREEN_H - 54, eased));
         this._letterboxTop.visible = this._letterboxProgress > 0;
         this._letterboxBottom.visible = this._letterboxProgress > 0;
     };

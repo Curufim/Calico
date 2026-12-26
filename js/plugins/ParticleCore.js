@@ -970,99 +970,9 @@
     // ================================================================
     // Scene Layers & Pixel Coordinate Projection
     // ================================================================
-    function detachDisplayObject(obj, removeChildren) {
-        if (!obj) return;
-        if (removeChildren && obj.children) {
-            while (obj.children.length > 0) {
-                obj.removeChildAt(obj.children.length - 1);
-            }
-        }
-        if (obj.parent) obj.parent.removeChild(obj);
-    }
-
-    function sceneLayerPlacements(scene, layers) {
-        var battleField = scene._battleField ||
-            (scene._spriteset && scene._spriteset._battleField);
-        if (battleField) {
-            return [
-                { layer: layers.ground, parent: battleField, index: 1 },
-                { layer: layers.world, parent: battleField, index: null },
-                { layer: layers.overlay, parent: scene, index: null }
-            ];
-        }
-        if (scene._spriteset && scene._spriteset._tilemap) {
-            var tilemap = scene._spriteset._tilemap;
-            var parent = tilemap.parent || scene._spriteset;
-            var tmIdx = parent.children.indexOf(tilemap);
-            return [
-                { layer: layers.ground, parent: parent,
-                    index: Math.max(0, tmIdx + 1) },
-                { layer: layers.world, parent: parent, index: null },
-                { layer: layers.overlay, parent: scene, index: null }
-            ];
-        }
-        return [
-            { layer: layers.ground, parent: scene, index: null },
-            { layer: layers.world, parent: scene, index: null },
-            { layer: layers.overlay, parent: scene, index: null }
-        ];
-    }
-
-    // A spriteset can be rebuilt inside the same retained scene.
-    // Parent identity is therefore part of layer validity: move the
-    // existing layer (and any live particle children) to the current
-    // battlefield/tilemap parent instead of rendering under a detached
-    // old spriteset. Correct-parent ordering is left untouched so
-    // setLayerBehindSprite adjustments survive.
-    function attachSceneLayers(scene, layers) {
-        var battleField = scene._battleField ||
-            (scene._spriteset && scene._spriteset._battleField);
-        var groundWorldParent = battleField;
-        if (!groundWorldParent && scene._spriteset &&
-                scene._spriteset._tilemap) {
-            groundWorldParent = scene._spriteset._tilemap.parent ||
-                scene._spriteset;
-        }
-        if (!groundWorldParent) groundWorldParent = scene;
-        if (layers.ground.parent === groundWorldParent &&
-                layers.world.parent === groundWorldParent &&
-                layers.overlay.parent === scene) {
-            return;
-        }
-        var placements = sceneLayerPlacements(scene, layers);
-        for (var i = 0; i < placements.length; i++) {
-            var placement = placements[i];
-            if (!placement.layer || !placement.parent) continue;
-            if (placement.layer.parent === placement.parent) continue;
-            detachDisplayObject(placement.layer, false);
-            var index = placement.index == null
-                ? placement.parent.children.length
-                : Math.max(0, Math.min(placement.index,
-                    placement.parent.children.length));
-            placement.parent.addChildAt(placement.layer, index);
-        }
-    }
-
-    function detachSceneLayers() {
-        if (_layers) {
-            detachDisplayObject(_layers.ground, true);
-            detachDisplayObject(_layers.world, true);
-            detachDisplayObject(_layers.overlay, true);
-        }
-        _layers = null;
-        _attachedScene = null;
-        if (_debugSprite) {
-            _debugSprite.visible = false;
-            detachDisplayObject(_debugSprite, false);
-        }
-    }
-
     function ensureSceneLayers(scene) {
         if (!scene) return null;
-        if (_attachedScene === scene && _layers) {
-            attachSceneLayers(scene, _layers);
-            return _layers;
-        }
+        if (_attachedScene === scene && _layers) return _layers;
 
         clearAllParticlesAndEmitters();
         _attachedScene = scene;
@@ -1074,12 +984,29 @@
         var overlay = new Sprite();
         overlay.name = 'ParticleLayer_Overlay';
 
+        var battleField = scene._battleField || (scene._spriteset && scene._spriteset._battleField);
+        if (battleField) {
+            battleField.addChildAt(ground, Math.min(1, battleField.children.length));
+            battleField.addChild(world);
+            scene.addChild(overlay);
+        } else if (scene._spriteset && scene._spriteset._tilemap) {
+            var tilemap = scene._spriteset._tilemap;
+            var parent = tilemap.parent || scene._spriteset;
+            var tmIdx = parent.children.indexOf(tilemap);
+            parent.addChildAt(ground, Math.max(0, tmIdx + 1));
+            parent.addChild(world);
+            scene.addChild(overlay);
+        } else {
+            scene.addChild(ground);
+            scene.addChild(world);
+            scene.addChild(overlay);
+        }
+
         _layers = {
             ground: ground,
             world: world,
             overlay: overlay
         };
-        attachSceneLayers(scene, _layers);
         return _layers;
     }
 
@@ -2740,10 +2667,9 @@
         _variantStateCount = 0;
         _tagCounts = Object.create(null);
         _priorityCounts = {critical:0, high:0, normal:0, low:0, ambient:0, residue:0};
-        // Remove the layer sprites themselves, not only module
-        // references. Retained scenes otherwise accumulate one empty
-        // ground/world/overlay triplet per push/pop or clear cycle.
-        detachSceneLayers();
+        if (_debugSprite) _debugSprite.visible = false;
+        _layers = null;
+        _attachedScene = null;
     }
 
     function shallowCopyObj(src) {

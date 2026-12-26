@@ -24,11 +24,6 @@
  * RelicGridCore.js
  * ================
  * Place this plugin near the top of your plugin list (before UI/scene plugins).
- *
- * Relic stat tags accept flat and percent values, for example:
- * <RelicParam: atk+5, def+10%, mhp-2.5%>
- * Percent values are additive percentage points across active relics
- * and apply through paramRate to the stock (base + plus) value.
  */
 
 /*~struct~FixedRelicEntry:
@@ -141,7 +136,6 @@
     var _placementCacheSize = 0;
     var _syncSkillCache = {};
     var _validationCount = 0;
-    var _relicDataEpoch = 0;
     var SWAP_CANDIDATE_CAP = 240;
     var _shapeCache = {};
     var _metaCache = {};
@@ -341,27 +335,25 @@
         return normalized;
     }
 
-    function parseParamTokensInto(rawText, targetParams, targetPercents) {
+    function parseParamTokensInto(rawText, targetParams) {
         if (!rawText || !targetParams) return;
         var tokens = String(rawText).split(',');
         for (var t = 0; t < tokens.length; t++) {
             var part = tokens[t].trim().toLowerCase();
             if (!part) continue;
             var m = part.match(/^([a-z]+)\s*([+-]?\d+(?:\.\d+)?)(%?)$/);
-            if (m) {
+            if (m && m[3] === '%') {
+                // Percent params have no defined base; warn instead
+                // of silently ignoring (m2).
+                if (window.console && console.warn) {
+                    console.warn('[RelicGridCore] Percent RelicParam "' +
+                        part + '" unsupported; ignored.');
+                }
+            } else if (m) {
                 var alias = PARAM_ALIASES[m[1]];
                 var val = Number(m[2]);
                 if (alias && isFinite(val)) {
-                    if (m[3] === '%') {
-                        // Percent params are additive percentage points
-                        // applied through Game_Actor.paramRate. They
-                        // therefore scale the stock (base + plus)
-                        // value and stay current as level/equipment
-                        // changes, without compounding between relics.
-                        if (targetPercents) targetPercents[alias] += val;
-                    } else {
-                        targetParams[alias] += Math.round(val);
-                    }
+                    targetParams[alias] += Math.round(val);
                 } else if (window.console && console.warn) {
                     console.warn('[RelicGridCore] Unknown RelicParam "' +
                         part + '"; ignored.');
@@ -382,7 +374,6 @@
             icon: '',
             color: '#f7b643',
             params: { mhp: 0, mmp: 0, atk: 0, def: 0, mat: 0, mdf: 0, agi: 0, luk: 0 },
-            paramPercents: { mhp: 0, mmp: 0, atk: 0, def: 0, mat: 0, mdf: 0, agi: 0, luk: 0 },
             skills: [],
             attackSkillId: 0
         };
@@ -413,7 +404,7 @@
         if (paramMatches) {
             for (var pm = 0; pm < paramMatches.length; pm++) {
                 var inner = paramMatches[pm].replace(/^<(?:RelicParam|relicStats)\s*:\s*|\s*>$/gi, '');
-                parseParamTokensInto(inner, meta.params, meta.paramPercents);
+                parseParamTokensInto(inner, meta.params);
             }
         }
 
@@ -547,7 +538,6 @@
             entry.epoch = _stateEpochs[actorId];
             entry.activeIds = null;
             entry.paramTotals = null;
-            entry.paramPercentTotals = null;
             entry.grantedSkills = null;
         }
         delete _syncSkillCache[actorId];
@@ -566,183 +556,30 @@
         return null;
     }
 
-    function queueInventoryReturn(state, itemId) {
-        var id = Math.floor(Number(itemId) || 0);
-        if (!state || id <= 0) return;
-        if (!Array.isArray(state._pendingInventoryReturns)) {
-            state._pendingInventoryReturns = [];
-        }
-        state._pendingInventoryReturns.push(id);
-    }
-
     function flushPendingInventoryReturns(state) {
         if (!state || !Array.isArray(state._pendingInventoryReturns) ||
                 state._pendingInventoryReturns.length === 0) return;
         if (!$gameParty || typeof $gameParty.gainItem !== 'function' || !$dataItems) return;
         var pending = state._pendingInventoryReturns;
-        var retained = [];
+        state._pendingInventoryReturns = [];
         for (var i = 0; i < pending.length; i++) {
-            var itemId = Math.floor(Number(pending[i]) || 0);
-            if (itemId <= 0) continue;
-            var item = $dataItems[itemId];
-            // A deleted item or a full inventory must not destroy the
-            // displaced relic. Keep the return queued in saved state;
-            // getActorState retries it on later accesses/loads.
-            if (!item) {
-                retained.push(itemId);
-                continue;
-            }
-            if (typeof $gameParty.numItems === 'function' &&
-                    typeof $gameParty.maxItems === 'function' &&
-                    $gameParty.numItems(item) >= $gameParty.maxItems(item)) {
-                retained.push(itemId);
-                continue;
-            }
-            $gameParty.gainItem(item, 1, false);
-        }
-        state._pendingInventoryReturns = retained;
-    }
-
-    function rebuildFixedDefinitions(state, actorId) {
-        var rebuilt = createActorGridState(actorId);
-        var oldDefs = state.fixedDefinitions || {};
-        for (var key in rebuilt.fixedDefinitions) {
-            if (!rebuilt.fixedDefinitions.hasOwnProperty(key)) continue;
-            var bp = null;
-            for (var i = 0; i < FIXED_RELIC_BLUEPRINT.length; i++) {
-                if (FIXED_RELIC_BLUEPRINT[i].fixedId === key) {
-                    bp = FIXED_RELIC_BLUEPRINT[i];
-                    break;
-                }
-            }
-            var oldDef = bp ? findCarriedFixedDef(oldDefs, bp) : oldDefs[key];
-            if (oldDef && oldDef.unlocked) {
-                rebuilt.fixedDefinitions[key].unlocked = true;
-            }
-        }
-        for (var r = 0; r < GRID_SIZE; r++) {
-            for (var c = 0; c < GRID_SIZE; c++) {
-                var cell = state.cells[r][c];
-                cell.fixedRelicId = rebuilt.cells[r][c].fixedRelicId;
-                var def = cell.fixedRelicId
-                    ? rebuilt.fixedDefinitions[cell.fixedRelicId] : null;
-                if (def && def.unlocked) cell.unlocked = true;
-            }
-        }
-        state.fixedDefinitions = rebuilt.fixedDefinitions;
-    }
-
-    // M15: authored shape/rotation/attack tags are re-read during save
-    // validation. A placement survives only if its current footprint is
-    // wholly in bounds, on unlocked non-fixed cells, and does not overlap
-    // an earlier accepted placement. Every displaced instance returns to
-    // inventory (queued when inventory/party data is unavailable), and
-    // occupancy is rebuilt from accepted placements so stale occupant ids
-    // from the old shape cannot linger.
-    function reconcileEquippedPlacements(state) {
-        var r, c;
-        for (r = 0; r < GRID_SIZE; r++) {
-            for (c = 0; c < GRID_SIZE; c++) {
-                state.cells[r][c].occupantId = null;
-            }
-        }
-        var acceptedCells = {};
-        var acceptedAttack = false;
-        var keys = [];
-        for (var key in state.equipped) {
-            if (state.equipped.hasOwnProperty(key)) keys.push(key);
-        }
-        for (var i = 0; i < keys.length; i++) {
-            var instanceId = keys[i];
-            var inst = state.equipped[instanceId];
-            if (!inst || typeof inst !== 'object') {
-                delete state.equipped[instanceId];
-                continue;
-            }
-            var itemId = Math.floor(Number(inst.itemId) || 0);
-            var row = Math.floor(Number(inst.row));
-            var col = Math.floor(Number(inst.col));
-            var item = itemId > 0 && $dataItems ? $dataItems[itemId] : null;
-            if (itemId <= 0 || !isFinite(row) || !isFinite(col) ||
-                    !item || !isRelicItem(item)) {
-                if (itemId > 0) queueInventoryReturn(state, itemId);
-                delete state.equipped[instanceId];
-                continue;
-            }
-            var meta = getRelicMeta(itemId);
-            var rotStep = meta.rotatable
-                ? ((((Math.floor(Number(inst.rotStep) || 0)) % 4) + 4) % 4)
-                : 0;
-            var footprint = collectFootprintCellsFromAnchor(
-                itemId, row, col, rotStep, GRID_SIZE);
-            var valid = !!footprint;
-            if (valid && meta.attackSkillId > 0 && acceptedAttack) valid = false;
-            if (valid) {
-                for (var f = 0; f < footprint.length; f++) {
-                    var cell = state.cells[footprint[f].row][footprint[f].col];
-                    var cellKey = footprint[f].row * GRID_SIZE + footprint[f].col;
-                    if (!cell.unlocked || cell.fixedRelicId || acceptedCells[cellKey]) {
-                        valid = false;
-                        break;
-                    }
-                }
-            }
-            if (!valid) {
-                queueInventoryReturn(state, itemId);
-                delete state.equipped[instanceId];
-                continue;
-            }
-            inst.instanceId = instanceId;
-            inst.itemId = itemId;
-            inst.row = row;
-            inst.col = col;
-            inst.rotStep = rotStep;
-            if (meta.attackSkillId > 0) acceptedAttack = true;
-            for (var a = 0; a < footprint.length; a++) {
-                var acceptedKey = footprint[a].row * GRID_SIZE + footprint[a].col;
-                acceptedCells[acceptedKey] = instanceId;
-                state.cells[footprint[a].row][footprint[a].col].occupantId = instanceId;
-            }
+            var item = $dataItems[pending[i]];
+            if (item) $gameParty.gainItem(item, 1, false);
         }
     }
 
     // M15: reconcile saved state with current params and repair malformed
     // shapes so unguarded state.cells[r][c] access cannot crash.
     function validateActorState(state, actorId, actorObj) {
-        if (!state || typeof state !== 'object' || Array.isArray(state)) return;
+        if (!state || typeof state !== 'object') return;
         _validationCount++;
-        state.actorId = actorId;
         if (!Array.isArray(state._pendingInventoryReturns)) {
             state._pendingInventoryReturns = [];
-        } else {
-            var pending = [];
-            for (var pi = 0; pi < state._pendingInventoryReturns.length; pi++) {
-                var pendingId = Math.floor(Number(
-                    state._pendingInventoryReturns[pi]) || 0);
-                if (pendingId > 0) pending.push(pendingId);
-            }
-            state._pendingInventoryReturns = pending;
         }
         if (!Array.isArray(state.relics)) state.relics = [];
-        if (!state.equipped || typeof state.equipped !== 'object' ||
-                Array.isArray(state.equipped)) {
-            var equipped = {};
-            if (Array.isArray(state.equipped)) {
-                for (var ei = 0; ei < state.equipped.length; ei++) {
-                    var savedInst = state.equipped[ei];
-                    if (savedInst && typeof savedInst === 'object') {
-                        equipped[savedInst.instanceId || ('migrated_' + ei)] = savedInst;
-                    }
-                }
-            }
-            state.equipped = equipped;
-        }
-        if (!state.fixedDefinitions || typeof state.fixedDefinitions !== 'object' ||
-                Array.isArray(state.fixedDefinitions)) {
-            state.fixedDefinitions = {};
-        }
-        if (typeof state.unlockPoints !== 'number' ||
-                !isFinite(state.unlockPoints) || state.unlockPoints < 0) {
+        if (!state.equipped || typeof state.equipped !== 'object') state.equipped = {};
+        if (!state.fixedDefinitions || typeof state.fixedDefinitions !== 'object') state.fixedDefinitions = {};
+        if (typeof state.unlockPoints !== 'number' || isNaN(state.unlockPoints) || state.unlockPoints < 0) {
             state.unlockPoints = 0;
         }
         state.unlockPoints = Math.floor(state.unlockPoints);
@@ -757,24 +594,18 @@
                 }
                 for (var c = 0; c < GRID_SIZE; c++) {
                     var cell = state.cells[r][c];
-                    if (!cell || typeof cell !== 'object' || Array.isArray(cell)) {
-                        sizeOk = false;
-                        break;
-                    }
+                    if (!cell || typeof cell !== 'object') { sizeOk = false; break; }
                     cell.row = r;
                     cell.col = c;
                     cell.unlocked = !!cell.unlocked;
-                    if (typeof cell.occupantId !== 'string') cell.occupantId = null;
-                    if (typeof cell.fixedRelicId !== 'string') cell.fixedRelicId = null;
+                    if (cell.occupantId === undefined) cell.occupantId = null;
+                    if (cell.fixedRelicId === undefined) cell.fixedRelicId = null;
                 }
             }
         }
         if (!sizeOk) {
-            // Grid resize / malformed-cell migration: preserve unlocked
-            // overlap and every equipped placement that still fits the
-            // current grid, fixed relics, unlock state, and authored
-            // shape. reconcileEquippedPlacements returns only displaced
-            // instances to inventory; valid placements are not stripped.
+            // Resize/migrate: preserve unlocked overlap, drop placements
+            // that no longer fit, rebuild fixed relics from blueprint.
             var oldCells = Array.isArray(state.cells) ? state.cells : [];
             var fresh = createActorGridState(actorId);
             var overlap = Math.min(GRID_SIZE, oldCells.length);
@@ -782,32 +613,127 @@
                 if (!Array.isArray(oldCells[mr])) continue;
                 var overlapC = Math.min(GRID_SIZE, oldCells[mr].length);
                 for (var mc = 0; mc < overlapC; mc++) {
-                    var oldCell = oldCells[mr][mc];
-                    if (oldCell && typeof oldCell === 'object' && oldCell.unlocked) {
+                    if (oldCells[mr][mc] && oldCells[mr][mc].unlocked) {
                         fresh.cells[mr][mc].unlocked = true;
                     }
                 }
             }
+            for (var fKey in fresh.fixedDefinitions) {
+                if (!fresh.fixedDefinitions.hasOwnProperty(fKey)) continue;
+                var bpForKey = null;
+                for (var bpi = 0; bpi < FIXED_RELIC_BLUEPRINT.length; bpi++) {
+                    if (FIXED_RELIC_BLUEPRINT[bpi].fixedId === fKey) {
+                        bpForKey = FIXED_RELIC_BLUEPRINT[bpi];
+                        break;
+                    }
+                }
+                var oldDef = bpForKey
+                    ? findCarriedFixedDef(state.fixedDefinitions, bpForKey)
+                    : state.fixedDefinitions[fKey];
+                if (oldDef && oldDef.unlocked) {
+                    fresh.fixedDefinitions[fKey].unlocked = true;
+                    var fCells = fresh.fixedDefinitions[fKey].cells;
+                    for (var fi = 0; fi < fCells.length; fi++) {
+                        fresh.cells[fCells[fi].row][fCells[fi].col].unlocked = true;
+                    }
+                }
+            }
+            // MAJOR-08: equipped relics displaced by migration return to
+            // party inventory; none are destroyed. If the party does not
+            // exist yet (early load), queue the return on saved state.
+            for (var eqKey in state.equipped) {
+                if (!state.equipped.hasOwnProperty(eqKey)) continue;
+                var eqInst = state.equipped[eqKey];
+                if (eqInst && eqInst.itemId > 0) {
+                    state._pendingInventoryReturns.push(eqInst.itemId);
+                }
+            }
             state.size = GRID_SIZE;
             state.cells = fresh.cells;
-            // rebuildFixedDefinitions reads the saved definitions for
-            // carried unlock flags, then replaces them with definitions
-            // derived from the current blueprint and current item shapes.
-            rebuildFixedDefinitions(state, actorId);
+            state.fixedDefinitions = fresh.fixedDefinitions;
+            state.equipped = {};
+            flushPendingInventoryReturns(state);
         } else {
-            // Always rebuild fixed definitions during validation. The
-            // blueprint signature alone cannot detect a fixed item whose
-            // RelicShape note changed while its id/anchor/rotation stayed
-            // the same.
-            rebuildFixedDefinitions(state, actorId);
+            // Fixed-relic param changes: drop definitions no longer in the
+            // blueprint, add new ones, keep unlocked flags by fixedId.
+            var blueprintIds = {};
+            for (var bi = 0; bi < FIXED_RELIC_BLUEPRINT.length; bi++) {
+                blueprintIds[FIXED_RELIC_BLUEPRINT[bi].fixedId] = true;
+            }
+            var stale = false;
+            for (var sKey in state.fixedDefinitions) {
+                if (state.fixedDefinitions.hasOwnProperty(sKey) && !blueprintIds[sKey]) stale = true;
+            }
+            for (var bj = 0; bj < FIXED_RELIC_BLUEPRINT.length; bj++) {
+                var bpj = FIXED_RELIC_BLUEPRINT[bj];
+                var curDef = state.fixedDefinitions[bpj.fixedId];
+                if (!curDef || curDef.itemId !== bpj.itemId ||
+                        curDef.rotStep !== bpj.rotStep ||
+                        curDef.anchorRow !== bpj.row || curDef.anchorCol !== bpj.col) {
+                    stale = true;
+                }
+            }
+            if (stale) {
+                var rebuilt = createActorGridState(actorId);
+                for (var rKey in rebuilt.fixedDefinitions) {
+                    if (!rebuilt.fixedDefinitions.hasOwnProperty(rKey)) continue;
+                    var bpForRKey = null;
+                    for (var bqi = 0; bqi < FIXED_RELIC_BLUEPRINT.length; bqi++) {
+                        if (FIXED_RELIC_BLUEPRINT[bqi].fixedId === rKey) {
+                            bpForRKey = FIXED_RELIC_BLUEPRINT[bqi];
+                            break;
+                        }
+                    }
+                    var prevDef = bpForRKey
+                        ? findCarriedFixedDef(state.fixedDefinitions, bpForRKey)
+                        : state.fixedDefinitions[rKey];
+                    if (prevDef && prevDef.unlocked) {
+                        rebuilt.fixedDefinitions[rKey].unlocked = true;
+                    }
+                }
+                for (var rr = 0; rr < GRID_SIZE; rr++) {
+                    for (var cc = 0; cc < GRID_SIZE; cc++) {
+                        state.cells[rr][cc].fixedRelicId =
+                            rebuilt.cells[rr][cc].fixedRelicId;
+                        if (rebuilt.fixedDefinitions[state.cells[rr][cc].fixedRelicId] &&
+                            rebuilt.fixedDefinitions[state.cells[rr][cc].fixedRelicId].unlocked) {
+                            state.cells[rr][cc].unlocked = true;
+                        }
+                    }
+                }
+                state.fixedDefinitions = rebuilt.fixedDefinitions;
+                // MAJOR-08: an equipped relic now overlapping a fixed
+                // relic returns to inventory instead of sharing cells.
+                var displacedIds = {};
+                for (var dr2 = 0; dr2 < GRID_SIZE; dr2++) {
+                    for (var dc2 = 0; dc2 < GRID_SIZE; dc2++) {
+                        var cell2 = state.cells[dr2][dc2];
+                        if (cell2.fixedRelicId && cell2.occupantId) {
+                            displacedIds[cell2.occupantId] = true;
+                        }
+                    }
+                }
+                for (var dispId in displacedIds) {
+                    if (!displacedIds.hasOwnProperty(dispId)) continue;
+                    var dispInst = state.equipped[dispId];
+                    if (dispInst && dispInst.itemId > 0) {
+                        state._pendingInventoryReturns.push(dispInst.itemId);
+                    }
+                    delete state.equipped[dispId];
+                    for (var cr2 = 0; cr2 < GRID_SIZE; cr2++) {
+                        for (var cc2 = 0; cc2 < GRID_SIZE; cc2++) {
+                            if (state.cells[cr2][cc2].occupantId === dispId) {
+                                state.cells[cr2][cc2].occupantId = null;
+                            }
+                        }
+                    }
+                }
+                flushPendingInventoryReturns(state);
+            }
         }
 
-        reconcileEquippedPlacements(state);
-        flushPendingInventoryReturns(state);
-
         if (typeof state._highestLevelRewarded !== 'number' ||
-                !isFinite(state._highestLevelRewarded) ||
-                state._highestLevelRewarded < 1) {
+            isNaN(state._highestLevelRewarded)) {
             // Never resolve via $gameActors.actor here: during
             // Game_Actor.setup the actor is not registered yet, so
             // actor() constructs a new one and recurses forever.
@@ -818,8 +744,6 @@
             }
             state._highestLevelRewarded = actor && actor._level ? actor._level : 1;
         }
-        state._highestLevelRewarded = Math.max(1,
-            Math.floor(state._highestLevelRewarded));
     }
 
     var RelicGridManager = {};
@@ -844,9 +768,7 @@
         if (!$gameSystem._relicGridStates) {
             $gameSystem._relicGridStates = {};
         }
-        if (!$gameSystem._relicGridStates[actorId] ||
-                typeof $gameSystem._relicGridStates[actorId] !== 'object' ||
-                Array.isArray($gameSystem._relicGridStates[actorId])) {
+        if (!$gameSystem._relicGridStates[actorId]) {
             $gameSystem._relicGridStates[actorId] = createActorGridState(actorId);
         }
         var state = $gameSystem._relicGridStates[actorId];
@@ -858,8 +780,7 @@
                 entry.equipped !== state.equipped ||
                 entry.fixedDefinitions !== state.fixedDefinitions ||
                 entry.size !== state.size || entry.gridSize !== GRID_SIZE ||
-                entry.fixedSig !== FIXED_BLUEPRINT_SIG ||
-                entry.dataEpoch !== _relicDataEpoch) {
+                entry.fixedSig !== FIXED_BLUEPRINT_SIG) {
             validateActorState(state, actorId,
                 (typeof actorOrId === 'object' && actorOrId) ? actorOrId : null);
             _validatedStates[actorId] = {
@@ -870,11 +791,9 @@
                 size: state.size,
                 gridSize: GRID_SIZE,
                 fixedSig: FIXED_BLUEPRINT_SIG,
-                dataEpoch: _relicDataEpoch,
                 epoch: _stateEpochs[actorId] || 0,
                 activeIds: null,
                 paramTotals: null,
-                paramPercentTotals: null,
                 grantedSkills: null
             };
         }
@@ -882,19 +801,11 @@
         return state;
     };
 
-    // External editors of grid state or relic item notes must call this
-    // (or replace cells/equipped refs). Shape/meta caches are cleared and
-    // every actor revalidates on next access, so authored shape changes
-    // reconcile placements instead of leaving stale occupancy behind.
+    // Mutation entry points below call this; external editors of grid
+    // state must call it too (or replace cells/equipped refs).
     RelicGridManager.invalidateActorState = function(actorOrId) {
         var actorId = typeof actorOrId === 'object' && actorOrId
             ? actorOrId.actorId() : Number(actorOrId);
-        _shapeCache = {};
-        _metaCache = {};
-        _placementCache = {};
-        _placementCacheSize = 0;
-        _syncSkillCache = {};
-        _relicDataEpoch++;
         if (actorId) bumpStateEpoch(actorId);
     };
 
@@ -1529,54 +1440,25 @@
         return ids;
     };
 
-    function paramKeyFor(paramId) {
+    RelicGridManager.computeTotalParamBonus = function(actorOrId, paramId) {
         var paramKeys = ['mhp', 'mmp', 'atk', 'def', 'mat', 'mdf', 'agi', 'luk'];
-        if (typeof paramId === 'number') return paramKeys[paramId] || '';
-        var raw = String(paramId || '').toLowerCase();
-        return PARAM_ALIASES[raw] || '';
-    }
+        var key = typeof paramId === 'number' ? paramKeys[paramId] : String(paramId || '').toLowerCase();
+        if (!key) return 0;
 
-    function computeParamTotals(manager, actorOrId) {
-        var state = manager.getActorState(actorOrId);
-        if (!state) return null;
+        var state = this.getActorState(actorOrId);
+        if (!state) return 0;
         var entry = _validatedStates[state.actorId];
-        if (entry && entry.paramTotals && entry.paramPercentTotals) {
-            return {
-                flat: entry.paramTotals,
-                percent: entry.paramPercentTotals
-            };
-        }
+        if (entry && entry.paramTotals) return entry.paramTotals[key] || 0;
         var totals = { mhp: 0, mmp: 0, atk: 0, def: 0, mat: 0, mdf: 0, agi: 0, luk: 0 };
-        var percentTotals = { mhp: 0, mmp: 0, atk: 0, def: 0, mat: 0, mdf: 0, agi: 0, luk: 0 };
-        var activeIds = manager.getActiveRelicItemIds(actorOrId);
+        var activeIds = this.getActiveRelicItemIds(actorOrId);
         for (var i = 0; i < activeIds.length; i++) {
             var meta = getRelicMeta(activeIds[i]);
             for (var pk in totals) {
-                if (!totals.hasOwnProperty(pk)) continue;
-                totals[pk] += (meta.params[pk] || 0);
-                percentTotals[pk] +=
-                    (meta.paramPercents && meta.paramPercents[pk]) || 0;
+                if (totals.hasOwnProperty(pk)) totals[pk] += (meta.params[pk] || 0);
             }
         }
-        if (entry) {
-            entry.paramTotals = totals;
-            entry.paramPercentTotals = percentTotals;
-        }
-        return { flat: totals, percent: percentTotals };
-    }
-
-    RelicGridManager.computeTotalParamBonus = function(actorOrId, paramId) {
-        var key = paramKeyFor(paramId);
-        if (!key) return 0;
-        var totals = computeParamTotals(this, actorOrId);
-        return totals ? (totals.flat[key] || 0) : 0;
-    };
-
-    RelicGridManager.computeTotalParamPercent = function(actorOrId, paramId) {
-        var key = paramKeyFor(paramId);
-        if (!key) return 0;
-        var totals = computeParamTotals(this, actorOrId);
-        return totals ? (totals.percent[key] || 0) : 0;
+        if (entry) entry.paramTotals = totals;
+        return totals[key] || 0;
     };
 
     RelicGridManager.getGrantedSkillIds = function(actorOrId) {
@@ -1637,16 +1519,6 @@
     Game_Actor.prototype.paramPlus = function(paramId) {
         var basePlus = _RGC_Game_Actor_paramPlus.call(this, paramId);
         return basePlus + RelicGridManager.computeTotalParamBonus(this, paramId);
-    };
-
-    var _RGC_Game_Actor_paramRate = Game_Actor.prototype.paramRate;
-    Game_Actor.prototype.paramRate = function(paramId) {
-        var baseRate = _RGC_Game_Actor_paramRate.call(this, paramId);
-        var percent = RelicGridManager.computeTotalParamPercent(this, paramId);
-        // Additive percentage points across active relics. The floor
-        // prevents a stacked penalty from reversing the parameter;
-        // stock Game_BattlerBase.param applies its own minimum.
-        return baseRate * Math.max(0, 1 + percent / 100);
     };
 
     Game_Actor.prototype.syncRelicSkills = function() {

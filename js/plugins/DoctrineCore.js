@@ -460,43 +460,19 @@
     function applyCanvasDesaturation(root, amount) {
         var prev = root._doctrineDesatTargets || [];
         if (amount <= 0.001) {
-            if (!prev.length && !(root._doctrineDesatAmount > 0.001)) {
-                root._doctrineDesatTargets = null;
-                root._doctrineDesatAmount = 0;
-                return;
-            }
-            // Rebuilt descendants may not be in prev; clear the union
-            // so no stale owner survives a structural replacement.
-            var clearTargets = prev.slice();
-            collectToneTargets(root, clearTargets);
-            for (var i = 0; i < clearTargets.length; i++) {
-                if (clearTargets.indexOf(clearTargets[i]) === i) {
-                    setToneOwner(root, clearTargets[i], 0);
-                }
-            }
+            for (var i = 0; i < prev.length; i++) setToneOwner(root, prev[i], 0);
             root._doctrineDesatTargets = null;
             root._doctrineDesatAmount = 0;
             return;
         }
+        if (root._doctrineDesatAmount === amount && prev.length) return;
         var targets = [];
         collectToneTargets(root, targets);
-        var sameAmount = root._doctrineDesatAmount === amount;
-        var sameTargets = prev.length === targets.length;
-        if (sameTargets) {
-            for (var s = 0; s < targets.length; s++) {
-                if (prev[s] !== targets[s]) { sameTargets = false; break; }
-            }
-        }
-        if (sameAmount && sameTargets) return;
         for (var j = 0; j < prev.length; j++) {
             if (targets.indexOf(prev[j]) < 0) setToneOwner(root, prev[j], 0);
         }
         for (var k = 0; k < targets.length; k++) {
-            // Amount alone is not a sufficient cache key: rebuilt
-            // descendants are new sprites with no tone owner yet.
-            if (!sameAmount || prev.indexOf(targets[k]) < 0) {
-                setToneOwner(root, targets[k], amount);
-            }
+            setToneOwner(root, targets[k], amount);
         }
         root._doctrineDesatTargets = targets;
         root._doctrineDesatAmount = amount;
@@ -1121,54 +1097,6 @@
             }
         }
     }
-    // Rect-snake bitmaps are redrawn every frame, so a bitmap may
-    // be pooled for reuse but never leased to two snakes at once:
-    // same-size visible snakes would otherwise clear and redraw
-    // each other's phase. Hidden snakes release their lease.
-    var rectSnakeBitmapPool = [];
-    function trimRectSnakeBitmapPool() {
-        var max = Math.max(8, Math.min(16, CFG.cacheMax || 64));
-        while (rectSnakeBitmapPool.length > max) {
-            var evicted = false;
-            for (var i = 0; i < rectSnakeBitmapPool.length; i++) {
-                if (!rectSnakeBitmapPool[i].owner) {
-                    rectSnakeBitmapPool.splice(i, 1);
-                    evicted = true;
-                    break;
-                }
-            }
-            if (!evicted) return;
-        }
-    }
-    function releaseRectSnakeBitmap(owner) {
-        var entry = owner && owner._snakeBitmapEntry;
-        if (entry && entry.owner === owner) entry.owner = null;
-        if (owner) owner._snakeBitmapEntry = null;
-        trimRectSnakeBitmapPool();
-    }
-    function acquireRectSnakeBitmap(owner, bw, bh) {
-        var key = bw + 'x' + bh;
-        var current = owner._snakeBitmapEntry;
-        if (current && current.owner === owner && current.key === key) {
-            return current.bitmap;
-        }
-        releaseRectSnakeBitmap(owner);
-        for (var i = 0; i < rectSnakeBitmapPool.length; i++) {
-            var entry = rectSnakeBitmapPool[i];
-            if (!entry.owner && entry.key === key) {
-                entry.owner = owner;
-                owner._snakeBitmapEntry = entry;
-                rectSnakeBitmapPool.splice(i, 1);
-                rectSnakeBitmapPool.push(entry);
-                return entry.bitmap;
-            }
-        }
-        trimRectSnakeBitmapPool();
-        var created = { key: key, bitmap: new Bitmap(bw, bh), owner: owner };
-        rectSnakeBitmapPool.push(created);
-        owner._snakeBitmapEntry = created;
-        return created.bitmap;
-    }
     function Sprite_DoctrineRectSnake() { this.initialize.apply(this, arguments); }
     Sprite_DoctrineRectSnake.prototype = Object.create(Sprite.prototype);
     Sprite_DoctrineRectSnake.prototype.constructor = Sprite_DoctrineRectSnake;
@@ -1179,7 +1107,6 @@
         this._rectW = 64; this._rectH = 32;
         this._targetX = 0; this._targetY = 0;
         this._glide = this._opts.glide != null ? this._opts.glide : 0.36;
-        this._snakeBitmapEntry = null;
         this.visible = false;
     };
     Sprite_DoctrineRectSnake.prototype.setOptions = function(opts) {
@@ -1216,20 +1143,15 @@
         this.visible = true;
         this._redraw();
     };
-    Sprite_DoctrineRectSnake.prototype.hide = function() {
-        this.visible = false;
-        releaseRectSnakeBitmap(this);
-    };
-    Sprite_DoctrineRectSnake.prototype.destroy = function(options) {
-        releaseRectSnakeBitmap(this);
-        if (Sprite.prototype.destroy) {
-            return Sprite.prototype.destroy.call(this, options);
-        }
-    };
+    Sprite_DoctrineRectSnake.prototype.hide = function() { this.visible = false; };
     Sprite_DoctrineRectSnake.prototype._redraw = function() {
         var bw = Math.max(12, Math.round(this._rectW));
         var bh = Math.max(12, Math.round(this._rectH));
-        this.bitmap = acquireRectSnakeBitmap(this, bw, bh);
+        if (!this.bitmap || this.bitmap.width !== bw || this.bitmap.height !== bh) {
+            this.bitmap = sharedCache.get('snakeBmp|' + bw + 'x' + bh, function() {
+                return new Bitmap(bw, bh);
+            });
+        }
         var bmp = this.bitmap;
         bmp.clear();
         var speed = this._opts.speed != null ? this._opts.speed : CFG.snakeSpeed;
