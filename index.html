@@ -21,6 +21,33 @@
         <script type="text/javascript" src="js/rpg_sprites.js"></script>
         <script type="text/javascript" src="js/rpg_windows.js"></script>
         <script type="text/javascript" src="js/plugins.js"></script>
+        <script type="text/javascript">
+        // DevTools plugin toggles (DevMode only; DoctrineCore/DevTools locked).
+        (function() {
+            try {
+                var devTools = null;
+                for (var i = 0; i < $plugins.length; i++) {
+                    if ($plugins[i].name === 'DevTools') devTools = $plugins[i];
+                }
+                if (!devTools || !devTools.status || !devTools.parameters ||
+                        String(devTools.parameters.DevMode).toLowerCase() !== 'true' ||
+                        !window.localStorage) return;
+                var saved = JSON.parse(window.localStorage.getItem(
+                    'calico.devtools.v1') || 'null');
+                var overrides = saved && saved.pluginOverrides;
+                if (!overrides || typeof overrides !== 'object') return;
+                for (var j = 0; j < $plugins.length; j++) {
+                    var plugin = $plugins[j];
+                    if (plugin.name === 'DevTools' ||
+                            plugin.name === 'DoctrineCore') continue;
+                    if (Object.prototype.hasOwnProperty.call(
+                            overrides, plugin.name)) {
+                        plugin.status = !!overrides[plugin.name];
+                    }
+                }
+            } catch (e) {}
+        })();
+        </script>
         <script type="text/javascript" src="js/main.js"></script>
     </body>
 </html>

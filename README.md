@@ -98,7 +98,7 @@ A pooled particle engine built in phases, designed for zero leaks across scene t
 - **CameraControl / BetterCamera** — smooth eased camera follow with pan, offset, and zoom (0.5×–2.5×).
 - **CustomResolution** — 960×540 default, optional fullscreen, window resizing.
 - **DynamicLightning** *(present, not currently enabled)* — dynamic lighting, character shadows, and region-based occlusion (`$sun`, `$night`, `$dark`, `$light`).
-- **DevFastStart** — development helper: skip title, instant fades, auto-continue. For testing only.
+- **DevTools** — F1 development menu, persistent FPS, skip/fast-start tools. DevMode only.
 
 The repository also carries a few stock/third-party plugins flagged with a `[legacy]` filename prefix ([legacy]AltMenuScreen, [legacy]AltSaveScreen, [legacy]EnemyBook, [legacy]ItemBook, [legacy]TitleCommandPosition, [legacy]WeaponSkill, [legacy]SimpleMsgSideView, [legacy]TDDP_PixelPerfect, [legacy]TallCharacters, [legacy]BattleCamera) that are not part of the active plugin list; DynamicLightning is registered disabled and flagged [legacy] in its description; CalicoPixelGrid is the active pixel-grid plugin.
 

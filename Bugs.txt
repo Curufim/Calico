@@ -5,9 +5,9 @@ Current unresolved issues only. Partial, design-held, conditional, and open entr
 Resolved, fixed, accepted/wontfix, and historical archive: bugs[FIXED].txt.
 Unresolved entries (29): C10, M9, M15, M17, M24, m1, m2, m4, m5, m6, m9, m16, m17, N8, N13, N49, N50, N52, N55, N56, N57, N58, N64, N72, N79, N84, N97, N98, N99.
 
-C10. DevFastStart enabled with destructive defaults
+C10. DevTools enabled with destructive defaults
   STATUS: DESIGN-HELD 2026-12-21: DevMode gate fixed (defaults false, explicit false disables); registered DevMode:true is intentional dev posture, flip/remove before release.
-  Location: js/plugins.js:28; DevFastStart.js:92-127, :155-169.
+  Location: js/plugins.js; DevTools.js.
   Mechanism: SkipTitle + AutoGameOver + AutoNewGameAfterGameOver all true. No title/load/options;
              game over instantly starts fresh new game. Header says testing only. Release blocker,
              harmless in dev.
