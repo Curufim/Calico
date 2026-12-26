@@ -428,103 +428,31 @@
     var TARGET_DIM_DESAT    = 0.80;
     var TARGET_DIM_TINT     = 0x8a8a8a;
 
-    function isEnemyBattler(battler) {
-        return !!(battler && battler.isEnemy && battler.isEnemy());
-    }
-
-    function actionDimContext(scene) {
-        if (!scene || scene._phase !== 'turn_queue') return null;
-        var step = scene._activeStep;
-        var queued = (!step && Array.isArray(scene._turnQueue) &&
-            scene._turnQueue.length > 0) ? scene._turnQueue[0] : null;
-        // Bridge the one-frame handoffs think -> execute and
-        // execute -> counter -> execute so dimming does not pulse
-        // back toward full opacity between participant sets.
-        if (queued && (queued.kind === 'action_execute' ||
-                queued.kind === 'counter_attack')) {
-            step = queued;
+    // Selector phase 1: participant/dimming and turn-ownership
+    // interpretation lives in BattleEngine. BattleUI consumes the
+    // resulting presentation facts and owns only layout, animation,
+    // opacity/desaturation values, and rendering.
+    function battlePresentation(scene) {
+        if (!window.BattlePresentationSelector ||
+                typeof BattlePresentationSelector.select !== 'function') {
+            throw new Error('[BattleUI] BattlePresentationSelector ' +
+                'is required; BattleEngine must load before BattleUI.');
         }
-        if (!step) return null;
-
-        if (step.kind === 'counter_attack') {
-            if (!step.counterer || !step.originalAttacker) return null;
-            return {
-                active: true,
-                caster: step.counterer,
-                targets: [step.originalAttacker]
-            };
-        }
-
-        if (step.kind === 'action_select_target') {
-            var thinkCaster = step.battler || scene._currentBattler;
-            if (step._forcedTarget) {
-                return {
-                    active: true,
-                    caster: thinkCaster,
-                    targets: [step._forcedTarget]
-                };
-            }
-            var chosen = step._chosenAction;
-            if ((isEnemyBattler(thinkCaster) ||
-                    (thinkCaster && thinkCaster._isPixie)) && chosen &&
-                    chosen.type !== 'flee' && chosen.type !== 'escape') {
-                return {
-                    active: true,
-                    caster: thinkCaster,
-                    targets: Array.isArray(chosen.targets) ?
-                        chosen.targets.slice() : []
-                };
-            }
-            return null;
-        }
-
-        if (step.kind !== 'action_execute') return null;
-        var action = step.action || scene._pendingAction;
-        if (!action || action.type === 'flee' ||
-                action.type === 'escape') return null;
-        var caster = step.battler || action.attacker ||
-            scene._currentBattler;
-        // Enemy actions dim from think through execution. Counter
-        // and forced actions carry the same participant rule even
-        // when the acting battler is an actor; ordinary actor
-        // execution retains its existing post-selection restore.
-        if (!isEnemyBattler(caster) && action.source !== 'counter' &&
-                !action._dimParticipants) return null;
-        return {
-            active: true,
-            caster: caster,
-            targets: Array.isArray(action.targets) ?
-                action.targets.slice() : []
-        };
+        return BattlePresentationSelector.select(scene);
     }
 
     function targetDimContext(scene) {
-        var actionCtx = actionDimContext(scene);
-        if (actionCtx) return actionCtx;
-        var pool = (scene && scene._targetPool) || [];
-        var active = !!(scene && pool.length > 0 &&
-            (scene._phase === 'target_select' ||
-             (scene._phase === 'turn_queue' && scene._activeStep &&
-              scene._activeStep.kind === 'action_select_target')));
-        var caster = null;
-        if (scene) {
-            caster = (scene._phase === 'turn_queue' && scene._activeStep &&
-                scene._activeStep.battler) ? scene._activeStep.battler :
-                scene._currentBattler;
-        }
-        var targets = [];
-        if (active) {
-            targets = scene._targetAllMode ? pool.slice() :
-                [pool[scene._targetIndex]].filter(Boolean);
-        }
-        return { active: active, caster: caster, targets: targets };
+        return battlePresentation(scene).participantDimming;
     }
 
     function isTargetDimParticipant(ctx, battler) {
-        return !!(ctx && ctx.active && battler &&
-            (battler === ctx.caster || ctx.targets.indexOf(battler) >= 0));
+        return BattlePresentationSelector.isParticipant(ctx, battler);
     }
 
+    // Compatibility for BattleEnemyHealth/PixieBattle consumers.
+    // New presentation code should consume BattlePresentationSelector
+    // facts directly; these aliases preserve existing behavior while
+    // later selector phases migrate remaining consumers.
     window.BattleTargetDimContext = targetDimContext;
     window.BattleTargetDimParticipant = isTargetDimParticipant;
 
@@ -1668,16 +1596,8 @@
         var ann = BattleManager.announcement ? BattleManager.announcement() : { name: '', action: '', timer: 0 };
         var introDone = !(BattleManager.isIntroRevealDone && !BattleManager.isIntroRevealDone());
         var scene = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
-        var selectingBattler = null;
-        if (scene && scene._pendingTargetAction &&
-                scene._targetPool && scene._targetPool.length > 0) {
-            if (scene._phase === 'turn_queue' && scene._activeStep &&
-                    scene._activeStep.kind === 'action_select_target') {
-                selectingBattler = scene._activeStep.battler;
-            } else if (scene._phase === 'target_select') {
-                selectingBattler = scene._currentBattler;
-            }
-        }
+        var selectingBattler = scene ?
+            battlePresentation(scene).selectingBattler : null;
         var partyChoosingTarget = !!(selectingBattler &&
             selectingBattler.isActor && selectingBattler.isActor());
         var shouldShow = !!(introDone &&
@@ -2998,7 +2918,7 @@
         });
 
         if (!scene) return;
-        var actor = scene._currentBattler;
+        var actor = battlePresentation(scene).turnOwner;
         if (scene._subMenuWindow && scene._subMenuWindow.visible &&
                 scene._subMenuWindow._getSelectedEntry && actor) {
             var entry = scene._subMenuWindow._getSelectedEntry();
@@ -3089,7 +3009,7 @@
         }
 
         var scene = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
-        var current = scene ? scene._currentBattler : null;
+        var current = scene ? battlePresentation(scene).turnOwner : null;
         var activeActor = this._highlightedActor ||
             (current && current.isActor && current.isActor() && current.isAlive() ? current : null);
         var targetActors = [];
@@ -4372,7 +4292,7 @@
     };
 
     Scene_Battle.prototype.onCommandSubmenu = function(type) {
-        var actor = this._currentBattler;
+        var actor = battlePresentation(this).turnOwner;
         if (type === 'items' && actor && actor.hasUsedItemThisTurn && actor.hasUsedItemThisTurn()) {
             DoctrineCore.audio.buzzer();
             if (typeof this.openCommandMenu === 'function') {
@@ -4423,11 +4343,7 @@
     };
 
     Scene_Battle.prototype._isAllySelectionActive = function() {
-        if (this._phase === 'command' || this._phase === 'target_select') {
-            return true;
-        }
-        return this._phase === 'turn_queue' &&
-            !!(this._activeStep && this._activeStep.kind === 'action_select_target');
+        return battlePresentation(this).allySelectionActive;
     };
 
     Scene_Battle.prototype._applyBattlerDim = function(sp, state, factor, desat, tint) {
@@ -4453,20 +4369,15 @@
     };
 
     Scene_Battle.prototype._updateAllyTurnHighlightAndDimming = function() {
-        var actor = this._currentBattler;
-        var isAllyTurn = !!(actor && actor.isActor && actor.isActor() && actor.isAlive());
-        var inSelectionPhase = this._isAllySelectionActive();
-        var activeHighlightAlly = (isAllyTurn && inSelectionPhase) ? actor : null;
-        var turnBattler = (actor && !actor._isPixie &&
-            this._phase !== 'end' &&
-            (!actor.isAlive || actor.isAlive()) &&
-            (!actor.hasFled || !actor.hasFled())) ? actor : null;
+        var presentation = battlePresentation(this);
+        var activeHighlightAlly = presentation.activeHighlightAlly;
+        var turnBattler = presentation.turnHighlightBattler;
 
         if (this._partyStatusWindow && this._partyStatusWindow.setHighlightedActor) {
             this._partyStatusWindow.setHighlightedActor(activeHighlightAlly);
         }
 
-        var dimCtx = targetDimContext(this);
+        var dimCtx = presentation.participantDimming;
         var members = $gameParty.battleMembers ? $gameParty.battleMembers() : [];
         for (var i = 0; i < members.length; i++) {
             var member = members[i];

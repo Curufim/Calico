@@ -5323,6 +5323,171 @@
         };
     }
 
+    // ================================================================
+    // Battle presentation selector (phase 1)
+    // BattleEngine owns battle-state interpretation. BattleUI and
+    // other presentation plugins consume these facts instead of
+    // reconstructing participant, dimming, and turn-ownership rules
+    // from Scene_Battle internals. Later selector phases can add
+    // target-selection, boss, gauge, and status facts here without
+    // changing the consumer boundary.
+    // ================================================================
+    function selectorIsEnemy(battler) {
+        return !!(battler && battler.isEnemy && battler.isEnemy());
+    }
+
+    function selectorParticipantDimming(scene) {
+        function inactive(caster) {
+            return {
+                active: false,
+                caster: caster || null,
+                targets: [],
+                participants: []
+            };
+        }
+        if (!scene) return inactive(null);
+
+        if (scene._phase === 'turn_queue') {
+            var step = scene._activeStep;
+            var queued = (!step && Array.isArray(scene._turnQueue) &&
+                scene._turnQueue.length > 0) ? scene._turnQueue[0] : null;
+            // Bridge one-frame handoffs think -> execute and
+            // execute -> counter -> execute so dimming does not pulse
+            // back toward full opacity between participant sets.
+            if (queued && (queued.kind === 'action_execute' ||
+                    queued.kind === 'counter_attack')) {
+                step = queued;
+            }
+
+            if (step && step.kind === 'counter_attack') {
+                if (step.counterer && step.originalAttacker) {
+                    return {
+                        active: true,
+                        caster: step.counterer,
+                        targets: [step.originalAttacker],
+                        participants: [step.counterer,
+                            step.originalAttacker]
+                    };
+                }
+            } else if (step && step.kind === 'action_select_target') {
+                var thinkCaster = step.battler || scene._currentBattler;
+                if (step._forcedTarget) {
+                    return {
+                        active: true,
+                        caster: thinkCaster,
+                        targets: [step._forcedTarget],
+                        participants: [thinkCaster, step._forcedTarget]
+                    };
+                }
+                var chosen = step._chosenAction;
+                if ((selectorIsEnemy(thinkCaster) ||
+                        (thinkCaster && thinkCaster._isPixie)) && chosen &&
+                        chosen.type !== 'flee' &&
+                        chosen.type !== 'escape') {
+                    var chosenTargets = Array.isArray(chosen.targets) ?
+                        chosen.targets.slice() : [];
+                    return {
+                        active: true,
+                        caster: thinkCaster,
+                        targets: chosenTargets,
+                        participants: [thinkCaster].concat(chosenTargets)
+                    };
+                }
+            } else if (step && step.kind === 'action_execute') {
+                var action = step.action || scene._pendingAction;
+                if (action && action.type !== 'flee' &&
+                        action.type !== 'escape') {
+                    var caster = step.battler || action.attacker ||
+                        scene._currentBattler;
+                    // Enemy actions dim from think through execution.
+                    // Counter and forced actions carry the same rule
+                    // for actors; ordinary actor execution retains
+                    // its post-selection restore.
+                    if (selectorIsEnemy(caster) ||
+                            action.source === 'counter' ||
+                            action._dimParticipants) {
+                        var actionTargets = Array.isArray(action.targets) ?
+                            action.targets.slice() : [];
+                        return {
+                            active: true,
+                            caster: caster,
+                            targets: actionTargets,
+                            participants: [caster].concat(actionTargets)
+                        };
+                    }
+                }
+            }
+        }
+
+        var pool = scene._targetPool || [];
+        var selecting = pool.length > 0 &&
+            (scene._phase === 'target_select' ||
+             (scene._phase === 'turn_queue' && scene._activeStep &&
+              scene._activeStep.kind === 'action_select_target'));
+        var selectionCaster = (scene._phase === 'turn_queue' &&
+            scene._activeStep && scene._activeStep.battler) ?
+            scene._activeStep.battler : scene._currentBattler;
+        if (!selecting) return inactive(selectionCaster);
+        var selectionTargets = scene._targetAllMode ? pool.slice() :
+            [pool[scene._targetIndex]].filter(Boolean);
+        return {
+            active: true,
+            caster: selectionCaster,
+            targets: selectionTargets,
+            participants: [selectionCaster].concat(selectionTargets)
+        };
+    }
+
+    function selectBattlePresentation(scene) {
+        var turnOwner = scene ? (scene._currentBattler || null) : null;
+        var selectingBattler = null;
+        if (scene && scene._pendingTargetAction &&
+                scene._targetPool && scene._targetPool.length > 0) {
+            if (scene._phase === 'turn_queue' && scene._activeStep &&
+                    scene._activeStep.kind === 'action_select_target') {
+                selectingBattler = scene._activeStep.battler || null;
+            } else if (scene._phase === 'target_select') {
+                selectingBattler = turnOwner;
+            }
+        }
+        var allySelectionActive = !!(scene &&
+            (scene._phase === 'command' ||
+             scene._phase === 'target_select' ||
+             (scene._phase === 'turn_queue' && scene._activeStep &&
+              scene._activeStep.kind === 'action_select_target')));
+        var isAllyTurn = !!(turnOwner && turnOwner.isActor &&
+            turnOwner.isActor() && turnOwner.isAlive());
+        var participantDimming = selectorParticipantDimming(scene);
+        Object.freeze(participantDimming.targets);
+        Object.freeze(participantDimming.participants);
+        Object.freeze(participantDimming);
+        return Object.freeze({
+            phase: scene ? (scene._phase || null) : null,
+            turnOwner: turnOwner,
+            selectingBattler: selectingBattler,
+            allySelectionActive: allySelectionActive,
+            activeHighlightAlly: (isAllyTurn && allySelectionActive) ?
+                turnOwner : null,
+            turnHighlightBattler: (turnOwner && !turnOwner._isPixie &&
+                scene && scene._phase !== 'end' &&
+                (!turnOwner.isAlive || turnOwner.isAlive()) &&
+                (!turnOwner.hasFled || !turnOwner.hasFled())) ?
+                turnOwner : null,
+            participantDimming: participantDimming
+        });
+    }
+
+    function selectorIsParticipant(dimming, battler) {
+        return !!(dimming && dimming.active && battler &&
+            dimming.participants.indexOf(battler) >= 0);
+    }
+
+    var BattlePresentationSelector = Object.freeze({
+        select: selectBattlePresentation,
+        isParticipant: selectorIsParticipant
+    });
+    window.BattlePresentationSelector = BattlePresentationSelector;
+
     window.Scene_Battle = Scene_Battle;
     window.BattleCTB = BattleCTB;
     window.BattleField = BattleField;
@@ -5361,7 +5526,9 @@
         rollDamageStyle: rollDamageStyle,
         styleMultiplier: styleMultiplier,
         getCounterStanceForBattler: getCounterStanceForBattler,
-        queueRank: battleHudQueueRank
+        queueRank: battleHudQueueRank,
+        presentationSelector: BattlePresentationSelector,
+        selectPresentation: selectBattlePresentation
     };
 
     window.BattleEngine = engineApi;
