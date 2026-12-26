@@ -2558,6 +2558,12 @@
     };
 
     Scene_Battle.prototype.update = function() {
+        // Presentation facts are cached for one update segment:
+        // child/HUD updates share the snapshot taken after this
+        // invalidation, then the phase mutation below invalidates
+        // again so post-update wrappers (target input, dimming)
+        // observe the settled state instead of the pre-phase one.
+        invalidateBattlePresentationCache();
         if (this._updateHitStop()) return;
 
         this._updateScreenShake();
@@ -2580,6 +2586,7 @@
         // N81: after the phase update applied any lethal hit,
         // stop beam sequences whose target died or fled.
         updateBeamSequenceHandles(this);
+        invalidateBattlePresentationCache();
     };
 
     Scene_Battle.prototype._buildTurnQueueForBattler = function(battler) {
@@ -5176,6 +5183,7 @@
 
     Scene_Battle.prototype.endBattle = function(result) {
         if (this._phase === 'end') return;
+        invalidateBattlePresentationCache();
         this._endResult = result;
         this._phase = 'end';
         this._outroTimer = 20;
@@ -5187,6 +5195,7 @@
         if (result === 'victory' || result === 'escape') {
             AudioManager.fadeOutBgm(1);
         }
+        invalidateBattlePresentationCache();
     };
 
     Scene_Battle.prototype.updateEndPhase = function() {
@@ -5352,7 +5361,83 @@
     // send intents through the dispatcher below; BattleEngine
     // validates the current state before routing an intent to the
     // existing command/submenu/target execution hooks.
+    //
+    // Frame cache: profiling showed consumers reconstructing the
+    // full presentation roughly twenty times per battle update,
+    // re-reading actor parameters (and therefore relic totals)
+    // hundreds of times. Facts are now built once per update
+    // segment and shared by identity. Scene_Battle.update
+    // invalidates before child updates and again after the phase
+    // mutation; input dispatch invalidates before validation and
+    // after its hook runs; endBattle invalidates around the phase
+    // change. The Graphics.frameCount key also drops snapshots
+    // taken outside an update (render/interpolation, modal
+    // dialogue) on the next rendered frame. Code that mutates
+    // battle state outside those boundaries and immediately reads
+    // presentation facts must call
+    // BattlePresentationSelector.invalidateCache() first.
     // ================================================================
+    var _selectorCacheEpoch = 0;
+    var _selectorCache = {
+        scene: null,
+        frame: null,
+        epoch: -1,
+        presentation: null,
+        rankedBattlers: null,
+        battlerIdentities: [],
+        battlerFacts: []
+    };
+
+    function invalidateBattlePresentationCache() {
+        _selectorCacheEpoch++;
+        _selectorCache.scene = null;
+        _selectorCache.frame = null;
+        _selectorCache.epoch = -1;
+        _selectorCache.presentation = null;
+        _selectorCache.rankedBattlers = null;
+        _selectorCache.battlerIdentities.length = 0;
+        _selectorCache.battlerFacts.length = 0;
+    }
+
+    function selectorFrameCount() {
+        return (typeof Graphics !== 'undefined' && Graphics &&
+            isFinite(Graphics.frameCount)) ?
+            Graphics.frameCount : null;
+    }
+
+    function selectorCacheIsValid(scene, frame) {
+        return !!(scene && frame !== null &&
+            _selectorCache.scene === scene &&
+            _selectorCache.frame === frame &&
+            _selectorCache.epoch === _selectorCacheEpoch);
+    }
+
+    function selectorCacheBegin(scene, frame) {
+        _selectorCache.scene = scene;
+        _selectorCache.frame = frame;
+        _selectorCache.epoch = _selectorCacheEpoch;
+        _selectorCache.presentation = null;
+        _selectorCache.rankedBattlers = null;
+        _selectorCache.battlerIdentities.length = 0;
+        _selectorCache.battlerFacts.length = 0;
+    }
+
+    function selectorCurrentBattleScene() {
+        if (typeof SceneManager === 'undefined' || !SceneManager ||
+                !SceneManager._scene ||
+                typeof Scene_Battle !== 'function') {
+            return null;
+        }
+        return SceneManager._scene instanceof Scene_Battle ?
+            SceneManager._scene : null;
+    }
+
+    function selectorCachedPresentation(scene) {
+        var frame = selectorFrameCount();
+        return selectorCacheIsValid(scene, frame) ?
+            _selectorCache.presentation : null;
+    }
+
     function selectorIsEnemy(battler) {
         return !!(battler && battler.isEnemy && battler.isEnemy());
     }
@@ -5435,8 +5520,10 @@
         return 'normal';
     }
 
-    function selectorRankedBattlers() {
-        return selectorBattleMembers().concat(selectorTroopMembers())
+    function selectorRankedBattlers(members) {
+        var pool = members || selectorBattleMembers()
+            .concat(selectorTroopMembers());
+        return pool.slice()
             .filter(function(battler) {
                 return battler && battler.isAlive && battler.isAlive() &&
                     (!battler.hasFled || !battler.hasFled());
@@ -5479,9 +5566,16 @@
         });
     }
 
-    function selectorBattlerFacts(battler, rankedBattlers) {
+    function selectorBattlerFacts(battler, rankedBattlers, factCache) {
+        if (factCache) {
+            var cachedIndex = factCache.identities.indexOf(battler);
+            if (cachedIndex >= 0) {
+                return factCache.facts[cachedIndex];
+            }
+        }
+        var facts;
         if (!battler) {
-            return Object.freeze({
+            facts = Object.freeze({
                 battler: null,
                 actorId: 0,
                 enemyId: 0,
@@ -5517,7 +5611,7 @@
                 basicAttackSkill: null,
                 itemUsedThisTurn: false
             });
-        }
+        } else {
         var hp = selectorNumber(battler.hp);
         var mhp = selectorNumber(battler.mhp);
         var mp = selectorNumber(battler.mp);
@@ -5561,7 +5655,7 @@
         var partyStatusIcons = states.filter(function(state) {
             return state.iconIndex > 0 && state.id !== 1;
         }).map(function(state) { return state.iconIndex; });
-        return Object.freeze({
+        facts = Object.freeze({
             battler: battler,
             actorId: selectorNumber(battler._actorId),
             enemyId: selectorNumber(battler._enemyId),
@@ -5602,11 +5696,38 @@
             itemUsedThisTurn: !!(battler.hasUsedItemThisTurn &&
                 battler.hasUsedItemThisTurn())
         });
+        }
+        if (factCache) {
+            factCache.identities.push(battler);
+            factCache.facts.push(facts);
+        }
+        return facts;
     }
 
-    function selectorBossFacts(scene, rankedBattlers) {
-        var boss = selectorFindBoss();
-        var facts = selectorBattlerFacts(boss, rankedBattlers);
+    function selectorBossFacts(scene, rankedBattlers, factCache,
+            troopFacts) {
+        var boss = null;
+        var facts = null;
+        if (troopFacts) {
+            // Reuse the troop snapshot: boss identity, liveness and
+            // max HP were already read for the troop fact list.
+            var bossFacts = troopFacts.filter(function(entry) {
+                return entry && entry.battler && entry.alive &&
+                    entry.isBoss;
+            }).sort(function(a, b) {
+                return b.mhp - a.mhp;
+            });
+            facts = bossFacts[0] || null;
+            boss = facts ? facts.battler : null;
+            if (!facts) {
+                facts = selectorBattlerFacts(
+                    null, rankedBattlers, factCache);
+            }
+        } else {
+            boss = selectorFindBoss();
+            facts = selectorBattlerFacts(
+                boss, rankedBattlers, factCache);
+        }
         return Object.freeze({
             active: !!boss,
             battler: boss,
@@ -5632,9 +5753,11 @@
         });
     }
 
-    function selectorBattlerFactList(members, rankedBattlers) {
+    function selectorBattlerFactList(members, rankedBattlers,
+            factCache) {
         return Object.freeze(members.map(function(member) {
-            return selectorBattlerFacts(member, rankedBattlers);
+            return selectorBattlerFacts(
+                member, rankedBattlers, factCache);
         }));
     }
 
@@ -5699,13 +5822,22 @@
                 result.mp += Math.max(0, value);
             }
         }
-        var targetFacts = selectorBattlerFacts(target);
+        // Only max HP/MP are needed here; building full battler
+        // facts for every preview target re-read every parameter.
+        var targetMhp = null;
+        var targetMmp = null;
         (obj.effects || []).forEach(function(effect) {
             if (effect.code === 11) {
-                result.hp += Math.round(targetFacts.mhp *
+                if (targetMhp === null) {
+                    targetMhp = selectorNumber(target.mhp);
+                }
+                result.hp += Math.round(targetMhp *
                     (effect.value1 || 0) + (effect.value2 || 0));
             } else if (effect.code === 12) {
-                result.mp += Math.round(targetFacts.mmp *
+                if (targetMmp === null) {
+                    targetMmp = selectorNumber(target.mmp);
+                }
+                result.mp += Math.round(targetMmp *
                     (effect.value1 || 0) + (effect.value2 || 0));
             }
         });
@@ -5951,7 +6083,8 @@
         };
     }
 
-    function selectBattlePresentation(scene) {
+    function buildBattlePresentation(scene, factCache,
+            rankedBattlers) {
         var turnOwner = scene ? (scene._currentBattler || null) : null;
         var inputBattler = selectorInputBattler(scene);
         var targetSelection = selectorTargetSelection(scene);
@@ -5971,44 +6104,178 @@
         var partyMembers = selectorPartyMembers();
         var battleMembers = selectorBattleMembers();
         var troopMembers = selectorTroopMembers();
-        var rankedBattlers = selectorRankedBattlers();
-        return Object.freeze({
-            phase: scene ? (scene._phase || null) : null,
-            turnOwner: turnOwner,
-            turnOwnerFacts: selectorBattlerFacts(
-                turnOwner, rankedBattlers),
-            inputBattler: inputBattler,
-            selectingBattler: selectingBattler,
-            partyChoosingTarget: selectorIsActor(selectingBattler),
-            allySelectionActive: allySelectionActive,
-            commandAvailable: selectorCommandAvailable(
-                scene, inputBattler, targetSelection),
-            targetSelection: targetSelection,
-            activeHighlightAlly: (isAllyTurn && allySelectionActive) ?
-                turnOwner : null,
-            turnHighlightBattler: (turnOwner && !turnOwner._isPixie &&
-                scene && scene._phase !== 'end' &&
-                (!turnOwner.isAlive || turnOwner.isAlive()) &&
-                (!turnOwner.hasFled || !turnOwner.hasFled())) ?
-                turnOwner : null,
-            participantDimming: participantDimming,
-            partyMembers: Object.freeze(partyMembers),
-            battleMembers: Object.freeze(battleMembers),
-            troopMembers: Object.freeze(troopMembers),
-            party: selectorBattlerFactList(
-                partyMembers, rankedBattlers),
-            battleParty: selectorBattlerFactList(
-                battleMembers, rankedBattlers),
-            troop: selectorBattlerFactList(
-                troopMembers, rankedBattlers),
-            boss: selectorBossFacts(scene, rankedBattlers),
-            partyTp: selectorPartyTpFacts(),
-            announcement: selectorAnnouncementFacts(),
-            introRevealDone: selectorIntroRevealDone(),
-            comboTotal: selectorComboTotal(),
-            canEscape: selectorCanEscape(),
-            submenuPreview: selectorSubmenuPreview(scene, turnOwner)
-        });
+        if (!rankedBattlers) {
+            rankedBattlers = selectorRankedBattlers(
+                battleMembers.concat(troopMembers));
+        }
+        var partyFacts = selectorBattlerFactList(
+            partyMembers, rankedBattlers, factCache);
+        var battlePartyFacts = selectorBattlerFactList(
+            battleMembers, rankedBattlers, factCache);
+        var troopFacts = selectorBattlerFactList(
+            troopMembers, rankedBattlers, factCache);
+        return {
+            presentation: Object.freeze({
+                phase: scene ? (scene._phase || null) : null,
+                turnOwner: turnOwner,
+                turnOwnerFacts: selectorBattlerFacts(
+                    turnOwner, rankedBattlers, factCache),
+                inputBattler: inputBattler,
+                selectingBattler: selectingBattler,
+                partyChoosingTarget: selectorIsActor(selectingBattler),
+                allySelectionActive: allySelectionActive,
+                commandAvailable: selectorCommandAvailable(
+                    scene, inputBattler, targetSelection),
+                targetSelection: targetSelection,
+                activeHighlightAlly: (isAllyTurn &&
+                    allySelectionActive) ? turnOwner : null,
+                turnHighlightBattler: (turnOwner &&
+                    !turnOwner._isPixie && scene &&
+                    scene._phase !== 'end' &&
+                    (!turnOwner.isAlive || turnOwner.isAlive()) &&
+                    (!turnOwner.hasFled || !turnOwner.hasFled())) ?
+                    turnOwner : null,
+                participantDimming: participantDimming,
+                partyMembers: Object.freeze(partyMembers),
+                battleMembers: Object.freeze(battleMembers),
+                troopMembers: Object.freeze(troopMembers),
+                party: partyFacts,
+                battleParty: battlePartyFacts,
+                troop: troopFacts,
+                boss: selectorBossFacts(
+                    scene, rankedBattlers, factCache, troopFacts),
+                partyTp: selectorPartyTpFacts(),
+                announcement: selectorAnnouncementFacts(),
+                introRevealDone: selectorIntroRevealDone(),
+                comboTotal: selectorComboTotal(),
+                canEscape: selectorCanEscape(),
+                submenuPreview: selectorSubmenuPreview(
+                    scene, turnOwner)
+            }),
+            rankedBattlers: rankedBattlers
+        };
+    }
+
+    function selectBattlePresentation(scene) {
+        var frame = selectorFrameCount();
+        if (!scene || frame === null) {
+            return buildBattlePresentation(scene, {
+                identities: [],
+                facts: []
+            }, null).presentation;
+        }
+        if (selectorCacheIsValid(scene, frame)) {
+            if (_selectorCache.presentation) {
+                return _selectorCache.presentation;
+            }
+        } else {
+            selectorCacheBegin(scene, frame);
+        }
+        var built = buildBattlePresentation(scene, {
+            identities: _selectorCache.battlerIdentities,
+            facts: _selectorCache.battlerFacts
+        }, _selectorCache.rankedBattlers);
+        _selectorCache.rankedBattlers = built.rankedBattlers;
+        _selectorCache.presentation = built.presentation;
+        return built.presentation;
+    }
+
+    function selectorBattlerPresentation(battler) {
+        var scene = selectorCurrentBattleScene();
+        var frame = selectorFrameCount();
+        if (!scene || frame === null) {
+            return selectorBattlerFacts(battler);
+        }
+        if (!selectorCacheIsValid(scene, frame)) {
+            selectorCacheBegin(scene, frame);
+        }
+        if (!_selectorCache.rankedBattlers) {
+            _selectorCache.rankedBattlers =
+                selectorRankedBattlers();
+        }
+        return selectorBattlerFacts(
+            battler, _selectorCache.rankedBattlers, {
+                identities: _selectorCache.battlerIdentities,
+                facts: _selectorCache.battlerFacts
+            });
+    }
+
+    function selectorIsBossPresentation(battler) {
+        var scene = selectorCurrentBattleScene();
+        var presentation = scene ?
+            selectorCachedPresentation(scene) : null;
+        if (presentation) {
+            var lists = [presentation.party,
+                presentation.battleParty, presentation.troop];
+            for (var i = 0; i < lists.length; i++) {
+                for (var j = 0; j < lists[i].length; j++) {
+                    if (lists[i][j].battler === battler) {
+                        return lists[i][j].isBoss;
+                    }
+                }
+            }
+        }
+        return selectorIsBoss(battler);
+    }
+
+    function selectorFindBossPresentation() {
+        var scene = selectorCurrentBattleScene();
+        var presentation = scene ?
+            selectorCachedPresentation(scene) : null;
+        return presentation ? presentation.boss.battler :
+            selectorFindBoss();
+    }
+
+    function selectorBossPresentation(scene) {
+        var presentation = scene ?
+            selectorCachedPresentation(scene) : null;
+        if (presentation) return presentation.boss;
+        var frame = selectorFrameCount();
+        if (scene && frame !== null &&
+                selectorCacheIsValid(scene, frame)) {
+            if (!_selectorCache.rankedBattlers) {
+                _selectorCache.rankedBattlers =
+                    selectorRankedBattlers();
+            }
+            return selectorBossFacts(
+                scene, _selectorCache.rankedBattlers, {
+                    identities: _selectorCache.battlerIdentities,
+                    facts: _selectorCache.battlerFacts
+                });
+        }
+        return selectorBossFacts(scene);
+    }
+
+    function selectorPartyTpPresentation() {
+        var scene = selectorCurrentBattleScene();
+        var presentation = scene ?
+            selectorCachedPresentation(scene) : null;
+        return presentation ? presentation.partyTp :
+            selectorPartyTpFacts();
+    }
+
+    function selectorPartyMembersPresentation() {
+        var scene = selectorCurrentBattleScene();
+        var presentation = scene ?
+            selectorCachedPresentation(scene) : null;
+        return presentation ? presentation.partyMembers.slice() :
+            selectorPartyMembers();
+    }
+
+    function selectorBattleMembersPresentation() {
+        var scene = selectorCurrentBattleScene();
+        var presentation = scene ?
+            selectorCachedPresentation(scene) : null;
+        return presentation ? presentation.battleMembers.slice() :
+            selectorBattleMembers();
+    }
+
+    function selectorTroopMembersPresentation() {
+        var scene = selectorCurrentBattleScene();
+        var presentation = scene ?
+            selectorCachedPresentation(scene) : null;
+        return presentation ? presentation.troopMembers.slice() :
+            selectorTroopMembers();
     }
 
     function selectorIsParticipant(dimming, battler) {
@@ -6022,7 +6289,7 @@
     // Valid intents route to the established execution hooks, whose
     // behavior (costs, audio, animation, queue insertion) is
     // unchanged by this phase.
-    function dispatchBattleInputIntent(scene, intent) {
+    function dispatchBattleInputIntentInternal(scene, intent) {
         if (!scene || !intent || typeof intent.type !== 'string') {
             return false;
         }
@@ -6162,17 +6429,30 @@
         return false;
     }
 
+    function dispatchBattleInputIntent(scene, intent) {
+        // Validation must never consume a snapshot taken before an
+        // earlier same-frame mutation, and consumers after the
+        // hook must not reuse the pre-intent snapshot.
+        invalidateBattlePresentationCache();
+        try {
+            return dispatchBattleInputIntentInternal(scene, intent);
+        } finally {
+            invalidateBattlePresentationCache();
+        }
+    }
+
     var BattlePresentationSelector = Object.freeze({
         select: selectBattlePresentation,
-        battler: selectorBattlerFacts,
-        isBoss: selectorIsBoss,
-        findBoss: selectorFindBoss,
-        boss: selectorBossFacts,
-        partyTp: selectorPartyTpFacts,
-        partyMembers: selectorPartyMembers,
-        battleMembers: selectorBattleMembers,
-        troopMembers: selectorTroopMembers,
+        battler: selectorBattlerPresentation,
+        isBoss: selectorIsBossPresentation,
+        findBoss: selectorFindBossPresentation,
+        boss: selectorBossPresentation,
+        partyTp: selectorPartyTpPresentation,
+        partyMembers: selectorPartyMembersPresentation,
+        battleMembers: selectorBattleMembersPresentation,
+        troopMembers: selectorTroopMembersPresentation,
         isParticipant: selectorIsParticipant,
+        invalidateCache: invalidateBattlePresentationCache,
         dispatchInputIntent: dispatchBattleInputIntent
     });
     window.BattlePresentationSelector = BattlePresentationSelector;
@@ -6218,6 +6498,8 @@
         queueRank: battleHudQueueRank,
         presentationSelector: BattlePresentationSelector,
         selectPresentation: selectBattlePresentation,
+        invalidatePresentationCache:
+            invalidateBattlePresentationCache,
         dispatchInputIntent: dispatchBattleInputIntent
     };
 

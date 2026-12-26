@@ -85,6 +85,12 @@
         agi: 'agi', agility: 'agi', speed: 'agi',
         luk: 'luk', luck: 'luk'
     };
+    var PARAM_KEYS = ['mhp', 'mmp', 'atk', 'def',
+        'mat', 'mdf', 'agi', 'luk'];
+    var PARAM_INDEX = {
+        mhp: 0, mmp: 1, atk: 2, def: 3,
+        mat: 4, mdf: 5, agi: 6, luk: 7
+    };
 
     function parseFixedRelicEntries() {
         var rawList = [];
@@ -142,6 +148,7 @@
     var _syncSkillCache = {};
     var _validationCount = 0;
     var _relicDataEpoch = 0;
+    var _paramTotalFastMiss = {};
     var SWAP_CANDIDATE_CAP = 240;
     var _shapeCache = {};
     var _metaCache = {};
@@ -548,6 +555,8 @@
             entry.activeIds = null;
             entry.paramTotals = null;
             entry.paramPercentTotals = null;
+            entry.paramTotalsById = null;
+            entry.paramPercentTotalsById = null;
             entry.grantedSkills = null;
         }
         delete _syncSkillCache[actorId];
@@ -875,6 +884,8 @@
                 activeIds: null,
                 paramTotals: null,
                 paramPercentTotals: null,
+                paramTotalsById: null,
+                paramPercentTotalsById: null,
                 grantedSkills: null
             };
         }
@@ -1530,10 +1541,19 @@
     };
 
     function paramKeyFor(paramId) {
-        var paramKeys = ['mhp', 'mmp', 'atk', 'def', 'mat', 'mdf', 'agi', 'luk'];
-        if (typeof paramId === 'number') return paramKeys[paramId] || '';
+        if (typeof paramId === 'number') {
+            return PARAM_KEYS[paramId] || '';
+        }
         var raw = String(paramId || '').toLowerCase();
         return PARAM_ALIASES[raw] || '';
+    }
+
+    function paramTotalsById(totals) {
+        var byId = [];
+        for (var i = 0; i < PARAM_KEYS.length; i++) {
+            byId.push(totals[PARAM_KEYS[i]] || 0);
+        }
+        return byId;
     }
 
     function computeParamTotals(manager, actorOrId) {
@@ -1541,6 +1561,14 @@
         if (!state) return null;
         var entry = _validatedStates[state.actorId];
         if (entry && entry.paramTotals && entry.paramPercentTotals) {
+            if (!entry.paramTotalsById) {
+                entry.paramTotalsById =
+                    paramTotalsById(entry.paramTotals);
+            }
+            if (!entry.paramPercentTotalsById) {
+                entry.paramPercentTotalsById =
+                    paramTotalsById(entry.paramPercentTotals);
+            }
             return {
                 flat: entry.paramTotals,
                 percent: entry.paramPercentTotals
@@ -1561,13 +1589,63 @@
         if (entry) {
             entry.paramTotals = totals;
             entry.paramPercentTotals = percentTotals;
+            entry.paramTotalsById = paramTotalsById(totals);
+            entry.paramPercentTotalsById =
+                paramTotalsById(percentTotals);
         }
         return { flat: totals, percent: percentTotals };
+    }
+
+    // paramPlus/paramRate run on every actor parameter read --
+    // hundreds of times per battle update through the presentation
+    // selector alone. Once totals are computed, serve them from
+    // the validated entry by numeric param id instead of routing
+    // through getActorState (identity walk plus pending-return
+    // flush) on every read. Any doubt -- missing/stale entry,
+    // replaced state refs, epoch/data-epoch drift, or a pending
+    // inventory return waiting to flush -- falls back to the full
+    // computeParamTotals path, which revalidates and flushes.
+    function fastParamTotal(actorOrId, paramId, percent) {
+        var actorId = (typeof actorOrId === 'object' && actorOrId) ?
+            actorOrId.actorId() : Number(actorOrId);
+        if (!actorId || typeof $gameSystem === 'undefined' ||
+                !$gameSystem || !$gameSystem._relicGridStates) {
+            return _paramTotalFastMiss;
+        }
+        var entry = _validatedStates[actorId];
+        if (!entry) return _paramTotalFastMiss;
+        var totalsById = percent ? entry.paramPercentTotalsById :
+            entry.paramTotalsById;
+        if (!totalsById) return _paramTotalFastMiss;
+        var state = $gameSystem._relicGridStates[actorId];
+        if (!state || state.actorId !== actorId ||
+                entry.state !== state ||
+                entry.cells !== state.cells ||
+                entry.equipped !== state.equipped ||
+                entry.fixedDefinitions !== state.fixedDefinitions ||
+                entry.size !== state.size ||
+                entry.gridSize !== GRID_SIZE ||
+                entry.fixedSig !== FIXED_BLUEPRINT_SIG ||
+                entry.dataEpoch !== _relicDataEpoch ||
+                entry.epoch !== (_stateEpochs[actorId] || 0)) {
+            return _paramTotalFastMiss;
+        }
+        var pending = state._pendingInventoryReturns;
+        if (pending && pending.length > 0) {
+            return _paramTotalFastMiss;
+        }
+        if (typeof paramId === 'number') {
+            return totalsById[paramId] || 0;
+        }
+        var key = PARAM_ALIASES[String(paramId || '').toLowerCase()];
+        return key ? (totalsById[PARAM_INDEX[key]] || 0) : 0;
     }
 
     RelicGridManager.computeTotalParamBonus = function(actorOrId, paramId) {
         var key = paramKeyFor(paramId);
         if (!key) return 0;
+        var fast = fastParamTotal(actorOrId, paramId, false);
+        if (fast !== _paramTotalFastMiss) return fast;
         var totals = computeParamTotals(this, actorOrId);
         return totals ? (totals.flat[key] || 0) : 0;
     };
@@ -1575,6 +1653,8 @@
     RelicGridManager.computeTotalParamPercent = function(actorOrId, paramId) {
         var key = paramKeyFor(paramId);
         if (!key) return 0;
+        var fast = fastParamTotal(actorOrId, paramId, true);
+        if (fast !== _paramTotalFastMiss) return fast;
         var totals = computeParamTotals(this, actorOrId);
         return totals ? (totals.percent[key] || 0) : 0;
     };

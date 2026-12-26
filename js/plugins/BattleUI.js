@@ -454,7 +454,6 @@
     }
 
     function dispatchBattleInputIntent(scene, intent) {
-        battlePresentation(scene);
         return BattlePresentationSelector.dispatchInputIntent(
             scene, intent);
     }

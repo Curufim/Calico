@@ -89,6 +89,17 @@
     }
     var DC = window.DoctrineCore;
 
+    // The death outro changes Scene_Battle phase outside the
+    // selector cache's update/dispatch boundaries when endBattle
+    // is deferred; drop any same-segment presentation snapshot.
+    function invalidatePresentationCache() {
+        if (window.BattlePresentationSelector &&
+                typeof window.BattlePresentationSelector
+                    .invalidateCache === 'function') {
+            window.BattlePresentationSelector.invalidateCache();
+        }
+    }
+
     var params = PluginManager.parameters('BattleDeathAnim');
     function numParam(name, fallback) {
         var v = params[name];
@@ -1117,6 +1128,7 @@
         if (result === 'victory') {
             this._maybeStartVictoryPresentation();
         }
+        invalidatePresentationCache();
     };
 
     var _BDA_Scene_Battle_update = Scene_Battle.prototype.update;
