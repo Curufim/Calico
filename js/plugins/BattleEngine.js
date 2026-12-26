@@ -5329,12 +5329,13 @@
     }
 
     // ================================================================
-    // Battle presentation selector (phases 1-3)
+    // Battle presentation selector (phases 1-4)
     // BattleEngine owns battle-state interpretation. BattleUI and
     // other presentation plugins consume these facts instead of
     // reconstructing participant, dimming, turn-ownership,
-    // target-selection, boss, gauge, and status rules from
-    // Scene_Battle or battler internals. Input producers likewise
+    // target-selection, boss, gauge, status, command, preview,
+    // announcement, combo, and escape rules from Scene_Battle or
+    // battler internals. Input producers likewise
     // send intents through the dispatcher below; BattleEngine
     // validates the current state before routing an intent to the
     // existing command/submenu/target execution hooks.
@@ -5443,6 +5444,28 @@
             selectorNumber(battler._charge) >= 0.5 ? index + 1 : 0;
     }
 
+    function selectorPortraitName(battler) {
+        if (!selectorIsActor(battler) || !battler._actorId ||
+                typeof $dataActors === 'undefined') {
+            return '';
+        }
+        var dataActor = $dataActors[battler._actorId];
+        if (!dataActor || !dataActor.note) return '';
+        var match = String(dataActor.note).match(
+            /\$portrait\s*:\s*([^\s\r\n<>,]+)/i);
+        return match ? match[1].replace(/\.png$/i, '') : '';
+    }
+
+    function selectorBasicAttackFacts(battler) {
+        if (!selectorIsActor(battler)) return null;
+        var skill = getBasicAttackSkill(battler);
+        if (!skill) return null;
+        return Object.freeze({
+            id: selectorNumber(skill.id),
+            iconIndex: selectorNumber(skill.iconIndex)
+        });
+    }
+
     function selectorBattlerFacts(battler, rankedBattlers) {
         if (!battler) {
             return Object.freeze({
@@ -5475,7 +5498,11 @@
                 svStatuses: Object.freeze([]),
                 silenced: false,
                 statusIcons: Object.freeze([]),
-                partyStatusIcons: Object.freeze([])
+                partyStatusIcons: Object.freeze([]),
+                portraitName: '',
+                canAttack: false,
+                basicAttackSkill: null,
+                itemUsedThisTurn: false
             });
         }
         var hp = selectorNumber(battler.hp);
@@ -5553,7 +5580,14 @@
             silenced: !!(battler.hasSvStatus &&
                 battler.hasSvStatus('silence')),
             statusIcons: Object.freeze(statusIcons),
-            partyStatusIcons: Object.freeze(partyStatusIcons)
+            partyStatusIcons: Object.freeze(partyStatusIcons),
+            portraitName: selectorPortraitName(battler),
+            canAttack: selectorIsActor(battler) ?
+                isBasicAttackEnabled(battler) :
+                !!(battler.canAttack && battler.canAttack()),
+            basicAttackSkill: selectorBasicAttackFacts(battler),
+            itemUsedThisTurn: !!(battler.hasUsedItemThisTurn &&
+                battler.hasUsedItemThisTurn())
         });
     }
 
@@ -5615,6 +5649,138 @@
         });
     }
 
+    function selectorEstimateActionDelta(action, attacker, target) {
+        var result = { hp: 0, mp: 0 };
+        if (!action || !target) return Object.freeze(result);
+        var obj = null;
+        if (action.type === 'item' &&
+                typeof $dataItems !== 'undefined') {
+            obj = $dataItems[action.itemId];
+        } else if (action.type === 'skill' &&
+                typeof $dataSkills !== 'undefined') {
+            obj = $dataSkills[action.skillId];
+        } else if (typeof $dataSkills !== 'undefined') {
+            obj = $dataSkills[attacker && attacker.attackSkillId ?
+                attacker.attackSkillId() : 1];
+        }
+        if (!obj) return Object.freeze(result);
+        if (obj.damage && obj.damage.type > 0) {
+            var formula = String(obj.damage.formula || '0');
+            var value = 0;
+            try {
+                var a = attacker;
+                var b = target;
+                var v = (typeof $gameVariables !== 'undefined' &&
+                    $gameVariables) ? $gameVariables._data : [];
+                value = Number(eval(formula)) || 0;
+            } catch (e) {
+                value = 0;
+            }
+            if (obj.damage.type === 1) {
+                result.hp -= Math.max(0, value);
+            } else if (obj.damage.type === 2) {
+                result.mp -= Math.max(0, value);
+            } else if (obj.damage.type === 3) {
+                result.hp += Math.max(0, value);
+            } else if (obj.damage.type === 4) {
+                result.mp += Math.max(0, value);
+            }
+        }
+        var targetFacts = selectorBattlerFacts(target);
+        (obj.effects || []).forEach(function(effect) {
+            if (effect.code === 11) {
+                result.hp += Math.round(targetFacts.mhp *
+                    (effect.value1 || 0) + (effect.value2 || 0));
+            } else if (effect.code === 12) {
+                result.mp += Math.round(targetFacts.mmp *
+                    (effect.value1 || 0) + (effect.value2 || 0));
+            }
+        });
+        return Object.freeze(result);
+    }
+
+    function selectorSubmenuPreview(scene, actor) {
+        var empty = Object.freeze({
+            active: false,
+            actor: null,
+            entryType: null,
+            id: 0,
+            mpCost: 0
+        });
+        if (!scene || !actor || !scene._subMenuWindow ||
+                !scene._subMenuWindow.visible ||
+                !scene._subMenuWindow._getSelectedEntry) {
+            return empty;
+        }
+        var entry = scene._subMenuWindow._getSelectedEntry();
+        if (!entry || entry.type !== 'skill' ||
+                typeof $dataSkills === 'undefined') {
+            return empty;
+        }
+        var skill = $dataSkills[entry.id];
+        if (!skill || !skill.mpCost) return empty;
+        return Object.freeze({
+            active: true,
+            actor: actor,
+            entryType: entry.type,
+            id: selectorNumber(entry.id),
+            mpCost: selectorNumber(skill.mpCost)
+        });
+    }
+
+    function selectorAnnouncementFacts() {
+        var announcement = (typeof BattleManager !== 'undefined' &&
+            BattleManager.announcement) ?
+            BattleManager.announcement() : null;
+        return Object.freeze({
+            name: announcement && announcement.name ?
+                String(announcement.name) : '',
+            action: announcement && announcement.action ?
+                String(announcement.action) : '',
+            timer: announcement ?
+                selectorNumber(announcement.timer) : 0
+        });
+    }
+
+    function selectorIntroRevealDone() {
+        return !(typeof BattleManager !== 'undefined' &&
+            BattleManager.isIntroRevealDone &&
+            !BattleManager.isIntroRevealDone());
+    }
+
+    function selectorComboTotal() {
+        if (window.BattleDamage &&
+                typeof window.BattleDamage.comboState === 'function') {
+            var damageCombo = window.BattleDamage.comboState();
+            if (damageCombo) {
+                if (typeof damageCombo.totalDamage === 'number') {
+                    return damageCombo.totalDamage;
+                }
+                if (typeof damageCombo.total === 'number') {
+                    return damageCombo.total;
+                }
+            }
+        }
+        if (typeof BattleManager !== 'undefined' && BattleManager &&
+                typeof BattleManager.comboState === 'function') {
+            var managerCombo = BattleManager.comboState();
+            if (managerCombo) {
+                if (typeof managerCombo.total === 'number') {
+                    return managerCombo.total;
+                }
+                if (typeof managerCombo.totalDamage === 'number') {
+                    return managerCombo.totalDamage;
+                }
+            }
+        }
+        return 0;
+    }
+
+    function selectorCanEscape() {
+        return !!(typeof BattleManager !== 'undefined' &&
+            BattleManager.canEscape && BattleManager.canEscape());
+    }
+
     function selectorTargetSelection(scene) {
         var caster = selectorInputBattler(scene);
         var pool = scene && Array.isArray(scene._targetPool) ?
@@ -5632,6 +5798,16 @@
             selectedTargets = allMode ? pool.slice() :
                 [pool[selectedIndex]].filter(Boolean);
         }
+        var previews = active ? selectedTargets.map(function(target) {
+            var delta = selectorEstimateActionDelta(
+                pending, caster, target);
+            return Object.freeze({
+                target: target,
+                isActor: selectorIsActor(target),
+                hpDelta: delta.hp,
+                mpDelta: delta.mp
+            });
+        }) : [];
         return Object.freeze({
             active: active,
             caster: active ? caster : null,
@@ -5640,6 +5816,7 @@
             pool: Object.freeze(active ? pool : []),
             selectedIndex: selectedIndex,
             selectedTargets: Object.freeze(selectedTargets),
+            previews: Object.freeze(previews),
             allMode: allMode,
             returnSource: active ?
                 (scene._targetReturnSource || 'command') : null,
@@ -5812,7 +5989,12 @@
             troop: selectorBattlerFactList(
                 troopMembers, rankedBattlers),
             boss: selectorBossFacts(scene, rankedBattlers),
-            partyTp: selectorPartyTpFacts()
+            partyTp: selectorPartyTpFacts(),
+            announcement: selectorAnnouncementFacts(),
+            introRevealDone: selectorIntroRevealDone(),
+            comboTotal: selectorComboTotal(),
+            canEscape: selectorCanEscape(),
+            submenuPreview: selectorSubmenuPreview(scene, turnOwner)
         });
     }
 

@@ -427,12 +427,12 @@
     var TARGET_DIM_DESAT    = 0.80;
     var TARGET_DIM_TINT     = 0x8a8a8a;
 
-    // Selector phases 1-3: participant/dimming, turn-ownership,
-    // target-selection, boss, gauge, and status interpretation
-    // lives in BattleEngine. BattleUI consumes the resulting
-    // presentation facts, sends command input as intents, and owns
-    // only layout, animation, opacity/desaturation values, and
-    // rendering.
+    // Selector phases 1-4: participant/dimming, turn-ownership,
+    // target-selection, boss, gauge, status, command, preview,
+    // announcement, combo, and escape interpretation lives in
+    // BattleEngine. BattleUI consumes the resulting presentation
+    // facts, sends command input as intents, and owns only layout,
+    // animation, opacity/desaturation values, and rendering.
     function requireBattlePresentationSelector() {
         if (!window.BattlePresentationSelector ||
                 typeof BattlePresentationSelector.select !== 'function' ||
@@ -493,25 +493,15 @@
     }
 
     function getActiveComboTotal() {
-        if (window.BattleDamage && typeof window.BattleDamage.comboState === 'function') {
-            var bd = window.BattleDamage.comboState();
-            if (bd) {
-                if (typeof bd.totalDamage === 'number') return bd.totalDamage;
-                if (typeof bd.total === 'number') return bd.total;
-            }
-        }
-        if (BattleManager && typeof BattleManager.comboState === 'function') {
-            var bm = BattleManager.comboState();
-            if (bm) {
-                if (typeof bm.total === 'number') return bm.total;
-                if (typeof bm.totalDamage === 'number') return bm.totalDamage;
-            }
-        }
-        return 0;
+        var scene = (typeof SceneManager !== 'undefined') ?
+            SceneManager._scene : null;
+        return battlePresentation(scene).comboTotal;
     }
 
     function updateHudRevealAlpha() {
-        var ready = !(BattleManager.isIntroRevealDone && !BattleManager.isIntroRevealDone());
+        var scene = (typeof SceneManager !== 'undefined') ?
+            SceneManager._scene : null;
+        var ready = battlePresentation(scene).introRevealDone;
         if (!ready) {
             _hudRevealAlpha = 0;
         } else if (_hudRevealAlpha < 255) {
@@ -529,11 +519,7 @@
     }
 
     function getActorPortraitName(actor) {
-        if (!actor || !actor._actorId) return '';
-        var dataActor = $dataActors[actor._actorId];
-        if (!dataActor || !dataActor.note) return '';
-        var m = dataActor.note.match(/\$portrait\s*:\s*([^\s\r\n<>,]+)/i);
-        return m ? m[1].replace(/\.png$/i, '') : '';
+        return battlerPresentation(actor).portraitName;
     }
 
     // Optional hurt art deliberately bypasses ImageManager's cache:
@@ -1565,10 +1551,10 @@
 
     Sprite_AnnouncementBanner.prototype.update = function() {
         Sprite.prototype.update.call(this);
-        var ann = BattleManager.announcement ? BattleManager.announcement() : { name: '', action: '', timer: 0 };
-        var introDone = !(BattleManager.isIntroRevealDone && !BattleManager.isIntroRevealDone());
         var scene = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
-        var presentation = scene ? battlePresentation(scene) : null;
+        var presentation = battlePresentation(scene);
+        var ann = presentation.announcement;
+        var introDone = presentation.introRevealDone;
         var partyChoosingTarget = !!(presentation &&
             presentation.partyChoosingTarget);
         var bossActive = !!(presentation && presentation.boss.active);
@@ -1675,7 +1661,9 @@
     };
 
     Sprite_ComboFloating.prototype.update = function() {
-        if (BattleManager.isIntroRevealDone && !BattleManager.isIntroRevealDone()) {
+        var scene = (typeof SceneManager !== 'undefined') ?
+            SceneManager._scene : null;
+        if (!battlePresentation(scene).introRevealDone) {
             this.visible = false;
             this._fadeTimer = 0;
             return;
@@ -2847,40 +2835,6 @@
         });
     };
 
-    Window_PartyStatus.prototype._estimateActionDelta = function(action, attacker, target) {
-        var result = { hp: 0, mp: 0 };
-        if (!action || !target) return result;
-        var obj = action.type === 'item' ? $dataItems[action.itemId] :
-            (action.type === 'skill' ? $dataSkills[action.skillId] :
-            $dataSkills[attacker && attacker.attackSkillId ? attacker.attackSkillId() : 1]);
-        if (!obj) return result;
-        if (obj.damage && obj.damage.type > 0) {
-            var formula = String(obj.damage.formula || '0');
-            var value = 0;
-            try {
-                var a = attacker;
-                var b = target;
-                var v = $gameVariables ? $gameVariables._data : [];
-                value = Number(eval(formula)) || 0;
-            } catch (e) { value = 0; }
-            if (obj.damage.type === 1) result.hp -= Math.max(0, value);
-            else if (obj.damage.type === 2) result.mp -= Math.max(0, value);
-            else if (obj.damage.type === 3) result.hp += Math.max(0, value);
-            else if (obj.damage.type === 4) result.mp += Math.max(0, value);
-        }
-        var targetFacts = battlerPresentation(target);
-        (obj.effects || []).forEach(function(effect) {
-            if (effect.code === 11) {
-                result.hp += Math.round(targetFacts.mhp *
-                    (effect.value1 || 0) + (effect.value2 || 0));
-            } else if (effect.code === 12) {
-                result.mp += Math.round(targetFacts.mmp *
-                    (effect.value1 || 0) + (effect.value2 || 0));
-            }
-        });
-        return result;
-    };
-
     Window_PartyStatus.prototype._applyPreviews =
             function(scene, presentation) {
         var self = this;
@@ -2905,13 +2859,10 @@
         if (!scene) return;
         presentation = presentation || battlePresentation(scene);
         var actor = presentation.turnOwner;
-        if (scene._subMenuWindow && scene._subMenuWindow.visible &&
-                scene._subMenuWindow._getSelectedEntry && actor) {
-            var entry = scene._subMenuWindow._getSelectedEntry();
-            if (entry && entry.type === 'skill') {
-                var skill = $dataSkills[entry.id];
-                if (skill && skill.mpCost) preview(actor, 'mp', -skill.mpCost);
-            }
+        var submenuPreview = presentation.submenuPreview;
+        if (submenuPreview.active && submenuPreview.actor) {
+            preview(submenuPreview.actor, 'mp',
+                -submenuPreview.mpCost);
         }
 
         var targetSelection = presentation.targetSelection;
@@ -2921,11 +2872,10 @@
             if (pending.mpCost && caster) {
                 preview(caster, 'mp', -pending.mpCost);
             }
-            targetSelection.selectedTargets.forEach(function(target) {
-                if (!battlerPresentation(target).isActor) return;
-                var delta = self._estimateActionDelta(pending, caster, target);
-                preview(target, 'hp', delta.hp);
-                preview(target, 'mp', delta.mp);
+            targetSelection.previews.forEach(function(item) {
+                if (!item.isActor) return;
+                preview(item.target, 'hp', item.hpDelta);
+                preview(item.target, 'mp', item.mpDelta);
             });
         }
     };
@@ -3983,25 +3933,22 @@
 
     Window_BattleCommand.prototype._refreshNodeStates = function() {
         var actor = this._actor;
-        var canAtk = !actor || !actor.canAttack || actor.canAttack();
-        if (actor && window.BattleEngine &&
-                BattleEngine.getBasicAttackSkill) {
-            if (this._nodes[0]) {
-                this._nodes[0].setAttackSkill(
-                    BattleEngine.getBasicAttackSkill(actor));
-            }
-            if (BattleEngine.isBasicAttackEnabled) {
-                canAtk = BattleEngine.isBasicAttackEnabled(actor);
-            }
+        var actorFacts = battlerPresentation(actor);
+        var canAtk = !actor || actorFacts.canAttack;
+        if (actor && this._nodes[0]) {
+            this._nodes[0].setAttackSkill(
+                actorFacts.basicAttackSkill);
         }
-        var itemLocked = !!(actor && actor.hasUsedItemThisTurn && actor.hasUsedItemThisTurn());
+        var itemLocked = actorFacts.itemUsedThisTurn;
         if (this._nodes[0]) this._nodes[0].setEnabled(!!canAtk);
         if (this._nodes[1]) this._nodes[1].setEnabled(true);
         if (this._nodes[2]) this._nodes[2].setEnabled(true);
         if (this._nodes[3]) this._nodes[3].setEnabled(!itemLocked);
         if (this._escapeHintSpr) {
-            this._escapeHintSpr.visible = !!(typeof BattleManager !== 'undefined' &&
-                BattleManager.canEscape && BattleManager.canEscape());
+            var scene = (typeof SceneManager !== 'undefined') ?
+                SceneManager._scene : null;
+            this._escapeHintSpr.visible =
+                battlePresentation(scene).canEscape;
         }
     };
 
@@ -4116,8 +4063,9 @@
 
         if (Input.isTriggered('flee')) {
             this._resetHoverTooltip();
-            if (typeof BattleManager !== 'undefined' && BattleManager.canEscape &&
-                    !BattleManager.canEscape()) {
+            var scene = (typeof SceneManager !== 'undefined') ?
+                SceneManager._scene : null;
+            if (!battlePresentation(scene).canEscape) {
                 DoctrineCore.audio.buzzer();
                 return;
             }
@@ -4287,8 +4235,9 @@
     };
 
     Scene_Battle.prototype.onCommandSubmenu = function(type) {
-        var actor = battlePresentation(this).turnOwner;
-        if (type === 'items' && actor && actor.hasUsedItemThisTurn && actor.hasUsedItemThisTurn()) {
+        var presentation = battlePresentation(this);
+        if (type === 'items' &&
+                presentation.turnOwnerFacts.itemUsedThisTurn) {
             DoctrineCore.audio.buzzer();
             if (typeof this.openCommandMenu === 'function') {
                 this.openCommandMenu();
