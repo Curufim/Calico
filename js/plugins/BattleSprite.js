@@ -26,7 +26,7 @@
  *   Row  8: Status positive (loop)
  *   Row  9: Escape        (loop, on escape)
  *   Row 10: Item usage    (one-shot)
- *   Row 11: Guard         (loop, when _guarding is true)
+ *   Row 11: Attack        (default melee attack; loops while held)
  *   Row 12: Victory       (loop, on victory)
  *   Row 13: Dead          (8-frame collapse, holds on last frame for allies)
  *
@@ -37,7 +37,9 @@
  *   $svframes:<state>=<count>  Override frame count
  *   $melee / $ranged / $magical Action tag mode for dash & cast animations
  *
- * Enemy troop sprites use 'casting' for $magical and $ranged skills
+ * Party default melee attacks (including counters/confusion) hold
+ * row 11 'attack' at the dash goal; missing row 11 falls back to
+ * looping 'dashing'. Enemy troop sprites use 'casting' for $magical and $ranged skills
  * and 'dashing' once in place for $melee skills; troop sprites do
  * not move or return. Party sprites cast only for $magical.
  * Dashing duration is split: durationParty for game party sprites and
@@ -106,7 +108,7 @@
         statusPositive:  { row: 8,  frames: 8, duration: 18, loop: true },
         escape:          { row: 9,  frames: 8, duration: 18, loop: true },
         itemUsage:       { row: 10, frames: 8, duration: 18, loop: false },
-        guard:           { row: 11, frames: 8, duration: 18, loop: true },
+        attack:          { row: 11, frames: 8, duration: 18, loop: true },
         victory:         { row: 12, frames: 8, duration: 20, loop: true },
         dead:            { row: 13, frames: 8, duration: 18,  loop: false, holdOnComplete: true }
     };
@@ -160,7 +162,8 @@
         this._deadStatePlayed = false;
         this._pendingShatter = false;
         this._allyDeathHold = false;
-        this._guarding = false;
+        this._attackAnimActive = false;
+        this._attackAnimState = null;
     };
 
     // ================================================================
@@ -232,6 +235,21 @@
         if (this._isLegacySheet()) return false;
         var cfg = STATES[stateName];
         if (!cfg) return false;
+        // Default melee attack row is held by BattleDashFX until
+        // the database/preset action and current attack loop both
+        // finish. Damage/cast/item one-shots must not replace it
+        // mid-action (multihit plays the row once/looping, never
+        // restarts per hit). Death/victory/escape may supersede.
+        if (this._attackAnimActive && stateName !== this._attackAnimState &&
+                stateName !== 'dead' && stateName !== 'victory' &&
+                stateName !== 'escape') {
+            return false;
+        }
+        if (stateName === 'dead' || stateName === 'victory' ||
+                stateName === 'escape') {
+            this._attackAnimActive = false;
+            this._attackAnimState = null;
+        }
 
         if (!cfg.loop) {
             if (this._oneShotPlaying && this._currentState === stateName) {
@@ -263,6 +281,54 @@
             Math.max(1, this._stateDuration('casting') || 14));
     };
 
+    BattlerSV.prototype.attackDurationFrames = function() {
+        return Math.max(1, this._stateFrameCount('attack') *
+            Math.max(1, this._stateDuration('attack') || 18));
+    };
+
+    BattlerSV.prototype._hasAttackRow = function() {
+        if (this._isLegacySheet() || !this.bitmap ||
+                !this.bitmap.isReady() || this._usePlaceholder) {
+            return false;
+        }
+        var fs = this._computeFrameSize();
+        if (!fs || !fs.fh) return false;
+        var maxRow = Math.floor(this.bitmap.height / fs.fh) - 1;
+        return STATES.attack.row <= maxRow;
+    };
+
+    // Starts row 11 once at dash arrival. BattleDashFX owns the
+    // hold duration: updateSpriteAnimation loops this state until
+    // stopAttackAnimation() at a loop boundary. Sheets without
+    // row 11 fall back to looping row 1 'dashing' at the goal.
+    BattlerSV.prototype.startAttackAnimation = function() {
+        if (this._isLegacySheet()) return false;
+        var stateName = this._hasAttackRow() ? 'attack' : 'dashing';
+        this._attackAnimActive = true;
+        this._attackAnimState = stateName;
+        this._oneShotPlaying = true;
+        this._currentState = stateName;
+        this._spritePattern = 0;
+        this._spriteTimer = 0;
+        this._frozen = false;
+        this._updateFrame();
+        return true;
+    };
+
+    BattlerSV.prototype.stopAttackAnimation = function() {
+        if (!this._attackAnimActive) return false;
+        this._attackAnimActive = false;
+        this._attackAnimState = null;
+        this._oneShotPlaying = false;
+        this._persistentState = this.determinePersistentState();
+        this._currentState = this._persistentState;
+        this._spritePattern = 0;
+        this._spriteTimer = 0;
+        this._frozen = false;
+        this._updateFrame();
+        return true;
+    };
+
     BattlerSV.prototype._stateDuration = function(stateName) {
         var cfg = STATES[stateName] || STATES.idle;
         if (cfg.durationParty != null || cfg.durationTroop != null) {
@@ -279,6 +345,10 @@
         if (this._currentState === 'dashing' && isDashMoving) {
             this._oneShotPlaying = true;
         }
+        if (this._attackAnimActive) {
+            this._currentState = this._attackAnimState || 'attack';
+            this._oneShotPlaying = true;
+        }
 
         var cfg = STATES[this._currentState] || STATES.idle;
         var frames = this._stateFrameCount(this._currentState);
@@ -289,7 +359,7 @@
             this._spritePattern++;
 
             if (this._spritePattern >= frames) {
-                if (cfg.loop) {
+                if (this._attackAnimActive || cfg.loop) {
                     this._spritePattern = 0;
                 } else if (this._currentState === 'dashing' && isDashMoving) {
                     this._spritePattern = frames - 1;
@@ -307,7 +377,7 @@
             }
         }
 
-        if (!this._oneShotPlaying && !isDashMoving && this._battler && !this._battler.isDead()) {
+        if (!this._attackAnimActive && !this._oneShotPlaying && !isDashMoving && this._battler && !this._battler.isDead()) {
             var desired = this.determinePersistentState();
             if (desired !== this._persistentState) {
                 this._persistentState = desired;
@@ -321,7 +391,6 @@
     BattlerSV.prototype.determinePersistentState = function() {
         if (!this._battler) return 'idle';
         if (this._battler.isDead()) return 'dead';
-        if (this._guarding || this._battler._guarding) return 'guard';
 
         if (window.BattleStatus) {
             var negTags = BattleStatus.NEGATIVE_STATUS_TAGS || [];
@@ -391,6 +460,16 @@
             this.opacity = this._dashFadeAlpha;
             this.visible = this._dashFadeAlpha > 0;
         }
+        // OP rule: default melee attacker never invisible and is
+        // not participant-dimmed during dash/attack/return. This
+        // overrides dim/flash opacity while alive; death/flee
+        // handling above remains authoritative.
+        if (this._dashVisibleAttack && this._battler &&
+                !this._battler.isDead() &&
+                !(this._battler.hasFled && this._battler.hasFled())) {
+            this.opacity = 255;
+            this.visible = true;
+        }
     };
 
     // ================================================================
@@ -410,6 +489,8 @@
         this._allyDeathHold = false;
         this._frozen = false;
         this._oneShotPlaying = false;
+        this._attackAnimActive = false;
+        this._attackAnimState = null;
         this._currentState = 'idle';
         this._persistentState = 'idle';
         this._spritePattern = 0;
@@ -615,6 +696,13 @@
 
     window.BattleSprite = {
         STATES: STATES,
+        attackDurationFrames: function(sprite) {
+            if (sprite && typeof sprite.attackDurationFrames === 'function') {
+                return sprite.attackDurationFrames();
+            }
+            var st = STATES.attack;
+            return Math.max(1, (Number(st.frames) || 8) * (Number(st.duration) || 18));
+        },
         castingDurationFrames: function(sprite) {
             if (sprite && typeof sprite.castingDurationFrames === 'function') {
                 return sprite.castingDurationFrames();

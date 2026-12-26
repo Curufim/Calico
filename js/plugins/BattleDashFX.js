@@ -1,15 +1,22 @@
 /*:
- * @plugindesc v2.4 Ally-only melee dash-to-target, distance fade, afterimage echoes, and flipped return dash. Requires BattleEngine.
+ * @plugindesc v2.5 Ally melee dash-to-target; default attacks stay visible and hold attack row, other melee fades. Requires BattleEngine.
  * @author
  *
  * @help
- * BattleDashFX.js (v2.4)
+ * BattleDashFX.js (v2.5)
  * ======================
- * Handles ally melee presentation (basic attacks and skills tagged $melee
- * in their skill note): smooth dash toward target stopping X pixels away,
- * fade from X/2 to X pixels, trailing afterimage echoes, action/animation/
- * damage trigger on arrival, and return dash using BattleSprite's 'dashing'
- * state flipped toward formation. Enemy troop $melee actions do not use
+ * Handles ally melee presentation (skills tagged $melee): smooth dash
+ * toward target stopping X pixels away, trailing afterimage echoes,
+ * action/animation/damage trigger on arrival, and return dash using
+ * BattleSprite's 'dashing' state flipped toward formation.
+ * Default attack only (basic command incl. relic $attack swap,
+ * party counters, confusion-forced attack) never fades: at arrival
+ * BattleSprite row 11 'attack' starts with database/preset action,
+ * loops only if that action outlasts one 8x18f loop, finishes the
+ * current loop, then returns. Missing row 11 loops 'dashing'.
+ * Non-default ally $melee skills retain distance fade/invisible goal.
+ * All-target default attacks dash/attack once at one primary target.
+ * Enemy troop $melee actions do not use
  * BattleDashFX movement; BattleSprite plays their dashing row once in
  * place. Ranged skills/attacks default to ranged (no dash FX). Items use
  * their own animation.
@@ -166,6 +173,16 @@
         return hasMelee;
     }
 
+    // Visible attack-row scope is deliberately narrower than
+    // BattleDashFX itself: default command (basicAttack, incl.
+    // relic-swapped skill), party counter, confusion-forced
+    // type:'attack'. Ordinary $melee skills keep legacy fade.
+    function _isDefaultMeleeAttackAction(action, attacker) {
+        if (!_isAllyMeleeDashAction(action, attacker)) return false;
+        return !!(action.basicAttack || action.source === 'counter' ||
+            action.type === 'attack');
+    }
+
     function _resolveDashAttacker(scene, action) {
         if (action && action.attacker) return action.attacker;
         if (scene && scene._phase === 'turn_queue' && scene._activeStep && scene._activeStep.battler) {
@@ -223,6 +240,7 @@
             this._dashGoalY = 0;
             this._dashFadeAlpha = 255;
             this._dashFlipActive = false;
+            this._dashVisibleAttack = false;
             this._dashEchoSprites = [];
             this._dashHistory = [];
             this._dashEchoFrameTick = 0;
@@ -262,7 +280,7 @@
             this._dashEchoFrameTick = 0;
         };
 
-        BattlerSV.prototype.startBasicAttackDashOut = function(goalX, goalY, frames) {
+        BattlerSV.prototype.startBasicAttackDashOut = function(goalX, goalY, frames, visibleAttack) {
             this._dashPhase = 'dash_out';
             this._dashTimer = 0;
             this._dashDuration = Math.max(1, frames || DASH_OUT_FRAMES);
@@ -274,13 +292,14 @@
             this._dashOffsetY = 0;
             this._dashFadeAlpha = 255;
             this._dashFlipActive = false;
+            this._dashVisibleAttack = !!visibleAttack;
             this._clearDashEchoSprites();
             if (typeof this.playState === 'function') {
                 this.playState('dashing');
             }
         };
 
-        BattlerSV.prototype.setBasicAttackAtGoal = function(goalX, goalY) {
+        BattlerSV.prototype.setBasicAttackAtGoal = function(goalX, goalY, visibleAttack) {
             this._dashPhase = 'at_goal';
             this._dashTimer = 0;
             this._dashDuration = 0;
@@ -288,8 +307,19 @@
             this._dashGoalY = (goalY != null) ? goalY : this._targetY;
             this._dashOffsetX = this._dashGoalX - this._targetX;
             this._dashOffsetY = this._dashGoalY - this._targetY;
-            this._dashFadeAlpha = 0;
+            this._dashVisibleAttack = !!visibleAttack;
+            this._dashFadeAlpha = this._dashVisibleAttack ? 255 : 0;
             this._dashFlipActive = false;
+            if (this._dashVisibleAttack) {
+                // Echoes belong to outbound/return travel only;
+                // none may linger into the attack hold.
+                this._clearDashEchoSprites();
+                this.opacity = 255;
+                this.visible = true;
+                if (typeof this.startAttackAnimation === 'function') {
+                    this.startAttackAnimation();
+                }
+            }
         };
 
         BattlerSV.prototype.startBasicAttackDashReturn = function(frames, returnX, returnY) {
@@ -302,6 +332,9 @@
             this._dashGoalY = (returnY != null) ? returnY : this._targetY;
             this._dashFadeAlpha = 255;
             this._dashFlipActive = true;
+            if (typeof this.stopAttackAnimation === 'function') {
+                this.stopAttackAnimation();
+            }
             this._clearDashEchoSprites();
             if (typeof this.playState === 'function') {
                 this._oneShotPlaying = false;
@@ -317,6 +350,10 @@
             this._dashOffsetY = 0;
             this._dashFadeAlpha = 255;
             this._dashFlipActive = false;
+            this._dashVisibleAttack = false;
+            if (typeof this.stopAttackAnimation === 'function') {
+                this.stopAttackAnimation();
+            }
             this._clearDashEchoSprites();
             if (typeof this.playState === 'function') {
                 this._oneShotPlaying = false;
@@ -382,6 +419,7 @@
                     this._dashOffsetY = 0;
                     this._dashFadeAlpha = 255;
                     this._dashFlipActive = false;
+                    this._dashVisibleAttack = false;
                     dashDone = true;
                 }
             } else {
@@ -391,6 +429,9 @@
                 this._dashFlipActive = false;
             }
 
+            if (this._dashVisibleAttack) {
+                this._dashFadeAlpha = 255;
+            }
             return dashDone;
         };
 
@@ -547,9 +588,21 @@
             return false;
         }
 
-        var primaryTarget = (action.targets && action.targets.length > 0)
-            ? action.targets[0]
-            : (action.target || (this._autoPickTarget ? this._autoPickTarget(attacker, action) : null));
+        var primaryTarget = null;
+        if (action.targets && action.targets.length > 0) {
+            // All-target: one dash/attack at one valid primary.
+            for (var ti = 0; ti < action.targets.length; ti++) {
+                var cand = action.targets[ti];
+                if (cand && (!cand.hasFled || !cand.hasFled())) {
+                    primaryTarget = cand;
+                    break;
+                }
+            }
+            if (!primaryTarget) primaryTarget = action.targets[0];
+        } else {
+            primaryTarget = action.target ||
+                (this._autoPickTarget ? this._autoPickTarget(attacker, action) : null);
+        }
         var targetSpr = (primaryTarget && this._spriteFor) ? this._spriteFor(primaryTarget) : null;
 
         if (!this._basicDashState) {
@@ -558,6 +611,10 @@
                 phase: 'dash_out',
                 timer: 0,
                 actionTriggered: false,
+                actionComplete: false,
+                visibleAttack: _isDefaultMeleeAttackAction(action, attacker),
+                attackLoopFrames: (typeof actorSpr.attackDurationFrames === 'function')
+                    ? actorSpr.attackDurationFrames() : 144,
                 goalX: goal.x,
                 goalY: goal.y,
                 actorSpr: actorSpr
@@ -566,7 +623,7 @@
             this._multiHitElapsedFrames = 0;
             this._hitQueue = [];
             _spawnDashStartDust(action, attacker, actorSpr, goal);
-            actorSpr.startBasicAttackDashOut(goal.x, goal.y, DASH_OUT_FRAMES);
+            actorSpr.startBasicAttackDashOut(goal.x, goal.y, DASH_OUT_FRAMES, this._basicDashState.visibleAttack);
             return true;
         }
 
@@ -578,7 +635,7 @@
             if (st.timer >= DASH_OUT_FRAMES) {
                 st.phase = 'action_wait';
                 st.timer = 0;
-                actorSpr.setBasicAttackAtGoal(goal.x, goal.y);
+                actorSpr.setBasicAttackAtGoal(goal.x, goal.y, st.visibleAttack);
                 if (!st.actionTriggered) {
                     st.actionTriggered = true;
                     this._beginAction(action);
@@ -588,7 +645,19 @@
         }
 
         if (st.phase === 'action_wait') {
-            if (!completeAction) return false;
+            if (completeAction) st.actionComplete = true;
+            if (!st.actionComplete) return false;
+            if (st.visibleAttack) {
+                var loopFrames = Math.max(1, st.attackLoopFrames || 144);
+                var actionFrames = Math.max(0,
+                    Number(action && action._presentationDurationFrames) || 0);
+                // Play once by default. If database/preset action
+                // is shorter, wait for loop end; if longer, loop
+                // and finish current loop. Multihit never restarts.
+                var requiredFrames = Math.max(loopFrames,
+                    Math.ceil(actionFrames / loopFrames) * loopFrames);
+                if (st.timer < requiredFrames) return true;
+            }
             st.phase = 'dash_return';
             st.timer = 0;
             actorSpr.startBasicAttackDashReturn(

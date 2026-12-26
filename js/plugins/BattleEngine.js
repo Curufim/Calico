@@ -596,6 +596,12 @@
     // order) and may be fractional: trigger = round(frame * 4),
     // so 2.5 lands at 10f. Beam hits 10/24/38/52/66, tri_slash
     // 12/36/60, holy_wings 54/96, helix 120.
+    var PRESET_PRESENTATION_FRAMES = {
+        helix: 216,
+        beam: 106,
+        tri: 80,
+        holy: 150
+    };
     var PRESET_DEFAULT_MULTIHIT = {
         helix: [[30, 1]],
         beam: [[2.5, 0.2], [6, 0.2], [9.5, 0.2], [13, 0.2],
@@ -2970,6 +2976,7 @@
                 this._basicDashState.phase === 'dash_return');
             if (!dashReturning && atkSpr && atkSpr._oneShotPlaying &&
                     (atkSpr._currentState === 'dashing' ||
+                     atkSpr._currentState === 'attack' ||
                      atkSpr._currentState === 'casting' ||
                      atkSpr._currentState === 'itemUsage') &&
                     step.counterWaitFrames < 240) {
@@ -4459,6 +4466,7 @@
         this._multiHitElapsedFrames = 0;
         this._fleeSucceeded = false;
         action.source = action.source || 'action';
+        action._presentationDurationFrames = 0;
 
         var category = getActionCategory(action, attacker);
         if (category === 'flee') {
@@ -4670,6 +4678,15 @@
 
         var baseTail = (multiHitEntries && multiHitEntries.length > 0) ? 24 : 30;
         this._resolveTimer = Math.max(baseTail, maxTriggerRef.value + 16);
+        // BattleDashFX default-melee attack hold reads this exact
+        // database/preset presentation length. Hit timing itself
+        // is unchanged; this only decides attack-row loop count.
+        var presentationFrames = Math.max(
+            maxTriggerRef.value,
+            spawnPreset ? (PRESET_PRESENTATION_FRAMES[spawnPreset] || 0) : 0,
+            (animData && Array.isArray(animData.frames))
+                ? animData.frames.length * frameStep : 0);
+        action._presentationDurationFrames = presentationFrames;
     };
 
     Scene_Battle.prototype._fireHit = function(hit) {
