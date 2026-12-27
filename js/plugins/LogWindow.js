@@ -34,7 +34,12 @@
         maximizedFontSize: 16,
         nameCharacters: 18,
         entryHeight: 32,
-        entryGap: 4,
+        entryGap: 0,
+        maximizedLineHeight: 24,
+        maximizedEntryGap: 1,
+        scrollbarHoldFrames: 90,
+        scrollbarFadeFrames: 18,
+        scrollbarHoverDistance: 24,
         entryPaddingX: 12,
         quantityColumnWidth: 48,
         buttonSize: 32,
@@ -235,6 +240,8 @@
         this._transitionFrame = 0;
         this._desatAmount = 0;
         this._scrollLines = 0;
+        this._scrollbarAlpha = 0;
+        this._scrollbarTimer = 0;
         this._lines = [];
         this._linesDirty = true;
         this._panelDirty = true;
@@ -357,8 +364,6 @@
         ctx.save();
         ctx.fillStyle = CONFIG.background;
         ctx.fillRect(0, 0, bmp.width, bmp.height);
-        ctx.strokeStyle = CONFIG.border;
-        ctx.strokeRect(0.5, 0.5, bmp.width - 1, bmp.height - 1);
         ctx.font = CONFIG.fontSize + 'px GameFont, sans-serif';
         ctx.fillStyle = CONFIG.text;
         ctx.textBaseline = 'middle';
@@ -516,13 +521,18 @@
                 lines.push({
                     type: 'item',
                     name: entry.name,
-                    quantity: entry.quantity
+                    quantity: entry.quantity,
+                    entryEnd: true
                 });
             } else {
                 var prefix = entry.eventName ? entry.eventName + ': ' : '';
                 var wrapped = this._wrapText(prefix + entry.text, textWidth);
                 for (var j = 0; j < wrapped.length; j++) {
-                    lines.push({ type: 'dialogue', text: wrapped[j] });
+                    lines.push({
+                        type: 'dialogue',
+                        text: wrapped[j],
+                        entryEnd: j === wrapped.length - 1
+                    });
                 }
             }
         }
@@ -533,7 +543,8 @@
 
     Sprite_LogWindow.prototype._visibleLineCount = function() {
         return Math.max(1, Math.floor(
-            (this._panel.bitmap.height - 36) / 24));
+            (this._panel.bitmap.height - 36) /
+            (CONFIG.maximizedLineHeight + CONFIG.maximizedEntryGap)));
     };
 
     Sprite_LogWindow.prototype._maxScroll = function() {
@@ -573,9 +584,10 @@
                 ctx.textAlign = 'left';
                 ctx.fillText(line.text, 24, y);
             }
-            y += 24;
+            y += CONFIG.maximizedLineHeight +
+                (line.entryEnd ? CONFIG.maximizedEntryGap : 0);
         }
-        if (maxScroll > 0) {
+        if (maxScroll > 0 && this._scrollbarAlpha > 0.01) {
             var trackX = bmp.width - 14;
             var trackY = 18;
             var trackH = bmp.height - 36;
@@ -583,9 +595,11 @@
                 trackH * visible / this._lines.length));
             var thumbY = trackY + Math.round((trackH - thumbH) *
                 (1 - this._scrollLines / maxScroll));
-            ctx.fillStyle = 'rgba(148,176,194,0.25)';
+            ctx.fillStyle = 'rgba(148,176,194,' +
+                (0.25 * this._scrollbarAlpha) + ')';
             ctx.fillRect(trackX, trackY, 3, trackH);
-            ctx.fillStyle = CONFIG.scrollbar;
+            ctx.fillStyle = 'rgba(148,176,194,' +
+                this._scrollbarAlpha + ')';
             ctx.fillRect(trackX, thumbY, 3, thumbH);
         }
         ctx.restore();
@@ -648,6 +662,8 @@
         this._transition = 1;
         this._transitionFrame = 0;
         this._scrollLines = 0;
+        this._scrollbarAlpha = 0;
+        this._scrollbarTimer = 0;
         this._linesDirty = true;
         if (this._desatAmount <= 0.001) {
             this._entryLayer.visible = false;
@@ -692,8 +708,32 @@
             TouchInput.y >= y && TouchInput.y < y + CONFIG.buttonSize;
     };
 
+    Sprite_LogWindow.prototype._pointerNearScrollbar = function() {
+        var panelW = this._panel.bitmap.width;
+        var panelH = this._panel.bitmap.height;
+        var trackX = this._panel.x - panelW / 2 + panelW - 14;
+        var trackY = this._panel.y - panelH / 2 + 18;
+        var trackH = panelH - 36;
+        return Math.abs(TouchInput.x - (trackX + 1)) <=
+                CONFIG.scrollbarHoverDistance &&
+            TouchInput.y >= trackY && TouchInput.y < trackY + trackH;
+    };
+
+    Sprite_LogWindow.prototype._updateScrollbarVisibility = function() {
+        if (this._scrollbarTimer > 0) this._scrollbarTimer--;
+        var target = (this._scrollbarTimer > 0 ||
+            this._pointerNearScrollbar()) ? 1 : 0;
+        if (this._scrollbarAlpha === target) return;
+        var step = 1 / Math.max(1, CONFIG.scrollbarFadeFrames);
+        this._scrollbarAlpha = target > this._scrollbarAlpha ?
+            Math.min(target, this._scrollbarAlpha + step) :
+            Math.max(target, this._scrollbarAlpha - step);
+        this._panelDirty = true;
+    };
+
     Sprite_LogWindow.prototype._scrollBy = function(lines) {
         if (this._linesDirty) this._rebuildLines();
+        this._scrollbarTimer = CONFIG.scrollbarHoldFrames;
         var next = clamp(this._scrollLines + lines, 0, this._maxScroll());
         if (next !== this._scrollLines) {
             this._scrollLines = next;
@@ -780,6 +820,7 @@
                 }
                 this._applyDesaturation();
             }
+            this._updateScrollbarVisibility();
             if (this._panel.visible && this._panelDirty) this._drawPanel();
         } else {
             this._updateClosedInput();
@@ -892,7 +933,8 @@
                 entries: _entries.length,
                 pendingItems: _pendingItems.length,
                 activeEntries: log ? log._activeEntries.length : 0,
-                scrollLines: log ? log._scrollLines : 0
+                scrollLines: log ? log._scrollLines : 0,
+                scrollbarAlpha: log ? log._scrollbarAlpha : 0
             };
         }
     };

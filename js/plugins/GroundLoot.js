@@ -118,6 +118,8 @@
         edgeHeight: 32,
         edgeColor: '#f4f4f4',
         edgeVisibleSpin: 0.22,
+        iconGlowSize: 64,
+        iconGlowOpacity: 112,
         tiers: {
             white:  { rank: 0, color: '#f4f4f4', core: '#ffffff',
                 width: 10, motes: 0, opacity: 120, ring: false },
@@ -138,6 +140,7 @@
     var _nextBattleAnchor = null;
     var _battleContext = null;
     var _beamBitmaps = {};
+    var _iconGlowBitmaps = {};
     var _moteBitmap = null;
     var _shadowBitmap = null;
     var _edgeBitmap = null;
@@ -445,6 +448,30 @@
         return bmp;
     }
 
+    function iconGlowBitmap(tierName) {
+        if (_iconGlowBitmaps[tierName]) return _iconGlowBitmaps[tierName];
+        var tier = CONFIG.tiers[tierName] || CONFIG.tiers.white;
+        var size = CONFIG.iconGlowSize;
+        var center = size / 2;
+        var bmp = new Bitmap(size, size);
+        var ctx = bmp._context;
+        var grad = ctx.createRadialGradient(center, center, 1,
+            center, center, center);
+        grad.addColorStop(0, rgba(tier.core, 0.62));
+        grad.addColorStop(0.38, rgba(tier.color, 0.34));
+        grad.addColorStop(0.72, rgba(tier.color, 0.12));
+        grad.addColorStop(1, rgba(tier.color, 0));
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, size, size);
+        ctx.restore();
+        bmp._setDirty();
+        if (bmp.smooth != null) bmp.smooth = true;
+        _iconGlowBitmaps[tierName] = bmp;
+        return bmp;
+    }
+
     function moteBitmap() {
         if (_moteBitmap) return _moteBitmap;
         var bmp = new Bitmap(8, 8);
@@ -570,6 +597,13 @@
         this._icon.setFrame(0, 0, CONFIG.iconSize, CONFIG.iconSize);
         this.addChild(this._icon);
 
+        this._iconGlow = new Sprite(iconGlowBitmap(entry.beam));
+        this._iconGlow.anchor.x = 0.5;
+        this._iconGlow.anchor.y = 0.5;
+        this._iconGlow.blendMode = this._beam.blendMode;
+        this._iconGlow.opacity = 0;
+        this.addChild(this._iconGlow);
+
         this._edge = new Sprite(edgeBitmap());
         this._edge.anchor.x = 0.5;
         this._edge.anchor.y = 0.5;
@@ -616,6 +650,11 @@
         this._icon.y = -18 + drop + settle + bob - pickupEase * 34;
         this._icon.opacity = Math.round(255 * spawnEase *
             (1 - pickupEase));
+        var glowPulse = 0.92 + Math.sin(frame * 0.045 +
+            entry.phase) * 0.08;
+        this._iconGlow.y = this._icon.y;
+        this._iconGlow.opacity = Math.round(CONFIG.iconGlowOpacity *
+            glowPulse * spawnEase * (1 - pickupEase));
         var edgeT = clamp((CONFIG.edgeVisibleSpin - Math.abs(spin)) /
             CONFIG.edgeVisibleSpin, 0, 1);
         this._edge.y = this._icon.y;
