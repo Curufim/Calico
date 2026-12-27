@@ -20,6 +20,7 @@
         assetDir: 'img/battle/stagger/',
         baseGaugeDir: 'img/battle/',
         baseGaugeFile: 'enemy_action_empty',
+        fullGaugeFile: 'enemy_action_full',
         gaugeFiles: {
             fire: 'enemy_action_empty_fire',
             water: 'enemy_action_empty_water',
@@ -81,10 +82,11 @@
         popupMaxExtraFrames: 72,
         popupPoolSize: 12,
         popupSequentialDelayFrames: 36,
-        weakShakeFrames: 30,
+        weakPopFrames: 22,
+        weakShakeFrames: 22, // pop phase only; then settled
         weakShakePixels: 3.5,
-        drainNavy: '#29366f',
-        drainGray: '#566c86',
+        weakFloatPixels: 18, // upward drift during fade-out
+        drainTint: 0x46557f, // navy/gray tint on enemy_action_full
         lockPulsePeriodFrames: 72,
         lockPulseMinOpacity: 185,
         weakPopupWidth: 60,
@@ -347,19 +349,29 @@
             var fadeOut = t > 0.78 ? Math.max(0, (1 - t) / 0.22) : 1;
             p.sprite.opacity = Math.round(255 * fadeIn * fadeOut);
             if (p.kind === 'weak') {
+                var popFrames = Math.max(1, CONFIG.weakPopFrames);
+                var popT = Math.min(1, p.frame / popFrames);
+                var popEase = 1 - Math.pow(1 - popT, 3);
                 var pop = p.frame < 10
                     ? 0.72 + 0.38 * (1 - Math.pow(1 - p.frame / 10, 3))
-                    : 1.10 - 0.10 * Math.min(1, (p.frame - 10) / 12);
-                var shakeT = Math.max(0, 1 - p.frame /
-                    Math.max(1, CONFIG.weakShakeFrames));
-                var shake = Math.sin(p.frame * 2.35) *
-                    CONFIG.weakShakePixels * shakeT * shakeT;
+                    : 1.10 - 0.10 * Math.min(1,
+                        (p.frame - 10) / Math.max(1, popFrames - 10));
+                var shake = 0;
+                if (p.frame <= CONFIG.weakShakeFrames) {
+                    var shakeT = Math.max(0, 1 - p.frame /
+                        Math.max(1, CONFIG.weakShakeFrames));
+                    shake = Math.sin(p.frame * 2.35) *
+                        CONFIG.weakShakePixels * shakeT * shakeT;
+                }
+                var floatT = t > 0.78
+                    ? Math.min(1, (t - 0.78) / 0.22) : 0;
+                var floatEase = floatT * floatT * (3 - 2 * floatT);
                 p.sprite.scale.x = pop;
                 p.sprite.scale.y = pop;
                 p.sprite.x = Math.round(p.baseX + shake);
-                p.sprite.y = Math.round(p.baseY -
-                    18 * (1 - Math.pow(1 - Math.min(1, t * 1.6), 3)) +
-                    Math.abs(Math.sin(p.frame * 0.55)) * 2);
+                p.sprite.y = Math.round(p.baseY +
+                    8 * (1 - popEase) -
+                    CONFIG.weakFloatPixels * floatEase);
             } else {
                 var drop = p.frame < 14
                     ? -16 + 16 * Math.pow(p.frame / 14, 2) : 0;
@@ -381,7 +393,26 @@
             AudioManager.playSe(CONFIG.breakSe);
         }
     }
+    function cancelStaggerForDeath(scene, enemy) {
+        var st = ensureState(enemy);
+        st.buildup = 0;
+        st.active = false;
+        st.turnsLeft = 0;
+        var gauge = gaugeFor(scene, enemy);
+        if (gauge && gauge._staggerFx) {
+            gauge._staggerFx.flash = 0;
+            gauge._staggerFx.shake = 0;
+            if (gauge._staggerFlash) gauge._staggerFlash.visible = false;
+        }
+        var spr = battlerSpriteFor(scene, enemy);
+        if (spr && spr._staggerPulseTint) {
+            spr.tint = 0xffffff;
+            spr._staggerPulseTint = false;
+        }
+    }
     function startBreak(scene, enemy) {
+        if (!enemy || enemy.hp <= 0 ||
+                (enemy.isDead && enemy.isDead())) return;
         var st = ensureState(enemy);
         st.buildup = 0;
         st.active = true;
@@ -426,21 +457,6 @@
         }
     }
 
-    var drainBitmap = null;
-    function getDrainBitmap() {
-        if (!drainBitmap) {
-            drainBitmap = new Bitmap(CONFIG.gaugeWidth, CONFIG.gaugeHeight);
-            var ctx = drainBitmap._context;
-            var grad = ctx.createLinearGradient(0, 0, CONFIG.gaugeWidth, 0);
-            grad.addColorStop(0, CONFIG.drainNavy);
-            grad.addColorStop(1, CONFIG.drainGray);
-            ctx.fillStyle = grad;
-            ctx.fillRect(2, 3, CONFIG.gaugeWidth - 4, CONFIG.gaugeHeight - 6);
-            drainBitmap._setDirty();
-        }
-        return drainBitmap;
-    }
-
     // ---- Gauge presentation ----
     if (typeof Sprite_ChargeGauge !== 'undefined') {
         var _BS_Gauge_initialize = Sprite_ChargeGauge.prototype.initialize;
@@ -456,7 +472,9 @@
                 lastBgKey: '', lastSigilKey: '', lastDesat: -1,
                 lastCrackW: -1, lastDrainW: -1
             };
-            this._staggerDrain = new Sprite(getDrainBitmap());
+            this._staggerDrain = new Sprite(bmp('gauge_full',
+                CONFIG.baseGaugeDir, CONFIG.fullGaugeFile));
+            this._staggerDrain.tint = CONFIG.drainTint;
             this._staggerDrain.x = -CONFIG.gaugeWidth / 2;
             this._staggerDrain.y = 0;
             this._staggerDrain.visible = false;
@@ -489,6 +507,19 @@
             _BS_Gauge_update.call(this);
             var enemy = this._battler;
             if (!enemy || !this._staggerFx) return;
+            if (enemy.hp <= 0 || (enemy.isDead && enemy.isDead())) {
+                // Death owns the gauge fade; stagger presentation does
+                // not advance or change on a dead enemy.
+                this._staggerFx.flash = 0;
+                this._staggerFx.shake = 0;
+                this._staggerFlash.visible = false;
+                var deadSpr = this._battlerSprite;
+                if (deadSpr && deadSpr._staggerPulseTint) {
+                    deadSpr.tint = 0xffffff;
+                    deadSpr._staggerPulseTint = false;
+                }
+                return;
+            }
             var fx = this._staggerFx;
             var st = ensureState(enemy);
             var element = enemyElement(enemy);
@@ -696,10 +727,18 @@
                         CONFIG.bossDamageTakenMultiplier));
                 }
             }
+            var lethal = !!(enemy && hpDamage && finalDamage > 0 &&
+                enemy.hp > 0 && finalDamage >= enemy.hp);
             _BS_applyDamage.call(this, attacker, target, finalDamage,
                 style, hitIndex, totalHits, action, hitElement);
             if (!enemy || !hpDamage || !(finalDamage > 0)) return;
-            if (!enemy.isAlive || !enemy.isAlive()) return;
+            if (lethal || enemy.hp <= 0 ||
+                    (enemy.isAlive && !enemy.isAlive())) {
+                // Death takes precedence: no discovery, popup, buildup,
+                // break SE, lock, flash, shake or other stagger change.
+                cancelStaggerForDeath(this, enemy);
+                return;
+            }
 
             var element = hitElement || actionElement(act, attacker);
             var rel = relation(enemy, element);
