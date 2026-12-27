@@ -7792,7 +7792,11 @@
                     var gold = $gameTroop.goldTotal ? $gameTroop.goldTotal() : 0;
                     if (gold > 0) $gameParty.gainGold(gold);
                     var drops = $gameTroop.makeDropItems ? $gameTroop.makeDropItems() : [];
-                    for (var di = 0; di < drops.length; di++) $gameParty.gainItem(drops[di], 1);
+                    if (window.GroundLoot && GroundLoot.queueBattleDrops) {
+                        GroundLoot.queueBattleDrops(drops);
+                    } else {
+                        for (var di = 0; di < drops.length; di++) $gameParty.gainItem(drops[di], 1);
+                    }
                     var members = $gameParty.battleMembers();
                     for (var mi = 0; mi < members.length; mi++) {
                         if (members[mi].isAlive && members[mi].isAlive() && exp > 0) members[mi].gainExp(exp);

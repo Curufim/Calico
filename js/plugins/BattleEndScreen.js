@@ -983,7 +983,11 @@
             if (!this._rewardsGranted) {
                 this._rewardsGranted = true;
                 if (gold > 0) $gameParty.gainGold(gold);
-                for (i = 0; i < drops.length; i++) $gameParty.gainItem(drops[i], 1);
+                if (window.GroundLoot && GroundLoot.queueBattleDrops) {
+                    GroundLoot.queueBattleDrops(drops);
+                } else {
+                    for (i = 0; i < drops.length; i++) $gameParty.gainItem(drops[i], 1);
+                }
                 for (i = 0; i < members.length; i++) {
                     actor = members[i];
                     if (actor.isAlive && actor.isAlive() && exp > 0) actor.gainExp(exp);

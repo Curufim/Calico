@@ -94,8 +94,8 @@
         weakPopupHeight: 22,
         resistPopupWidth: 84,
         resistPopupHeight: 22,
-        staggeredPopupWidth: 108,
-        staggeredPopupHeight: 18,
+        staggeredPopupWidth: 144,
+        staggeredPopupHeight: 23,
         staggeredPopFrames: 18,
         staggeredExtraFrames: 36, // longer than weak/resist popups
         staggeredSlidePixels: 28, // short left slide during fade-out
