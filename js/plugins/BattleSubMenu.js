@@ -266,6 +266,45 @@
         };
     }
 
+    function entryElements(obj) {
+        if (window.BattleEngine && BattleEngine.getObjectElements) {
+            return BattleEngine.getObjectElements(obj);
+        }
+        return ['physical'];
+    }
+    function applyElementSnake(border, entry, curRgb) {
+        var elems = entry && entry.elements ? entry.elements : [];
+        var tri = elems.indexOf('fire') >= 0 &&
+            elems.indexOf('water') >= 0 &&
+            elems.indexOf('earth') >= 0;
+        var key = tri ? 'rainbow' : elems.slice(0, 2).join('+');
+        if (tri) {
+            if (border._elementSnakeKey !== key) {
+                border._elementSnakeKey = key;
+                border.setRainbow(true);
+            }
+            return;
+        }
+        if (elems.length >= 2) {
+            if (border._elementSnakeKey !== key) {
+                border._elementSnakeKey = key;
+                var colors = [];
+                for (var i = 0; i < 2; i++) {
+                    var st = CATEGORY_STYLES[elems[i]] ||
+                        CATEGORY_STYLES.physical;
+                    var head = hexToRgb(st.border);
+                    colors.push({ head: head, tail: DC.state.desaturateRgb(
+                        head, SNAKE_TAIL_DESAT, SNAKE_TAIL_DARKEN) });
+                }
+                border.setSnakeColors(colors);
+            }
+            return;
+        }
+        border._elementSnakeKey = '';
+        border.setColors(curRgb, DC.state.desaturateRgb(
+            curRgb, SNAKE_TAIL_DESAT, SNAKE_TAIL_DARKEN));
+    }
+
     function isCancelTriggered() {
         if (typeof Input !== 'undefined' && Input) {
             if (Input.isTriggered('cancel') || Input.isTriggered('escape')) {
@@ -824,7 +863,8 @@
                     description: it.description || '',
                     costText: 'x' + count,
                     enabled: !!(usable && count > 0),
-                    category: resolveEntryCategory(it, 'item')
+                    category: resolveEntryCategory(it, 'item'),
+                    elements: entryElements(it)
                 });
             }
             return list;
@@ -868,7 +908,8 @@
                 mpCost: mpCost,
                 tpCost: tpCost,
                 enabled: !!(canUse && !(mode === 'magic' && actorFacts.silenced)),
-                category: resolveEntryCategory(sk, mode)
+                category: resolveEntryCategory(sk, mode),
+                elements: entryElements(sk)
             });
         }
         return list;
@@ -1130,9 +1171,7 @@
             this._curRgb.g += (targetRgb.g - this._curRgb.g) * COLOR_LERP_SPD;
             this._curRgb.b += (targetRgb.b - this._curRgb.b) * COLOR_LERP_SPD;
 
-            var tailRgb = DC.state.desaturateRgb(
-                this._curRgb, SNAKE_TAIL_DESAT, SNAKE_TAIL_DARKEN);
-            this._selectionBorder.setColors(this._curRgb, tailRgb);
+            applyElementSnake(this._selectionBorder, entry, this._curRgb);
             var cols = this._activeCols || CELL_COLS;
             var visSlot = this._index - this._scrollRow * cols;
             var cell = (visSlot >= 0 && visSlot < this._cellPool.length) ?

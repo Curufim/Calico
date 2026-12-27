@@ -232,8 +232,27 @@
         return ELEMENT_TINTS[key] != null ? ELEMENT_TINTS[key] : null;
     }
 
-    function getActionElementTint(action, attacker) {
+    function getActionElementTint(action, attacker, hitElement) {
         if (!window.BattleEngine) return null;
+        if (hitElement) {
+            var hn = String(hitElement).toLowerCase();
+            if (hn !== 'physical') return resolveElementTint(hn);
+            var hObj = null;
+            if (action && action.type === 'skill' && action.skillId &&
+                    typeof $dataSkills !== 'undefined') {
+                hObj = $dataSkills[action.skillId];
+            } else if (action && action.type === 'item' && action.itemId &&
+                    typeof $dataItems !== 'undefined') {
+                hObj = $dataItems[action.itemId];
+            } else if (action && action.type === 'attack' && attacker &&
+                    attacker.attackSkillId &&
+                    typeof $dataSkills !== 'undefined') {
+                hObj = $dataSkills[attacker.attackSkillId()];
+            }
+            var elems = hObj && BattleEngine.getObjectElements
+                ? BattleEngine.getObjectElements(hObj) : [];
+            return elems.length > 1 ? ELEMENT_TINTS.physical : null;
+        }
         var elementName = null;
         if (action && action.type === 'skill' && action.skillId &&
                 typeof $dataSkills !== 'undefined' && $dataSkills[action.skillId]) {
@@ -922,12 +941,12 @@
     };
 
     var _BD_Scene_Battle_applyDamage = Scene_Battle.prototype.applyDamage;
-    Scene_Battle.prototype.applyDamage = function(attacker, target, damage, style, hitIndex, totalHits, action) {
+    Scene_Battle.prototype.applyDamage = function(attacker, target, damage, style, hitIndex, totalHits, action, hitElement) {
         var resolvedStyle = style || (window.BattleEngine && BattleEngine.rollDamageStyle
             ? BattleEngine.rollDamageStyle(attacker, target)
             : 'hit');
         if (typeof _BD_Scene_Battle_applyDamage === 'function') {
-            _BD_Scene_Battle_applyDamage.call(this, attacker, target, damage, resolvedStyle, hitIndex, totalHits, action);
+            _BD_Scene_Battle_applyDamage.call(this, attacker, target, damage, resolvedStyle, hitIndex, totalHits, action, hitElement);
         }
         if (target && damage != null) {
             var popupStyle = resolvedStyle;
@@ -938,7 +957,7 @@
                     (actObj.damage.type === 2 || actObj.damage.type === 6)) {
                 popupStyle = 'mp';
             }
-            var elementTint = getActionElementTint(action, attacker);
+            var elementTint = getActionElementTint(action, attacker, hitElement);
             this.spawnDamagePopup(target, damage, popupStyle, false, 0,
                 hitIndex, totalHits, elementTint);
         }

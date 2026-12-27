@@ -774,9 +774,9 @@
     };
 
     var _BS_Scene_applyDamage = Scene_Battle.prototype.applyDamage;
-    Scene_Battle.prototype.applyDamage = function(attacker, target, damage, style, hitIndex, totalHits, action) {
+    Scene_Battle.prototype.applyDamage = function(attacker, target, damage, style, hitIndex, totalHits, action, hitElement) {
         if (typeof _BS_Scene_applyDamage === 'function') {
-            _BS_Scene_applyDamage.call(this, attacker, target, damage, style, hitIndex, totalHits, action);
+            _BS_Scene_applyDamage.call(this, attacker, target, damage, style, hitIndex, totalHits, action, hitElement);
         }
 
         var sp = this._spriteFor ? this._spriteFor(target) : null;

@@ -229,6 +229,28 @@
             tail: opts.tailRgb || opts.tail || base.tail
         };
     }
+    var RAINBOW_RGB = [
+        [177, 62, 83], [239, 125, 87], [255, 205, 117],
+        [167, 240, 112], [56, 183, 100], [37, 113, 121],
+        [115, 239, 247], [65, 166, 246], [59, 93, 201],
+        [93, 39, 93]
+    ];
+    function snakeBandColor(opts, snakeIndex, frac, headDist) {
+        if (opts && opts.rainbow) {
+            var phase = ((headDist || 0) * 0.012 + snakeIndex * 0.5 +
+                frac * 0.85) % 1;
+            if (phase < 0) phase += 1;
+            var pos = phase * RAINBOW_RGB.length;
+            var idx = Math.floor(pos) % RAINBOW_RGB.length;
+            var next = RAINBOW_RGB[(idx + 1) % RAINBOW_RGB.length];
+            return mixRgb(RAINBOW_RGB[idx], next, pos - Math.floor(pos));
+        }
+        var pair = opts && opts.snakeColors &&
+            opts.snakeColors[snakeIndex % opts.snakeColors.length];
+        if (pair) return mixRgb(pair.head, pair.tail, frac);
+        var colors = resolveSnakeColors(opts);
+        return mixRgb(colors.head, colors.tail, frac);
+    }
 
     // ---- cache (S15 bounded) ----
     function makeCache(maxEntries) {
@@ -1117,7 +1139,7 @@
             for (var i = 0; i < len; i++) {
                 var frac = i / len;
                 var pt = snakePointAtDistance(start - i, w, h, thick);
-                var col = mixRgb(colors.head, colors.tail, frac);
+                var col = snakeBandColor(opts, s, frac, headDist);
                 ctx.fillStyle = rgba(col, 1 - frac * 0.86);
                 ctx.fillRect(Math.round(pt.x), Math.round(pt.y), thick, thick);
             }
@@ -1775,7 +1797,7 @@
                 if (band !== activeBand) {
                     if (activeBand >= 0) ctx.stroke();
                     var bandFrac = (band + 0.5) / bands;
-                    var col = mixRgb(colors.head, colors.tail, bandFrac);
+                    var col = snakeBandColor(opts, s, bandFrac, headDist);
                     ctx.strokeStyle = rgba(col,
                         1 - bandFrac * 0.86);
                     ctx.beginPath();
@@ -1814,10 +1836,21 @@
     };
     Sprite_DoctrineRectSnake.prototype.setColors = function(head, tail) {
         this._opts.headRgb = head; this._opts.tailRgb = tail;
+        delete this._opts.snakeColors;
+        delete this._opts.rainbow;
+    };
+    Sprite_DoctrineRectSnake.prototype.setSnakeColors = function(colors) {
+        this._opts.snakeColors = colors;
+        delete this._opts.rainbow;
+    };
+    Sprite_DoctrineRectSnake.prototype.setRainbow = function(enabled) {
+        this._opts.rainbow = !!enabled;
+        if (enabled) delete this._opts.snakeColors;
     };
     Sprite_DoctrineRectSnake.prototype.setColor = function(name) {
         this._opts.color = name;
         delete this._opts.headRgb; delete this._opts.tailRgb;
+        delete this._opts.snakeColors; delete this._opts.rainbow;
     };
     Sprite_DoctrineRectSnake.prototype.setSize = function(thickness, length) {
         if (thickness) this._opts.thickness = thickness;

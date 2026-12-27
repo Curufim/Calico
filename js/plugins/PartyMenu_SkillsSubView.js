@@ -229,6 +229,45 @@
         return 'physical';
     }
 
+    function entryElements(obj) {
+        if (window.BattleEngine && BattleEngine.getObjectElements) {
+            return BattleEngine.getObjectElements(obj);
+        }
+        return ['physical'];
+    }
+    function applyElementSnake(border, entry, curRgb) {
+        var elems = entry && entry.elements ? entry.elements : [];
+        var tri = elems.indexOf('fire') >= 0 &&
+            elems.indexOf('water') >= 0 &&
+            elems.indexOf('earth') >= 0;
+        var key = tri ? 'rainbow' : elems.slice(0, 2).join('+');
+        if (tri) {
+            if (border._elementSnakeKey !== key) {
+                border._elementSnakeKey = key;
+                border.setRainbow(true);
+            }
+            return;
+        }
+        if (elems.length >= 2) {
+            if (border._elementSnakeKey !== key) {
+                border._elementSnakeKey = key;
+                var colors = [];
+                for (var i = 0; i < 2; i++) {
+                    var st = CATEGORY_STYLES[elems[i]] ||
+                        CATEGORY_STYLES.physical;
+                    var head = hexToRgb(st.border);
+                    colors.push({ head: head, tail: DC.state.desaturateRgb(
+                        head, SNAKE_TAIL_DESAT, SNAKE_TAIL_DARKEN) });
+                }
+                border.setSnakeColors(colors);
+            }
+            return;
+        }
+        border._elementSnakeKey = '';
+        border.setColors(curRgb, DC.state.desaturateRgb(
+            curRgb, SNAKE_TAIL_DESAT, SNAKE_TAIL_DARKEN));
+    }
+
     function playCategoryUseSe(category) {
         var seName = USE_SE_BY_CATEGORY[category];
         if (!seName) return;
@@ -803,7 +842,8 @@
                 mpCost: mpCost,
                 tpCost: tpCost,
                 enabled: this._canCastOutsideBattle(actor, sk),
-                category: resolveSkillCategory(sk)
+                category: resolveSkillCategory(sk),
+                elements: entryElements(sk)
             });
         }
         return list;
@@ -1131,8 +1171,7 @@
             this._curRgb.r += (targetRgb.r - this._curRgb.r) * COLOR_LERP_SPD;
             this._curRgb.g += (targetRgb.g - this._curRgb.g) * COLOR_LERP_SPD;
             this._curRgb.b += (targetRgb.b - this._curRgb.b) * COLOR_LERP_SPD;
-            this._selectionBorder.setColors(this._curRgb,
-                DC.state.desaturateRgb(this._curRgb, SNAKE_TAIL_DESAT, SNAKE_TAIL_DARKEN));
+            applyElementSnake(this._selectionBorder, entry, this._curRgb);
             var cols = this._activeCols || CELL_COLS;
             var visSlot = Math.max(0, this._index - this._scrollRow * cols);
             this._selectionBorder.showRect(targetGeom.x, targetGeom.y,

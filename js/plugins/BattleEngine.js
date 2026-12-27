@@ -95,6 +95,10 @@
  *   animation. Multiple preset tags spawn one only
  *   (beam > tri > holy > helix; $helix_rise+$beam_sequence = beam).
  *   A spawned preset suppresses the database animation.
+ *   $multihit:[f:m:element] - Optional per-hit element (fire/water/
+ *                              earth/physical); unspecified hits inherit
+ *                              $element:<name>. Per-hit element drives
+ *                              elemental rate, number color, stagger.
  *   $multihit:[f:m, ...]     - Skill/item tag: split damage/healing into
  *                              queued hits at round(f*4) game frames; f may
  *                              be fractional (2.5 = 10f), f and m finite
@@ -704,7 +708,7 @@
             feetY:b.feetY + (spr._recoilOffsetY || 0)};
     }
     function spawnImpactSecondary(scene, attacker, target, style,
-            hitIndex, totalHits, action) {
+            hitIndex, totalHits, action, hitElement) {
         if (!target || !window.ParticlePresets) return;
         var pt = battlerChestPoint(scene, target);
         if (!pt) return;
@@ -729,7 +733,9 @@
                         tint:0x73eff7, audio:false});
             }
         } else if (!secondaryOptOut(action, attacker, 'noimpactfx')) {
-            var tint = beamElementTint(action, attacker);
+            var tint = hitElement && BEAM_ELEMENT_TINTS[hitElement] != null
+                ? BEAM_ELEMENT_TINTS[hitElement]
+                : beamElementTint(action, attacker);
             if (tint === BEAM_ELEMENT_TINTS.physical) tint = 0xffcd75;
             window.ParticlePresets.spawn('impact_spark',
                 pt.x, pt.y, {space:'screen', direction:dir,
@@ -1077,22 +1083,71 @@
         return 'physical';
     }
 
+    var ELEMENT_IDS = {
+        physical: 1, fire: 2, water: 5, earth: 6, air: 7
+    };
+    function parseBaseElements(note) {
+        note = normalizeNoteText(note);
+        var out = [];
+        var re = /\$element:\s*([a-z]+)/gi;
+        var m;
+        while ((m = re.exec(note)) !== null) {
+            var e = normalizeElementName(m[1]);
+            if (out.indexOf(e) < 0) out.push(e);
+        }
+        if (!out.length) {
+            var names = ['fire', 'water', 'earth', 'air', 'physical'];
+            for (var i = 0; i < names.length; i++) {
+                if (new RegExp('\\$' + names[i] + '(?![\\w:])', 'i')
+                        .test(note)) out.push(names[i]);
+            }
+        }
+        return out.length ? out : ['physical'];
+    }
+    function parseNoteElements(note) {
+        note = normalizeNoteText(note);
+        var out = [];
+        var mh = note.match(/\$multihit:\s*\[([\s\S]*?)\]/i);
+        var hasExplicit = false;
+        if (mh) {
+            var parts = mh[1].split(',');
+            for (var i = 0; i < parts.length; i++) {
+                var segs = parts[i].split(':');
+                if (segs.length > 2 && segs[2].trim()) {
+                    hasExplicit = true;
+                    var e = normalizeElementName(segs[2]);
+                    if (out.indexOf(e) < 0) out.push(e);
+                }
+            }
+        }
+        var base = parseBaseElements(note);
+        for (var j = 0; j < base.length; j++) {
+            if (out.indexOf(base[j]) < 0) out.push(base[j]);
+        }
+        // A lone physical base is inheritance, not a second element
+        // beside explicit elemental hits.
+        if (hasExplicit && out.length > 1) {
+            var explicitPhysical = /:[ \t]*physical\b/i.test(mh[1]);
+            if (!explicitPhysical) {
+                var pi = out.indexOf('physical');
+                if (pi >= 0) out.splice(pi, 1);
+            }
+        }
+        return out;
+    }
+    function getObjectElements(obj) {
+        return parseNoteElements(obj && obj.note ? obj.note : '');
+    }
+    function getSkillElements(skill) { return getObjectElements(skill); }
+    function getItemElements(item) { return getObjectElements(item); }
     function getSkillElement(skill) {
-        if (!skill || !skill.note) return 'physical';
-        var m = normalizeNoteText(skill.note).match(/\$element:([a-z]+)/i);
-        return normalizeElementName(m ? m[1] : 'physical');
+        return parseBaseElements(skill && skill.note)[0];
     }
-
     function getItemElement(item) {
-        if (!item || !item.note) return 'physical';
-        var m = normalizeNoteText(item.note).match(/\$element:([a-z]+)/i);
-        return normalizeElementName(m ? m[1] : 'physical');
+        return parseBaseElements(item && item.note)[0];
     }
-
     function getBattlerAttackElement(battler) {
-        var note = getBattlerNoteRaw(battler);
-        var m = normalizeNoteText(note).match(/\$element:([a-z]+)/i);
-        return normalizeElementName(m ? m[1] : 'physical');
+        return parseBaseElements(getBattlerNoteRaw(battler))[0];
     }
 
     // MAJOR-18 authoritative Special classification (BattleSubMenu menu
@@ -6593,13 +6648,14 @@
 
         var parts = match[1].split(',');
         var entries = [];
+        var baseElements = parseBaseElements(dbObj.note);
         for (var i = 0; i < parts.length; i++) {
             var token = parts[i].trim();
             if (!token) continue;
             var segs = token.split(':');
             var frameText = segs[0].trim();
             var animFrame = Number(frameText);
-            if (segs.length > 2 || frameText === '' ||
+            if (segs.length > 3 || frameText === '' ||
                     !isFinite(animFrame) || animFrame < 0) {
                 console.warn('[BattleEngine] Invalid $multihit frame "' + segs[0] + '" in ' + ownerLabel);
                 return null;
@@ -6613,9 +6669,24 @@
                 }
                 mult = parsedMult;
             }
+            var hitElement = '';
+            if (segs.length > 2 && segs[2].trim() !== '') {
+                var rawElement = segs[2].trim().toLowerCase();
+                if (!ELEMENT_GRADIENTS[rawElement]) {
+                    console.warn('[BattleEngine] Invalid $multihit element "' + segs[2] + '" in ' + ownerLabel);
+                    return null;
+                }
+                hitElement = rawElement;
+            } else if (baseElements.length > 1) {
+                hitElement = baseElements[entries.length %
+                    baseElements.length];
+            } else {
+                hitElement = baseElements[0];
+            }
             entries.push({
                 animFrame: animFrame,
                 multiplier: mult,
+                element: hitElement,
                 hitIndex: entries.length
             });
         }
@@ -6836,6 +6907,7 @@
                         damage: Math.max(1,
                             Math.floor(amount * uEntry.multiplier)),
                         style: 'hit',
+                        element: uEntry.element,
                         hitIndex: uEntry.hitIndex,
                         totalHits: multiHitEntries.length,
                         action: action
@@ -6921,12 +6993,16 @@
         }
         action.element = element;
         var dmgDbObj = getActionDatabaseObject(action, attacker);
+        var dbElementRate = 1;
         if (dmgDbObj && dmgDbObj.damage) {
             if (dmgDbObj.damage.type === 0) {
                 baseDamage = 0;
             } else {
                 if (dmgDbObj.damage.elementId > 0 && target.elementRate) {
-                    baseDamage = Math.floor(baseDamage * target.elementRate(dmgDbObj.damage.elementId));
+                    dbElementRate = target.elementRate(dmgDbObj.damage.elementId);
+                    if (dbElementRate !== 0) {
+                        baseDamage = Math.floor(baseDamage * dbElementRate);
+                    }
                 }
                 if (dmgDbObj.damage.variance > 0) {
                     var amp = Math.floor(Math.max(Math.abs(baseDamage) * dmgDbObj.damage.variance / 100, 0));
@@ -6946,7 +7022,13 @@
             var totalHits = multiHitEntries.length;
             for (var hIdx = 0; hIdx < totalHits; hIdx++) {
                 var entry = multiHitEntries[hIdx];
-                var hitDmg = baseDamage > 0 ? Math.max(1, Math.floor(baseDamage * styleMultiplier(style) * entry.multiplier)) : 0;
+                var hitElement = entry.element || element;
+                var hitRate = target.elementRate && ELEMENT_IDS[hitElement]
+                    ? target.elementRate(ELEMENT_IDS[hitElement]) : 1;
+                var elementalBase = dbElementRate === 0
+                    ? baseDamage * hitRate
+                    : baseDamage * hitRate / dbElementRate;
+                var hitDmg = elementalBase > 0 ? Math.max(1, Math.floor(elementalBase * styleMultiplier(style) * entry.multiplier)) : 0;
                 var triggerGameFrame = multihitTriggerFrame(entry, frameStep);
                 if (triggerGameFrame > maxTriggerRef.value) maxTriggerRef.value = triggerGameFrame;
                 this._hitQueue.push({
@@ -6954,16 +7036,21 @@
                     target:       target,
                     damage:       hitDmg,
                     style:        style,
-                    element:      element,
+                    element:      hitElement,
                     hitIndex:     entry.hitIndex,
                     totalHits:    totalHits,
                     action:       action
                 });
             }
         } else {
-            var singleDamage = baseDamage > 0 ? Math.max(1, Math.floor(baseDamage * styleMultiplier(style))) : 0;
+            var singleRate = target.elementRate && ELEMENT_IDS[element]
+                ? target.elementRate(ELEMENT_IDS[element]) : 1;
+            var singleBase = dbElementRate === 0
+                ? baseDamage * singleRate
+                : baseDamage * singleRate / dbElementRate;
+            var singleDamage = singleBase > 0 ? Math.max(1, Math.floor(singleBase * styleMultiplier(style))) : 0;
             if (singleDamage > 0) {
-                this.applyDamage(attacker, target, singleDamage, style, 0, 1, action);
+                this.applyDamage(attacker, target, singleDamage, style, 0, 1, action, element);
             }
         }
     };
@@ -7355,7 +7442,7 @@
         }
         if (!hit.damage || Number(hit.damage) <= 0) return;
         var attacker = (this._activeStep && this._activeStep.battler) || (hit.action && hit.action.attacker) || this._currentBattler;
-        this.applyDamage(attacker, hit.target, hit.damage, hit.style, hit.hitIndex, hit.totalHits, hit.action || this._pendingAction);
+        this.applyDamage(attacker, hit.target, hit.damage, hit.style, hit.hitIndex, hit.totalHits, hit.action || this._pendingAction, hit.element);
     };
 
     Scene_Battle.prototype._maybeQueueCounterAttack = function(attacker, target, damage, action) {
@@ -7545,7 +7632,7 @@
         }
     };
 
-    Scene_Battle.prototype.applyDamage = function(attacker, target, damage, style, hitIndex, totalHits, action) {
+    Scene_Battle.prototype.applyDamage = function(attacker, target, damage, style, hitIndex, totalHits, action, hitElement) {
         if (!damage || Number(damage) <= 0) return;
         var act = action || this._pendingAction;
         var dmgSource = (act && act.source) ? act.source : 'action';
@@ -7572,7 +7659,7 @@
             }
             this._applyDamageVisuals(target, hitIndex);
             spawnImpactSecondary(this, attacker, target, style,
-                hitIndex, totalHits, act);
+                hitIndex, totalHits, act, hitElement);
             this._applyScreenShakeForDamage(attacker, target, damage,
                 style, hitIndex, totalHits, act);
             this._applyHitStopForDamage(attacker, target, damage, style, hitIndex, totalHits);
@@ -7591,7 +7678,7 @@
 
         this._applyDamageVisuals(target, hitIndex);
         spawnImpactSecondary(this, attacker, target, style,
-            hitIndex, totalHits, act);
+            hitIndex, totalHits, act, hitElement);
 
         if ((attacker && attacker.isActor && attacker.isActor()) ||
             (target && target.isActor && target.isActor())) {
@@ -8964,6 +9051,11 @@
         ELEMENT_PARTICLE_PRESETS: ELEMENT_PARTICLE_PRESETS,
         getSkillElement: getSkillElement,
         getItemElement: getItemElement,
+        getSkillElements: getSkillElements,
+        getItemElements: getItemElements,
+        getObjectElements: getObjectElements,
+        parseNoteElements: parseNoteElements,
+        ELEMENT_IDS: ELEMENT_IDS,
         getBattlerAttackElement: getBattlerAttackElement,
         isSpecialSkill: isSpecialSkill,
         getActionScope: getActionScope,

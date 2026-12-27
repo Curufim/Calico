@@ -38,6 +38,7 @@
         breakSe: { name: 'Break', volume: 90, pitch: 100, pan: 0 },
 
         normalThresholdRatio: 0.35,
+        thresholdVariance: 0.10, // +/-10%, rolled spawn + after break
         bossThresholdRatio: 0.65,
         weakEfficiency: 1.00,
         neutralEfficiency: 0.33,
@@ -73,12 +74,19 @@
         lockFrames: 6,
         lockFrameWidth: 11,
         lockFrameHeight: 11,
-        lockFrameDuration: 8,
+        lockFrameDuration: 12, // 6 frames = 72f total
 
         popupExtraFrames: 24,
         popupMultihitExtraPerHit: 8,
         popupMaxExtraFrames: 72,
         popupPoolSize: 12,
+        popupSequentialDelayFrames: 36,
+        weakShakeFrames: 30,
+        weakShakePixels: 3.5,
+        drainNavy: '#29366f',
+        drainGray: '#566c86',
+        lockPulsePeriodFrames: 72,
+        lockPulseMinOpacity: 185,
         weakPopupWidth: 60,
         weakPopupHeight: 22,
         resistPopupWidth: 84,
@@ -122,7 +130,7 @@
         }
         return enemy._staggerBoss;
     }
-    function threshold(enemy) {
+    function baseThreshold(enemy) {
         var note = noteOf(enemyData(enemy));
         var m = note.match(/\$stagger:\s*([0-9]*\.?[0-9]+)/i);
         if (m) {
@@ -132,14 +140,23 @@
         return Math.max(1, enemy.mhp * (isBoss(enemy)
             ? CONFIG.bossThresholdRatio : CONFIG.normalThresholdRatio));
     }
+    function rollThreshold(enemy) {
+        var variance = Math.max(0, CONFIG.thresholdVariance || 0);
+        var factor = 1 - variance + Math.random() * variance * 2;
+        return Math.max(1, baseThreshold(enemy) * factor);
+    }
     function ensureState(enemy) {
         if (!enemy._staggerState) {
             enemy._staggerState = {
                 buildup: 0, active: false, turnsLeft: 0,
-                breakTurnCount: -1, displayRatio: 0
+                breakTurnCount: -1, displayRatio: 0,
+                thresholdValue: rollThreshold(enemy)
             };
         }
         return enemy._staggerState;
+    }
+    function threshold(enemy) {
+        return ensureState(enemy).thresholdValue;
     }
     function isDiscovered(enemy) {
         var e = enemyElement(enemy);
@@ -241,15 +258,15 @@
             if (!popupPool[i].active) return popupPool[i];
         }
         if (popupPool.length >= CONFIG.popupPoolSize) return popupPool[0];
-        var p = { sprite: new Sprite(), active: false, frame: 0,
-            duration: 1, kind: 'weak', baseX: 0, baseY: 0 };
+        var p = { sprite: new Sprite(), active: false, frame: 0, delay: 0,
+            duration: 1, kind: 'weak', baseX: 0, baseY: 0, enemy: null };
         p.sprite.anchor.x = 0.5;
         p.sprite.anchor.y = 1;
         p.sprite.visible = false;
         popupPool.push(p);
         return p;
     }
-    function spawnTextPopup(scene, enemy, kind, totalHits) {
+    function spawnTextPopup(scene, enemy, kind, totalHits, delayFrames) {
         if (!scene || !scene._battleField) return;
         var spr = battlerSpriteFor(scene, enemy);
         if (!spr) return;
@@ -280,17 +297,32 @@
                 CONFIG.popupMultihitExtraPerHit);
         p.duration = base + extra;
         p.frame = 0;
+        p.delay = Math.max(0, Math.floor(delayFrames || 0));
         p.kind = kind;
+        p.enemy = enemy;
         p.active = true;
-        p.sprite.visible = true;
+        p.sprite.visible = p.delay <= 0;
         p.sprite.opacity = 255;
         p.sprite.scale.x = 1;
         p.sprite.scale.y = 1;
-        if (p.sprite.parent !== scene._battleField) {
-            if (p.sprite.parent) p.sprite.parent.removeChild(p.sprite);
-            scene._battleField.addChild(p.sprite);
+        if (p.sprite.parent) p.sprite.parent.removeChild(p.sprite);
+        if (kind === 'resist') {
+            var weakSprite = null;
+            for (var wi = 0; wi < popupPool.length; wi++) {
+                if (popupPool[wi] !== p && popupPool[wi].active &&
+                        popupPool[wi].kind === 'weak' &&
+                        popupPool[wi].enemy === enemy &&
+                        popupPool[wi].sprite.parent === scene._battleField) {
+                    weakSprite = popupPool[wi].sprite;
+                    break;
+                }
+            }
+            if (weakSprite) {
+                scene._battleField.addChildAt(p.sprite,
+                    scene._battleField.getChildIndex(weakSprite));
+            } else scene._battleField.addChild(p.sprite);
         } else {
-            scene._battleField.addChild(p.sprite); // raise to top
+            scene._battleField.addChild(p.sprite); // weak always on top
         }
         p.sprite.x = p.baseX;
         p.sprite.y = p.baseY;
@@ -299,6 +331,11 @@
         for (var i = 0; i < popupPool.length; i++) {
             var p = popupPool[i];
             if (!p.active) continue;
+            if (p.delay > 0) {
+                p.delay--;
+                p.sprite.visible = p.delay <= 0;
+                continue;
+            }
             p.frame++;
             var t = p.frame / p.duration;
             if (t >= 1) {
@@ -313,8 +350,10 @@
                 var pop = p.frame < 10
                     ? 0.72 + 0.38 * (1 - Math.pow(1 - p.frame / 10, 3))
                     : 1.10 - 0.10 * Math.min(1, (p.frame - 10) / 12);
-                var shake = p.frame < 34
-                    ? Math.sin(p.frame * 2.35) * 3 * (1 - p.frame / 34) : 0;
+                var shakeT = Math.max(0, 1 - p.frame /
+                    Math.max(1, CONFIG.weakShakeFrames));
+                var shake = Math.sin(p.frame * 2.35) *
+                    CONFIG.weakShakePixels * shakeT * shakeT;
                 p.sprite.scale.x = pop;
                 p.sprite.scale.y = pop;
                 p.sprite.x = Math.round(p.baseX + shake);
@@ -349,6 +388,7 @@
         st.breakTurnCount = enemy._battleTurnCount || 0;
         st.turnsLeft = isBoss(enemy)
             ? CONFIG.bossVulnerableTurns : CONFIG.normalStunTurns;
+        st.thresholdValue = rollThreshold(enemy);
         enemy._charge = 0;
         playBreakSe();
         var gauge = gaugeFor(scene, enemy);
@@ -386,6 +426,21 @@
         }
     }
 
+    var drainBitmap = null;
+    function getDrainBitmap() {
+        if (!drainBitmap) {
+            drainBitmap = new Bitmap(CONFIG.gaugeWidth, CONFIG.gaugeHeight);
+            var ctx = drainBitmap._context;
+            var grad = ctx.createLinearGradient(0, 0, CONFIG.gaugeWidth, 0);
+            grad.addColorStop(0, CONFIG.drainNavy);
+            grad.addColorStop(1, CONFIG.drainGray);
+            ctx.fillStyle = grad;
+            ctx.fillRect(2, 3, CONFIG.gaugeWidth - 4, CONFIG.gaugeHeight - 6);
+            drainBitmap._setDirty();
+        }
+        return drainBitmap;
+    }
+
     // ---- Gauge presentation ----
     if (typeof Sprite_ChargeGauge !== 'undefined') {
         var _BS_Gauge_initialize = Sprite_ChargeGauge.prototype.initialize;
@@ -399,8 +454,13 @@
                     CONFIG.sigilStartNoiseFrames),
                 sigilFrame: 0, sigilPlaying: false,
                 lastBgKey: '', lastSigilKey: '', lastDesat: -1,
-                lastCrackW: -1
+                lastCrackW: -1, lastDrainW: -1
             };
+            this._staggerDrain = new Sprite(getDrainBitmap());
+            this._staggerDrain.x = -CONFIG.gaugeWidth / 2;
+            this._staggerDrain.y = 0;
+            this._staggerDrain.visible = false;
+            this.addChild(this._staggerDrain);
             this._staggerCrack = new Sprite(
                 bmp('crack', CONFIG.assetDir, CONFIG.crackFile));
             this._staggerCrack.x = -CONFIG.gaugeWidth / 2;
@@ -450,6 +510,26 @@
                 setDesat(this._prevFillSprite, desat);
             }
 
+            if (locked || fx.ending) {
+                this._fillSprite.visible = false;
+                this._prevFillSprite.visible = false;
+                if (this._ghostSprite) this._ghostSprite.visible = false;
+                var drainRatio = locked
+                    ? clamp01(1 - (enemy._charge || 0)) : 0;
+                var drainW = Math.ceil(CONFIG.gaugeWidth * drainRatio);
+                if (drainW !== fx.lastDrainW) {
+                    fx.lastDrainW = drainW;
+                    if (drainW > 0) {
+                        this._staggerDrain.setFrame(0, 0, drainW,
+                            CONFIG.gaugeHeight);
+                    }
+                }
+                this._staggerDrain.visible = drainW > 0;
+            } else {
+                this._staggerDrain.visible = false;
+                fx.lastDrainW = -1;
+            }
+
             // Crack: continuous left-to-right reveal.
             var targetRatio = st.active && boss ? 1
                 : clamp01(st.buildup / threshold(enemy));
@@ -493,6 +573,22 @@
                 }
             }
             this._staggerSigil.visible = !!sigilKind && this.visible;
+            if (sigilKind === 'lock') {
+                var lockPhase = (Graphics.frameCount %
+                    CONFIG.lockPulsePeriodFrames) /
+                    CONFIG.lockPulsePeriodFrames;
+                var lockWave = 0.5 - 0.5 *
+                    Math.cos(lockPhase * Math.PI * 2);
+                this._staggerSigil.opacity = Math.round(
+                    CONFIG.lockPulseMinOpacity +
+                    (255 - CONFIG.lockPulseMinOpacity) * lockWave);
+                var lockGb = Math.round(255 - 42 * lockWave);
+                this._staggerSigil.tint = (255 << 16) |
+                    (lockGb << 8) | Math.round(255 - 90 * lockWave);
+            } else {
+                this._staggerSigil.opacity = 255;
+                this._staggerSigil.tint = 0xffffff;
+            }
             if (sigilKind === 'lock') {
                 if (fx.lockMode) {
                     fx.lockTimer++;
@@ -585,7 +681,8 @@
     if (typeof Scene_Battle !== 'undefined') {
         var _BS_applyDamage = Scene_Battle.prototype.applyDamage;
         Scene_Battle.prototype.applyDamage = function(
-                attacker, target, damage, style, hitIndex, totalHits, action) {
+                attacker, target, damage, style, hitIndex, totalHits, action,
+                hitElement) {
             var act = action || this._pendingAction;
             var type = damageType(act, attacker);
             var hpDamage = type === 1 || type === 5;
@@ -600,11 +697,11 @@
                 }
             }
             _BS_applyDamage.call(this, attacker, target, finalDamage,
-                style, hitIndex, totalHits, action);
+                style, hitIndex, totalHits, action, hitElement);
             if (!enemy || !hpDamage || !(finalDamage > 0)) return;
             if (!enemy.isAlive || !enemy.isAlive()) return;
 
-            var element = actionElement(act, attacker);
+            var element = hitElement || actionElement(act, attacker);
             var rel = relation(enemy, element);
             var st = ensureState(enemy);
 
@@ -624,13 +721,27 @@
                     enemy._enemyId;
                 var seen = act && act._staggerPopupKeys;
                 if (!seen || !seen[popupKey]) {
+                    var targetKey = enemy.index() + ':' + enemy._enemyId;
+                    var popupState = act && act._staggerPopupState &&
+                        act._staggerPopupState[targetKey];
+                    var otherShown = popupState &&
+                        popupState[rel === 'weak' ? 'resist' : 'weak'];
+                    var delay = otherShown && rel === 'resist'
+                        ? CONFIG.popupSequentialDelayFrames : 0;
                     if (act) {
                         if (!act._staggerPopupKeys) {
                             act._staggerPopupKeys = {};
                         }
+                        if (!act._staggerPopupState) {
+                            act._staggerPopupState = {};
+                        }
+                        if (!act._staggerPopupState[targetKey]) {
+                            act._staggerPopupState[targetKey] = {};
+                        }
                         act._staggerPopupKeys[popupKey] = true;
+                        act._staggerPopupState[targetKey][rel] = true;
                     }
-                    spawnTextPopup(this, enemy, rel, totalHits);
+                    spawnTextPopup(this, enemy, rel, totalHits, delay);
                 }
             }
             if (st.active) return; // no accumulation while staggered
@@ -766,7 +877,8 @@
             var st = ensureState(enemy);
             return { buildup: st.buildup, active: st.active,
                 turnsLeft: st.turnsLeft,
-                ratio: clamp01(st.buildup / threshold(enemy)) };
+                threshold: st.thresholdValue,
+                ratio: clamp01(st.buildup / st.thresholdValue) };
         },
         discover: function(enemyId) {
             discovered[String(enemyId)] = true;
