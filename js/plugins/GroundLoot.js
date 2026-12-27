@@ -140,6 +140,7 @@
     var _moteBitmap = null;
     var _shadowBitmap = null;
     var _edgeBitmap = null;
+    var _iconBitmaps = {};
 
     function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
     function easeOutCubic(t) { t = clamp(t, 0, 1); return 1 - Math.pow(1 - t, 3); }
@@ -478,6 +479,35 @@
         return bmp;
     }
 
+    // Extract each used IconSet cell into its own cached bitmap.
+    // The icon spins through fractional scaleX values; sampling a
+    // cell directly from the shared sheet lets linear filtering /
+    // minification reach texels across the cell boundary, showing
+    // a stray line from the neighbouring cell at the icon edge.
+    // An isolated 32x32 texture has no neighbour to bleed from,
+    // and smooth filtering keeps the fake-3D flip from aliasing
+    // the icon border away at fractional widths.
+    function iconBitmap(iconIndex) {
+        if (_iconBitmaps[iconIndex]) return _iconBitmaps[iconIndex];
+        var cell = CONFIG.iconCellSize;
+        var bmp = new Bitmap(CONFIG.iconSize, CONFIG.iconSize);
+        if (bmp.smooth != null) bmp.smooth = true;
+        _iconBitmaps[iconIndex] = bmp;
+        var sheet = ImageManager.loadSystem('IconSet');
+        var sx = (iconIndex % CONFIG.iconColumns) * cell;
+        var sy = Math.floor(iconIndex / CONFIG.iconColumns) * cell;
+        var draw = function() {
+            if (!sheet.isReady() || sheet.width <= sx ||
+                    sheet.height <= sy) return;
+            bmp.clear();
+            bmp.blt(sheet, sx, sy, cell, cell, 0, 0,
+                CONFIG.iconSize, CONFIG.iconSize);
+        };
+        if (sheet.isReady()) draw();
+        else sheet.addLoadListener(draw);
+        return bmp;
+    }
+
     // ---------------------------------------------------------------
     // Map sprite.
     // ---------------------------------------------------------------
@@ -525,14 +555,10 @@
 
         var item = dataFor(entry.kind, entry.id);
         var iconIndex = item ? Math.max(0, item.iconIndex || 0) : 0;
-        this._icon = new Sprite(ImageManager.loadSystem('IconSet'));
+        this._icon = new Sprite(iconBitmap(iconIndex));
         this._icon.anchor.x = 0.5;
         this._icon.anchor.y = 0.5;
-        var cell = CONFIG.iconCellSize;
-        var inset = Math.max(0, Math.floor((cell - CONFIG.iconSize) / 2));
-        this._icon.setFrame((iconIndex % CONFIG.iconColumns) * cell + inset,
-            Math.floor(iconIndex / CONFIG.iconColumns) * cell + inset,
-            CONFIG.iconSize, CONFIG.iconSize);
+        this._icon.setFrame(0, 0, CONFIG.iconSize, CONFIG.iconSize);
         this.addChild(this._icon);
 
         this._edge = new Sprite(edgeBitmap());

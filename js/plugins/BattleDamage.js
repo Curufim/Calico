@@ -370,13 +370,18 @@
         }
         ctx.restore();
         bmp._setDirty();
+        if (bmp.smooth != null) bmp.smooth = false;
         _fallbackNumbersBitmap = bmp;
         return bmp;
     }
 
     function getNumbersBitmap() {
         if (!_numbersBitmap) {
-            _numbersBitmap = ImageManager.loadBitmap(SHEET_DIR, NUMBERS_SHEET_NAME, 0, true);
+            // Nearest, never smooth: glyphs are sliced from a sheet,
+            // and linear filtering samples across the 24px cell
+            // boundary during fractional movement, bleeding a line
+            // of the neighbouring glyph into the digit edge.
+            _numbersBitmap = ImageManager.loadBitmap(SHEET_DIR, NUMBERS_SHEET_NAME, 0, false);
         }
         if (_numbersBitmap && _numbersBitmap.isReady() && _numbersBitmap.width >= GLYPH_W) {
             return _numbersBitmap;

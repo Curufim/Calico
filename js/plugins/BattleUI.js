@@ -1613,7 +1613,10 @@
     // ================================================================
     // Sprite_ComboFloating – floating digits from img/battle/numbers.png
     // ================================================================
-    var COMBO_NUMBERS_BMP = DoctrineCore.skin.load(BATTLE_SPRITE_DIR, 'numbers');
+    // Nearest: skin.load is smooth, and linear filtering bleeds
+    // neighbouring glyphs across the 24px cell boundary.
+    var COMBO_NUMBERS_BMP = ImageManager.loadBitmap(
+        BATTLE_SPRITE_DIR, 'numbers', 0, false);
 
     function Sprite_ComboFloating() { this.initialize.apply(this, arguments); }
     Sprite_ComboFloating.prototype = Object.create(Sprite.prototype);
