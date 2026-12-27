@@ -1,0 +1,900 @@
+/*:
+ * @plugindesc v1.0 LogWindow: minimized item-gain log and maximized item/dialogue history.
+ * @author Calico
+ *
+ * @help
+ * Map only. Item gains slide in beside the 32x32 log button at the
+ * bottom-right, hold for two seconds, then slide up and fade.
+ * Press C or click img/system/log_window.png to maximize. C, Esc,
+ * right-click, or the button closes it. Map input pauses while open.
+ * Maximized history keeps the last 20 item/dialogue entries combined
+ * and persists in save data. Scroll with wheel, Up/Down, PageUp/Down.
+ *
+ * Plugin commands:
+ *   LogWindow open
+ *   LogWindow close
+ *   LogWindow toggle
+ *   LogWindow clear
+ *
+ * Script API:
+ *   LogWindow.open(); LogWindow.close(); LogWindow.toggle();
+ *   LogWindow.addItem(name, quantity);
+ *   LogWindow.addDialogue(eventName, text);
+ *   LogWindow.entries(); LogWindow.clear(); LogWindow.state();
+ */
+(function() {
+    'use strict';
+
+    // ================================================================
+    // CONFIG — edit LogWindow presentation and timing here.
+    // ================================================================
+    var CONFIG = {
+        historyLimit: 20,
+        fontSize: 14,
+        maximizedFontSize: 16,
+        nameCharacters: 18,
+        entryHeight: 32,
+        entryGap: 4,
+        entryPaddingX: 12,
+        quantityColumnWidth: 48,
+        buttonSize: 32,
+        buttonGap: 8,
+        buttonFile: 'log_window',
+        slideFrames: 36,
+        pushFrames: 24,
+        readingFrames: 120,
+        exitFrames: 36,
+        spawnStaggerFrames: 6,
+        maxVisibleEntries: 6,
+        maximizedWidthRatio: 0.70,
+        maximizedHeightRatio: 0.70,
+        desaturation: 0.85,
+        transitionFrames: 12,
+        background: 'rgba(38,43,68,0.72)',
+        maximizedBackground: 'rgba(38,43,68,0.92)',
+        border: 'rgba(244,244,244,0.28)',
+        text: '#f4f4f4',
+        mutedText: '#94b0c2',
+        scrollbar: '#94b0c2'
+    };
+
+    if (typeof Input !== 'undefined' && Input.keyMapper &&
+            !Input.keyMapper[67]) {
+        Input.keyMapper[67] = 'logWindow'; // C
+    }
+
+    var _entries = [];
+    var _pendingItems = [];
+    var _suppressGainDepth = 0;
+    var _spawnTimer = 0;
+
+    function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+    function easeOutCubic(t) {
+        t = clamp(t, 0, 1);
+        return 1 - Math.pow(1 - t, 3);
+    }
+    function easeInCubic(t) {
+        t = clamp(t, 0, 1);
+        return t * t * t;
+    }
+    function screenW() { return Graphics.boxWidth || 960; }
+    function screenH() { return Graphics.boxHeight || 540; }
+
+    function sanitizeEntry(entry) {
+        if (!entry || typeof entry !== 'object') return null;
+        if (entry.type === 'item') {
+            return {
+                type: 'item',
+                name: String(entry.name || ''),
+                quantity: Math.max(1, Math.floor(Number(entry.quantity) || 1))
+            };
+        }
+        if (entry.type === 'dialogue') {
+            return {
+                type: 'dialogue',
+                eventName: String(entry.eventName || ''),
+                text: String(entry.text || '')
+            };
+        }
+        return null;
+    }
+
+    function ensureSaveData() {
+        if (!window.$gameSystem) return null;
+        if (!$gameSystem._logWindow ||
+                !Array.isArray($gameSystem._logWindow.entries)) {
+            $gameSystem._logWindow = { entries: _entries };
+        } else {
+            _entries = $gameSystem._logWindow.entries;
+        }
+        return $gameSystem._logWindow;
+    }
+
+    function trimHistory() {
+        while (_entries.length > CONFIG.historyLimit) _entries.shift();
+    }
+
+    function currentLogSprite() {
+        var scene = SceneManager._scene;
+        return scene && scene._logWindow ? scene._logWindow : null;
+    }
+
+    function addEntry(entry, showMinimized) {
+        entry = sanitizeEntry(entry);
+        if (!entry) return null;
+        ensureSaveData();
+        _entries.push(entry);
+        trimHistory();
+        ensureSaveData();
+        if (showMinimized && entry.type === 'item') {
+            _pendingItems.push({
+                name: entry.name,
+                quantity: entry.quantity
+            });
+        }
+        var sprite = currentLogSprite();
+        if (sprite) sprite._onEntryAdded();
+        return entry;
+    }
+
+    function addItem(name, quantity) {
+        return addEntry({
+            type: 'item', name: name, quantity: quantity
+        }, true);
+    }
+
+    function addDialogue(eventName, text) {
+        if (!String(text || '').trim()) return null;
+        return addEntry({
+            type: 'dialogue', eventName: eventName, text: text
+        }, false);
+    }
+
+    function clearHistory() {
+        ensureSaveData();
+        _entries.length = 0;
+        _pendingItems.length = 0;
+        var sprite = currentLogSprite();
+        if (sprite) sprite._onEntryAdded();
+    }
+
+    // ---------------------------------------------------------------
+    // Inventory gains: actual positive delta only. Equipment trades
+    // and game-object creation/load are internal transfers, not gains.
+    // ---------------------------------------------------------------
+    var _LogWindow_Game_Party_gainItem = Game_Party.prototype.gainItem;
+    Game_Party.prototype.gainItem = function(item, amount, includeEquip) {
+        var before = item && this.numItems ? this.numItems(item) : 0;
+        _LogWindow_Game_Party_gainItem.call(this, item, amount, includeEquip);
+        if (!item || _suppressGainDepth > 0 || !(amount > 0)) return;
+        var gained = this.numItems(item) - before;
+        if (gained > 0) addItem(item.name || '', gained);
+    };
+
+    var _LogWindow_Game_Actor_tradeItemWithParty =
+        Game_Actor.prototype.tradeItemWithParty;
+    Game_Actor.prototype.tradeItemWithParty = function(newItem, oldItem) {
+        _suppressGainDepth++;
+        var result = _LogWindow_Game_Actor_tradeItemWithParty.call(
+            this, newItem, oldItem);
+        _suppressGainDepth--;
+        return result;
+    };
+
+    if (window.DataManager) {
+        var _LogWindow_DataManager_createGameObjects =
+            DataManager.createGameObjects;
+        DataManager.createGameObjects = function() {
+            _suppressGainDepth++;
+            _LogWindow_DataManager_createGameObjects.call(this);
+            _suppressGainDepth--;
+            _entries = [];
+            _pendingItems = [];
+            ensureSaveData();
+        };
+        var _LogWindow_DataManager_makeSaveContents =
+            DataManager.makeSaveContents;
+        DataManager.makeSaveContents = function() {
+            ensureSaveData();
+            trimHistory();
+            return _LogWindow_DataManager_makeSaveContents.call(this);
+        };
+        var _LogWindow_DataManager_extractSaveContents =
+            DataManager.extractSaveContents;
+        DataManager.extractSaveContents = function(contents) {
+            _suppressGainDepth++;
+            _LogWindow_DataManager_extractSaveContents.call(this, contents);
+            _suppressGainDepth--;
+            _pendingItems = [];
+            if ($gameSystem && $gameSystem._logWindow &&
+                    Array.isArray($gameSystem._logWindow.entries)) {
+                var restored = [];
+                var saved = $gameSystem._logWindow.entries;
+                for (var i = 0; i < saved.length; i++) {
+                    var entry = sanitizeEntry(saved[i]);
+                    if (entry) restored.push(entry);
+                }
+                _entries = restored;
+                $gameSystem._logWindow.entries = _entries;
+            } else {
+                _entries = [];
+            }
+            trimHistory();
+            ensureSaveData();
+        };
+    }
+
+    // ---------------------------------------------------------------
+    // Sprite_LogWindow
+    // ---------------------------------------------------------------
+    function Sprite_LogWindow(scene) {
+        Sprite.prototype.initialize.call(this);
+        this._scene = scene;
+        this._open = false;
+        this._transition = 0; // -1 closing, 0 settled, 1 opening
+        this._transitionFrame = 0;
+        this._desatAmount = 0;
+        this._scrollLines = 0;
+        this._lines = [];
+        this._linesDirty = true;
+        this._panelDirty = true;
+        this._buttonHover = false;
+        this._buttonPressed = false;
+        this._inputGuardFrames = 0;
+        this._activeEntries = [];
+        this._entryPool = [];
+        this._measureBitmap = new Bitmap(1, 1);
+        this._entryWidth = this._computeEntryWidth();
+        this._createSprites();
+        this._layout();
+    }
+    Sprite_LogWindow.prototype = Object.create(Sprite.prototype);
+    Sprite_LogWindow.prototype.constructor = Sprite_LogWindow;
+
+    Sprite_LogWindow.prototype._computeEntryWidth = function() {
+        var bmp = this._measureBitmap;
+        bmp.fontSize = CONFIG.fontSize;
+        var nameSample = 'ABCDEFGHIJKLMNOPQR'.slice(0, CONFIG.nameCharacters);
+        var nameWidth = bmp.measureTextWidth(nameSample);
+        var quantityWidth = Math.max(CONFIG.quantityColumnWidth,
+            bmp.measureTextWidth('999x') + 8);
+        return Math.ceil(CONFIG.entryPaddingX * 2 + nameWidth +
+            quantityWidth);
+    };
+
+    Sprite_LogWindow.prototype._buttonX = function() {
+        return screenW() - CONFIG.buttonGap - CONFIG.buttonSize;
+    };
+    Sprite_LogWindow.prototype._buttonY = function() {
+        return screenH() - CONFIG.buttonGap - CONFIG.buttonSize;
+    };
+    Sprite_LogWindow.prototype._entryX = function() {
+        return this._buttonX() - CONFIG.buttonGap - this._entryWidth;
+    };
+
+    Sprite_LogWindow.prototype._fallbackButtonBitmap = function() {
+        var bmp = new Bitmap(CONFIG.buttonSize, CONFIG.buttonSize);
+        var ctx = bmp._context;
+        ctx.save();
+        ctx.fillStyle = CONFIG.background;
+        ctx.fillRect(0, 0, CONFIG.buttonSize, CONFIG.buttonSize);
+        ctx.strokeStyle = CONFIG.border;
+        ctx.strokeRect(0.5, 0.5, CONFIG.buttonSize - 1,
+            CONFIG.buttonSize - 1);
+        ctx.fillStyle = CONFIG.text;
+        ctx.fillRect(7, 9, 18, 2);
+        ctx.fillRect(7, 15, 13, 2);
+        ctx.fillRect(7, 21, 16, 2);
+        ctx.restore();
+        bmp._setDirty();
+        return bmp;
+    };
+
+    Sprite_LogWindow.prototype._createSprites = function() {
+        this._snapshot = new Sprite(new Bitmap(screenW(), screenH()));
+        this._snapshot.visible = false;
+        this.addChild(this._snapshot);
+        this._entryLayer = new Sprite();
+        this.addChild(this._entryLayer);
+
+        var panelW = Math.round(screenW() * CONFIG.maximizedWidthRatio);
+        var panelH = Math.round(screenH() * CONFIG.maximizedHeightRatio);
+        this._panel = new Sprite(new Bitmap(panelW, panelH));
+        this._panel.anchor.x = 0.5;
+        this._panel.anchor.y = 0.5;
+        this._panel.visible = false;
+        this.addChild(this._panel);
+
+        this._button = new Sprite(this._fallbackButtonBitmap());
+        this.addChild(this._button);
+        this._buttonIcon = new Sprite(
+            Bitmap.load('img/system/' + CONFIG.buttonFile + '.png'));
+        this._buttonIcon.visible = false;
+        this._button.addChild(this._buttonIcon);
+    };
+
+    Sprite_LogWindow.prototype._layout = function() {
+        this._button.x = this._buttonX();
+        this._button.y = this._buttonY() +
+            (this._buttonPressed ? 3 : (this._buttonHover ? -2 : 0));
+        this._panel.x = Math.round(screenW() / 2);
+        this._panel.y = Math.round(screenH() / 2);
+    };
+
+    Sprite_LogWindow.prototype._refreshButtonIcon = function() {
+        var bmp = this._buttonIcon.bitmap;
+        if (!bmp || !bmp.isReady() || bmp.width <= 0 || bmp.height <= 0) {
+            this._buttonIcon.visible = false;
+            return;
+        }
+        var w = Math.min(CONFIG.buttonSize, bmp.width);
+        var h = Math.min(CONFIG.buttonSize, bmp.height);
+        this._buttonIcon.setFrame(0, 0, w, h);
+        this._buttonIcon.x = Math.round((CONFIG.buttonSize - w) / 2);
+        this._buttonIcon.y = Math.round((CONFIG.buttonSize - h) / 2);
+        this._buttonIcon.visible = true;
+    };
+
+    Sprite_LogWindow.prototype._truncateName = function(name) {
+        var text = String(name || '');
+        if (text.length > CONFIG.nameCharacters) {
+            text = text.slice(0, CONFIG.nameCharacters - 1) + '…';
+        }
+        var bmp = this._measureBitmap;
+        bmp.fontSize = CONFIG.fontSize;
+        var maxWidth = this._entryWidth - CONFIG.entryPaddingX * 2 -
+            CONFIG.quantityColumnWidth;
+        while (text.length > 1 && bmp.measureTextWidth(text) > maxWidth) {
+            text = text.slice(0, -2) + '…';
+        }
+        return text;
+    };
+
+    Sprite_LogWindow.prototype._drawEntry = function(sprite, entry) {
+        var bmp = sprite.bitmap;
+        var ctx = bmp._context;
+        bmp.clear();
+        ctx.save();
+        ctx.fillStyle = CONFIG.background;
+        ctx.fillRect(0, 0, bmp.width, bmp.height);
+        ctx.strokeStyle = CONFIG.border;
+        ctx.strokeRect(0.5, 0.5, bmp.width - 1, bmp.height - 1);
+        ctx.font = CONFIG.fontSize + 'px GameFont, sans-serif';
+        ctx.fillStyle = CONFIG.text;
+        ctx.textBaseline = 'middle';
+        ctx.textAlign = 'left';
+        ctx.fillText(this._truncateName(entry.name),
+            CONFIG.entryPaddingX, bmp.height / 2 + 1);
+        ctx.textAlign = 'right';
+        ctx.fillText(entry.quantity + 'x',
+            bmp.width - CONFIG.entryPaddingX, bmp.height / 2 + 1);
+        ctx.restore();
+        bmp._setDirty();
+    };
+
+    Sprite_LogWindow.prototype._obtainEntrySprite = function() {
+        for (var i = 0; i < this._entryPool.length; i++) {
+            if (!this._entryPool[i].visible) return this._entryPool[i];
+        }
+        var sprite = new Sprite(new Bitmap(
+            this._entryWidth, CONFIG.entryHeight));
+        sprite.visible = false;
+        this._entryLayer.addChild(sprite);
+        this._entryPool.push(sprite);
+        return sprite;
+    };
+
+    Sprite_LogWindow.prototype._targetY = function(index) {
+        var slot = this._activeEntries.length - 1 - index;
+        return this._buttonY() -
+            slot * (CONFIG.entryHeight + CONFIG.entryGap);
+    };
+
+    Sprite_LogWindow.prototype._retargetEntries = function(frames) {
+        for (var i = 0; i < this._activeEntries.length; i++) {
+            var active = this._activeEntries[i];
+            if (active.phase === 'exit') continue;
+            active.fromY = active.sprite.y;
+            active.toY = this._targetY(i);
+            active.moveFrame = 0;
+            active.moveFrames = Math.max(1, frames);
+        }
+    };
+
+    Sprite_LogWindow.prototype._spawnPending = function() {
+        if (!_pendingItems.length || this._open) return;
+        var live = 0;
+        for (var n = 0; n < this._activeEntries.length; n++) {
+            if (this._activeEntries[n].phase !== 'exit') live++;
+        }
+        if (live >= CONFIG.maxVisibleEntries) return;
+        if (_spawnTimer > 0) {
+            _spawnTimer--;
+            return;
+        }
+        var entry = _pendingItems.shift();
+        var sprite = this._obtainEntrySprite();
+        this._drawEntry(sprite, entry);
+        sprite.x = this._entryX();
+        sprite.y = screenH() + CONFIG.entryGap;
+        sprite.opacity = 255;
+        sprite.visible = true;
+        this._activeEntries.push({
+            entry: entry,
+            sprite: sprite,
+            phase: 'enter',
+            fromY: sprite.y,
+            toY: 0,
+            moveFrame: 0,
+            moveFrames: CONFIG.slideFrames,
+            holdFrame: 0,
+            exitFrame: 0
+        });
+        this._retargetEntries(CONFIG.slideFrames);
+        _spawnTimer = CONFIG.spawnStaggerFrames;
+    };
+
+    Sprite_LogWindow.prototype._updateEntries = function() {
+        this._spawnPending();
+        for (var i = this._activeEntries.length - 1; i >= 0; i--) {
+            var active = this._activeEntries[i];
+            var sprite = active.sprite;
+            if (active.phase === 'exit') {
+                active.exitFrame++;
+                var exitT = easeInCubic(
+                    active.exitFrame / CONFIG.exitFrames);
+                sprite.y = Math.round(active.fromY -
+                    (CONFIG.entryHeight + CONFIG.entryGap) * exitT);
+                sprite.opacity = Math.round(255 * (1 - exitT));
+                if (active.exitFrame >= CONFIG.exitFrames) {
+                    sprite.visible = false;
+                    this._activeEntries.splice(i, 1);
+                    this._retargetEntries(CONFIG.pushFrames);
+                }
+                continue;
+            }
+            if (active.moveFrame < active.moveFrames) {
+                active.moveFrame++;
+                var t = easeOutCubic(active.moveFrame / active.moveFrames);
+                sprite.y = Math.round(active.fromY +
+                    (active.toY - active.fromY) * t);
+                if (active.moveFrame >= active.moveFrames) {
+                    sprite.y = active.toY;
+                    active.phase = 'hold';
+                }
+                continue;
+            }
+            sprite.y = active.toY;
+            active.holdFrame++;
+            if (active.holdFrame >= CONFIG.readingFrames) {
+                active.phase = 'exit';
+                active.exitFrame = 0;
+                active.fromY = sprite.y;
+            }
+        }
+        this._entryLayer.visible = !this._open;
+    };
+
+    Sprite_LogWindow.prototype._wrapText = function(text, maxWidth) {
+        var bmp = this._measureBitmap;
+        bmp.fontSize = CONFIG.maximizedFontSize;
+        var words = String(text || '').split(/\s+/);
+        var lines = [];
+        var line = '';
+        for (var i = 0; i < words.length; i++) {
+            var word = words[i];
+            var candidate = line ? line + ' ' + word : word;
+            if (line && bmp.measureTextWidth(candidate) > maxWidth) {
+                lines.push(line);
+                line = word;
+            } else {
+                line = candidate;
+            }
+            while (bmp.measureTextWidth(line) > maxWidth &&
+                    line.length > 1) {
+                var cut = line.length - 1;
+                while (cut > 1 &&
+                        bmp.measureTextWidth(line.slice(0, cut)) > maxWidth) {
+                    cut--;
+                }
+                lines.push(line.slice(0, cut));
+                line = line.slice(cut);
+            }
+        }
+        if (line || !lines.length) lines.push(line);
+        return lines;
+    };
+
+    Sprite_LogWindow.prototype._rebuildLines = function() {
+        ensureSaveData();
+        var panelW = this._panel.bitmap.width;
+        var textWidth = panelW - 56;
+        var lines = [];
+        for (var i = 0; i < _entries.length; i++) {
+            var entry = _entries[i];
+            if (entry.type === 'item') {
+                lines.push({
+                    type: 'item',
+                    name: entry.name,
+                    quantity: entry.quantity
+                });
+            } else {
+                var prefix = entry.eventName ? entry.eventName + ': ' : '';
+                var wrapped = this._wrapText(prefix + entry.text, textWidth);
+                for (var j = 0; j < wrapped.length; j++) {
+                    lines.push({ type: 'dialogue', text: wrapped[j] });
+                }
+            }
+        }
+        this._lines = lines;
+        this._linesDirty = false;
+        this._panelDirty = true;
+    };
+
+    Sprite_LogWindow.prototype._visibleLineCount = function() {
+        return Math.max(1, Math.floor(
+            (this._panel.bitmap.height - 36) / 24));
+    };
+
+    Sprite_LogWindow.prototype._maxScroll = function() {
+        return Math.max(0, this._lines.length - this._visibleLineCount());
+    };
+
+    Sprite_LogWindow.prototype._drawPanel = function() {
+        if (this._linesDirty) this._rebuildLines();
+        var bmp = this._panel.bitmap;
+        var ctx = bmp._context;
+        bmp.clear();
+        ctx.save();
+        ctx.fillStyle = CONFIG.maximizedBackground;
+        ctx.fillRect(0, 0, bmp.width, bmp.height);
+        ctx.strokeStyle = CONFIG.border;
+        ctx.strokeRect(0.5, 0.5, bmp.width - 1, bmp.height - 1);
+        ctx.font = CONFIG.maximizedFontSize + 'px GameFont, sans-serif';
+        ctx.textBaseline = 'middle';
+
+        var visible = this._visibleLineCount();
+        var maxScroll = this._maxScroll();
+        this._scrollLines = clamp(this._scrollLines, 0, maxScroll);
+        var start = Math.max(0,
+            this._lines.length - visible - this._scrollLines);
+        var y = 30;
+        for (var i = start; i < Math.min(this._lines.length,
+                start + visible); i++) {
+            var line = this._lines[i];
+            if (line.type === 'item') {
+                ctx.fillStyle = CONFIG.text;
+                ctx.textAlign = 'left';
+                ctx.fillText(this._truncateName(line.name), 24, y);
+                ctx.textAlign = 'right';
+                ctx.fillText(line.quantity + 'x', bmp.width - 36, y);
+            } else {
+                ctx.fillStyle = CONFIG.text;
+                ctx.textAlign = 'left';
+                ctx.fillText(line.text, 24, y);
+            }
+            y += 24;
+        }
+        if (maxScroll > 0) {
+            var trackX = bmp.width - 14;
+            var trackY = 18;
+            var trackH = bmp.height - 36;
+            var thumbH = Math.max(24, Math.round(
+                trackH * visible / this._lines.length));
+            var thumbY = trackY + Math.round((trackH - thumbH) *
+                (1 - this._scrollLines / maxScroll));
+            ctx.fillStyle = 'rgba(148,176,194,0.25)';
+            ctx.fillRect(trackX, trackY, 3, trackH);
+            ctx.fillStyle = CONFIG.scrollbar;
+            ctx.fillRect(trackX, thumbY, 3, thumbH);
+        }
+        ctx.restore();
+        bmp._setDirty();
+        this._panelDirty = false;
+    };
+
+    Sprite_LogWindow.prototype._onEntryAdded = function() {
+        var followBottom = this._scrollLines === 0;
+        this._linesDirty = true;
+        if (this._open && followBottom) this._scrollLines = 0;
+        this._panelDirty = true;
+    };
+
+    Sprite_LogWindow.prototype._captureDesaturatedSnapshot = function() {
+        if (!window.SceneManager || !SceneManager.snap) return;
+        var source = SceneManager.snap();
+        if (!source || !source._canvas) return;
+        var bmp = this._snapshot.bitmap;
+        var ctx = bmp._context;
+        bmp.clear();
+        ctx.save();
+        if ('filter' in ctx) {
+            ctx.filter = 'grayscale(' + Math.round(
+                CONFIG.desaturation * 100) + '%)';
+            ctx.drawImage(source._canvas, 0, 0);
+            ctx.filter = 'none';
+        } else {
+            ctx.drawImage(source._canvas, 0, 0);
+            var image = ctx.getImageData(0, 0, bmp.width, bmp.height);
+            var data = image.data;
+            var amount = CONFIG.desaturation;
+            var keep = 1 - amount;
+            for (var i = 0; i < data.length; i += 4) {
+                var gray = data[i] * 0.299 + data[i + 1] * 0.587 +
+                    data[i + 2] * 0.114;
+                data[i] = data[i] * keep + gray * amount;
+                data[i + 1] = data[i + 1] * keep + gray * amount;
+                data[i + 2] = data[i + 2] * keep + gray * amount;
+            }
+            ctx.putImageData(image, 0, 0);
+        }
+        ctx.restore();
+        bmp._setDirty();
+        this._snapshot.visible = true;
+        this._snapshot.opacity = 0;
+    };
+
+    Sprite_LogWindow.prototype._applyDesaturation = function() {
+        // Tilemap's custom renderer bypasses PIXI filters, so the
+        // paused map is shown through a one-time desaturated snapshot.
+        this._snapshot.opacity = Math.round(255 *
+            (this._desatAmount / CONFIG.desaturation));
+        this._snapshot.visible = this._desatAmount > 0.001;
+    };
+
+    Sprite_LogWindow.prototype.open = function() {
+        if (this._open && this._transition >= 0) return;
+        this._open = true;
+        this._transition = 1;
+        this._transitionFrame = 0;
+        this._scrollLines = 0;
+        this._linesDirty = true;
+        if (this._desatAmount <= 0.001) {
+            this._entryLayer.visible = false;
+            this._captureDesaturatedSnapshot();
+        }
+        this._panel.visible = true;
+        this._panel.opacity = 0;
+        if (this._scene && this.parent === this._scene) {
+            this._scene.removeChild(this);
+            this._scene.addChild(this);
+        }
+        this._entryLayer.visible = false;
+        this._inputGuardFrames = CONFIG.transitionFrames;
+        if (window.DoctrineCore && DoctrineCore.audio) {
+            DoctrineCore.audio.confirm();
+        }
+    };
+
+    Sprite_LogWindow.prototype.close = function() {
+        if (!this._open || this._transition < 0) return;
+        this._transition = -1;
+        this._transitionFrame = 0;
+        this._inputGuardFrames = CONFIG.transitionFrames;
+        if (window.DoctrineCore && DoctrineCore.audio) {
+            DoctrineCore.audio.cancel();
+        }
+    };
+
+    Sprite_LogWindow.prototype.toggle = function() {
+        if (this._open && this._transition >= 0) this.close();
+        else this.open();
+    };
+
+    Sprite_LogWindow.prototype.isOpen = function() {
+        return this._open;
+    };
+
+    Sprite_LogWindow.prototype._pointerOverButton = function() {
+        var x = this._buttonX();
+        var y = this._buttonY();
+        return TouchInput.x >= x && TouchInput.x < x + CONFIG.buttonSize &&
+            TouchInput.y >= y && TouchInput.y < y + CONFIG.buttonSize;
+    };
+
+    Sprite_LogWindow.prototype._scrollBy = function(lines) {
+        if (this._linesDirty) this._rebuildLines();
+        var next = clamp(this._scrollLines + lines, 0, this._maxScroll());
+        if (next !== this._scrollLines) {
+            this._scrollLines = next;
+            this._panelDirty = true;
+            if (window.DoctrineCore && DoctrineCore.audio) {
+                DoctrineCore.audio.hover();
+            }
+        }
+    };
+
+    Sprite_LogWindow.prototype._updateOpenInput = function() {
+        if (this._inputGuardFrames > 0) return;
+        if (Input.isTriggered('logWindow') ||
+                Input.isTriggered('escape') || TouchInput.isCancelled()) {
+            this.close();
+            return;
+        }
+        if (this._pointerOverButton() && TouchInput.isTriggered()) {
+            this._buttonPressed = true;
+            this.close();
+            return;
+        }
+        if (TouchInput.wheelY) {
+            this._scrollBy(TouchInput.wheelY > 0 ? -3 : 3);
+        }
+        if (Input.isRepeated('up')) this._scrollBy(1);
+        if (Input.isRepeated('down')) this._scrollBy(-1);
+        if (Input.isTriggered('pageup')) {
+            this._scrollBy(this._visibleLineCount());
+        }
+        if (Input.isTriggered('pagedown')) {
+            this._scrollBy(-this._visibleLineCount());
+        }
+    };
+
+    Sprite_LogWindow.prototype._updateClosedInput = function() {
+        var hover = this._pointerOverButton();
+        if (hover && !this._buttonHover && window.DoctrineCore &&
+                DoctrineCore.audio) {
+            DoctrineCore.audio.hover();
+        }
+        this._buttonHover = hover;
+        this._buttonPressed = hover && TouchInput.isPressed();
+        if (this._inputGuardFrames > 0) return;
+        if (Input.isTriggered('logWindow') ||
+                (hover && TouchInput.isTriggered())) {
+            this.open();
+        }
+    };
+
+    Sprite_LogWindow.prototype.update = function() {
+        Sprite.prototype.update.call(this);
+        if (this._inputGuardFrames > 0) this._inputGuardFrames--;
+        this._refreshButtonIcon();
+        if (this._open) {
+            this._buttonHover = this._pointerOverButton();
+            if (!TouchInput.isPressed()) this._buttonPressed = false;
+            this._updateOpenInput();
+            if (this._transition !== 0) {
+                this._transitionFrame++;
+                var t = easeOutCubic(this._transitionFrame /
+                    CONFIG.transitionFrames);
+                if (this._transition > 0) {
+                    this._desatAmount = CONFIG.desaturation * t;
+                    this._panel.opacity = Math.round(255 * t);
+                    if (this._transitionFrame >= CONFIG.transitionFrames) {
+                        this._transition = 0;
+                        this._desatAmount = CONFIG.desaturation;
+                        this._panel.opacity = 255;
+                    }
+                } else {
+                    var closeT = easeInCubic(this._transitionFrame /
+                        CONFIG.transitionFrames);
+                    this._desatAmount = CONFIG.desaturation * (1 - closeT);
+                    this._panel.opacity = Math.round(255 * (1 - closeT));
+                    if (this._transitionFrame >= CONFIG.transitionFrames) {
+                        this._open = false;
+                        this._transition = 0;
+                        this._desatAmount = 0;
+                        this._panel.visible = false;
+                        this._snapshot.visible = false;
+                        this._entryLayer.visible = true;
+                    }
+                }
+                this._applyDesaturation();
+            }
+            if (this._panel.visible && this._panelDirty) this._drawPanel();
+        } else {
+            this._updateClosedInput();
+            if (!this._open) this._updateEntries();
+        }
+        this._layout();
+    };
+
+    Sprite_LogWindow.prototype.dispose = function() {
+        this._desatAmount = 0;
+        this._applyDesaturation();
+    };
+
+    function attachLogWindow(scene) {
+        if (!scene._logWindow) {
+            scene._logWindow = new Sprite_LogWindow(scene);
+            scene.addChild(scene._logWindow);
+        }
+        return scene._logWindow;
+    }
+
+    var _LogWindow_Scene_Map_createAllWindows =
+        Scene_Map.prototype.createAllWindows;
+    Scene_Map.prototype.createAllWindows = function() {
+        _LogWindow_Scene_Map_createAllWindows.call(this);
+        attachLogWindow(this);
+    };
+
+    var _LogWindow_Scene_Map_update = Scene_Map.prototype.update;
+    Scene_Map.prototype.update = function() {
+        var log = attachLogWindow(this);
+        if (log.isOpen()) {
+            log.update();
+            return;
+        }
+        _LogWindow_Scene_Map_update.call(this);
+        // Scene_Base.update inside the original already updated the
+        // log sprite as a scene child; update again only if it was
+        // attached after that pass (first frame).
+        if (!log._updatedThisFrame) log.update();
+        log._updatedThisFrame = false;
+    };
+
+    var _LogWindow_Sprite_LogWindow_update =
+        Sprite_LogWindow.prototype.update;
+    Sprite_LogWindow.prototype.update = function() {
+        this._updatedThisFrame = true;
+        _LogWindow_Sprite_LogWindow_update.call(this);
+    };
+
+    var _LogWindow_Scene_Map_isMapTouchOk =
+        Scene_Map.prototype.isMapTouchOk;
+    Scene_Map.prototype.isMapTouchOk = function() {
+        var log = this._logWindow;
+        if (log && (log.isOpen() || log._pointerOverButton())) return false;
+        return _LogWindow_Scene_Map_isMapTouchOk.call(this);
+    };
+
+    var _LogWindow_Scene_Map_isMenuEnabled =
+        Scene_Map.prototype.isMenuEnabled;
+    Scene_Map.prototype.isMenuEnabled = function() {
+        if (this._logWindow && this._logWindow.isOpen()) return false;
+        return _LogWindow_Scene_Map_isMenuEnabled.call(this);
+    };
+
+    var _LogWindow_Scene_Map_terminate = Scene_Map.prototype.terminate;
+    Scene_Map.prototype.terminate = function() {
+        if (this._logWindow) this._logWindow.dispose();
+        _LogWindow_Scene_Map_terminate.call(this);
+    };
+
+    var _LogWindow_Game_Interpreter_pluginCommand =
+        Game_Interpreter.prototype.pluginCommand;
+    Game_Interpreter.prototype.pluginCommand = function(command, args) {
+        _LogWindow_Game_Interpreter_pluginCommand.call(this, command, args);
+        if (command !== 'LogWindow') return;
+        var action = String(args[0] || 'toggle').toLowerCase();
+        var log = currentLogSprite();
+        if (action === 'clear') clearHistory();
+        else if (log && action === 'open') log.open();
+        else if (log && action === 'close') log.close();
+        else if (log) log.toggle();
+    };
+
+    window.LogWindow = {
+        CONFIG: CONFIG,
+        open: function() {
+            var log = currentLogSprite();
+            if (log) log.open();
+        },
+        close: function() {
+            var log = currentLogSprite();
+            if (log) log.close();
+        },
+        toggle: function() {
+            var log = currentLogSprite();
+            if (log) log.toggle();
+        },
+        addItem: addItem,
+        addDialogue: addDialogue,
+        entries: function() {
+            ensureSaveData();
+            return JSON.parse(JSON.stringify(_entries));
+        },
+        clear: clearHistory,
+        state: function() {
+            var log = currentLogSprite();
+            return {
+                open: !!(log && log.isOpen()),
+                entries: _entries.length,
+                pendingItems: _pendingItems.length,
+                activeEntries: log ? log._activeEntries.length : 0,
+                scrollLines: log ? log._scrollLines : 0
+            };
+        }
+    };
+    window.Sprite_LogWindow = Sprite_LogWindow;
+})();

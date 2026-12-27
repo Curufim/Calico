@@ -1195,6 +1195,10 @@
         FD.backlog.push(entry);
         while (FD.backlog.length > 200) FD.backlog.shift();
         ensureDialogueSaveData();
+        if (window.LogWindow && LogWindow.addDialogue) {
+            LogWindow.addDialogue(entry.eventName || entry.name || '',
+                entry.text || '');
+        }
     }
     function hashMessageId(text) {
         var hash = 0x811c9dc5;
@@ -1555,8 +1559,12 @@
         this._hideGraceTimer = 0;
         this._waitFrames = 4;
 
+        this._eventName = context.eventId > 0 && $dataMap &&
+            $dataMap.events[context.eventId]
+            ? ($dataMap.events[context.eventId].name || '') : '';
         addBacklog({
             name: speaker.name || '',
+            eventName: this._eventName,
             text: parsed.text.replace(/\s+/g, ' ').trim(),
             style: style,
             speaker: speaker.key || '',
@@ -2800,7 +2808,7 @@
             DC.audio.buzzer();
             return;
         }
-        addBacklog({ name: 'Choice', text: choices[index].text, style: 'choice', speaker: '', messageId: this._messageId, choice: true });
+        addBacklog({ name: 'Choice', eventName: this._eventName || '', text: choices[index].text, style: 'choice', speaker: '', messageId: this._messageId, choice: true });
         DC.audio.confirm();
         $gameMessage.onChoice(index);
         this._choiceSprite.visible = false;

@@ -70,13 +70,15 @@
  *   GroundLoot.clear(mapId) // omit mapId for all maps
  *   GroundLoot.state()
  *
- * Icons render at native 32x32. Spin period is 300 frames; a 1px
+ * Icons render at native 32x32. Spin period is 300 frames; a 3px
  * white edge plane shows near 90 degrees. Pickup radius defaults to
  * 1 tile after a 48-frame (0.8s) grace period.
  *
  * Placement searches the anchor 3x3 first, then expanding rings to
  * radius 5. Tiles must be reachable by the player, passable, free of
  * blocking events, and preferably free of existing loot.
+ * The player tile is used only when no other tile in the search
+ * radius is available.
  */
 (function() {
     'use strict';
@@ -101,7 +103,7 @@
         pickupSeVolume: 90,
         pickupSePitch: 100,
         searchRadius: 5,
-        beamHeight: 96,
+        beamHeight: 128,
         iconSize: 32,
         iconCellSize: 32,
         iconColumns: 16,
@@ -112,11 +114,10 @@
         spawnStaggerFrames: 4,
         pickupFrames: 18,
         pickupGraceFrames: 48,
-        edgeThickness: 1,
+        edgeThickness: 3,
         edgeHeight: 32,
         edgeColor: '#f4f4f4',
         edgeVisibleSpin: 0.22,
-        toastOnPickup: true,
         tiers: {
             white:  { rank: 0, color: '#f4f4f4', core: '#ffffff',
                 width: 10, motes: 0, opacity: 120, ring: false },
@@ -274,7 +275,9 @@
             occupied[tileKey(existing[i].x, existing[i].y)] = true;
         }
         var chosen = {};
-        function collect(radius, allowOccupied) {
+        var playerKey = $gamePlayer ?
+            tileKey($gamePlayer.x, $gamePlayer.y) : null;
+        function collect(radius, allowOccupied, allowPlayerTile) {
             var candidates = [];
             var x, y;
             for (y = anchorTile.y - radius; y <= anchorTile.y + radius; y++) {
@@ -283,11 +286,14 @@
                     var ry = $gameMap.roundY(y);
                     var key = tileKey(rx, ry);
                     if (chosen[key] || !reachable[key]) continue;
+                    if (!allowPlayerTile && key === playerKey) continue;
                     if (blockingEventAt(rx, ry)) continue;
                     if (!allowOccupied && occupied[key]) continue;
                     var dist = Math.max(Math.abs(x - anchorTile.x),
                         Math.abs(y - anchorTile.y));
-                    if (radius > 1 && dist !== radius) continue;
+                    if (allowPlayerTile) {
+                        if (key !== playerKey || dist > radius) continue;
+                    } else if (radius > 1 && dist !== radius) continue;
                     candidates.push({ x: rx, y: ry,
                         score: dist + Math.random() * 0.85 });
                 }
@@ -298,15 +304,18 @@
                 result.push(candidates[j]);
             }
         }
-        collect(1, false);
+        collect(1, false, false);
         for (var r = 2; r <= CONFIG.searchRadius && result.length < count; r++) {
-            collect(r, false);
+            collect(r, false, false);
         }
         if (result.length < count) {
-            collect(1, true);
+            collect(1, true, false);
             for (var r2 = 2; r2 <= CONFIG.searchRadius && result.length < count; r2++) {
-                collect(r2, true);
+                collect(r2, true, false);
             }
+        }
+        if (result.length < count && $gamePlayer) {
+            collect(CONFIG.searchRadius, true, true);
         }
         while (result.length < count) {
             result.push({ x: $gamePlayer ? $gamePlayer.x : anchorTile.x,
@@ -668,11 +677,6 @@
             AudioManager.playSe({ name: CONFIG.pickupSe,
                 volume: CONFIG.pickupSeVolume,
                 pitch: CONFIG.pickupSePitch, pan: 0 });
-        }
-        if (CONFIG.toastOnPickup && item && window.FloatingDialogue &&
-                window.FloatingDialogue.toast) {
-            window.FloatingDialogue.toast(item.name +
-                (entry.count > 1 ? ' x' + entry.count : ''));
         }
         return true;
     }
