@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.0 Ground loot: fake-3D spinning icons, rarity beams, run-over pickup.
+ * @plugindesc v1.1 Ground loot: fake-3D spinning icons, rarity beams, run-over pickup.
  * @author Calico
  *
  * @param Default Anchor Type
@@ -20,7 +20,7 @@
  *
  * @param Pickup Radius Tiles
  * @desc Pickup radius in tile widths.
- * @default 1.2
+ * @default 1
  *
  * @param Pickup SE
  * @desc SE played on pickup. Empty disables.
@@ -70,6 +70,10 @@
  *   GroundLoot.clear(mapId) // omit mapId for all maps
  *   GroundLoot.state()
  *
+ * Icons render at native 32x32. Spin period is 300 frames; a 1px
+ * white edge plane shows near 90 degrees. Pickup radius defaults to
+ * 1 tile after a 48-frame (0.8s) grace period.
+ *
  * Placement searches the anchor 3x3 first, then expanding rings to
  * radius 5. Tiles must be reachable by the player, passable, free of
  * blocking events, and preferably free of existing loot.
@@ -91,22 +95,27 @@
             y: Math.floor(Number(params['Default Anchor Tile Y']) || 0)
         },
         pickupRadiusTiles: Math.max(0.1, Number(
-            params['Pickup Radius Tiles']) || 1.2),
+            params['Pickup Radius Tiles']) || 1),
         pickupSe: String(params['Pickup SE'] == null ? 'Item1' :
             params['Pickup SE']),
         pickupSeVolume: 90,
         pickupSePitch: 100,
         searchRadius: 5,
         beamHeight: 96,
-        iconSize: 24,
+        iconSize: 32,
         iconCellSize: 32,
         iconColumns: 16,
-        spinFrames: 150,
+        spinFrames: 300,
         bobFrames: 120,
         bobPixels: 3,
         spawnFrames: 24,
         spawnStaggerFrames: 4,
         pickupFrames: 18,
+        pickupGraceFrames: 48,
+        edgeThickness: 1,
+        edgeHeight: 32,
+        edgeColor: '#f4f4f4',
+        edgeVisibleSpin: 0.22,
         toastOnPickup: true,
         tiers: {
             white:  { rank: 0, color: '#f4f4f4', core: '#ffffff',
@@ -130,6 +139,7 @@
     var _beamBitmaps = {};
     var _moteBitmap = null;
     var _shadowBitmap = null;
+    var _edgeBitmap = null;
 
     function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
     function easeOutCubic(t) { t = clamp(t, 0, 1); return 1 - Math.pow(1 - t, 3); }
@@ -317,7 +327,9 @@
             y: y,
             beam: beamTierOf(item),
             phase: Math.random() * Math.PI * 2,
-            spawnDelay: (staggerIndex || 0) * CONFIG.spawnStaggerFrames
+            spawnDelay: (staggerIndex || 0) * CONFIG.spawnStaggerFrames,
+            graceFrames: CONFIG.pickupGraceFrames +
+                (staggerIndex || 0) * CONFIG.spawnStaggerFrames
         };
         lootList(mapId, true).push(entry);
         return entry;
@@ -456,6 +468,16 @@
         return bmp;
     }
 
+    function edgeBitmap() {
+        if (_edgeBitmap) return _edgeBitmap;
+        var bmp = new Bitmap(CONFIG.edgeThickness, CONFIG.edgeHeight);
+        bmp.fillRect(0, 0, CONFIG.edgeThickness, CONFIG.edgeHeight,
+            CONFIG.edgeColor);
+        if (bmp.smooth != null) bmp.smooth = false;
+        _edgeBitmap = bmp;
+        return bmp;
+    }
+
     // ---------------------------------------------------------------
     // Map sprite.
     // ---------------------------------------------------------------
@@ -512,6 +534,12 @@
             Math.floor(iconIndex / CONFIG.iconColumns) * cell + inset,
             CONFIG.iconSize, CONFIG.iconSize);
         this.addChild(this._icon);
+
+        this._edge = new Sprite(edgeBitmap());
+        this._edge.anchor.x = 0.5;
+        this._edge.anchor.y = 0.5;
+        this._edge.opacity = 0;
+        this.addChild(this._edge);
         this._syncPosition();
         this._updateVisual(0);
     };
@@ -548,11 +576,16 @@
 
         var spin = Math.cos((frame / CONFIG.spinFrames) * Math.PI * 2 +
             entry.phase);
-        if (Math.abs(spin) < 0.08) spin = spin < 0 ? -0.08 : 0.08;
         this._icon.scale.x = spin * (1 - pickupEase * 0.35);
         this._icon.scale.y = 1 - pickupEase * 0.35;
         this._icon.y = -18 + drop + settle + bob - pickupEase * 34;
         this._icon.opacity = Math.round(255 * spawnEase *
+            (1 - pickupEase));
+        var edgeT = clamp((CONFIG.edgeVisibleSpin - Math.abs(spin)) /
+            CONFIG.edgeVisibleSpin, 0, 1);
+        this._edge.y = this._icon.y;
+        this._edge.scale.y = this._icon.scale.y;
+        this._edge.opacity = Math.round(255 * edgeT * spawnEase *
             (1 - pickupEase));
 
         var beamPulse = 0.92 + Math.sin(frame * 0.045 + entry.phase) * 0.08;
@@ -627,6 +660,10 @@
         var py = $gamePlayer._realY + 0.5;
         for (var i = list.length - 1; i >= 0; i--) {
             var entry = list[i];
+            if (entry.graceFrames > 0) {
+                entry.graceFrames--;
+                if (entry.graceFrames > 0) continue;
+            }
             var dx = $gameMap.deltaX(entry.x + 0.5, px);
             var dy = $gameMap.deltaY(entry.y + 0.5, py);
             if (dx * dx + dy * dy <= radius * radius) {
