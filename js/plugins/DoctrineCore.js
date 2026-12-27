@@ -1562,8 +1562,8 @@
     }
     function contourBuildPath(loop, extractScale, pad, width, height) {
         var maxDim = Math.max(width, height);
-        var tolerance = maxDim <= 96 ? 0.75 :
-            maxDim <= 320 ? 1.25 : maxDim <= 640 ? 2 : 3;
+        var tolerance = maxDim <= 320 ? 0.5 :
+            maxDim <= 640 ? 2 : 3;
         var cap = maxDim <= 96 ? 160 :
             maxDim <= 320 ? 192 : maxDim <= 640 ? 224 : 256;
         var simplified = contourSimplifyClosed(loop,
@@ -1628,7 +1628,7 @@
         var matrix = contourRelativeMatrix(owner, target);
         if (!matrix || typeof document === 'undefined') return null;
         var pad = 4;
-        var extractScale = Math.min(1, 176 / Math.max(width, height));
+        var extractScale = Math.min(1, 320 / Math.max(width, height));
         var extractW = Math.max(4, Math.ceil((width + pad * 2) *
             extractScale));
         var extractH = Math.max(4, Math.ceil((height + pad * 2) *
@@ -1643,6 +1643,7 @@
         if (!ctx) return null;
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.globalAlpha = 1;
+        ctx.imageSmoothingEnabled = false;
         ctx.clearRect(0, 0, extractW, extractH);
         var anchor = target.anchor || { x: 0, y: 0 };
         var expectedX = matrix[4] - (anchor.x || 0) * width;
@@ -1724,32 +1725,68 @@
         var len = Math.max(1, Math.min(length,
             Math.floor(perim * 0.45)));
         var count = opts.count || 2;
+        var point = { x: 0, y: 0 };
+        function pointAt(distance) {
+            distance = ((distance % perim) + perim) % perim;
+            var sample = distance / path.spacing;
+            var index = Math.floor(sample) % path.count;
+            var nextIndex = (index + 1) % path.count;
+            var t = sample - Math.floor(sample);
+            var px = offsetX +
+                (path.x[index] + (path.x[nextIndex] - path.x[index]) * t) *
+                focusW;
+            var py = offsetY +
+                (path.y[index] + (path.y[nextIndex] - path.y[index]) * t) *
+                focusH;
+            var nx = path.nx[index] +
+                (path.nx[nextIndex] - path.nx[index]) * t;
+            var ny = path.ny[index] +
+                (path.ny[nextIndex] - path.ny[index]) * t;
+            var normalLength = Math.sqrt(nx * nx + ny * ny);
+            if (normalLength > 0.0001) {
+                nx /= normalLength;
+                ny /= normalLength;
+            }
+            // Center the stroke 0.5px outside the alpha boundary.
+            // A 2px stroke therefore overlaps the sprite by 0.5px
+            // and extends 1.5px outward, closing diagonal notches
+            // left by axis-aligned square stamps.
+            point.x = px + nx * 0.5;
+            point.y = py + ny * 0.5;
+        }
+        ctx.lineWidth = thick;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        var step = Math.min(2, len);
+        var segments = Math.max(1, Math.ceil(len / step));
+        var bands = 20;
         for (var s = 0; s < count; s++) {
             var start = headDist + perim * s / count;
-            for (var i = 0; i < len; i++) {
-                var frac = i / len;
-                var distance = ((start - i) % perim + perim) % perim;
-                var sample = distance / path.spacing;
-                var index = Math.floor(sample) % path.count;
-                var nextIndex = (index + 1) % path.count;
-                var t = sample - Math.floor(sample);
-                var px = offsetX +
-                    (path.x[index] + (path.x[nextIndex] - path.x[index]) * t) *
-                    focusW;
-                var py = offsetY +
-                    (path.y[index] + (path.y[nextIndex] - path.y[index]) * t) *
-                    focusH;
-                var nx = path.nx[index] +
-                    (path.nx[nextIndex] - path.nx[index]) * t;
-                var ny = path.ny[index] +
-                    (path.ny[nextIndex] - path.ny[index]) * t;
-                var col = mixRgb(colors.head, colors.tail, frac);
-                ctx.fillStyle = rgba(col, 1 - frac * 0.86);
-                ctx.fillRect(
-                    Math.round(px + nx * thick * 0.5 - thick * 0.5),
-                    Math.round(py + ny * thick * 0.5 - thick * 0.5),
-                    thick, thick);
+            pointAt(start);
+            var prevX = point.x, prevY = point.y;
+            var activeBand = -1;
+            for (var i = 0; i < segments; i++) {
+                var tailDist = Math.min(len, (i + 1) * step);
+                var frac = Math.min(1,
+                    (i * step + tailDist) * 0.5 / len);
+                var band = Math.min(bands - 1,
+                    Math.floor(frac * bands));
+                pointAt(start - tailDist);
+                if (band !== activeBand) {
+                    if (activeBand >= 0) ctx.stroke();
+                    var bandFrac = (band + 0.5) / bands;
+                    var col = mixRgb(colors.head, colors.tail, bandFrac);
+                    ctx.strokeStyle = rgba(col,
+                        1 - bandFrac * 0.86);
+                    ctx.beginPath();
+                    ctx.moveTo(prevX, prevY);
+                    activeBand = band;
+                }
+                ctx.lineTo(point.x, point.y);
+                prevX = point.x;
+                prevY = point.y;
             }
+            if (activeBand >= 0) ctx.stroke();
         }
     }
 
