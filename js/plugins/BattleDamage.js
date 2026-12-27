@@ -120,9 +120,6 @@
 
     var STYLE_CONFIGS = {
         graze: {
-            entryScale:    0.72,
-            popPeakScale:  0.98,
-            restScale:     0.88,
             weightScale:   0.78,
             jumpScale:     0.82,
             holdBobAmp:    0.0,
@@ -134,9 +131,6 @@
             tintHex:       null
         },
         hit: {
-            entryScale:    0.76,
-            popPeakScale:  1.16,
-            restScale:     1.02,
             weightScale:   1.00,
             jumpScale:     1.00,
             holdBobAmp:    0.35,
@@ -148,9 +142,6 @@
             tintHex:       null
         },
         crit: {
-            entryScale:    0.82,
-            popPeakScale:  1.34,
-            restScale:     1.14,
             weightScale:   1.26,
             jumpScale:     1.18,
             holdBobAmp:    0.55,
@@ -162,9 +153,6 @@
             tintHex:       null
         },
         heal: {
-            entryScale:    0.74,
-            popPeakScale:  1.12,
-            restScale:     0.98,
             weightScale:   0.95,
             jumpScale:     0.92,
             holdBobAmp:    0.35,
@@ -176,9 +164,6 @@
             tintHex:       '#60ec90'
         },
         mp: {
-            entryScale:    0.74,
-            popPeakScale:  1.10,
-            restScale:     0.96,
             weightScale:   0.92,
             jumpScale:     0.90,
             holdBobAmp:    0.30,
@@ -190,9 +175,6 @@
             tintHex:       '#5cb3f8'
         },
         revive: {
-            entryScale:    0.78,
-            popPeakScale:  1.22,
-            restScale:     1.06,
             weightScale:   1.10,
             jumpScale:     1.05,
             holdBobAmp:    0.45,
@@ -446,33 +428,6 @@
         return c * c * c;
     }
 
-    function computeScaleAtProgress(progress, style, cfg) {
-        var p = clamp01(progress);
-        var rest = cfg.restScale;
-        var peak = cfg.popPeakScale;
-
-        if (p < JUMP_IN_END_RATIO) {
-            var jt = easeOutQuart(p / JUMP_IN_END_RATIO);
-            var startS = cfg.entryScale;
-            // Smooth rise to peak near end of jump-in, then settle to rest
-            if (jt < 0.75) {
-                return startS + (peak - startS) * smoothStep(jt / 0.75);
-            }
-            return peak + (rest - peak) * smoothStep((jt - 0.75) / 0.25);
-        }
-
-        if (p <= HOLD_END_RATIO) {
-            var ht = clamp01((p - HOLD_START_RATIO) / Math.max(0.01, HOLD_END_RATIO - HOLD_START_RATIO));
-            var landingCompression = Math.sin(ht * Math.PI) *
-                (style === 'crit' ? 0.035 : 0.018);
-            var reboundOvershoot = Math.sin(ht * Math.PI * 2) *
-                (style === 'crit' ? 0.006 : 0.003);
-            return rest - landingCompression + reboundOvershoot;
-        }
-
-        var ft = clamp01((p - HOLD_END_RATIO) / Math.max(0.01, 1 - HOLD_END_RATIO));
-        return rest * (1 - 0.05 * smoothStep(ft));
-    }
 
     function computeMultiHitSpread(hitIndex, totalHits) {
         var total = Math.max(1, Number(totalHits) || 1);
@@ -615,7 +570,6 @@
         var compression = hTotal > 1
             ? Math.max(0.55, 1 - (hTotal - 1) * 0.08)
             : 1;
-        var critBoost = normalizedStyle === 'crit' ? 1.35 : 1;
         var baseDelay = Math.max(0, Math.floor(delayFrames || 0));
 
         for (var j = 0; j < validChars.length; j++) {
@@ -649,7 +603,6 @@
                 active: true,
                 arcAmp: (0.76 + Math.random() * 0.10) *
                     compression,
-                scalePop: 1 + Math.random() * 0.06 * critBoost,
                 gravity: 0,
                 fadeOffset: Math.random() * 0.045,
                 driftX: (Math.random() - 0.5) *
@@ -706,11 +659,6 @@
                 continue;
             }
             anyActive = true;
-
-            var scaleVal = computeScaleAtProgress(progress, this._style, cfg) *
-                particle.scalePop;
-            particle.sprite.scale.x = scaleVal;
-            particle.sprite.scale.y = scaleVal;
 
             var jumpT = easeOutQuart(
                 Math.min(1, progress / JUMP_IN_END_RATIO));

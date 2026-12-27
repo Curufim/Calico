@@ -36,6 +36,7 @@
         crackFile: 'enemy_action_crack_overlay',
         weakFile: 'text_weak',
         resistFile: 'text_resist',
+        staggeredFile: 'text_staggered',
         breakSe: { name: 'Break', volume: 90, pitch: 100, pan: 0 },
 
         normalThresholdRatio: 0.35,
@@ -92,7 +93,14 @@
         weakPopupWidth: 60,
         weakPopupHeight: 22,
         resistPopupWidth: 84,
-        resistPopupHeight: 22
+        resistPopupHeight: 22,
+        staggeredPopupWidth: 108,
+        staggeredPopupHeight: 18,
+        staggeredPopFrames: 18,
+        staggeredExtraFrames: 36, // longer than weak/resist popups
+        staggeredSlidePixels: 28, // short left slide during fade-out
+        spriteFlashFrames: 48, // white flash on staggered enemy sprite
+        spriteFlashPeakAlpha: 220
     };
     // ============================================================
 
@@ -259,7 +267,13 @@
         for (var i = 0; i < popupPool.length; i++) {
             if (!popupPool[i].active) return popupPool[i];
         }
-        if (popupPool.length >= CONFIG.popupPoolSize) return popupPool[0];
+        if (popupPool.length >= CONFIG.popupPoolSize) {
+            // Never steal the staggered text; it stays above all text.
+            for (var j = 0; j < popupPool.length; j++) {
+                if (popupPool[j].kind !== 'staggered') return popupPool[j];
+            }
+            return popupPool[0];
+        }
         var p = { sprite: new Sprite(), active: false, frame: 0, delay: 0,
             duration: 1, kind: 'weak', baseX: 0, baseY: 0, enemy: null };
         p.sprite.anchor.x = 0.5;
@@ -274,11 +288,15 @@
         if (!spr) return;
         var p = acquirePopup(scene);
         var weak = kind === 'weak';
+        var staggered = kind === 'staggered';
         p.sprite.bitmap = bmp(kind, CONFIG.assetDir,
-            weak ? CONFIG.weakFile : CONFIG.resistFile);
+            staggered ? CONFIG.staggeredFile
+                : weak ? CONFIG.weakFile : CONFIG.resistFile);
         p.sprite.setFrame(0, 0,
-            weak ? CONFIG.weakPopupWidth : CONFIG.resistPopupWidth,
-            weak ? CONFIG.weakPopupHeight : CONFIG.resistPopupHeight);
+            staggered ? CONFIG.staggeredPopupWidth
+                : weak ? CONFIG.weakPopupWidth : CONFIG.resistPopupWidth,
+            staggered ? CONFIG.staggeredPopupHeight
+                : weak ? CONFIG.weakPopupHeight : CONFIG.resistPopupHeight);
         var bounds = null;
         if (window.DoctrineCore && DoctrineCore.anchor &&
                 DoctrineCore.anchor.battlerBounds) {
@@ -297,7 +315,8 @@
             CONFIG.popupExtraFrames +
             Math.max(0, (totalHits || 1) - 1) *
                 CONFIG.popupMultihitExtraPerHit);
-        p.duration = base + extra;
+        p.duration = base + extra +
+            (staggered ? CONFIG.staggeredExtraFrames : 0);
         p.frame = 0;
         p.delay = Math.max(0, Math.floor(delayFrames || 0));
         p.kind = kind;
@@ -308,23 +327,29 @@
         p.sprite.scale.x = 1;
         p.sprite.scale.y = 1;
         if (p.sprite.parent) p.sprite.parent.removeChild(p.sprite);
-        if (kind === 'resist') {
-            var weakSprite = null;
+        if (staggered) {
+            scene._battleField.addChild(p.sprite); // above all other text
+        } else {
+            // Weak above resist; both below any staggered text.
+            var belowSprite = null;
+            var belowIndex = Infinity;
             for (var wi = 0; wi < popupPool.length; wi++) {
-                if (popupPool[wi] !== p && popupPool[wi].active &&
-                        popupPool[wi].kind === 'weak' &&
-                        popupPool[wi].enemy === enemy &&
-                        popupPool[wi].sprite.parent === scene._battleField) {
-                    weakSprite = popupPool[wi].sprite;
-                    break;
+                var other = popupPool[wi];
+                if (other === p || !other.active ||
+                        other.sprite.parent !== scene._battleField) continue;
+                if (other.kind !== 'staggered' &&
+                        !(kind === 'resist' && other.kind === 'weak' &&
+                            other.enemy === enemy)) continue;
+                var idx = scene._battleField.getChildIndex(other.sprite);
+                if (idx < belowIndex) {
+                    belowIndex = idx;
+                    belowSprite = other.sprite;
                 }
             }
-            if (weakSprite) {
+            if (belowSprite) {
                 scene._battleField.addChildAt(p.sprite,
-                    scene._battleField.getChildIndex(weakSprite));
+                    scene._battleField.getChildIndex(belowSprite));
             } else scene._battleField.addChild(p.sprite);
-        } else {
-            scene._battleField.addChild(p.sprite); // weak always on top
         }
         p.sprite.x = p.baseX;
         p.sprite.y = p.baseY;
@@ -348,7 +373,23 @@
             var fadeIn = Math.min(1, p.frame / 6);
             var fadeOut = t > 0.78 ? Math.max(0, (1 - t) / 0.22) : 1;
             p.sprite.opacity = Math.round(255 * fadeIn * fadeOut);
-            if (p.kind === 'weak') {
+            if (p.kind === 'staggered') {
+                var sPopFrames = Math.max(1, CONFIG.staggeredPopFrames);
+                var sPopT = Math.min(1, p.frame / sPopFrames);
+                var sPop = p.frame < 10
+                    ? 0.70 + 0.40 * (1 - Math.pow(1 - p.frame / 10, 3))
+                    : 1.10 - 0.10 * Math.min(1,
+                        (p.frame - 10) / Math.max(1, sPopFrames - 10));
+                var slideT = t > 0.78
+                    ? Math.min(1, (t - 0.78) / 0.22) : 0;
+                var slideEase = slideT * slideT; // ease-in exit
+                p.sprite.scale.x = sPop;
+                p.sprite.scale.y = sPop;
+                p.sprite.x = Math.round(p.baseX -
+                    CONFIG.staggeredSlidePixels * slideEase);
+                p.sprite.y = Math.round(p.baseY +
+                    6 * (1 - (1 - Math.pow(1 - sPopT, 3))));
+            } else if (p.kind === 'weak') {
                 var popFrames = Math.max(1, CONFIG.weakPopFrames);
                 var popT = Math.min(1, p.frame / popFrames);
                 var popEase = 1 - Math.pow(1 - popT, 3);
@@ -402,9 +443,22 @@
         if (gauge && gauge._staggerFx) {
             gauge._staggerFx.flash = 0;
             gauge._staggerFx.shake = 0;
+            gauge._staggerFx.spriteFlash = 0;
             if (gauge._staggerFlash) gauge._staggerFlash.visible = false;
         }
+        for (var i = 0; i < popupPool.length; i++) {
+            if (popupPool[i].active &&
+                    popupPool[i].kind === 'staggered' &&
+                    popupPool[i].enemy === enemy) {
+                popupPool[i].active = false;
+                popupPool[i].sprite.visible = false;
+            }
+        }
         var spr = battlerSpriteFor(scene, enemy);
+        if (spr && spr._staggerSpriteFlash && spr.setBlendColor) {
+            spr.setBlendColor([0, 0, 0, 0]);
+            spr._staggerSpriteFlash = false;
+        }
         if (spr && spr._staggerPulseTint) {
             spr.tint = 0xffffff;
             spr._staggerPulseTint = false;
@@ -426,12 +480,14 @@
         if (gauge && gauge._staggerFx) {
             gauge._staggerFx.flash = CONFIG.breakFlashFrames;
             gauge._staggerFx.shake = CONFIG.breakShakeFrames;
+            gauge._staggerFx.spriteFlash = CONFIG.spriteFlashFrames;
             gauge._staggerFx.lockFrame = isBoss(enemy) ? -1 : 5;
             gauge._staggerFx.lockTimer = 0;
             gauge._staggerFx.lockMode = isBoss(enemy) ? '' : 'closing';
             gauge._staggerFx.ending = false;
             gauge._staggerFx.crackFade = 0;
         }
+        spawnTextPopup(scene, enemy, 'staggered', 1, 0);
     }
     function endStagger(scene, enemy) {
         var st = ensureState(enemy);
@@ -464,7 +520,8 @@
             _BS_Gauge_initialize.call(this, battler, battlerSprite);
             ensureState(battler);
             this._staggerFx = {
-                flash: 0, shake: 0, lockFrame: -1, lockTimer: 0,
+                flash: 0, shake: 0, spriteFlash: 0,
+                lockFrame: -1, lockTimer: 0,
                 lockMode: '', ending: false, crackFade: 0,
                 sigilTimer: Math.floor(Math.random() *
                     CONFIG.sigilStartNoiseFrames),
@@ -512,8 +569,14 @@
                 // not advance or change on a dead enemy.
                 this._staggerFx.flash = 0;
                 this._staggerFx.shake = 0;
+                this._staggerFx.spriteFlash = 0;
                 this._staggerFlash.visible = false;
                 var deadSpr = this._battlerSprite;
+                if (deadSpr && deadSpr._staggerSpriteFlash &&
+                        deadSpr.setBlendColor) {
+                    deadSpr.setBlendColor([0, 0, 0, 0]);
+                    deadSpr._staggerSpriteFlash = false;
+                }
                 if (deadSpr && deadSpr._staggerPulseTint) {
                     deadSpr.tint = 0xffffff;
                     deadSpr._staggerPulseTint = false;
@@ -690,8 +753,31 @@
                     fx.shake / CONFIG.breakShakeFrames);
             }
 
-            // Boss vulnerability: soft red pulse on battler sprite.
+            // White sprite flash on break: fast attack, ease-out decay.
             var spr = this._battlerSprite;
+            if (spr && spr.setBlendColor) {
+                if (fx.spriteFlash > 0) {
+                    fx.spriteFlash--;
+                    var flashTotal = Math.max(1, CONFIG.spriteFlashFrames);
+                    var flashElapsed = flashTotal - fx.spriteFlash;
+                    var flashT = flashElapsed / flashTotal;
+                    var flashAlpha = flashElapsed < 4
+                        ? flashElapsed / 4
+                        : Math.pow(1 - flashT, 1.6);
+                    spr.setBlendColor([255, 255, 255, Math.round(
+                        CONFIG.spriteFlashPeakAlpha *
+                        Math.max(0, Math.min(1, flashAlpha)))]);
+                    spr._staggerSpriteFlash = fx.spriteFlash > 0;
+                    if (fx.spriteFlash === 0) {
+                        spr.setBlendColor([0, 0, 0, 0]);
+                    }
+                } else if (spr._staggerSpriteFlash) {
+                    spr.setBlendColor([0, 0, 0, 0]);
+                    spr._staggerSpriteFlash = false;
+                }
+            }
+
+            // Boss vulnerability: soft red pulse on battler sprite.
             if (spr && boss && st.active && enemy.isAlive && enemy.isAlive()) {
                 var phase = (Graphics.frameCount %
                     CONFIG.bossPulsePeriodFrames) /
