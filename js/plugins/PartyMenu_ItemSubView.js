@@ -1190,6 +1190,16 @@
         return geom;
     };
 
+    PartyMenu_ItemSubViewController.prototype._selectedCellSprite = function() {
+        for (var i = 0; i < this._cellSprites.length; i++) {
+            if (this._cellSprites[i] &&
+                    this._cellSprites[i]._entryIndex === this._selectedIndex) {
+                return this._cellSprites[i];
+            }
+        }
+        return null;
+    };
+
     PartyMenu_ItemSubViewController.prototype._syncSnakeCursor = function(instant) {
         // Hovered gold takes the snake (same glide/color as an item
         // cell) without becoming the selection; keyboard movement
@@ -1208,7 +1218,8 @@
             this._curSnakeRgb.b += (SNAKE_HEAD_RGB.b - this._curSnakeRgb.b) * COLOR_LERP_SPD;
             this._snakeBorder.setColors(this._curSnakeRgb,
                 DC.state.desaturateRgb(this._curSnakeRgb, SNAKE_TAIL_DESAT, SNAKE_TAIL_DARKEN));
-            this._snakeBorder.showRect(gg.x, gg.y, gg.w, gg.h, goldSnap);
+            this._snakeBorder.showRect(gg.x, gg.y, gg.w, gg.h, true,
+                goldSpr);
             return;
         }
         var entries = this._entries();
@@ -1233,7 +1244,8 @@
         this._curSnakeRgb.b += (targetRgb.b - this._curSnakeRgb.b) * COLOR_LERP_SPD;
         this._snakeBorder.setColors(this._curSnakeRgb,
             DC.state.desaturateRgb(this._curSnakeRgb, SNAKE_TAIL_DESAT, SNAKE_TAIL_DARKEN));
-        this._snakeBorder.showRect(g.x, g.y, g.w, g.h, snap);
+        this._snakeBorder.showRect(g.x, g.y, g.w, g.h, true,
+            this._selectedCellSprite());
     };
 
     PartyMenu_ItemSubViewController.prototype._syncPopupSnakeCursor = function(instant) {
@@ -1247,7 +1259,7 @@
         this._popupSnakeBorder.setColors(SNAKE_HEAD_RGB,
             DC.state.desaturateRgb(SNAKE_HEAD_RGB, SNAKE_TAIL_DESAT, SNAKE_TAIL_DARKEN));
         this._popupSnakeBorder.showRect(card._anchorX, card._anchorY,
-            POPUP_CARD_W, POPUP_CARD_H, snap);
+            POPUP_CARD_W, POPUP_CARD_H, true, card);
     };
 
     // ================================================================

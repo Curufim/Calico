@@ -709,7 +709,7 @@
         this._curSnakeRgb.b += (targetRgb.b - this._curSnakeRgb.b) * COLOR_LERP_SPD;
         this._snakeBorder.setColors(this._curSnakeRgb,
             DC.state.desaturateRgb(this._curSnakeRgb, SNAKE_TAIL_DESAT, SNAKE_TAIL_DARKEN));
-        this._snakeBorder.showRect(g.x, g.y, g.w, g.h, snap);
+        this._snakeBorder.showRect(g.x, g.y, g.w, g.h, true, activeCol);
     };
 
     // ================================================================

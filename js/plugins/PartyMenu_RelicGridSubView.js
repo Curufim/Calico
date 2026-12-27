@@ -2555,12 +2555,23 @@
         return { x: baseX, y: baseY, w: CELL_SPRITE_SIZE, h: CELL_SPRITE_SIZE };
     };
 
+    PartyMenu_RelicGridSubViewController.prototype._getFocusTarget = function() {
+        if (this._focusTarget === 'btn_rotate') return this._rotateSpr;
+        if (this._focusTarget === 'btn_mode') return this._btnMode;
+        if (this._focusTarget === 'btn_cancel') return this._btnCancel;
+        if (this._focusTarget === 'btn_save') return this._btnSave;
+        if (this._focusTarget === 'inv') return this._invSpr;
+        return this._cellSprites && this._cellSprites[this._gridRow] ?
+            this._cellSprites[this._gridRow][this._gridCol] : null;
+    };
+
     PartyMenu_RelicGridSubViewController.prototype._syncSnakeCursor = function(instant) {
         var b = this._getFocusBounds();
         var snap = instant || !this._snakeRect.init;
         this._snakeRect.init = true;
         this._snakeSpr.setColor(this._mode === 'unlock' ? 'modeUnlock' : 'modeEquip');
-        this._snakeSpr.showRect(b.x, b.y, b.w, b.h, snap);
+        this._snakeSpr.showRect(b.x, b.y, b.w, b.h, true,
+            this._getFocusTarget());
     };
 
     PartyMenu_RelicGridSubViewController.prototype._swapActorInPlace = function(delta) {

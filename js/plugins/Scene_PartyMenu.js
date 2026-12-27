@@ -899,9 +899,11 @@
             else if (focusKey === 'pixie' || focusKey === 'item') snakeGroup = 3;
             else if (focusKey.indexOf('btn_') === 0) snakeGroup = 4;
             var snakeState = this._openGroupState(snakeGroup);
-            this._snakeSprite.y = this._snakeSprite._targetY +
+            this._snakeSprite.y = this._snakeSprite._targetY -
+                (this._snakeSprite._contourPad || 0) +
                 snakeState.offsetY - HOVER_LIFT_Y;
-            this._snakeSprite.x = this._snakeSprite._targetX +
+            this._snakeSprite.x = this._snakeSprite._targetX -
+                (this._snakeSprite._contourPad || 0) +
                 (snakeGroup <= 3 ? tabOffsetX : 0);
             this._snakeSprite.opacity = snakeState.opacity;
         }
@@ -2151,6 +2153,17 @@
         return { x: bx, y: by, w: bw, h: bh };
     };
 
+    Scene_PartyMenu.prototype._getFocusTarget = function(key) {
+        if (key === 'status') return this._statusPanel;
+        if (key === 'formation') return this._formationPanel;
+        if (key === 'grid') return this._gridPanel;
+        if (key === 'pixie') return this._pixiePanel;
+        if (key === 'item') return this._itemPanel;
+        if (key === 'arrow_left') return this._leftArrow;
+        if (key === 'arrow_right') return this._rightArrow;
+        return this._findButtonByKey(key) || this._buttons[0] || null;
+    };
+
     Scene_PartyMenu.prototype._hitTestAt = function(px, py) {
         var arrowKeys = ['arrow_left', 'arrow_right'];
         for (var a = 0; a < arrowKeys.length; a++) {
@@ -2470,7 +2483,8 @@
         this._snakeSprite.setColors(this._curSnakeRgb,
             DC.state.desaturateRgb(this._curSnakeRgb, SNAKE_TAIL_DESAT, SNAKE_TAIL_DARKEN));
         this._snakeSprite.opacity = 255;
-        this._snakeSprite.showRect(b.x, b.y, b.w, b.h, snap);
+        this._snakeSprite.showRect(b.x, b.y, b.w, b.h, true,
+            goldCell || this._getFocusTarget(key));
     };
 
     Scene_PartyMenu.prototype._pollTabKeys = function() {

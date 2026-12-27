@@ -863,7 +863,7 @@
             c.y = c._baseY - c._hoverT * 4;
             if (c === hovered) {
                 c._snakeSpr.showRect(-CELL_SIZE / 2, -CELL_SIZE / 2,
-                    CELL_SIZE, CELL_SIZE, true);
+                    CELL_SIZE, CELL_SIZE, true, c._iconCell);
             } else {
                 c._snakeSpr.hide();
             }

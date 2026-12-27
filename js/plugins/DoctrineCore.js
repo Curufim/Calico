@@ -120,7 +120,9 @@
  * Frame pacing lives in FramePacing.js, not DoctrineCore.
  * Snake exemplar: DoctrineCore.snake.createRect({color:'green',
  * thickness:3,length:140,speed:3}) or {color:'red'} etc. Default
- * color is yellow. Contour: DoctrineCore.snake.createContour(opts).
+ * color is yellow. Menu contour: snake.showRect(x,y,w,h,true,target)
+ * follows target's largest visible alpha body, rectangle fallback.
+ * Battle contour: DoctrineCore.snake.createContour(opts).
  */
 (function() {
     'use strict';
@@ -1169,6 +1171,588 @@
         owner._snakeBitmapEntry = created;
         return created.bitmap;
     }
+    // ---- snake: menu visible-area contour ----
+    // Rect snakes may receive the focused display object. Its visible
+    // alpha is composited once, the largest connected body is traced,
+    // simplified adaptively, cached, and resampled to at most 256
+    // points. Per-frame work is only a bounded signature walk plus the
+    // existing two-snake pixel draw; extraction never repeats for a
+    // settled target. Missing/unreadable alpha falls back to rectangle.
+    var menuContourCache = [];
+    var menuContourStats = {
+        extractions: 0, cacheHits: 0, fallbacks: 0,
+        lastMs: 0, maxMs: 0, lastPoints: 0, lastRawPoints: 0
+    };
+    var menuContourScratch = null;
+    var menuContourLabels = null;
+    var menuContourStack = null;
+    var menuContourMask = null;
+    var menuContourBitmapId = 0;
+    var menuContourSourceFields = [
+        '_sheet', '_srcBmp', '_innerBmp', '_frameBmp', '_rotateBmp',
+        '_coinBmp', '_arrowSheetBmp', '_elementFrameBmp'
+    ];
+    function contourHashMix(hash, value) {
+        value = Math.round(Number(value) || 0);
+        hash ^= value & 0xffff;
+        hash = ((hash << 5) - hash + (value >> 16)) | 0;
+        hash ^= (hash >> 13);
+        return hash | 0;
+    }
+    function contourBitmapId(bmp) {
+        if (!bmp) return 0;
+        if (!bmp._doctrineContourId) {
+            bmp._doctrineContourId = ++menuContourBitmapId;
+        }
+        return bmp._doctrineContourId;
+    }
+    function contourHashBitmap(hash, bmp, state) {
+        if (!bmp) return contourHashMix(hash, 0);
+        if (state && bmp.isReady && !bmp.isReady() &&
+                !(bmp.isError && bmp.isError())) {
+            state.notReady = true;
+        }
+        hash = contourHashMix(hash, contourBitmapId(bmp));
+        hash = contourHashMix(hash,
+            bmp.isReady && bmp.isReady() ? 1 : 0);
+        hash = contourHashMix(hash,
+            bmp.isError && bmp.isError() ? 1 : 0);
+        hash = contourHashMix(hash, bmp.width || 0);
+        hash = contourHashMix(hash, bmp.height || 0);
+        return hash;
+    }
+    function contourHashNode(node, owner, isRoot, hash, state) {
+        if (!node || node === owner) return contourHashMix(hash, 17);
+        state.count++;
+        if (state.count > 512) return hash;
+        hash = contourHashMix(hash, node.visible === false ? 0 : 1);
+        if (node.visible === false || node.opacity <= 0) return hash;
+        var anchor = node.anchor || { x: 0, y: 0 };
+        hash = contourHashMix(hash, (anchor.x || 0) * 100);
+        hash = contourHashMix(hash, (anchor.y || 0) * 100);
+        var scale = node.scale || { x: 1, y: 1 };
+        // Translation, hover/breathe magnitude, interior slide/lift,
+        // gauge fill, coin frames, and rotation are animated state.
+        // They must not invalidate the cached outer contour every frame.
+        // Bitmap identity/readiness, structure, visibility, mirroring,
+        // frame size, and focus-size bucket below are the invalidation
+        // boundary; supplied bounds track the animated root position.
+        hash = contourHashMix(hash, scale.x < 0 ? -1 : 1);
+        hash = contourHashMix(hash, scale.y < 0 ? -1 : 1);
+        hash = contourHashBitmap(hash, node.bitmap, state);
+        for (var s = 0; s < menuContourSourceFields.length; s++) {
+            var src = node[menuContourSourceFields[s]];
+            if (src && src !== node.bitmap) {
+                hash = contourHashBitmap(hash, src, state);
+            }
+        }
+        var frame = node._frame;
+        if (frame) {
+            hash = contourHashMix(hash, frame.width || 0);
+            hash = contourHashMix(hash, frame.height || 0);
+        }
+        if (node.tilePosition) {
+            hash = contourHashMix(hash, node.width || 0);
+            hash = contourHashMix(hash, node.height || 0);
+        }
+        var children = node.children || [];
+        hash = contourHashMix(hash, children.length);
+        for (var i = 0; i < children.length; i++) {
+            hash = contourHashNode(children[i], owner, false, hash, state);
+            if (state.count > 512) break;
+        }
+        return hash;
+    }
+    function contourMatrixMultiply(m, n) {
+        return [
+            m[0] * n[0] + m[2] * n[1],
+            m[1] * n[0] + m[3] * n[1],
+            m[0] * n[2] + m[2] * n[3],
+            m[1] * n[2] + m[3] * n[3],
+            m[0] * n[4] + m[2] * n[5] + m[4],
+            m[1] * n[4] + m[3] * n[5] + m[5]
+        ];
+    }
+    function contourLocalMatrix(node) {
+        var scale = node.scale || { x: 1, y: 1 };
+        var rotation = node.rotation || 0;
+        var cos = Math.cos(rotation), sin = Math.sin(rotation);
+        return [
+            cos * (scale.x || 0), sin * (scale.x || 0),
+            -sin * (scale.y || 0), cos * (scale.y || 0),
+            node.x || 0, node.y || 0
+        ];
+    }
+    function contourMatrixToAncestor(node, ancestor) {
+        var chain = [];
+        var cur = node;
+        while (cur && cur !== ancestor) {
+            chain.push(cur);
+            cur = cur.parent;
+        }
+        if (ancestor && cur !== ancestor) return null;
+        var matrix = [1, 0, 0, 1, 0, 0];
+        for (var i = chain.length - 1; i >= 0; i--) {
+            matrix = contourMatrixMultiply(matrix,
+                contourLocalMatrix(chain[i]));
+        }
+        return matrix;
+    }
+    function contourMatrixInverse(m) {
+        var det = m[0] * m[3] - m[1] * m[2];
+        if (!isFinite(det) || Math.abs(det) < 0.000001) return null;
+        var inv = [
+            m[3] / det, -m[1] / det,
+            -m[2] / det, m[0] / det, 0, 0
+        ];
+        inv[4] = -(inv[0] * m[4] + inv[2] * m[5]);
+        inv[5] = -(inv[1] * m[4] + inv[3] * m[5]);
+        return inv;
+    }
+    function contourRelativeMatrix(owner, target) {
+        var parent = owner.parent;
+        var direct = contourMatrixToAncestor(target, parent);
+        if (direct) return direct;
+        var targetRoot = contourMatrixToAncestor(target, null);
+        var parentRoot = parent ?
+            contourMatrixToAncestor(parent, null) : [1, 0, 0, 1, 0, 0];
+        var inverse = contourMatrixInverse(parentRoot);
+        if (!targetRoot || !inverse) return null;
+        return contourMatrixMultiply(inverse, targetRoot);
+    }
+    function contourDrawNode(ctx, node, owner, matrix, base, state) {
+        if (!node || node === owner || node.visible === false ||
+                node.opacity <= 0 || state.count > 512) return;
+        state.count++;
+        var bmp = node.bitmap;
+        if (bmp && bmp.isReady && bmp.isReady() && bmp.width > 0 &&
+                bmp.height > 0) {
+            var source = bmp._canvas || bmp.canvas || bmp._image;
+            var frame = node._frame || {
+                x: 0, y: 0, width: bmp.width, height: bmp.height
+            };
+            var fw = Math.max(0, Math.min(frame.width || 0,
+                bmp.width - Math.max(0, frame.x || 0)));
+            var fh = Math.max(0, Math.min(frame.height || 0,
+                bmp.height - Math.max(0, frame.y || 0)));
+            if (source && fw > 0 && fh > 0) {
+                ctx.save();
+                ctx.setTransform(base[0], base[1], base[2], base[3],
+                    base[4], base[5]);
+                ctx.transform(matrix[0], matrix[1], matrix[2], matrix[3],
+                    matrix[4], matrix[5]);
+                ctx.globalAlpha = 1;
+                var anchor = node.anchor || { x: 0, y: 0 };
+                if (node.tilePosition && node.width > 0 && node.height > 0) {
+                    var tw = node.width, th = node.height;
+                    var tx = -(anchor.x || 0) * tw;
+                    var ty = -(anchor.y || 0) * th;
+                    var tileScale = node.tileScale || { x: 1, y: 1 };
+                    var stepX = Math.max(1, fw * Math.abs(tileScale.x || 1));
+                    var stepY = Math.max(1, fh * Math.abs(tileScale.y || 1));
+                    var offX = (node.tilePosition.x || 0) % stepX;
+                    var offY = (node.tilePosition.y || 0) % stepY;
+                    ctx.beginPath();
+                    ctx.rect(tx, ty, tw, th);
+                    ctx.clip();
+                    var repeats = 0;
+                    for (var yy = ty + offY - stepY;
+                            yy < ty + th && repeats < 256; yy += stepY) {
+                        for (var xx = tx + offX - stepX;
+                                xx < tx + tw && repeats < 256; xx += stepX) {
+                            ctx.drawImage(source, frame.x || 0, frame.y || 0,
+                                fw, fh, xx, yy, stepX, stepY);
+                            repeats++;
+                        }
+                    }
+                } else {
+                    ctx.drawImage(source, frame.x || 0, frame.y || 0, fw, fh,
+                        -(anchor.x || 0) * fw, -(anchor.y || 0) * fh,
+                        fw, fh);
+                }
+                ctx.restore();
+            }
+        }
+        var children = node.children || [];
+        for (var i = 0; i < children.length; i++) {
+            contourDrawNode(ctx, children[i], owner,
+                contourMatrixMultiply(matrix,
+                    contourLocalMatrix(children[i])), base, state);
+            if (state.count > 512) break;
+        }
+    }
+    function contourMainMask(data, width, height) {
+        var total = width * height;
+        if (!menuContourLabels || menuContourLabels.length < total) {
+            menuContourLabels = new Int32Array(total);
+            menuContourStack = new Int32Array(total);
+            menuContourMask = new Uint8Array(total);
+        }
+        var labels = menuContourLabels;
+        var stack = menuContourStack;
+        for (var clear = 0; clear < total; clear++) labels[clear] = 0;
+        var bestLabel = 0, bestSize = 0, label = 0;
+        for (var start = 0; start < total; start++) {
+            if (labels[start] || data[start * 4 + 3] <= 8) continue;
+            label++;
+            var size = 0, top = 0;
+            stack[top++] = start;
+            labels[start] = label;
+            while (top > 0) {
+                var index = stack[--top];
+                size++;
+                var x = index % width;
+                var y = Math.floor(index / width);
+                for (var dy = -1; dy <= 1; dy++) {
+                    var ny = y + dy;
+                    if (ny < 0 || ny >= height) continue;
+                    for (var dx = -1; dx <= 1; dx++) {
+                        if (!dx && !dy) continue;
+                        var nx = x + dx;
+                        if (nx < 0 || nx >= width) continue;
+                        var next = ny * width + nx;
+                        if (!labels[next] && data[next * 4 + 3] > 8) {
+                            labels[next] = label;
+                            stack[top++] = next;
+                        }
+                    }
+                }
+            }
+            if (size > bestSize) {
+                bestSize = size;
+                bestLabel = label;
+            }
+        }
+        if (!bestLabel || bestSize < 12) return null;
+        var mask = menuContourMask;
+        for (var i = 0; i < total; i++) {
+            mask[i] = labels[i] === bestLabel ? 1 : 0;
+        }
+        return { mask: mask, pixels: bestSize };
+    }
+    function contourTraceMask(mask, width, height) {
+        // Directed crack following: interior stays on the right of
+        // travel (clockwise in y-down coordinates). Starting on the
+        // top edge of the main body's topmost-leftmost pixel traces
+        // only its outer boundary; holes and disconnected regions are
+        // ignored without segment hashing or allocation-heavy joins.
+        var startX = -1, startY = -1;
+        for (var y = 0; y < height && startX < 0; y++) {
+            for (var x = 0; x < width; x++) {
+                if (mask[y * width + x]) {
+                    startX = x;
+                    startY = y;
+                    break;
+                }
+            }
+        }
+        if (startX < 0) return null;
+        function filled(cx, cy) {
+            return cx >= 0 && cy >= 0 && cx < width && cy < height &&
+                !!mask[cy * width + cx];
+        }
+        function validEdge(vx, vy, dir) {
+            var rightX, rightY, leftX, leftY;
+            if (dir === 0) {        // east
+                rightX = vx; rightY = vy; leftX = vx; leftY = vy - 1;
+            } else if (dir === 1) { // south
+                rightX = vx - 1; rightY = vy; leftX = vx; leftY = vy;
+            } else if (dir === 2) { // west
+                rightX = vx - 1; rightY = vy - 1;
+                leftX = vx - 1; leftY = vy;
+            } else {                // north
+                rightX = vx; rightY = vy - 1;
+                leftX = vx - 1; leftY = vy - 1;
+            }
+            return filled(rightX, rightY) && !filled(leftX, leftY);
+        }
+        var dirs = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+        var turns = [1, 0, 3, 2]; // right, straight, left, back
+        var vx = startX, vy = startY, dir = 0;
+        var points = [];
+        var guard = width * height * 4 + 16;
+        do {
+            points.push([vx, vy]);
+            vx += dirs[dir][0];
+            vy += dirs[dir][1];
+            var nextDir = -1;
+            for (var i = 0; i < turns.length; i++) {
+                var candidate = (dir + turns[i]) % 4;
+                if (validEdge(vx, vy, candidate)) {
+                    nextDir = candidate;
+                    break;
+                }
+            }
+            if (nextDir < 0) return null;
+            dir = nextDir;
+            if (--guard < 0) return null;
+        } while (vx !== startX || vy !== startY || dir !== 0);
+        return points.length >= 4 ? points : null;
+    }
+    function contourPointDistanceSq(point, a, b) {
+        var dx = b[0] - a[0], dy = b[1] - a[1];
+        var lengthSq = dx * dx + dy * dy;
+        if (lengthSq <= 0.000001) {
+            dx = point[0] - a[0]; dy = point[1] - a[1];
+            return dx * dx + dy * dy;
+        }
+        var t = ((point[0] - a[0]) * dx + (point[1] - a[1]) * dy) /
+            lengthSq;
+        t = clamp01(t);
+        dx = point[0] - (a[0] + dx * t);
+        dy = point[1] - (a[1] + dy * t);
+        return dx * dx + dy * dy;
+    }
+    function contourSimplifyChain(points, tolerance, keep) {
+        var stack = [[0, points.length - 1]];
+        keep[0] = 1;
+        keep[points.length - 1] = 1;
+        var toleranceSq = tolerance * tolerance;
+        while (stack.length) {
+            var range = stack.pop();
+            var first = range[0], last = range[1];
+            var farthest = -1, farthestSq = toleranceSq;
+            for (var i = first + 1; i < last; i++) {
+                var distSq = contourPointDistanceSq(points[i],
+                    points[first], points[last]);
+                if (distSq > farthestSq) {
+                    farthestSq = distSq;
+                    farthest = i;
+                }
+            }
+            if (farthest >= 0) {
+                keep[farthest] = 1;
+                stack.push([first, farthest]);
+                stack.push([farthest, last]);
+            }
+        }
+    }
+    function contourSimplifyClosed(points, tolerance, cap) {
+        var currentTolerance = tolerance;
+        var simplified = points;
+        for (var attempt = 0; attempt < 8; attempt++) {
+            var farthest = 0, farthestSq = -1;
+            for (var i = 1; i < points.length; i++) {
+                var dx = points[i][0] - points[0][0];
+                var dy = points[i][1] - points[0][1];
+                var distSq = dx * dx + dy * dy;
+                if (distSq > farthestSq) {
+                    farthestSq = distSq;
+                    farthest = i;
+                }
+            }
+            if (farthest <= 0) return null;
+            var firstChain = points.slice(0, farthest + 1);
+            var secondChain = points.slice(farthest).concat([points[0]]);
+            var firstKeep = new Uint8Array(firstChain.length);
+            var secondKeep = new Uint8Array(secondChain.length);
+            contourSimplifyChain(firstChain, currentTolerance, firstKeep);
+            contourSimplifyChain(secondChain, currentTolerance, secondKeep);
+            simplified = [];
+            for (i = 0; i < firstChain.length - 1; i++) {
+                if (firstKeep[i]) simplified.push(firstChain[i]);
+            }
+            for (i = 0; i < secondChain.length - 1; i++) {
+                if (secondKeep[i]) simplified.push(secondChain[i]);
+            }
+            if (simplified.length <= cap || currentTolerance >= 32) break;
+            currentTolerance *= 1.5;
+        }
+        return simplified.length >= 4 ? simplified : null;
+    }
+    function contourBuildPath(loop, extractScale, pad, width, height) {
+        var maxDim = Math.max(width, height);
+        var tolerance = maxDim <= 96 ? 0.75 :
+            maxDim <= 320 ? 1.25 : maxDim <= 640 ? 2 : 3;
+        var cap = maxDim <= 96 ? 160 :
+            maxDim <= 320 ? 192 : maxDim <= 640 ? 224 : 256;
+        var simplified = contourSimplifyClosed(loop,
+            tolerance * extractScale, cap);
+        if (!simplified) return null;
+        var area = 0;
+        for (var i = 0; i < simplified.length; i++) {
+            var next = simplified[(i + 1) % simplified.length];
+            area += simplified[i][0] * next[1] -
+                next[0] * simplified[i][1];
+        }
+        if (area < 0) simplified.reverse();
+        var lengths = [];
+        var perimeter = 0;
+        for (i = 0; i < simplified.length; i++) {
+            next = simplified[(i + 1) % simplified.length];
+            var dx = (next[0] - simplified[i][0]) / extractScale;
+            var dy = (next[1] - simplified[i][1]) / extractScale;
+            var length = Math.sqrt(dx * dx + dy * dy);
+            lengths.push(length);
+            perimeter += length;
+        }
+        if (perimeter < 12) return null;
+        var count = Math.max(8, Math.min(256,
+            Math.ceil(perimeter / 2)));
+        var spacing = perimeter / count;
+        var xs = new Float32Array(count);
+        var ys = new Float32Array(count);
+        var nxs = new Float32Array(count);
+        var nys = new Float32Array(count);
+        var segment = 0, segmentStart = 0;
+        for (var sample = 0; sample < count; sample++) {
+            var distance = sample * spacing;
+            while (segment < simplified.length - 1 &&
+                    segmentStart + lengths[segment] < distance) {
+                segmentStart += lengths[segment];
+                segment++;
+            }
+            var a = simplified[segment];
+            var b = simplified[(segment + 1) % simplified.length];
+            var segDx = (b[0] - a[0]) / extractScale;
+            var segDy = (b[1] - a[1]) / extractScale;
+            var segLength = Math.max(0.0001, lengths[segment]);
+            var t = clamp01((distance - segmentStart) / segLength);
+            var px = (a[0] + (b[0] - a[0]) * t) / extractScale - pad;
+            var py = (a[1] + (b[1] - a[1]) * t) / extractScale - pad;
+            xs[sample] = px / width;
+            ys[sample] = py / height;
+            nxs[sample] = segDy / segLength;
+            nys[sample] = -segDx / segLength;
+        }
+        return {
+            x: xs, y: ys, nx: nxs, ny: nys, count: count,
+            perimeter: perimeter, spacing: spacing,
+            baseW: width, baseH: height,
+            rawPoints: loop.length,
+            simplifiedPoints: simplified.length
+        };
+    }
+    function contourExtract(owner, target, width, height) {
+        var started = nowMs();
+        var matrix = contourRelativeMatrix(owner, target);
+        if (!matrix || typeof document === 'undefined') return null;
+        var pad = 4;
+        var extractScale = Math.min(1, 176 / Math.max(width, height));
+        var extractW = Math.max(4, Math.ceil((width + pad * 2) *
+            extractScale));
+        var extractH = Math.max(4, Math.ceil((height + pad * 2) *
+            extractScale));
+        if (!menuContourScratch) {
+            menuContourScratch = document.createElement('canvas');
+        }
+        var canvas = menuContourScratch;
+        if (canvas.width !== extractW) canvas.width = extractW;
+        if (canvas.height !== extractH) canvas.height = extractH;
+        var ctx = canvas.getContext('2d');
+        if (!ctx) return null;
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.globalAlpha = 1;
+        ctx.clearRect(0, 0, extractW, extractH);
+        var anchor = target.anchor || { x: 0, y: 0 };
+        var expectedX = matrix[4] - (anchor.x || 0) * width;
+        var expectedY = matrix[5] - (anchor.y || 0) * height;
+        var base = [
+            extractScale, 0, 0, extractScale,
+            (-expectedX + pad) * extractScale,
+            (-expectedY + pad) * extractScale
+        ];
+        contourDrawNode(ctx, target, owner, matrix, base, { count: 0 });
+        var data;
+        try {
+            data = ctx.getImageData(0, 0, extractW, extractH).data;
+        } catch (e) {
+            return null;
+        }
+        var main = contourMainMask(data, extractW, extractH);
+        if (!main) return null;
+        var loop = contourTraceMask(main.mask, extractW, extractH);
+        if (!loop) return null;
+        var path = contourBuildPath(loop, extractScale, pad, width, height);
+        if (!path) return null;
+        path.componentPixels = main.pixels;
+        path.extractW = extractW;
+        path.extractH = extractH;
+        var elapsed = nowMs() - started;
+        menuContourStats.lastMs = elapsed;
+        menuContourStats.maxMs = Math.max(menuContourStats.maxMs, elapsed);
+        menuContourStats.lastPoints = path.count;
+        menuContourStats.lastRawPoints = path.rawPoints;
+        return path;
+    }
+    function getMenuContour(owner, target, width, height) {
+        if (!target) return null;
+        var state = { count: 0, notReady: false };
+        var hash = contourHashNode(target, owner, true, 2166136261, state);
+        if (state.notReady) {
+            // Rectangle fallback until every visible bitmap settles;
+            // extracting a partial skin would cache the wrong body
+            // and force a second extraction when loading completes.
+            owner._contourKey = null;
+            owner._contourPath = null;
+            return null;
+        }
+        // 8px size buckets preserve nine-slice corner proportions
+        // without re-extracting for hover/breathe size oscillation.
+        var key = hash + '|' + state.count + '|' +
+            Math.round(width / 8) + 'x' + Math.round(height / 8);
+        if (owner._contourKey === key) {
+            menuContourStats.cacheHits++;
+            return owner._contourPath;
+        }
+        for (var i = 0; i < menuContourCache.length; i++) {
+            if (menuContourCache[i].key === key) {
+                var cached = menuContourCache.splice(i, 1)[0];
+                menuContourCache.push(cached);
+                owner._contourKey = key;
+                owner._contourPath = cached.path;
+                menuContourStats.cacheHits++;
+                return cached.path;
+            }
+        }
+        menuContourStats.extractions++;
+        var path = contourExtract(owner, target, width, height);
+        if (!path) menuContourStats.fallbacks++;
+        menuContourCache.push({ key: key, path: path });
+        while (menuContourCache.length > 64) menuContourCache.shift();
+        owner._contourKey = key;
+        owner._contourPath = path;
+        return path;
+    }
+    function drawContourSnake(ctx, path, focusW, focusH, offsetX, offsetY,
+            headDist, opts) {
+        var thick = Math.max(1, Math.round(opts.thickness ||
+            CFG.snakeThickness));
+        var length = opts.length || CFG.rectSnakeLength;
+        var colors = resolveSnakeColors(opts);
+        var perim = path.perimeter;
+        var len = Math.max(1, Math.min(length,
+            Math.floor(perim * 0.45)));
+        var count = opts.count || 2;
+        for (var s = 0; s < count; s++) {
+            var start = headDist + perim * s / count;
+            for (var i = 0; i < len; i++) {
+                var frac = i / len;
+                var distance = ((start - i) % perim + perim) % perim;
+                var sample = distance / path.spacing;
+                var index = Math.floor(sample) % path.count;
+                var nextIndex = (index + 1) % path.count;
+                var t = sample - Math.floor(sample);
+                var px = offsetX +
+                    (path.x[index] + (path.x[nextIndex] - path.x[index]) * t) *
+                    focusW;
+                var py = offsetY +
+                    (path.y[index] + (path.y[nextIndex] - path.y[index]) * t) *
+                    focusH;
+                var nx = path.nx[index] +
+                    (path.nx[nextIndex] - path.nx[index]) * t;
+                var ny = path.ny[index] +
+                    (path.ny[nextIndex] - path.ny[index]) * t;
+                var col = mixRgb(colors.head, colors.tail, frac);
+                ctx.fillStyle = rgba(col, 1 - frac * 0.86);
+                ctx.fillRect(
+                    Math.round(px + nx * thick * 0.5 - thick * 0.5),
+                    Math.round(py + ny * thick * 0.5 - thick * 0.5),
+                    thick, thick);
+            }
+        }
+    }
+
     function Sprite_DoctrineRectSnake() { this.initialize.apply(this, arguments); }
     Sprite_DoctrineRectSnake.prototype = Object.create(Sprite.prototype);
     Sprite_DoctrineRectSnake.prototype.constructor = Sprite_DoctrineRectSnake;
@@ -1180,6 +1764,11 @@
         this._targetX = 0; this._targetY = 0;
         this._glide = this._opts.glide != null ? this._opts.glide : 0.36;
         this._snakeBitmapEntry = null;
+        this._focusW = 64; this._focusH = 32;
+        this._contourTarget = null;
+        this._contourKey = null;
+        this._contourPath = null;
+        this._contourPad = 0;
         this.visible = false;
     };
     Sprite_DoctrineRectSnake.prototype.setOptions = function(opts) {
@@ -1199,16 +1788,32 @@
     };
     Sprite_DoctrineRectSnake.prototype.resetTrail = function() { this._headDist = 0; };
     // Place over rect (x,y,w,h) in parent space; pad expands outward.
-    Sprite_DoctrineRectSnake.prototype.showRect = function(x, y, w, h, snap) {
+    // Optional target is the focused display object: its largest
+    // visible alpha body becomes the snake path and focus changes snap.
+    // Without a target, legacy rectangle glide remains available.
+    Sprite_DoctrineRectSnake.prototype.showRect = function(x, y, w, h, snap, target) {
         var pad = this._opts.pad || 0;
         var tx = x - pad, ty = y - pad;
-        var tw = Math.max(12, Math.round(w + pad * 2));
-        var th = Math.max(12, Math.round(h + pad * 2));
-        if (snap || !this.visible) {
-            this.x = tx; this.y = ty; this._rectW = tw; this._rectH = th;
+        var focusW = Math.max(12, Math.round(w));
+        var focusH = Math.max(12, Math.round(h));
+        var tw = Math.max(12, Math.round(focusW + pad * 2));
+        var th = Math.max(12, Math.round(focusH + pad * 2));
+        this._focusW = focusW;
+        this._focusH = focusH;
+        this._contourTarget = target || null;
+        this._contourPath = target ?
+            getMenuContour(this, target, focusW, focusH) : null;
+        if (!target) this._contourKey = null;
+        var thick = Math.max(1, Math.round(this._opts.thickness ||
+            CFG.snakeThickness));
+        this._contourPad = this._contourPath ? thick + 2 : 0;
+        if (snap || target || !this.visible) {
+            this.x = tx - this._contourPad;
+            this.y = ty - this._contourPad;
+            this._rectW = tw; this._rectH = th;
         } else {
-            this.x += (tx - this.x) * this._glide;
-            this.y += (ty - this.y) * this._glide;
+            this.x += (tx - this._contourPad - this.x) * this._glide;
+            this.y += (ty - this._contourPad - this.y) * this._glide;
             this._rectW += (tw - this._rectW) * this._glide;
             this._rectH += (th - this._rectH) * this._glide;
         }
@@ -1218,6 +1823,10 @@
     };
     Sprite_DoctrineRectSnake.prototype.hide = function() {
         this.visible = false;
+        this._contourTarget = null;
+        this._contourKey = null;
+        this._contourPath = null;
+        this._contourPad = 0;
         releaseRectSnakeBitmap(this);
     };
     Sprite_DoctrineRectSnake.prototype.destroy = function(options) {
@@ -1227,16 +1836,26 @@
         }
     };
     Sprite_DoctrineRectSnake.prototype._redraw = function() {
-        var bw = Math.max(12, Math.round(this._rectW));
-        var bh = Math.max(12, Math.round(this._rectH));
+        var contourPad = this._contourPath ? (this._contourPad || 0) : 0;
+        var bw = Math.max(12, Math.round(this._rectW + contourPad * 2));
+        var bh = Math.max(12, Math.round(this._rectH + contourPad * 2));
         this.bitmap = acquireRectSnakeBitmap(this, bw, bh);
         var bmp = this.bitmap;
         bmp.clear();
         var speed = this._opts.speed != null ? this._opts.speed : CFG.snakeSpeed;
         var thick = Math.max(1, Math.round(this._opts.thickness || CFG.snakeThickness));
-        var perim = 2 * (bw + bh) - 4 * thick;
+        var perim = this._contourPath ? this._contourPath.perimeter :
+            2 * (bw + bh) - 4 * thick;
         this._headDist = (this._headDist + speed) % Math.max(1, perim);
-        drawRectSnake(bmp._context, bw, bh, this._headDist, this._opts);
+        if (this._contourPath) {
+            drawContourSnake(bmp._context, this._contourPath,
+                this._focusW, this._focusH,
+                contourPad + (this._opts.pad || 0),
+                contourPad + (this._opts.pad || 0),
+                this._headDist, this._opts);
+        } else {
+            drawRectSnake(bmp._context, bw, bh, this._headDist, this._opts);
+        }
         bmp._setDirty();
     };
     Sprite_DoctrineRectSnake.prototype.update = function() {
@@ -1506,6 +2125,21 @@
         drawRect: drawRectSnake,
         createRect: function(opts) { return new Sprite_DoctrineRectSnake(opts); },
         RectSnake: Sprite_DoctrineRectSnake,
+        contourStats: function() {
+            return {
+                extractions: menuContourStats.extractions,
+                cacheHits: menuContourStats.cacheHits,
+                fallbacks: menuContourStats.fallbacks,
+                cacheSize: menuContourCache.length,
+                lastMs: menuContourStats.lastMs,
+                maxMs: menuContourStats.maxMs,
+                lastPoints: menuContourStats.lastPoints,
+                lastRawPoints: menuContourStats.lastRawPoints
+            };
+        },
+        clearMenuContourCache: function() {
+            menuContourCache.length = 0;
+        },
         createContour: function(opts) {
             var spr = new Sprite_BattlerEdgeSnake();
             if (opts) {

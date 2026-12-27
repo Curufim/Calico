@@ -1133,8 +1133,11 @@
             this._curRgb.b += (targetRgb.b - this._curRgb.b) * COLOR_LERP_SPD;
             this._selectionBorder.setColors(this._curRgb,
                 DC.state.desaturateRgb(this._curRgb, SNAKE_TAIL_DESAT, SNAKE_TAIL_DARKEN));
+            var cols = this._activeCols || CELL_COLS;
+            var visSlot = Math.max(0, this._index - this._scrollRow * cols);
             this._selectionBorder.showRect(targetGeom.x, targetGeom.y,
-                targetGeom.w, targetGeom.h, snap);
+                targetGeom.w, targetGeom.h, true,
+                this._cellPool[visSlot] || null);
         } else {
             this._selectionBorder.hide();
         }
@@ -1151,7 +1154,7 @@
         this._popupSnakeBorder.setColors(POPUP_SNAKE_RGB,
             DC.state.desaturateRgb(POPUP_SNAKE_RGB, SNAKE_TAIL_DESAT, SNAKE_TAIL_DARKEN));
         this._popupSnakeBorder.showRect(card.x, card.y,
-            POPUP_CARD_W, POPUP_CARD_H, snap);
+            POPUP_CARD_W, POPUP_CARD_H, true, card);
     };
 
     // ================================================================

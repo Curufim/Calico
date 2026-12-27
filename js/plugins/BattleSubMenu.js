@@ -1133,8 +1133,12 @@
             var tailRgb = DC.state.desaturateRgb(
                 this._curRgb, SNAKE_TAIL_DESAT, SNAKE_TAIL_DARKEN);
             this._selectionBorder.setColors(this._curRgb, tailRgb);
+            var cols = this._activeCols || CELL_COLS;
+            var visSlot = this._index - this._scrollRow * cols;
+            var cell = (visSlot >= 0 && visSlot < this._cellPool.length) ?
+                this._cellPool[visSlot] : null;
             this._selectionBorder.showRect(targetGeom.x, targetGeom.y,
-                targetGeom.w, targetGeom.h, instant || !this._selRect.init);
+                targetGeom.w, targetGeom.h, true, cell);
             this._selRect.init = true;
         } else {
             this._selectionBorder.hide();
