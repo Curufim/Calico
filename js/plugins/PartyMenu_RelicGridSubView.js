@@ -1355,10 +1355,10 @@
         this._cellCursorSpr.visible = false;
         this._pageRoot.addChild(this._cellCursorSpr);
 
-        this._gridNeonSpr = DC.highlight.create({ color: 'yellow' });
+        this._gridNeonSpr = DC.highlight.create({ color: 'navy' });
         this._pageRoot.addChild(this._gridNeonSpr);
         this._cellNeonSpr = DC.highlight.create({
-            color: 'yellow',
+            color: 'navy',
             thickness: CELL_NEON_THICKNESS
         });
         this._cellNeonSignature = null;
@@ -1452,7 +1452,7 @@
         this._descSpr.y = this._descRect.y;
         this._pageRoot.addChild(this._descSpr);
         this._inventoryNeonSpr = DC.highlight.create({
-            color: 'yellow'
+            color: 'navy'
         });
         this._pageRoot.addChild(this._inventoryNeonSpr);
         this._applyInfoPanelGeometry();

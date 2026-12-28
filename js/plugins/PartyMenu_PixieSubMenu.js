@@ -11,7 +11,7 @@
  * only here.
  *
  * Layout: 760x500 centered window, large three-slice circle with
- * the pixie floating in the center, Points:#/#, point pool,
+ * the three-socket gemstone centerpiece, Points:#/#, point pool,
  * Reset, and Exit/Save beside the screen-centered circle. Every point is one
  * slot: tier 1 has 1 triangle slot, tier 2 has 2 square slots,
  * tier 3 has 3 five-point-diamond slots. Slots fill sequentially
@@ -27,7 +27,7 @@
  * staged changes and returns to Scene_PartyMenu. Like the relic
  * grid subview, opening hides the main PartyMenu content, snake,
  * banner, and tooltip completely until close finishes. Locked
- * pixie opens as a read-only ??? teaser silhouette.
+ * pixie opens as a read-only ??? teaser with empty sockets.
  */
 
 (function() {
@@ -117,15 +117,16 @@
         this._panel.setSize(PANEL_W, PANEL_H);
         this._rootLayer.addChild(this._panel);
 
+        this.visual = PM.createVisual(1);
+        this.visual.setPosition(PANEL_X + CENTER_X, PANEL_Y + CENTER_Y);
+        this._rootLayer.addChild(this.visual.root);
+
         this._bitmap = new Bitmap(PANEL_W, PANEL_H);
         this._content = new Sprite(this._bitmap);
         this._content.x = PANEL_X;
         this._content.y = PANEL_Y;
         this._rootLayer.addChild(this._content);
-
-        this.visual = PM.createVisual(2);
-        this.visual.setPosition(PANEL_X + CENTER_X, PANEL_Y + CENTER_Y);
-        this._rootLayer.addChild(this.visual.root);
+        this._rootLayer.addChild(this.visual.effectRoot);
 
         this.dragSprite = new Sprite(new Bitmap(64, 64));
         this.dragSprite.anchor.x = 0.5;

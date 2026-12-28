@@ -9,11 +9,12 @@
  * Scene_PartyMenu.js. PartyMenu_PixieSubMenu.js loads after
  * Scene_PartyMenu.js and owns allocation interaction.
  *
- * The Scene_PartyMenu block is one whole-surface button. It only
- * previews the three elemental pie slices, every point slot, and
- * the pixie floating in the center. It has no buttons, pool, or
- * socket interaction. Locked state hides every point/slot and
- * leaves the ??? teaser with a silhouette.
+ * The Scene_PartyMenu block is one whole-surface button and a
+ * simple shadow of the allocation subview: elemental pie slices
+ * plus the three-socket gemstone centerpiece, without point
+ * slots, buttons, pool, or socket interaction. Locked state
+ * hides every point/gem and leaves the ??? teaser with empty
+ * sockets.
  *
  * Point slots fill sequentially from the center outward:
  * tier 1 = 1 triangle slot, tier 2 = 2 square slots,
@@ -21,18 +22,14 @@
  * element-colored gems; the next sequential socket is available;
  * later sockets are locked/dimmed.
  *
- * Sprite groundwork:
- *   img/characters/pixie.png          base / locked silhouette
- *   img/characters/pixie_water.png    dominant water variant
- *   img/characters/pixie_earth.png    dominant earth variant
- *   img/characters/pixie_fire.png     dominant fire variant
- * The Pixie sheet is 384x240: 48x48 cells, 8 columns x 5 rows,
- * 8 frames per row; the first south-facing frame renders here.
- * With no allocated points the base pixie sheet is used.
- * Former Pixie sheets are not accepted. A 48x48 image renders
- * whole. A standard MV character sheet renders its
- * first south-facing frame. Missing art uses a procedural
- * placeholder; locked state renders a silhouette.
+ * Centerpiece assets:
+ *   img/menu/pixie_sockets.png    128x128 three-socket frame
+ *   img/menu/pixie_gemstone.png   36x36 grayscale round gem
+ * Water/earth/fire gems occupy the top/lower-left/lower-right
+ * sockets when that element has at least one allocated point.
+ * The grayscale gem is tinted by element. Glow, inner highlight,
+ * and particle speed/intensity scale with the element tier.
+ * Missing art uses procedural socket/gem fallbacks.
  */
 
 (function() {
@@ -55,11 +52,18 @@
         [-0.32, 0.32],
         [-0.42, 0, 0.42]
     ];
-    var _spriteCache = {};
+    var SOCKET_CENTERS = {
+        water: { x: 0, y: -30.25 },
+        earth: { x: -27, y: 14.25 },
+        fire: { x: 26.75, y: 14.25 }
+    };
+    var GEM_PARTICLE_COUNTS = [0, 3, 5, 8];
+    var _assetCache = {};
     var ELEMENT_INFO = {
         water: {
             label: 'Water', role: 'Healing', angle: -Math.PI / 2,
             color: '#41a6f6', light: '#73eff7', dark: '#3b5dc9',
+            tint: 0x41a6f6, lightTint: 0x73eff7, phase: 0,
             descriptions: [
                 'Healing assistance',
                 'Stronger healing assistance',
@@ -69,6 +73,7 @@
         earth: {
             label: 'Earth', role: 'Utility', angle: Math.PI * 5 / 6,
             color: '#38b764', light: '#a7f070', dark: '#257179',
+            tint: 0x38b764, lightTint: 0xa7f070, phase: 2.1,
             descriptions: [
                 'Utility assistance',
                 'Stronger utility assistance',
@@ -78,6 +83,7 @@
         fire: {
             label: 'Fire', role: 'Offensive', angle: Math.PI / 6,
             color: '#ef7d57', light: '#ffcd75', dark: '#b13e53',
+            tint: 0xef7d57, lightTint: 0xffcd75, phase: 4.2,
             descriptions: [
                 'Offensive assistance',
                 'Stronger offensive assistance',
@@ -230,16 +236,6 @@
             ctx.stroke();
             ctx.restore();
         }
-        ctx.save();
-        ctx.beginPath();
-        ctx.arc(cx, cy, centerR, 0, Math.PI * 2);
-        ctx.fillStyle = unlocked ? 'rgba(38,43,68,0.72)' :
-            'rgba(38,43,68,0.88)';
-        ctx.fill();
-        ctx.strokeStyle = unlocked ? '#f4f4f4' : '#566c86';
-        ctx.globalAlpha = 0.65;
-        ctx.stroke();
-        ctx.restore();
     }
 
     function drawSocket(ctx, element, tier, x, y, radius, state,
@@ -321,31 +317,195 @@
         }
     }
 
+    function radialBitmap(size, stops) {
+        var bmp = new Bitmap(size, size);
+        var ctx = bmp._context;
+        var gradient = ctx.createRadialGradient(size / 2, size / 2,
+            0, size / 2, size / 2, size / 2);
+        for (var i = 0; i < stops.length; i++) {
+            gradient.addColorStop(stops[i][0], stops[i][1]);
+        }
+        ctx.fillStyle = gradient;
+        ctx.fillRect(0, 0, size, size);
+        bmp._setDirty();
+        bmp.smooth = true;
+        return bmp;
+    }
+
+    function fallbackSocketBitmap() {
+        if (_assetCache.fallbackSockets) {
+            return _assetCache.fallbackSockets;
+        }
+        var bmp = new Bitmap(128, 128);
+        var ctx = bmp._context;
+        for (var i = 0; i < ELEMENTS.length; i++) {
+            var center = SOCKET_CENTERS[ELEMENTS[i]];
+            var x = 64 + center.x;
+            var y = 64 + center.y;
+            ctx.beginPath();
+            ctx.arc(x, y, 21.5, 0, Math.PI * 2);
+            ctx.fillStyle = '#ef7d57';
+            ctx.fill();
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = '#ffcd75';
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(x, y, 18, 0, Math.PI * 2);
+            ctx.fillStyle = '#29366f';
+            ctx.fill();
+            ctx.lineWidth = 1;
+            ctx.strokeStyle = '#5d275d';
+            ctx.stroke();
+        }
+        bmp._setDirty();
+        bmp.smooth = false;
+        _assetCache.fallbackSockets = bmp;
+        return bmp;
+    }
+
+    function fallbackGemBitmap() {
+        if (_assetCache.fallbackGem) return _assetCache.fallbackGem;
+        var bmp = new Bitmap(36, 36);
+        var ctx = bmp._context;
+        var gradient = ctx.createRadialGradient(13, 11, 1,
+            18, 18, 18);
+        gradient.addColorStop(0, '#f4f4f4');
+        gradient.addColorStop(0.38, '#c8c8c8');
+        gradient.addColorStop(0.78, '#707070');
+        gradient.addColorStop(1, '#303030');
+        ctx.beginPath();
+        ctx.arc(18, 18, 17.5, 0, Math.PI * 2);
+        ctx.fillStyle = gradient;
+        ctx.fill();
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = '#262b44';
+        ctx.stroke();
+        bmp._setDirty();
+        bmp.smooth = false;
+        _assetCache.fallbackGem = bmp;
+        return bmp;
+    }
+
+    function loadCenterpieceBitmap(key, path) {
+        if (!_assetCache[key]) {
+            // Bitmap.load directly: authored-later optional art
+            // must not poison ImageManager readiness.
+            _assetCache[key] = Bitmap.load(path);
+            // Pixel-clean authored sprites: nearest sampling
+            // preserves binary alpha at fractional positions.
+            _assetCache[key].smooth = false;
+        }
+        return _assetCache[key];
+    }
+
+    function bitmapReady(bmp) {
+        return !!(bmp && bmp.isReady && bmp.isReady() &&
+            bmp.width > 0 && bmp.height > 0 &&
+            !(bmp.isError && bmp.isError()));
+    }
+
     function PixieVisual(scale) {
         this.scale = scale || 1;
         this.tick = 0;
         this.centerX = 0;
         this.centerY = 0;
-        this._spriteName = '';
-        this._spriteBitmap = null;
-        this._spriteReady = false;
         this._points = { water: 1, earth: 0, fire: 0 };
         this._lastAllocated = 'water';
         this._unlocked = false;
+        this._tiers = { water: 0, earth: 0, fire: 0 };
+        this._assetsReady = false;
+        this._socketBitmap = loadCenterpieceBitmap('sockets',
+            'img/menu/pixie_sockets.png');
+        this._gemBitmap = loadCenterpieceBitmap('gemstone',
+            'img/menu/pixie_gemstone.png');
+        if (!_assetCache.glow) {
+            _assetCache.glow = radialBitmap(64, [
+                [0, 'rgba(244,244,244,0.90)'],
+                [0.42, 'rgba(244,244,244,0.42)'],
+                [1, 'rgba(244,244,244,0)']
+            ]);
+            _assetCache.highlight = radialBitmap(36, [
+                [0, 'rgba(244,244,244,0.95)'],
+                [0.45, 'rgba(244,244,244,0.38)'],
+                [1, 'rgba(244,244,244,0)']
+            ]);
+            _assetCache.particle = radialBitmap(8, [
+                [0, 'rgba(244,244,244,1)'],
+                [0.45, 'rgba(244,244,244,0.55)'],
+                [1, 'rgba(244,244,244,0)']
+            ]);
+        }
 
         this.root = new Sprite();
-        this.fallback = new Sprite(new Bitmap(52, 44));
-        this.fallback.anchor.x = 0.5;
-        this.fallback.anchor.y = 0.5;
-        this.fallback.scale.x = this.scale;
-        this.fallback.scale.y = this.scale;
-        this.root.addChild(this.fallback);
+        this.root.scale.x = this.scale;
+        this.root.scale.y = this.scale;
+        this.effectRoot = new Sprite();
+        this.effectRoot.scale.x = this.scale;
+        this.effectRoot.scale.y = this.scale;
+        this.gems = {};
 
-        this.centerSprite = new Sprite();
-        this.centerSprite.anchor.x = 0.5;
-        this.centerSprite.anchor.y = 0.5;
-        this.centerSprite.visible = false;
-        this.root.addChild(this.centerSprite);
+        var i, element, info, center, entry, particle;
+        for (i = 0; i < ELEMENTS.length; i++) {
+            element = ELEMENTS[i];
+            info = ELEMENT_INFO[element];
+            center = SOCKET_CENTERS[element];
+            entry = {
+                glow: new Sprite(_assetCache.glow),
+                gem: new Sprite(fallbackGemBitmap()),
+                highlight: new Sprite(_assetCache.highlight),
+                particles: []
+            };
+            entry.glow.anchor.x = 0.5;
+            entry.glow.anchor.y = 0.5;
+            entry.glow.x = center.x;
+            entry.glow.y = center.y;
+            entry.glow.tint = info.tint;
+            entry.glow.blendMode = 1;
+            entry.glow.visible = false;
+            this.effectRoot.addChild(entry.glow);
+            this.gems[element] = entry;
+        }
+
+        this.socketSprite = new Sprite(fallbackSocketBitmap());
+        this.socketSprite.anchor.x = 0.5;
+        this.socketSprite.anchor.y = 0.5;
+        this.root.addChild(this.socketSprite);
+
+        for (i = 0; i < ELEMENTS.length; i++) {
+            element = ELEMENTS[i];
+            info = ELEMENT_INFO[element];
+            center = SOCKET_CENTERS[element];
+            entry = this.gems[element];
+            entry.gem.anchor.x = 0.5;
+            entry.gem.anchor.y = 0.5;
+            entry.gem.x = center.x;
+            entry.gem.y = center.y;
+            entry.gem.tint = info.tint;
+            entry.gem.visible = false;
+            this.root.addChild(entry.gem);
+
+            entry.highlight.anchor.x = 0.5;
+            entry.highlight.anchor.y = 0.5;
+            entry.highlight.x = center.x;
+            entry.highlight.y = center.y;
+            entry.highlight.tint = info.lightTint;
+            entry.highlight.blendMode = 1;
+            entry.highlight.visible = false;
+            this.effectRoot.addChild(entry.highlight);
+
+            for (var p = 0; p < GEM_PARTICLE_COUNTS[3]; p++) {
+                particle = new Sprite(_assetCache.particle);
+                particle.anchor.x = 0.5;
+                particle.anchor.y = 0.5;
+                particle.tint = info.lightTint;
+                particle.blendMode = 1;
+                particle.visible = false;
+                particle._seed = p * 2.39996 + info.phase;
+                entry.particles.push(particle);
+                this.effectRoot.addChild(particle);
+            }
+        }
+        this._refreshAssets();
     }
 
     PixieVisual.prototype.setPosition = function(x, y) {
@@ -353,10 +513,8 @@
         this.centerY = y;
         this.root.x = x;
         this.root.y = y;
-        this.fallback.x = 0;
-        this.fallback.y = 0;
-        this.centerSprite.x = 0;
-        this.centerSprite.y = 0;
+        this.effectRoot.x = x;
+        this.effectRoot.y = y;
     };
 
     PixieVisual.prototype.refresh = function(points, lastAllocated,
@@ -364,136 +522,112 @@
         this._points = clonePoints(points);
         this._lastAllocated = lastAllocated || 'water';
         this._unlocked = !!unlocked;
-        this._refreshSprite(!!force);
+        for (var i = 0; i < ELEMENTS.length; i++) {
+            var element = ELEMENTS[i];
+            this._tiers[element] = this._unlocked ?
+                tierForPoints(this._points[element]) : 0;
+        }
+        this.socketSprite.opacity = this._unlocked ? 255 : 190;
+        if (this.socketSprite.setColorTone) {
+            this.socketSprite.setColorTone(this._unlocked ?
+                [0, 0, 0, 0] : [-170, -170, -170, 170]);
+        }
+        this._refreshAssets();
+        this._updateEffects();
     };
 
-    PixieVisual.prototype._desiredSpriteName = function() {
-        if (!this._unlocked) return 'pixie';
-        var element = dominantFor(this._points,
-            this._lastAllocated);
-        return element ? 'pixie_' + element : 'pixie';
+    PixieVisual.prototype._refreshAssets = function() {
+        if (this._assetsReady) return;
+        var socketBitmap = bitmapReady(this._socketBitmap) ?
+            this._socketBitmap : fallbackSocketBitmap();
+        if (this.socketSprite.bitmap !== socketBitmap) {
+            this.socketSprite.bitmap = socketBitmap;
+        }
+        var gemBitmap = bitmapReady(this._gemBitmap) ?
+            this._gemBitmap : fallbackGemBitmap();
+        for (var i = 0; i < ELEMENTS.length; i++) {
+            var gem = this.gems[ELEMENTS[i]].gem;
+            if (gem.bitmap !== gemBitmap) gem.bitmap = gemBitmap;
+        }
+        this._assetsReady = socketBitmap === this._socketBitmap &&
+            gemBitmap === this._gemBitmap;
     };
 
-    PixieVisual.prototype._drawFallback = function(element, unlocked) {
-        var bmp = this.fallback.bitmap;
-        var ctx = bmp._context;
-        var info = ELEMENT_INFO[element] || {
-            color: '#94b0c2', light: '#f4f4f4', dark: '#566c86'
-        };
-        bmp.clear();
-        ctx.save();
-        ctx.translate(26, 22);
-        ctx.globalAlpha = unlocked ? 0.88 : 0.96;
-        ctx.fillStyle = unlocked ? info.light : '#333c57';
-        ctx.strokeStyle = unlocked ? info.dark : '#566c86';
-        ctx.lineWidth = 1;
-        var wing;
-        for (wing = -1; wing <= 1; wing += 2) {
-            ctx.beginPath();
-            ctx.ellipse(wing * 10, -5, 11, 5, wing * -0.55,
-                0, Math.PI * 2);
-            ctx.fill(); ctx.stroke();
-            ctx.beginPath();
-            ctx.ellipse(wing * 9, 4, 9, 4, wing * 0.45,
-                0, Math.PI * 2);
-            ctx.fill(); ctx.stroke();
-        }
-        ctx.fillStyle = unlocked ? info.color : '#262b44';
-        ctx.beginPath();
-        ctx.ellipse(0, 5, 6, 10, 0, 0, Math.PI * 2);
-        ctx.fill(); ctx.stroke();
-        ctx.beginPath();
-        ctx.arc(0, -8, 7, 0, Math.PI * 2);
-        ctx.fillStyle = unlocked ? '#f4f4f4' : '#333c57';
-        ctx.fill(); ctx.stroke();
-        if (unlocked) {
-            ctx.fillStyle = '#262b44';
-            ctx.fillRect(-3, -9, 2, 2);
-            ctx.fillRect(2, -9, 2, 2);
-        }
-        ctx.restore();
-        bmp._setDirty();
-    };
+    PixieVisual.prototype._updateEffects = function() {
+        for (var i = 0; i < ELEMENTS.length; i++) {
+            var element = ELEMENTS[i];
+            var info = ELEMENT_INFO[element];
+            var center = SOCKET_CENTERS[element];
+            var entry = this.gems[element];
+            var tier = this._tiers[element];
+            var active = tier > 0;
+            entry.gem.visible = active;
+            entry.glow.visible = active;
+            entry.highlight.visible = active;
+            if (!active) {
+                for (var p = 0; p < entry.particles.length; p++) {
+                    entry.particles[p].visible = false;
+                }
+                continue;
+            }
 
-    PixieVisual.prototype._refreshSprite = function(force) {
-        var name = this._desiredSpriteName();
-        var element = dominantFor(this._points, this._lastAllocated);
-        if (force || name !== this._spriteName) {
-            this._spriteName = name;
-            if (!_spriteCache[name]) {
-                // Bitmap.load directly: authored-later optional art
-                // must not poison ImageManager readiness.
-                _spriteCache[name] = Bitmap.load(
-                    'img/characters/' + encodeURIComponent(name) + '.png');
-                _spriteCache[name].smooth = false;
-            }
-            this._spriteBitmap = _spriteCache[name];
-            this._spriteReady = false;
-            this._drawFallback(element, this._unlocked);
-        }
-        var bmp = this._spriteBitmap;
-        var ready = !!(bmp && bmp.isReady && bmp.isReady() &&
-            bmp.width > 0 && bmp.height > 0 &&
-            !(bmp.isError && bmp.isError()));
-        if (!ready) {
-            this.centerSprite.visible = false;
-            this.fallback.visible = true;
-            return;
-        }
-        if (!this._spriteReady || force) {
-            this._spriteReady = true;
-            var frameW, frameH, frameX = 0, frameY = 0;
-            if (bmp.width === 48 && bmp.height === 48) {
-                frameW = 48; frameH = 48;
-            } else if (bmp.width === 384 && bmp.height === 240) {
-                // Pixie sheet contract: 48x48 cells, 8x5.
-                frameW = 48; frameH = 48;
-            } else if ((bmp.width === 256 && bmp.height === 288) ||
-                    (bmp.width === 192 && bmp.height === 288)) {
-                // Former Pixie sheets: no compatibility.
-                // Reject them here instead of slicing them as a
-                // legacy MV sheet into a cut-off frame.
-                this.centerSprite.visible = false;
-                this.fallback.visible = true;
-                return;
-            } else if (bmp.width >= 96 && bmp.height >= 128 &&
-                    bmp.width % 12 === 0 && bmp.height % 8 === 0) {
-                frameW = bmp.width / 12;
-                frameH = bmp.height / 8;
-                frameX = frameW;
-            } else if (bmp.width % 3 === 0 && bmp.height % 4 === 0) {
-                frameW = bmp.width / 3;
-                frameH = bmp.height / 4;
-                frameX = frameW;
-            } else {
-                frameW = bmp.width;
-                frameH = bmp.height;
-            }
-            this.centerSprite.bitmap = bmp;
-            this.centerSprite.setFrame(frameX, frameY, frameW, frameH);
-            var fit = Math.min(1, 48 / Math.max(frameW, frameH));
-            if (frameW <= 48 && frameH <= 48) fit = 1;
-            this.centerSprite.scale.x = fit * this.scale;
-            this.centerSprite.scale.y = fit * this.scale;
-            if (this._unlocked) {
-                this.centerSprite.setColorTone([0, 0, 0, 0]);
-                this.centerSprite.opacity = 255;
-            } else {
-                this.centerSprite.setColorTone([-255, -255, -255, 255]);
-                this.centerSprite.opacity = 190;
+            var pulse = Math.sin(this.tick *
+                (0.025 + tier * 0.018) + info.phase);
+            var gemPulse = 1 + pulse * 0.008 * tier;
+            entry.gem.scale.x = gemPulse;
+            entry.gem.scale.y = gemPulse;
+            entry.gem.opacity = 225 + tier * 10;
+
+            var glowScale = 0.96 + tier * 0.10 +
+                pulse * 0.035 * tier;
+            entry.glow.scale.x = glowScale;
+            entry.glow.scale.y = glowScale;
+            entry.glow.opacity = Math.round(42 + tier * 34 +
+                pulse * (6 + tier * 5));
+
+            var highlightAngle = this.tick *
+                (0.012 + tier * 0.011) + info.phase;
+            entry.highlight.x = center.x +
+                Math.cos(highlightAngle) * 6.5;
+            entry.highlight.y = center.y - 2 +
+                Math.sin(highlightAngle) * 4.5;
+            var highlightScale = 0.52 + tier * 0.13 +
+                pulse * 0.035 * tier;
+            entry.highlight.scale.x = highlightScale;
+            entry.highlight.scale.y = highlightScale;
+            entry.highlight.opacity = Math.round(74 + tier * 42 +
+                pulse * (8 + tier * 6));
+
+            var count = GEM_PARTICLE_COUNTS[tier];
+            for (var j = 0; j < entry.particles.length; j++) {
+                var particle = entry.particles[j];
+                particle.visible = j < count;
+                if (!particle.visible) continue;
+                var angle = particle._seed + this.tick *
+                    (0.016 + tier * 0.014) *
+                    (j % 2 ? -1 : 1);
+                var radiusX = 6 + (j % 4) * 2.5;
+                var radiusY = 4 + (j % 3) * 2.5;
+                particle.x = center.x + Math.cos(angle) * radiusX;
+                particle.y = center.y + Math.sin(angle) * radiusY -
+                    ((this.tick * (0.06 + tier * 0.05) +
+                    j * 3.5) % 9) + 4.5;
+                var particleScale = 0.42 + tier * 0.13 +
+                    Math.sin(this.tick * 0.08 + particle._seed) *
+                    0.08;
+                particle.scale.x = particleScale;
+                particle.scale.y = particleScale;
+                particle.opacity = Math.round(92 + tier * 38 +
+                    Math.sin(this.tick * (0.05 + tier * 0.025) +
+                    particle._seed) * (18 + tier * 8));
             }
         }
-        this.centerSprite.visible = true;
-        this.fallback.visible = false;
     };
 
     PixieVisual.prototype.update = function() {
         this.tick++;
-        var bob = Math.round(Math.sin(this.tick * 0.055) *
-            1.5 * this.scale);
-        this.fallback.y = bob;
-        this.centerSprite.y = bob;
-        this._refreshSprite(false);
+        this._refreshAssets();
+        this._updateEffects();
     };
 
     function PixieBlock(opts) {
@@ -503,8 +637,6 @@
         this.centerX = Math.floor(this.width / 2);
         this.centerY = 82;
         this.circleRadius = 62;
-        this.socketRadii = [0, 24, 42, 57];
-        this.socketSizes = [0, 8, 9, 10];
         this.hovered = false;
         this.points = { water: 1, earth: 0, fire: 0 };
         this.lastAllocated = 'water';
@@ -515,13 +647,14 @@
         this.root.x = this.root._anchorX;
         this.root.y = this.root._anchorY;
 
+        this.visual = new PixieVisual(0.5);
+        this.visual.setPosition(this.centerX, this.centerY);
+        this.root.addChild(this.visual.root);
+
         this.bitmap = new Bitmap(this.width, this.height);
         this.content = new Sprite(this.bitmap);
         this.root.addChild(this.content);
-
-        this.visual = new PixieVisual(1);
-        this.visual.setPosition(this.centerX, this.centerY);
-        this.root.addChild(this.visual.root);
+        this.root.addChild(this.visual.effectRoot);
 
         this.syncFromCore(true);
     }
@@ -571,13 +704,10 @@
             bmp.drawText(PC.pointsAvailable() + '/' + PC.pointsEarned(),
                 this.width - 52, 5, 40, 20, 'right');
         }
+        // Simple subview shadow: pie proportions only. Point
+        // slots and allocation detail belong to the subview.
         drawCircle(ctx, this.centerX, this.centerY, this.circleRadius,
-            [32, 50, 62], unlocked, this.hovered, null, this.points);
-        if (unlocked) {
-            drawSockets(ctx, this.centerX, this.centerY,
-                this.socketRadii, this.socketSizes, this.points,
-                PC.pointsAvailable(), true, null);
-        }
+            [28, 45, 62], unlocked, this.hovered, 18, this.points);
         ctx.restore();
         bmp._setDirty();
     };
