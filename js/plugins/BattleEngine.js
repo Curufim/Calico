@@ -101,8 +101,8 @@
  *                              allies are skipped. Element auto-reads as
  *                              above and defaults to water presentation.
  *   $pixie_prismatic_barrage - Pixie fire tier-2 barrage tag: Pixie stays
- *                              home and becomes a white prismatic orb.
- *                              Three pointy brush missiles launch at
+ *                              home and becomes a soft prismatic flame.
+ *                              Three pointy elemental fireballs launch at
  *                              24/42/60f, each polling living enemies at
  *                              launch and choosing one uniformly at
  *                              random (repeats allowed). Fire/water/earth

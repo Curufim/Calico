@@ -1893,16 +1893,17 @@ pixie_prismatic_barrage (126f, launches 24/42/60f, impacts
 42/60/78f, overlay/screen, add):
 Skill hookup: $pixie_prismatic_barrage on the fire tier-2
 damage skill. Pixie does not dash; she stays home and turns
-into a slightly larger white pulsing orb with a thick
-spinning prismatic border flashing red/blue/green. Three
-pointy lance missiles launch staggered by 18f. At each
+into a soft, slightly larger prismatic flame: layered
+red/blue/green flame tongues and glow with a white-hot
+core, no solid orb and no border particles. Three pointy
+elemental fireballs launch staggered by 18f. At each
 launch BattleEngine polls the currently living enemies and
 chooses one uniformly at random, so shots may split across
 targets or repeat on the same target; an enemy killed by an
 earlier shot is excluded from later polls. Fire, water and
 earth are shuffled, one element per shot. Each missile
-travels 18f on a shallow arc and paints a long seamless
-tapered brush tail joined under the point, ending in an
+travels 18f on a shallow arc with a long seamless tapered
+ribbon tail joined under the flame head, ending in an
 element-colored burst and rings. Each impact deals one
 third of the skill formula with that shot element rate,
 stagger relation and damage-number color; database effects

@@ -67,7 +67,7 @@
  *   $pixie_chain_heal      (42f first arrival, then 8f zaps
  *                           every 20f; reform/settle 48f
  *                           after a 30f residue delay)
- *   $pixie_prismatic_barrage (126f; stationary prismatic orb,
+ *   $pixie_prismatic_barrage (126f; stationary prismatic flame,
  *                           missile launches 24/42/60f,
  *                           impacts 42/60/78f)
  * Pixie backs away facing opposite the first target, shoots
