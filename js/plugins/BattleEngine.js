@@ -85,9 +85,10 @@
  *                              sprite motion, impact/effect at 42f. Element
  *                              is read from Pixie's selected element;
  *                              $element:<name> overrides presentation.
- *   $pixie_fire_dash         - Pixie skill tag: fireball dash preset and
- *                              sprite motion, impact/effect at 42f, with
- *                              the same automatic element reading.
+ *   $pixie_fire_dash         - Pixie skill tag: Pixie transforms at home
+ *                              into the prismatic missile, launches at
+ *                              24f, impact/effect at 42f, with the same
+ *                              automatic element reading.
  *   $pixie_revive            - Pixie revive tag: beneficial dash to the
  *                              dead ally, pulsating orb, screen darkening,
  *                              authored growing-plant sheet in place,
@@ -101,8 +102,10 @@
  *                              allies are skipped. Element auto-reads as
  *                              above and defaults to water presentation.
  *   $pixie_prismatic_barrage - Pixie fire tier-2 barrage tag: Pixie stays
- *                              home and becomes a soft prismatic flame.
- *                              Three pointy elemental fireballs launch at
+ *                              home, becomes a white major orb that
+ *                              splits into red/blue/green minor orbs in
+ *                              the charge-dot triangle. Three pointy
+ *                              elemental missiles launch from those orbs at
  *                              24/42/60f, each polling living enemies at
  *                              launch and choosing one uniformly at
  *                              random (repeats allowed). Fire/water/earth
@@ -7493,15 +7496,25 @@
         var maxTriggerRef = { value: 0 };
 
         if (pixieBarrage) {
-            var barrageElements = ['fire', 'water', 'earth'];
-            for (var bIdx = barrageElements.length - 1;
-                    bIdx > 0; bIdx--) {
-                var swapIdx = Math.floor(Math.random() *
-                    (bIdx + 1));
-                var heldElement = barrageElements[bIdx];
-                barrageElements[bIdx] =
-                    barrageElements[swapIdx];
-                barrageElements[swapIdx] = heldElement;
+            // PixieBattle shuffles once before spawning the
+            // orbs so each minor orb disappears on its own
+            // launch frame; reuse that order. Shuffle here
+            // only when BattleEngine runs without PixieBattle.
+            var barrageElements =
+                Array.isArray(action._pixieBarrageElements) &&
+                action._pixieBarrageElements.length === 3 ?
+                action._pixieBarrageElements.slice() :
+                ['fire', 'water', 'earth'];
+            if (!Array.isArray(action._pixieBarrageElements)) {
+                for (var bIdx = barrageElements.length - 1;
+                        bIdx > 0; bIdx--) {
+                    var swapIdx = Math.floor(Math.random() *
+                        (bIdx + 1));
+                    var heldElement = barrageElements[bIdx];
+                    barrageElements[bIdx] =
+                        barrageElements[swapIdx];
+                    barrageElements[swapIdx] = heldElement;
+                }
             }
             action._pixieBarrageElements = barrageElements;
             action._pixieBarrageEffectTargets = [];
@@ -7723,11 +7736,19 @@
                 DoctrineCore.anchor.battlerBounds ?
                 DoctrineCore.anchor.battlerBounds(targetSpr) :
                 null;
+            // Launch from the minor orb of this element
+            // (charge-dot triangle relative to Pixie center),
+            // exactly where the orb disappears.
+            var orbOffset = hit.element === 'water' ?
+                {x:0, y:-38} : hit.element === 'earth' ?
+                {x:-36, y:0} : {x:36, y:0};
             ParticlePresets.spawn('pixie_prismatic_missile',
-                attackerSpr._targetX != null ?
-                    attackerSpr._targetX : attackerSpr.x,
+                (attackerSpr._targetX != null ?
+                    attackerSpr._targetX : attackerSpr.x) +
+                    orbOffset.x,
                 (attackerSpr._targetY != null ?
-                    attackerSpr._targetY : attackerSpr.y) - 34, {
+                    attackerSpr._targetY : attackerSpr.y) - 34 +
+                    orbOffset.y, {
                     space: 'screen',
                     element: hit.element,
                     targetX: bounds ? bounds.centerX :

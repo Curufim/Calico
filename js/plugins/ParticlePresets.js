@@ -133,10 +133,12 @@
  * homeX, homeY, {space:'screen',
  * element:'water'|'earth'|'fire'|'none', targetX:x,
  * targetY:y}); audio:false silences its cues.
- * pixie_fire_dash is the matching fireball sequence (120f,
- * impact 42f): backtrack 0-22f, fireball + ember/smoke +
- * long tail 22-42f, explosion at 42f, residue 42-72f,
- * reform 72-102f, settle 120f. Skill hookup:
+ * pixie_fire_dash is the matching missile sequence (120f,
+ * impact 42f): Pixie stays home and transforms 0-24f into
+ * the exact prismatic-barrage missile (pointy flame head,
+ * Quadratic Bezier arc, seamless tapered ribbon tail),
+ * launches at 24f, impacts at 42f, then reforms at home
+ * 72-102f and settles by 120f. Skill hookup:
  * $pixie_fire_dash, same automatic element reading. Manual:
  * ParticlePresets.spawn('pixie_fire_dash', homeX, homeY,
  * {space:'screen', element:'fire', targetX:x, targetY:y});
@@ -173,10 +175,11 @@
  * {space:'screen', element:'earth', targetX:x, targetY:y});
  * audio:false silences Wind/Saint/Heal cues.
  * pixie_prismatic_barrage is the fire tier-2 sequence
- * (126f): Pixie stays home and collapses into a soft,
- * slightly larger prismatic flame (layered red/blue/green
- * flame tongues and glow, no solid orb or border particles),
- * launching pointy elemental fireballs at 24/42/60f. Each
+ * (126f): Pixie stays home and collapses into a white major
+ * orb, which breaks apart 12-24f into red/blue/green minor
+ * orbs in the charge-dot triangle (water top, earth lower
+ * left, fire lower right). Each minor orb disappears as it
+ * spawns its pointy elemental missile at 24/42/60f. Each
  * fireball travels 18f on a shallow arc with a long seamless
  * tapered ribbon tail joined under its flame head, then
  * bursts with an element ring at 42/60/78f. BattleEngine
@@ -473,9 +476,10 @@
                 audio:{spawn:'Heal2',volume:38,pitch:112,
                     cooldown:0,maxConcurrent:2}},
             // Pixie fire dash: sequenced in spawnPixieDash;
-            // 120f, impact 42f, fireball + smoke trail.
-            pixie_fire_dash: {images:['ember_a','ember_b','smoke_a',
-                'smoke_b','smoke_c','spark_a','ring_a','glow','mote'],
+            // 120f, transform 0-24f, prismatic missile impact 42f.
+            pixie_fire_dash: {images:['flame_a','flame_b',
+                'ember_a','ember_b','spark_a','ring_a','ring_b',
+                'glow','mote','mote_a','mote_b','star_b'],
                 layer:'overlay',space:'screen',blend:'add',
                 interval:999,burstCount:1,duration:120,
                 maxParticles:120,life:120,scaleStart:0.4,scaleEnd:0.1,
@@ -514,7 +518,6 @@
             // spawnPixiePrismaticBarrage; battle missiles are
             // spawned separately after launch-time polling.
             pixie_prismatic_barrage: {images:['glow',
-                'flame_a','flame_b','ember_a','ember_b',
                 'mote','mote_a','star_b','ring_a','spark_a',
                 'mote_b','ring_b'],
                 layer:'overlay',space:'screen',blend:'add',
@@ -4014,10 +4017,12 @@
 
     var _pixieDashSeq = 0;
     // Pixie dash/chain presets. PixieBattle owns sprite motion
-    // on the same clock: backward anticipation 0-22f, rapid
-    // shoot 22-42f, explosion + residue, reform at home, settle.
-    // A long tail is sampled along the exact sprite path and
-    // fades over roughly a second. Chain heal inserts 8f zaps
+    // on the same clock. Beneficial/chain/revive: backward
+    // anticipation 0-22f, rapid shoot 22-42f, explosion +
+    // residue, reform at home, settle, with a long tail sampled
+    // along the exact sprite path. Fire dash instead transforms
+    // at home 0-24f into the prismatic missile, launches at
+    // 24f and impacts at 42f. Chain heal inserts 8f zaps
     // every 20f after the first arrival; soft connections hold
     // until the next jump, then fade.
     function spawnPixieDash(x, y, opts, fire, chain, revive) {
@@ -4216,103 +4221,132 @@
             }
         }
         var i;
-        // Anticipation: motes gather while Pixie backs away.
-        for (i = 0; i < 6; i++) {
-            (function(i) {
-                var a = i / 6 * Math.PI * 2;
-                var r = 30 + Math.random() * 16;
-                add(fire ? ['ember_a','ember_b','mote'][i % 3] :
-                    ['mote','mote_a','mote_b'][i % 3], i, 28, 150,
-                    0.30 + Math.random() * 0.14, function(t) {
-                        var e = t * t;
-                        return {x:x - ux * 30 * e +
-                                Math.cos(a + t * 1.4) * r * (1 - t * 0.55),
-                            y:y - uy * 30 * e - 8 * e +
-                                Math.sin(a + t * 1.4) * r * 0.62 *
-                                (1 - t * 0.55),
-                            scale:0.8 + t * 0.5,
-                            tint:i % 3 === 0 ? 0xf4f4f4 : light};
-                    });
-            })(i);
-        }
-        // Long tail: two densities sampled on the exact sprite
-        // path. Outer motes live 66f; the brighter core lives
-        // 48f. Both drift slightly backward/down and shrink.
-        for (i = 0; i <= 42; i += 2) {
-            (function(i) {
-                var pos = dashPoint(i);
-                var jitter = (Math.random() - 0.5) * 7;
-                var life = 58 + Math.round(Math.random() * 14);
-                add(fire ? ['ember_a','ember_b','mote'][i % 3] :
-                    ['mote','mote_a','mote_b'][i % 3],
-                    i, life, i < 22 ? 105 : 175,
-                    0.34 + Math.random() * 0.16, function(t) {
-                        return {x:pos.x + px * jitter -
-                                ux * 16 * t,
-                            y:pos.y + py * jitter -
-                                uy * 16 * t + 7 * t * t,
-                            scale:1 - t * 0.78,
-                            opacityScale:Math.pow(1 - t, 1.15),
-                            tint:i % 5 === 0 ? 0xf4f4f4 :
-                                (i % 2 ? light : main)};
-                    });
-            })(i);
-            if (i % 4 === 0) {
+        if (!fire) {
+            // Anticipation: motes gather while Pixie backs away.
+            for (i = 0; i < 6; i++) {
                 (function(i) {
-                    var pos = dashPoint(i);
-                    add(fire ? 'ember_b' : 'star_b', i, 48, 205,
-                        0.26 + Math.random() * 0.10, function(t) {
-                            return {x:pos.x - ux * 10 * t,
-                                y:pos.y - uy * 10 * t + 4 * t,
-                                scale:1 - t * 0.70,
-                                opacityScale:Math.pow(1 - t, 1.05),
-                                tint:i % 6 === 0 ? 0xf4f4f4 : light};
+                    var a = i / 6 * Math.PI * 2;
+                    var r = 30 + Math.random() * 16;
+                    add(fire ? ['ember_a','ember_b','mote'][i % 3] :
+                        ['mote','mote_a','mote_b'][i % 3], i, 28, 150,
+                        0.30 + Math.random() * 0.14, function(t) {
+                            var e = t * t;
+                            return {x:x - ux * 30 * e +
+                                    Math.cos(a + t * 1.4) * r * (1 - t * 0.55),
+                                y:y - uy * 30 * e - 8 * e +
+                                    Math.sin(a + t * 1.4) * r * 0.62 *
+                                    (1 - t * 0.55),
+                                scale:0.8 + t * 0.5,
+                                tint:i % 3 === 0 ? 0xf4f4f4 : light};
                         });
                 })(i);
             }
-        }
-        if (fire) {
-            // Guaranteed visible fireball core, independent of
-            // ember/smoke texture installation.
-            add('glow', 22, 24, 255, 0.85, function(t) {
-                var pos = dashPoint(22 + t * 20);
-                return {x:pos.x, y:pos.y,
-                    scale:0.75 + Math.sin(t * Math.PI) * 0.45,
-                    tint:t < 0.35 ? 0xf4f4f4 : light};
-            });
-            add('mote', 22, 24, 255, 0.72, function(t) {
-                var pos = dashPoint(22 + t * 20);
-                return {x:pos.x, y:pos.y,
-                    scale:0.8 + Math.sin(t * Math.PI) * 0.35,
-                    tint:main};
-            });
-            // Smoke trail behind the fireball, normal blend,
-            // slate gray, expanding and drifting upward.
-            for (i = 0; i < 14; i++) {
+            // Long tail: two densities sampled on the exact sprite
+            // path. Outer motes live 66f; the brighter core lives
+            // 48f. Both drift slightly backward/down and shrink.
+            for (i = 0; i <= 42; i += 2) {
                 (function(i) {
-                    var frame = 24 + Math.round(i / 13 * 16);
-                    var pos = dashPoint(frame);
-                    var jitter = (Math.random() - 0.5) * 10;
-                    add(['smoke_a','smoke_b','smoke_c'][i % 3],
-                        frame, 34 + Math.round(Math.random() * 14),
-                        105, 0.42 + Math.random() * 0.20,
-                        function(t) {
+                    var pos = dashPoint(i);
+                    var jitter = (Math.random() - 0.5) * 7;
+                    var life = 58 + Math.round(Math.random() * 14);
+                    add(fire ? ['ember_a','ember_b','mote'][i % 3] :
+                        ['mote','mote_a','mote_b'][i % 3],
+                        i, life, i < 22 ? 105 : 175,
+                        0.34 + Math.random() * 0.16, function(t) {
                             return {x:pos.x + px * jitter -
-                                    ux * 12 * t,
+                                    ux * 16 * t,
                                 y:pos.y + py * jitter -
-                                    uy * 12 * t - 18 * t,
-                                scale:0.7 + t * 1.15,
-                                rotation:(i * 47 + t * 35) % 360,
-                                tint:i % 2 ? 0x566c86 : 0x94b0c2};
-                        }, 'normal');
+                                    uy * 16 * t + 7 * t * t,
+                                scale:1 - t * 0.78,
+                                opacityScale:Math.pow(1 - t, 1.15),
+                                tint:i % 5 === 0 ? 0xf4f4f4 :
+                                    (i % 2 ? light : main)};
+                        });
                 })(i);
+                if (i % 4 === 0) {
+                    (function(i) {
+                        var pos = dashPoint(i);
+                        add(fire ? 'ember_b' : 'star_b', i, 48, 205,
+                            0.26 + Math.random() * 0.10, function(t) {
+                                return {x:pos.x - ux * 10 * t,
+                                    y:pos.y - uy * 10 * t + 4 * t,
+                                    scale:1 - t * 0.70,
+                                    opacityScale:Math.pow(1 - t, 1.05),
+                                    tint:i % 6 === 0 ? 0xf4f4f4 : light};
+                            });
+                    })(i);
+                }
             }
         }
-        explosion(tx, ty, 42, revive ? 0.72 : 1);
-        residue(tx, ty, 47,
-            chain && points.length > 1 ? hitFrames[1] :
-            revive ? 258 : reformStart,
-            5);
+        var fireMissile = null;
+        if (fire) {
+            // Transformation: Pixie collapses at home into a
+            // bright element orb, which tightens and vanishes
+            // as the exact prismatic-barrage missile spawns
+            // from that point at 24f (impact 42f). The missile
+            // component owns the Quadratic Bezier arc, pointy
+            // flame head, seamless ribbon tail, impact burst
+            // and launch/impact cues; nothing here alters it.
+            add('glow', 0, 28, 225, 1.55, function(t, age) {
+                var form = Math.min(1, age / 16);
+                form = form * form * (3 - 2 * form);
+                var vanish = age < 20 ? 1 :
+                    Math.max(0, 1 - (age - 20) / 5);
+                var pulse = 0.78 + form * 0.30 +
+                    Math.sin(age * 0.34) * 0.07;
+                return {x:x, y:y, scale:pulse * vanish,
+                    opacityScale:form * vanish,
+                    tint:age % 18 < 9 ? light : 0xf4f4f4};
+            });
+            add('mote', 0, 28, 255, 0.82, function(t, age) {
+                var form = Math.min(1, age / 14);
+                form = form * form * (3 - 2 * form);
+                var vanish = age < 20 ? 1 :
+                    Math.max(0, 1 - (age - 20) / 5);
+                return {x:x, y:y,
+                    scale:(0.55 + form * 0.55 +
+                        Math.sin(age * 0.41) * 0.06) * vanish,
+                    opacityScale:form * vanish,
+                    tint:main};
+            });
+            for (i = 0; i < 10; i++) {
+                (function(i) {
+                    var a = i / 10 * Math.PI * 2;
+                    var r = 34 + (i % 3) * 9;
+                    add(['ember_a','ember_b','mote'][i % 3],
+                        i % 4, 24, 185,
+                        0.30 + (i % 3) * 0.05,
+                        function(t) {
+                            var e = t * t * (3 - 2 * t);
+                            return {
+                                x:x + Math.cos(a + t * 2.2) *
+                                    r * (1 - e),
+                                y:y + Math.sin(a + t * 2.2) *
+                                    r * 0.72 * (1 - e),
+                                scale:0.85 + t * 0.35,
+                                rotation:a + t * 1.8,
+                                tint:i % 3 === 0 ?
+                                    0xf4f4f4 : light
+                            };
+                        });
+                })(i);
+            }
+            fireMissile = spawnPixiePrismaticMissile(x, y, {
+                space:space,
+                element:element === 'none' ? 'fire' : element,
+                targetX:tx, targetY:ty,
+                startFrame:24, travelFrames:18,
+                audio:opts.audio,
+                tag:tag + ':missile'
+            });
+        }
+        if (!fire) {
+            explosion(tx, ty, 42, revive ? 0.72 : 1);
+            residue(tx, ty, 47,
+                chain && points.length > 1 ? hitFrames[1] :
+                revive ? 258 : reformStart,
+                5);
+        }
         if (revive) {
             // Screen darkening: native 960x540 vignette,
             // navy-tinted, easing in during orb formation,
@@ -4670,7 +4704,7 @@
             });
         if (opts.audio !== false && pc.playAudioCue) {
             pc.playAudioCue(fire ?
-                {spawn:'Fire2', volume:34, pitch:110,
+                {spawn:'Magic1', volume:28, pitch:126,
                     cooldown:0, maxConcurrent:2} :
                 {spawn:'Wind1', volume:30, pitch:132,
                 cooldown:0, maxConcurrent:2},
@@ -4713,7 +4747,10 @@
             }
         }
         return {name:presetName, tag:tag,
-            particles:particles, duration:duration,
+            particles:fireMissile && fireMissile.particles ?
+                particles.concat(fireMissile.particles) :
+                particles,
+            duration:duration,
             hitFrames:hitFrames.slice(),
             element:element, active:true};
     }
@@ -4757,13 +4794,16 @@
         }
     }
     // Pixie fire tier-2 prismatic barrage. Battle use is split
-    // deliberately: PixieBattle spawns the stationary flame, then
-    // BattleEngine polls living enemies at each launch frame and
-    // spawns one fireball, so a target killed by shot one cannot
-    // be selected by shot two. Manual barrage spawns flame plus
-    // three delayed fireballs toward opts.targets (one point is
-    // repeated). Launches 24/42/60f, travel 18f, impacts
-    // 42/60/78f, reform/settle complete at 126f.
+    // deliberately: PixieBattle spawns the white major orb and
+    // its red/blue/green minor orbs, then BattleEngine polls
+    // living enemies at each launch frame and spawns one
+    // missile from that element's minor-orb position, so a
+    // target killed by shot one cannot be selected by shot
+    // two. Manual barrage spawns orbs plus three delayed
+    // missiles toward opts.targets (one point is repeated).
+    // Launches 24/42/60f, travel 18f, impacts 42/60/78f,
+    // reform/settle complete at 126f. The missile component
+    // below is shared unchanged with pixie_fire_dash.
     function spawnPixiePrismaticMissile(x, y, opts) {
         var pc = core(); if (!pc) return null;
         pixiePrismaticInstallKillGuard(pc);
@@ -5096,7 +5136,41 @@
             'pixie_prismatic_barrage:' +
             (++_pixiePrismaticSeq));
         var particles = [];
-        var prismatic = [0xb13e53, 0x41a6f6, 0x38b764];
+        // Element order is resolved before the orbs spawn so
+        // each minor orb can disappear exactly when its own
+        // missile launches. Battle passes the shuffled order
+        // through PixieBattle; manual calls may fix it with
+        // opts.elements, otherwise it is shuffled here.
+        var elements = Array.isArray(opts.elements) ?
+            opts.elements.slice(0, 3) :
+            ['fire', 'water', 'earth'];
+        while (elements.length < 3) {
+            elements.push(['fire', 'water', 'earth']
+                [elements.length]);
+        }
+        if (!Array.isArray(opts.elements)) {
+            for (var si = elements.length - 1; si > 0; si--) {
+                var swap = Math.floor(Math.random() *
+                    (si + 1));
+                var held = elements[si];
+                elements[si] = elements[swap];
+                elements[swap] = held;
+            }
+        }
+        // Charge-dot triangle, relative to the preset origin
+        // (Pixie center): water top, earth lower left, fire
+        // lower right. BattleEngine launches each battle
+        // missile from the same offset for its element.
+        var orbPos = {
+            water:{x:0, y:-38},
+            earth:{x:-36, y:0},
+            fire:{x:36, y:0}
+        };
+        var orbColors = {
+            fire:[0xb13e53, 0xef7d57, 0xffcd75],
+            water:[0x3b5dc9, 0x41a6f6, 0x73eff7],
+            earth:[0x257179, 0x38b764, 0xa7f070]
+        };
         var prismaticLight = [0xffcd75, 0x73eff7, 0xa7f070];
         function add(image, start, life, peak, size, move) {
             if (pc.loadBitmap) {
@@ -5139,160 +5213,149 @@
             if (particle) particles.push(particle);
             return particle;
         }
-        function prismaticColor(phase, palette) {
-            palette = palette || prismatic;
-            var cycle = ((phase % 3) + 3) % 3;
-            var i = Math.floor(cycle);
-            var t = cycle - i;
-            t = t * t * (3 - 2 * t);
-            var a = palette[i];
-            var b = palette[(i + 1) % 3];
-            var r = Math.round(((a >> 16) & 255) +
-                (((b >> 16) & 255) -
-                    ((a >> 16) & 255)) * t);
-            var g = Math.round(((a >> 8) & 255) +
-                (((b >> 8) & 255) -
-                    ((a >> 8) & 255)) * t);
-            var bl = Math.round((a & 255) +
-                ((b & 255) - (a & 255)) * t);
-            return (r << 16) | (g << 8) | bl;
+        function smoother(t) {
+            t = Math.max(0, Math.min(1, t));
+            return t * t * (3 - 2 * t);
         }
-        function flameEnvelope(age) {
-            if (age < 18) {
-                var t = age / 18;
-                return t * t * (3 - 2 * t);
+        // Major white orb: forms as Pixie collapses (0-12f),
+        // pulses at the triangle centroid, then breaks apart
+        // and disappears while the minor orbs separate
+        // (12-24f). First missile launches at 24f.
+        var majorX = x, majorY = y - 13;
+        function majorEnvelope(age) {
+            if (age < 12) return smoother(age / 12);
+            if (age < 24) {
+                return 1 - smoother((age - 12) / 12);
             }
-            if (age > 84) {
-                return Math.max(0, 1 - (age - 84) / 24);
-            }
-            return 1;
+            return 0;
         }
-        function launchPulse(age) {
-            var pulse = 0;
-            var launches = [24, 42, 60];
-            for (var i = 0; i < launches.length; i++) {
-                var d = Math.abs(age - launches[i]);
-                if (d < 7) {
-                    pulse = Math.max(pulse,
-                        Math.sin((1 - d / 7) *
-                            Math.PI * 0.5));
-                }
-            }
-            return pulse;
-        }
-        // Soft prismatic glow: three broad element glows breathing
-        // out of phase under the flame. No solid orb body and no
-        // border particles; color comes from additive overlap.
-        for (var g = 0; g < 3; g++) {
-            (function(g) {
-                add('glow', 0, 112, 168, 2.30,
-                    function(t, age) {
-                        var sway = Math.sin(
-                            age * 0.11 + g * 2.1) * 7;
-                        var pulse = 0.88 +
-                            Math.sin(age * 0.19 +
-                                g * 2.1) * 0.14 +
-                            launchPulse(age) * 0.10;
-                        return {
-                            x:x + (g - 1) * 10 + sway,
-                            y:y - 16 +
-                                Math.cos(age * 0.09 +
-                                    g * 1.7) * 4,
-                            scale:pulse,
-                            opacityScale:
-                                flameEnvelope(age),
-                            tint:prismaticColor(
-                                age * 0.006 + [1,0,2][g])
-                        };
-                    });
-            })(g);
-        }
-        // Prismatic flame: whole flame tongues in red/blue/green,
-        // offset and swaying out of phase so the silhouette stays
-        // soft and living. Roughly 104px tall at full envelope,
-        // slightly larger than prior Pixie orb work.
-        for (var f = 0; f < 3; f++) {
-            (function(f) {
-                add(f === 1 ? 'flame_b' : 'flame_a',
-                    0, 112, 185, 1,
-                    function(t, age) {
-                        var env = flameEnvelope(age);
-                        var sway = Math.sin(
-                            age * 0.16 + f * 2.2) * 0.10;
-                        var flicker = 0.94 +
-                            Math.sin(age * 0.43 +
-                                f * 2.4) * 0.07 +
-                            Math.sin(age * 0.17 +
-                                f) * 0.05 +
-                            launchPulse(age) * 0.08;
-                        return {
-                            x:x + (f - 1) * 12 +
-                                Math.sin(age * 0.13 +
-                                    f * 2.2) * 4,
-                            y:y - 28,
-                            scaleX:(f === 1 ? 1.48 : 1.32) *
-                                (0.72 + env * 0.28),
-                            scaleY:2.05 * flicker *
-                                (0.55 + env * 0.45),
-                            rotation:sway +
-                                (f - 1) * 0.13,
-                            opacityScale:env *
-                                (f === 1 ? 0.80 : 0.72),
-                            tint:prismaticColor(
-                                age * 0.006 + [1,0,2][f],
-                                prismaticLight)
-                        };
-                    });
-            })(f);
-        }
-        // White-hot inner flame and core glow.
-        add('flame_b', 0, 112, 195, 1, function(t, age) {
-            var env = flameEnvelope(age);
-            return {
-                x:x + Math.sin(age * 0.21) * 3,
-                y:y - 14,
-                scaleX:0.34 * (0.72 + env * 0.28),
-                scaleY:0.92 *
-                    (0.94 + Math.sin(age * 0.51) * 0.08) *
-                    (0.55 + env * 0.45),
-                rotation:Math.sin(age * 0.18) * 0.07,
+        add('glow', 0, 28, 185, 2.05, function(t, age) {
+            var env = majorEnvelope(age);
+            var split = smoother((age - 12) / 12);
+            return {x:majorX, y:majorY,
+                scale:(0.72 + env * 0.38 +
+                    Math.sin(age * 0.30) * 0.05) *
+                    (1 - split * 0.45),
                 opacityScale:env,
-                tint:0xf4f4f4
-            };
+                tint:0xf4f4f4};
         });
-        add('glow', 0, 112, 225, 1.55, function(t, age) {
-            var pulse = 0.86 +
-                Math.sin(age * 0.27) * 0.13 +
-                launchPulse(age) * 0.12;
-            return {x:x, y:y - 8, scale:pulse,
-                opacityScale:flameEnvelope(age),
+        add('glow', 0, 28, 230, 1.30, function(t, age) {
+            var env = majorEnvelope(age);
+            var split = smoother((age - 12) / 12);
+            return {x:majorX, y:majorY,
+                scale:(0.70 + env * 0.42 +
+                    Math.sin(age * 0.37 + 0.8) * 0.06) *
+                    (1 - split * 0.55),
+                opacityScale:env,
                 tint:0xffcd75};
         });
-        // Soft prismatic embers shed while the flame holds.
-        for (var k = 0; k < 15; k++) {
+        add('mote', 0, 28, 255, 0.95, function(t, age) {
+            var env = majorEnvelope(age);
+            var split = smoother((age - 12) / 12);
+            return {x:majorX, y:majorY,
+                scale:(0.55 + env * 0.55 +
+                    Math.sin(age * 0.43) * 0.05) *
+                    (1 - split * 0.70),
+                opacityScale:env,
+                tint:0xf4f4f4};
+        });
+        // Split sparks shed as the major orb breaks apart.
+        for (var k = 0; k < 12; k++) {
             (function(k) {
-                var start = 8 + k * 5;
-                var angle = k * 2.39996;
-                add(['ember_a','ember_b','mote_a'][k % 3],
-                    start, 44, 165, 0.34,
+                var angle = k / 12 * Math.PI * 2 +
+                    (Math.random() - 0.5) * 0.3;
+                var dist = 34 + Math.random() * 26;
+                add(['mote_a','star_b','mote'][k % 3],
+                    12 + (k % 3), 26, 205, 0.34,
                     function(t) {
-                        var e = 1 - Math.pow(1 - t, 2);
+                        var e = 1 - Math.pow(1 - t, 3);
                         return {
-                            x:x + Math.cos(angle +
-                                t * 1.4) * (20 + 30 * e),
-                            y:y - 18 +
-                                Math.sin(angle + t * 1.4) *
-                                    (16 + 20 * e) -
-                                34 * t,
-                            scale:0.85 + t * 0.35,
-                            rotation:k * 0.65 + t * 1.6,
+                            x:majorX + Math.cos(angle) *
+                                dist * e,
+                            y:majorY + Math.sin(angle) *
+                                dist * 0.78 * e - 8 * t,
+                            scale:0.85 + t * 0.30,
+                            rotation:angle + t * 1.5,
                             tint:k % 4 === 0 ? 0xf4f4f4 :
                                 prismaticLight[k % 3]
                         };
                     });
             })(k);
         }
-        // Reform motes converge as the flame dissolves.
+        add('ring_a', 12, 24, 165, 0.95, function(t) {
+            var e = 1 - Math.pow(1 - t, 3);
+            return {x:majorX, y:majorY + 6,
+                scale:0.30 + e * 1.05,
+                tint:0xf4f4f4};
+        });
+        // Minor orbs: separate from the major orb into the
+        // triangle (12-24f), pulse in place, then shrink and
+        // vanish over 4f as their missile spawns from their
+        // exact position. Position never bobs, so the launch
+        // origin and orb center always coincide.
+        ['fire', 'water', 'earth'].forEach(function(element) {
+            var pos = orbPos[element];
+            var colors = orbColors[element];
+            var launch = 24 + elements.indexOf(element) * 18;
+            function orbState(age) {
+                var sep = smoother((age - 12) / 12);
+                var vanish = age < launch ? 1 :
+                    Math.max(0, 1 - (age - launch) / 4);
+                return {
+                    x:majorX + (x + pos.x - majorX) * sep,
+                    y:majorY + (y + pos.y - majorY) * sep,
+                    sep:sep, vanish:vanish
+                };
+            }
+            add('glow', 10, launch - 6, 205, 1.18,
+                function(t, age) {
+                    var frame = 10 + age;
+                    var st = orbState(frame);
+                    var pulse = 0.86 +
+                        Math.sin(frame * 0.32 +
+                            pos.x * 0.05) * 0.10;
+                    return {x:st.x, y:st.y,
+                        scale:pulse *
+                            (0.35 + st.sep * 0.65) *
+                            (0.45 + st.vanish * 0.55),
+                        opacityScale:st.sep * st.vanish,
+                        tint:colors[1]};
+                });
+            add('mote', 10, launch - 6, 255, 0.66,
+                function(t, age) {
+                    var frame = 10 + age;
+                    var st = orbState(frame);
+                    var pulse = 0.90 +
+                        Math.sin(frame * 0.38 +
+                            pos.y * 0.05) * 0.08;
+                    return {x:st.x, y:st.y,
+                        scale:pulse *
+                            (0.35 + st.sep * 0.65) *
+                            (0.35 + st.vanish * 0.65),
+                        opacityScale:st.sep * st.vanish,
+                        tint:colors[0]};
+                });
+            add('mote', 10, launch - 6, 240, 0.34,
+                function(t, age) {
+                    var frame = 10 + age;
+                    var st = orbState(frame);
+                    return {x:st.x, y:st.y,
+                        scale:(0.40 + st.sep * 0.60) *
+                            st.vanish,
+                        opacityScale:st.sep * st.vanish,
+                        tint:0xf4f4f4};
+                });
+            // Launch flash where the orb becomes the missile.
+            add('ring_a', launch, 18, 175, 0.62,
+                function(t) {
+                    var e = 1 - Math.pow(1 - t, 3);
+                    return {x:x + pos.x, y:y + pos.y + 4,
+                        scale:0.25 + e * 0.85,
+                        tint:colors[2]};
+                });
+        });
+        // Reform motes converge after the last missile hit
+        // (78f), as before: reform 84-114f, settle by 126f.
         for (var r = 0; r < 12; r++) {
             (function(r) {
                 var angle = r / 12 * Math.PI * 2;
@@ -5340,27 +5403,12 @@
                         opts.targetY : y)
                 });
             }
-            var elements = Array.isArray(opts.elements) ?
-                opts.elements.slice(0, 3) :
-                ['fire', 'water', 'earth'];
-            while (elements.length < 3) {
-                elements.push(['fire', 'water', 'earth']
-                    [elements.length]);
-            }
-            if (!Array.isArray(opts.elements)) {
-                for (var si = elements.length - 1; si > 0;
-                        si--) {
-                    var swap = Math.floor(Math.random() *
-                        (si + 1));
-                    var held = elements[si];
-                    elements[si] = elements[swap];
-                    elements[swap] = held;
-                }
-            }
             for (var shot = 0; shot < 3; shot++) {
                 var point = points[Math.min(shot,
                     points.length - 1)];
-                handles.push(spawnPixiePrismaticMissile(x, y, {
+                var origin = orbPos[elements[shot]];
+                handles.push(spawnPixiePrismaticMissile(
+                    x + origin.x, y + origin.y, {
                     space:space,
                     element:elements[shot],
                     targetX:point.x,
@@ -5386,7 +5434,8 @@
         }
         return {name:'pixie_prismatic_barrage', tag:tag,
             particles:allParticles, duration:126,
-            hitFrames:[42, 60, 78], active:true};
+            hitFrames:[42, 60, 78], elements:elements.slice(),
+            active:true};
     }
 
     var _pixieFireworkSeq = 0;

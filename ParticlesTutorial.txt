@@ -1841,11 +1841,14 @@ Manual: ParticlePresets.spawn('pixie_beneficial_dash', homeX,
 homeY, {space:'screen', element:'water', targetX:x,
 targetY:y}); audio:false silences.
 pixie_fire_dash (120f, impact 42f, overlay/screen, add):
-Skill hookup: $pixie_fire_dash. Pixie backtracks 0-22f,
-becomes a small fireball with ember/smoke and the same long
-tail 22-42f, explodes on target at 42f (skill effect lands
-here), smoke/ember residue 42-72f, reforms from a mote at
-home 72-102f and settles 120f. Element auto-reads as above.
+Skill hookup: $pixie_fire_dash. Pixie stays home and
+transforms 0-24f into the exact prismatic-barrage missile:
+pointy flame head, Quadratic Bezier arc, long seamless
+tapered ribbon tail joined under the head. It launches at
+24f, impacts at 42f (skill effect lands here) with the
+missile burst/rings, then Pixie reforms from a mote at home
+72-102f and settles 120f. Element auto-reads as above and
+colors the missile.
 Manual: ParticlePresets.spawn('pixie_fire_dash', homeX, homeY,
 {space:'screen', element:'fire', targetX:x, targetY:y});
 audio:false silences.
@@ -1893,10 +1896,13 @@ pixie_prismatic_barrage (126f, launches 24/42/60f, impacts
 42/60/78f, overlay/screen, add):
 Skill hookup: $pixie_prismatic_barrage on the fire tier-2
 damage skill. Pixie does not dash; she stays home and turns
-into a soft, slightly larger prismatic flame: layered
-red/blue/green flame tongues and glow with a white-hot
-core, no solid orb and no border particles. Three pointy
-elemental fireballs launch staggered by 18f. At each
+into a white major orb, which breaks apart 12-24f into
+three smaller red/blue/green orbs in the charge-dot
+triangle (water top, earth lower left, fire lower right).
+Each minor orb pulses in place, then disappears as it
+spawns its pointy elemental missile, staggered by 18f.
+After the last missile hits (78f) Pixie reforms at home
+84-114f and settles by 126f. At each
 launch BattleEngine polls the currently living enemies and
 chooses one uniformly at random, so shots may split across
 targets or repeat on the same target; an enemy killed by an

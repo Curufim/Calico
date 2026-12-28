@@ -67,14 +67,17 @@
  *   $pixie_chain_heal      (42f first arrival, then 8f zaps
  *                           every 20f; reform/settle 48f
  *                           after a 30f residue delay)
- *   $pixie_prismatic_barrage (126f; stationary prismatic flame,
+ *   $pixie_prismatic_barrage (126f; white major orb splits
+ *                           into red/blue/green minor orbs,
  *                           missile launches 24/42/60f,
  *                           impacts 42/60/78f)
- * Pixie backs away facing opposite the first target, shoots
- * rapidly to it leaving a long element-colored tail, bursts
- * in a small element explosion, waits as residue, then
- * reforms from a mote at her original position. Fire dash
- * collapses her into a fireball with ember/smoke plus tail.
+ * Beneficial/chain/revive: Pixie backs away facing opposite
+ * the first target, shoots rapidly to it leaving a long
+ * element-colored tail, bursts in a small element explosion,
+ * waits as residue, then reforms from a mote at her original
+ * position. Fire dash instead transforms her at home into
+ * the prismatic missile, which launches at 24f and impacts
+ * at 42f before she reforms at home.
  * Chain heal instead zaps from each healed ally to the next
  * living non-full ally in ascending current-HP order, never
  * repeating and skipping dead/full-HP allies; a soft water
@@ -735,11 +738,13 @@
     };
     // Casting motion, independent of dash offsets so charge dots
     // and anchors ride the root. Tagged dash presets share the
-    // 120f clock, impact 42f: back away facing opposite the
-    // target (0-22f), shoot to the target (22-42f; fire body
-    // collapses into the fireball mote), explosion residue
-    // delay (42-72f), reform at home (72-102f), settle
-    // (102-120f). Chain heal keeps that first dash and the
+    // 120f clock, impact 42f. Beneficial: back away facing
+    // opposite the target (0-22f), shoot to the target
+    // (22-42f), explosion residue delay (42-72f), reform at
+    // home (72-102f), settle (102-120f). Fire dash stays home,
+    // collapses into the missile orb (0-20f), launches the
+    // prismatic missile at 24f, and reforms on the same
+    // 72-102f clock. Chain heal keeps the beneficial dash and the
     // same 30f residue + 30f reform + 18f settle after its
     // last arrival, inserting 8f zaps every 20f between
     // arrivals (42/62/82f for three allies).
@@ -798,6 +803,9 @@
             }
             if (preset === 'pixie_prismatic_barrage') {
                 presetOpts.orbOnly = true;
+                if (Array.isArray(opts.elements)) {
+                    presetOpts.elements = opts.elements.slice();
+                }
             }
             if (this._castChainPoints) {
                 presetOpts.targets = this._castChainPoints;
@@ -866,6 +874,29 @@
                     -Math.sin(settleT * Math.PI) * 4 *
                     (1 - settleT);
             }
+        } else if (fire && frame <= 72) {
+            // Fire dash: stationary transformation into the
+            // prismatic missile. Body collapses into the orb
+            // by 20f, missile launches at 24f and impacts at
+            // 42f; body stays hidden until the shared reform
+            // branch below (72-102f).
+            this._castOffsetX = 0;
+            this._castOffsetY = 0;
+            this._castFacing = ux >= 0 ? 1 : -1;
+            if (frame <= 20) {
+                var fireCollapseT = frame / 20;
+                var fireCollapseE = fireCollapseT *
+                    fireCollapseT *
+                    (3 - 2 * fireCollapseT);
+                this._castBodyScale =
+                    1 - fireCollapseE * 0.88;
+                this._castBodyOpacity = Math.round(
+                    255 * (1 - fireCollapseE));
+            } else {
+                this._castBodyScale = 0.12;
+                this._castBodyOpacity = 0;
+            }
+            this._castMoteOpacity = 0;
         } else if (frame <= 22) {
             // Backtrack, facing opposite the target.
             var bt = frame / 22;
@@ -877,7 +908,6 @@
             this._castBodyScale = 1 - bt * 0.08;
         } else if (frame <= 42) {
             // Rapid shot to the first target, facing travel.
-            // Fire: body collapses into the fireball mote.
             var st = (frame - 22) / 20;
             var se = st * st * (3 - 2 * st);
             se = Math.pow(se, 0.72);
@@ -887,17 +917,8 @@
                 (goalY - backY) * se -
                 Math.sin(st * Math.PI) * 24;
             this._castFacing = ux >= 0 ? 1 : -1;
-            if (fire) {
-                var collapse = Math.min(1, st * 2.4);
-                this._castBodyScale = 1 - collapse * 0.88;
-                this._castBodyOpacity =
-                    Math.round(255 * (1 - collapse));
-                this._castMoteOpacity =
-                    Math.round(255 * collapse);
-            } else {
-                this._castBodyScale =
-                    1 + Math.sin(st * Math.PI) * 0.18;
-            }
+            this._castBodyScale =
+                1 + Math.sin(st * Math.PI) * 0.18;
         } else if (frame <= reformStart) {
             // Residue at the current arrival, interrupted by
             // 8f lightning zaps to each next chain ally. The
@@ -1534,9 +1555,29 @@
                     } else if (pixiePreset.name ===
                             'pixie_prismatic_barrage') {
                         action._pixiePresentationFrames = 126;
+                        // Shuffle once here so the minor orbs
+                        // know which launch frame each of them
+                        // disappears on; BattleEngine reuses
+                        // this exact order for the missiles.
+                        var barrageElements =
+                            ['fire', 'water', 'earth'];
+                        for (var bIdx = barrageElements.length - 1;
+                                bIdx > 0; bIdx--) {
+                            var swapIdx = Math.floor(
+                                Math.random() * (bIdx + 1));
+                            var heldElement =
+                                barrageElements[bIdx];
+                            barrageElements[bIdx] =
+                                barrageElements[swapIdx];
+                            barrageElements[swapIdx] =
+                                heldElement;
+                        }
+                        action._pixieBarrageElements =
+                            barrageElements;
                         spr.startCastMotion(element,
                             spr._targetX, spr._targetY, {
-                                preset: pixiePreset.name
+                                preset: pixiePreset.name,
+                                elements: barrageElements
                             });
                     } else {
                         var dashTarget =
