@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.1 LogWindow: minimized item-gain log and maximized item/dialogue history.
+ * @plugindesc v1.2 LogWindow: minimized item-gain log and maximized item/dialogue history.
  * @author Calico
  *
  * @help
@@ -15,12 +15,26 @@
  *   LogWindow close
  *   LogWindow toggle
  *   LogWindow clear
+ *   LogWindow hidePickups
+ *   LogWindow showPickups
+ *   LogWindow togglePickups
+ *   LogWindow suppressNextPickup [count]
  *
  * Script API:
  *   LogWindow.open(); LogWindow.close(); LogWindow.toggle();
  *   LogWindow.addItem(name, quantity);
  *   LogWindow.addDialogue(eventName, text);
  *   LogWindow.entries(); LogWindow.clear(); LogWindow.state();
+ *   LogWindow.hidePickups(); LogWindow.showPickups();
+ *   LogWindow.togglePickups(); LogWindow.setPickupsHidden(true);
+ *   LogWindow.pickupsHidden(); LogWindow.suppressNextPickup(count);
+ *
+ * While pickups are hidden, item gains still enter inventory but
+ * create neither a minimized pickup entry nor a history entry.
+ * Dialogue logging is unaffected. The hidden state and any pending
+ * suppressNextPickup count persist in save data until changed.
+ * Hiding pickups also clears queued/visible minimized pickup entries;
+ * existing history is retained.
  */
 (function() {
     'use strict';
@@ -78,6 +92,8 @@
     var _pendingItems = [];
     var _suppressGainDepth = 0;
     var _spawnTimer = 0;
+    var _pickupsHidden = false;
+    var _suppressNextPickups = 0;
 
     function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
     function easeOutCubic(t) {
@@ -139,11 +155,42 @@
         if (!window.$gameSystem) return null;
         if (!$gameSystem._logWindow ||
                 !Array.isArray($gameSystem._logWindow.entries)) {
-            $gameSystem._logWindow = { entries: _entries };
+            $gameSystem._logWindow = {
+                entries: _entries,
+                pickupsHidden: _pickupsHidden,
+                suppressNextPickups: _suppressNextPickups
+            };
         } else {
             _entries = $gameSystem._logWindow.entries;
+            if (typeof $gameSystem._logWindow.pickupsHidden ===
+                    'boolean') {
+                _pickupsHidden = $gameSystem._logWindow.pickupsHidden;
+            } else {
+                $gameSystem._logWindow.pickupsHidden = _pickupsHidden;
+            }
+            if (isFinite(Number(
+                    $gameSystem._logWindow.suppressNextPickups))) {
+                _suppressNextPickups = Math.max(0, Math.floor(Number(
+                    $gameSystem._logWindow.suppressNextPickups)));
+            } else {
+                $gameSystem._logWindow.suppressNextPickups =
+                    _suppressNextPickups;
+            }
         }
         return $gameSystem._logWindow;
+    }
+
+    function syncPickupSuppression() {
+        var data = null;
+        if (window.$gameSystem && $gameSystem._logWindow &&
+                Array.isArray($gameSystem._logWindow.entries)) {
+            data = $gameSystem._logWindow;
+        } else {
+            data = ensureSaveData();
+        }
+        if (!data) return;
+        data.pickupsHidden = _pickupsHidden;
+        data.suppressNextPickups = _suppressNextPickups;
     }
 
     function trimHistory() {
@@ -175,9 +222,49 @@
     }
 
     function addItem(name, quantity, beam) {
+        ensureSaveData();
+        if (_pickupsHidden) return null;
+        if (_suppressNextPickups > 0) {
+            _suppressNextPickups--;
+            syncPickupSuppression();
+            return null;
+        }
         return addEntry({
             type: 'item', name: name, quantity: quantity, beam: beam
         }, true);
+    }
+
+    function setPickupsHidden(hidden) {
+        ensureSaveData();
+        _pickupsHidden = !!hidden;
+        syncPickupSuppression();
+        if (_pickupsHidden) {
+            _pendingItems.length = 0;
+            _spawnTimer = 0;
+            var sprite = currentLogSprite();
+            if (sprite && sprite.clearMinimizedEntries) {
+                sprite.clearMinimizedEntries();
+            }
+        }
+        return _pickupsHidden;
+    }
+
+    function hidePickups() { return setPickupsHidden(true); }
+    function showPickups() { return setPickupsHidden(false); }
+    function togglePickups() {
+        ensureSaveData();
+        return setPickupsHidden(!_pickupsHidden);
+    }
+    function pickupsHidden() {
+        ensureSaveData();
+        return _pickupsHidden;
+    }
+    function suppressNextPickup(count) {
+        ensureSaveData();
+        var amount = Math.max(1, Math.floor(Number(count) || 1));
+        _suppressNextPickups += amount;
+        syncPickupSuppression();
+        return _suppressNextPickups;
     }
 
     function addDialogue(eventName, text) {
@@ -227,7 +314,10 @@
             _suppressGainDepth--;
             _entries = [];
             _pendingItems = [];
+            _pickupsHidden = false;
+            _suppressNextPickups = 0;
             ensureSaveData();
+            syncPickupSuppression();
         };
         var _LogWindow_DataManager_makeSaveContents =
             DataManager.makeSaveContents;
@@ -256,8 +346,18 @@
             } else {
                 _entries = [];
             }
+            if ($gameSystem && $gameSystem._logWindow) {
+                _pickupsHidden =
+                    $gameSystem._logWindow.pickupsHidden === true;
+                _suppressNextPickups = Math.max(0, Math.floor(Number(
+                    $gameSystem._logWindow.suppressNextPickups) || 0));
+            } else {
+                _pickupsHidden = false;
+                _suppressNextPickups = 0;
+            }
             trimHistory();
             ensureSaveData();
+            syncPickupSuppression();
         };
     }
 
@@ -678,6 +778,13 @@
         this._panelDirty = true;
     };
 
+    Sprite_LogWindow.prototype.clearMinimizedEntries = function() {
+        for (var i = 0; i < this._activeEntries.length; i++) {
+            this._activeEntries[i].sprite.visible = false;
+        }
+        this._activeEntries.length = 0;
+    };
+
     Sprite_LogWindow.prototype._captureDesaturatedSnapshot = function() {
         if (!window.SceneManager || !SceneManager.snap) return;
         var source = SceneManager.snap();
@@ -971,12 +1078,20 @@
     Game_Interpreter.prototype.pluginCommand = function(command, args) {
         _LogWindow_Game_Interpreter_pluginCommand.call(this, command, args);
         if (command !== 'LogWindow') return;
-        var action = String(args[0] || 'toggle').toLowerCase();
+        var action = String(args[0] || 'toggle').toLowerCase()
+            .replace(/[-_]/g, '');
         var log = currentLogSprite();
         if (action === 'clear') clearHistory();
+        else if (action === 'hidepickups') hidePickups();
+        else if (action === 'showpickups') showPickups();
+        else if (action === 'togglepickups') togglePickups();
+        else if (action === 'suppressnextpickup' ||
+                action === 'suppressnextpickups') {
+            suppressNextPickup(args[1]);
+        }
         else if (log && action === 'open') log.open();
         else if (log && action === 'close') log.close();
-        else if (log) log.toggle();
+        else if (log && action === 'toggle') log.toggle();
     };
 
     window.LogWindow = {
@@ -995,6 +1110,12 @@
         },
         addItem: addItem,
         addDialogue: addDialogue,
+        hidePickups: hidePickups,
+        showPickups: showPickups,
+        togglePickups: togglePickups,
+        setPickupsHidden: setPickupsHidden,
+        pickupsHidden: pickupsHidden,
+        suppressNextPickup: suppressNextPickup,
         entries: function() {
             ensureSaveData();
             return JSON.parse(JSON.stringify(_entries));
@@ -1006,6 +1127,8 @@
                 open: !!(log && log.isOpen()),
                 entries: _entries.length,
                 pendingItems: _pendingItems.length,
+                pickupsHidden: pickupsHidden(),
+                suppressNextPickups: _suppressNextPickups,
                 activeEntries: log ? log._activeEntries.length : 0,
                 scrollLines: log ? log._scrollLines : 0,
                 scrollbarAlpha: log ? log._scrollbarAlpha : 0

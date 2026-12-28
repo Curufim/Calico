@@ -1870,8 +1870,9 @@ audio:false silences Wind/Thunder/Heal cues.
 pixie_revive (378f, revive 294f, overlay/screen, normal/add):
 Skill hookup: $pixie_revive on a revive skill. Starts exactly
 like pixie_beneficial_dash to the dead ally (arrival 42f), then
-Pixie becomes a small pulsating orb emanating energy while the
-screen darkens 42-84f. The authored pixie_growing_plant sheet
+Pixie becomes a pulsating orb emanating energy one z-layer
+above the plant while the screen darkens 42-84f. The authored
+pixie_growing_plant sheet
 (8 frames, 128x128 cells, img/particles/pixie_growing_plant.png)
 grows in place from 66f, one frame every 24f, with the lower
 stem anchored in the battler upper middle. Every growth frame

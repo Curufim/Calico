@@ -154,8 +154,9 @@
  * targets:[{x:x1,y:y1},{x:x2,y:y2}]}); audio:false silences.
  * pixie_revive is the long revive sequence (378f, revive
  * 294f): exact beneficial dash to the dead ally at 42f,
- * Pixie collapses into a small pulsating orb emanating
- * energy while the screen darkens, and the authored
+ * Pixie collapses into a pulsating orb emanating energy
+ * one z-layer above the plant while the screen darkens,
+ * and the authored
  * pixie_growing_plant sheet (8 frames, 128x128 cells)
  * grows in place from 66f, one frame every 24f, with the
  * lower stem anchored in the battler upper middle. Every
@@ -4292,53 +4293,16 @@
             // manual spawns fall back above the target center.
             var plantBaseY = isFinite(Number(opts.targetPlantBaseY)) ?
                 Number(opts.targetPlantBaseY) : ty - 16;
-            // Pulsating orb: Pixie holds at the dead ally and
-            // emanates energy while the plant grows and grays
-            // out. It fades into the revive bloom.
-            add('glow', 48, 246, 225, 0.72, function(t, age) {
-                var pulse = 0.82 +
-                    Math.sin(age * 0.24) * 0.16 +
-                    Math.sin(age * 0.071) * 0.08;
-                var fade = age < 12 ? age / 12 :
-                    age > 222 ? Math.max(0,
-                        1 - (age - 222) / 24) : 1;
-                return {x:tx, y:ty - 24, scale:pulse,
-                    opacityScale:fade,
-                    tint:age % 36 < 18 ? light : 0xf4f4f4};
+            // Soft energy pulse behind the plant, synced to
+            // every growth-frame pulse.
+            add('glow', 66, 192, 150, 1.35, function(t, age) {
+                var pulse = Math.sin(
+                    (age % 24) / 24 * Math.PI);
+                return {x:tx, y:plantBaseY - 58,
+                    scale:0.85 + pulse * 0.30,
+                    opacityScale:pulse,
+                    tint:light};
             });
-            add('mote', 48, 246, 255, 0.52, function(t, age) {
-                var pulse = 0.86 +
-                    Math.sin(age * 0.24 + 0.7) * 0.18;
-                var fade = age < 10 ? age / 10 :
-                    age > 222 ? Math.max(0,
-                        1 - (age - 222) / 24) : 1;
-                return {x:tx, y:ty - 24, scale:pulse,
-                    opacityScale:fade, tint:light};
-            });
-            for (i = 0; i < 18; i++) {
-                (function(i) {
-                    var start = 54 + i * 11;
-                    var a = i * 2.39996;
-                    var r = 18 + (i % 5) * 7;
-                    add(['mote','mote_a','star_b','leaf_b'][i % 4],
-                        start, 42, 165,
-                        0.24 + (i % 3) * 0.05,
-                        function(t) {
-                            var e = t * t * (3 - 2 * t);
-                            return {
-                                x:tx + Math.cos(a + t * 1.7) *
-                                    r * (0.35 + e),
-                                y:ty - 24 + Math.sin(a + t * 1.7) *
-                                    r * 0.58 * (0.35 + e) -
-                                    24 * e,
-                                scale:0.75 + t * 0.45,
-                                rotation:(i * 39 + t * 70) % 360,
-                                tint:i % 4 === 0 ?
-                                    0xf4f4f4 : light
-                            };
-                        });
-                })(i);
-            }
             // Authored growing plant: one static 128x128 cell
             // per growth stage, shared stem base, no sway or
             // drift. Frames advance every 24f from 66f; every
@@ -4379,16 +4343,55 @@
                     frameMode:'once', frameRate:1 / 24,
                     frameOffset:-2.74
                 });
-            // Soft energy pulse behind the plant, synced to
-            // every growth-frame pulse.
-            add('glow', 66, 192, 150, 1.35, function(t, age) {
-                var pulse = Math.sin(
-                    (age % 24) / 24 * Math.PI);
-                return {x:tx, y:plantBaseY - 58,
-                    scale:0.85 + pulse * 0.30,
-                    opacityScale:pulse,
-                    tint:light};
-            });
+            // Pulsating orb: Pixie holds at the dead ally and
+            // emanates energy while the plant grows and grays
+            // out. Orb, glow and emanating mates render one
+            // z-layer above the plant. It fades into the
+            // revive bloom.
+            add('glow', 48, 246, 225, 0.83, function(t, age) {
+                var pulse = 0.82 +
+                    Math.sin(age * 0.24) * 0.16 +
+                    Math.sin(age * 0.071) * 0.08;
+                var fade = age < 12 ? age / 12 :
+                    age > 222 ? Math.max(0,
+                        1 - (age - 222) / 24) : 1;
+                return {x:tx, y:ty - 24, scale:pulse,
+                    opacityScale:fade,
+                    tint:age % 36 < 18 ? light : 0xf4f4f4};
+            }, undefined, {zIndex:1});
+            add('mote', 48, 246, 255, 0.60, function(t, age) {
+                var pulse = 0.86 +
+                    Math.sin(age * 0.24 + 0.7) * 0.18;
+                var fade = age < 10 ? age / 10 :
+                    age > 222 ? Math.max(0,
+                        1 - (age - 222) / 24) : 1;
+                return {x:tx, y:ty - 24, scale:pulse,
+                    opacityScale:fade, tint:light};
+            }, undefined, {zIndex:1});
+            for (i = 0; i < 18; i++) {
+                (function(i) {
+                    var start = 54 + i * 11;
+                    var a = i * 2.39996;
+                    var r = 18 + (i % 5) * 7;
+                    add(['mote','mote_a','star_b','leaf_b'][i % 4],
+                        start, 42, 165,
+                        0.28 + (i % 3) * 0.06,
+                        function(t) {
+                            var e = t * t * (3 - 2 * t);
+                            return {
+                                x:tx + Math.cos(a + t * 1.7) *
+                                    r * (0.35 + e),
+                                y:ty - 24 + Math.sin(a + t * 1.7) *
+                                    r * 0.58 * (0.35 + e) -
+                                    24 * e,
+                                scale:0.75 + t * 0.45,
+                                rotation:(i * 39 + t * 70) % 360,
+                                tint:i % 4 === 0 ?
+                                    0xf4f4f4 : light
+                            };
+                        }, undefined, {zIndex:1});
+                })(i);
+            }
             // Even growth frames (2/4/6/8) release exact 1px
             // particles at pulse peak. Origins follow each
             // authored frame's visible width and height.

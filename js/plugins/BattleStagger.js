@@ -90,8 +90,8 @@
         drainTint: 0x46557f, // navy/gray tint on enemy_action_full
         lockPulsePeriodFrames: 72,
         lockPulseMinOpacity: 185,
-        weakPopupWidth: 60,
-        weakPopupHeight: 22,
+        weakPopupWidth: 63,
+        weakPopupHeight: 19,
         resistPopupWidth: 84,
         resistPopupHeight: 22,
         staggeredPopupWidth: 144,
