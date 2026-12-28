@@ -88,6 +88,10 @@
  *   $pixie_fire_dash         - Pixie skill tag: fireball dash preset and
  *                              sprite motion, impact/effect at 42f, with
  *                              the same automatic element reading.
+ *   $pixie_revive            - Pixie revive tag: beneficial dash to the
+ *                              dead ally, pulsating orb, authored sapling
+ *                              growth, revive at 1 HP at 168f, reform and
+ *                              settle by 258f.
  *   $pixie_chain_heal        - Pixie all-ally heal tag: beneficial dash to
  *                              the lowest-HP ally at 42f, then 8f zaps to
  *                              each next living non-full ally every 20f;
@@ -606,6 +610,8 @@
                 /\$pixie_fire_dash(?![\w])/i.test(note),
             pixieChainHeal:
                 /\$pixie_chain_heal(?![\w])/i.test(note),
+            pixieRevive:
+                /\$pixie_revive(?![\w])/i.test(note),
             // $beam_sequence takes no argument; a colon suffix is
             // an authoring error (warned once in _beginAction).
             beamMalformed: /\$beam_sequence\s*:/i.test(note)
@@ -622,6 +628,7 @@
         if (!attacker || !attacker._isPixie || !action) return null;
         var tags = actionPresetTags(action, attacker);
         var names = [];
+        if (tags.pixieRevive) names.push('pixie_revive');
         if (tags.pixieChainHeal) names.push('pixie_chain_heal');
         if (tags.pixieFireDash) names.push('pixie_fire_dash');
         if (tags.pixieBeneficialDash) {
@@ -645,7 +652,8 @@
             element = action._pixieElement;
         }
         if (!element) {
-            element = names[0] === 'pixie_chain_heal' ? 'water' :
+            element = names[0] === 'pixie_revive' ? 'earth' :
+                names[0] === 'pixie_chain_heal' ? 'water' :
                 names[0] === 'pixie_fire_dash' ? 'fire' : 'none';
         }
         return {
@@ -6907,6 +6915,9 @@
         }
         healAmount = Math.max(1, Math.floor(healAmount * pixieEffectMultiplier(action)));
         healAmount = applyHealVariance(healAmount, getActionDatabaseObject(action, attacker));
+        // $pixie_revive contract: exactly 1 HP after revival.
+        // _applyReviveAmount sets HP 1 then gains this amount.
+        if (action._pixiePreset === 'pixie_revive') healAmount = 0;
 
         // $holy_wings revive: queue the split on the preset hit
         // frames (default 54 revive / 96 heal) instead of
@@ -6924,8 +6935,8 @@
                     attacker: attacker,
                     action: action,
                     animId: animId,
-                    healAmount: Math.max(1,
-                        Math.floor(healAmount * rEntry.multiplier)),
+                    healAmount: action._pixiePreset === 'pixie_revive' ? 0 :
+                        Math.max(1, Math.floor(healAmount * rEntry.multiplier)),
                     hitIndex: rEntry.hitIndex,
                     totalHits: multiHitEntries.length
                 });
@@ -7293,14 +7304,18 @@
         var pixiePreset = pixieActionPreset(action, attacker);
         var pixieChain = !!(pixiePreset &&
             pixiePreset.name === 'pixie_chain_heal');
+        var pixieRevive = !!(pixiePreset &&
+            pixiePreset.name === 'pixie_revive');
         var pixiePresentation = !!(pixiePreset && scope !== 0 &&
-            (!pixieChain || category === 'heal'));
+            (!pixieChain || category === 'heal') &&
+            (!pixieRevive || category === 'revive'));
         if (pixiePreset && !pixiePresentation) {
             console.warn('[BattleEngine] ' + pixiePreset.name +
                 ' suppressed: scope ' + scope + ' / category ' +
                 category + ' has no Pixie arrival to align with.');
             pixiePreset = null;
             pixieChain = false;
+            pixieRevive = false;
         }
         if (pixiePreset) {
             action._pixiePreset = pixiePreset.name;
@@ -7349,7 +7364,14 @@
         if (alignable) {
             multiHitEntries =
                 this._parseMultiHitEntries(action, attacker);
-            if (pixieChain) {
+            if (pixieRevive) {
+                if (multiHitEntries) {
+                    console.warn('[BattleEngine] $multihit ignored ' +
+                        'on $pixie_revive; revive lands at 168f.');
+                }
+                multiHitEntries = [{animFrame: 42, multiplier: 1,
+                    hitIndex: 0, element: pixiePreset.element}];
+            } else if (pixieChain) {
                 // Chain arrival frames are the preset contract;
                 // an authored split cannot also describe the
                 // per-target sequence.

@@ -106,7 +106,7 @@
  * poison_bubbles, shadow_smoke, ground_splash, impact_sparks,
  * impact_spark, heal_motes, guard_spark, death_residue,
  * residue_heal, soul_departure, pixie_beneficial_dash,
- * pixie_fire_dash, pixie_chain_heal,
+ * pixie_fire_dash, pixie_chain_heal, pixie_revive,
  * pixie_mote_evaporate, pixie_fireworks, pixie_hide, pixie_show,
  * pixie_loop. The pixie battle presets are battle-end residue:
  * defeat waits 20f in PixieBattle, then the sprite collapses
@@ -152,6 +152,18 @@
  * ParticlePresets.spawn('pixie_chain_heal', homeX, homeY,
  * {space:'screen', element:'water',
  * targets:[{x:x1,y:y1},{x:x2,y:y2}]}); audio:false silences.
+ * pixie_revive is the long revive sequence (258f, revive
+ * 168f): exact beneficial dash to the dead ally at 42f,
+ * Pixie collapses into a small pulsating orb emanating
+ * energy, an authored 128x128 sapling grows smoothly to
+ * roughly party-battler size, the ally revives at 1 HP as
+ * it blooms, leaves drift upward while the plant fades,
+ * then Pixie reforms home 210-240f and settles by 258f.
+ * Skill hookup: $pixie_revive on a revive skill. Element
+ * auto-reads as above and defaults to earth presentation.
+ * Manual: ParticlePresets.spawn('pixie_revive', homeX, homeY,
+ * {space:'screen', element:'earth', targetX:x, targetY:y});
+ * audio:false silences Wind/Saint/Heal cues.
  * pixie_hide / pixie_show / pixie_loop are map sequences
  * (150f / 240f / 270f), sequenced with the PixieMap sprite:
  * hide backtracks away from the actor, slingshots into the
@@ -457,6 +469,18 @@
                 colorStart:0x41a6f6,colorMid:0x73eff7,
                 colorEnd:0x3b5dc9,priority:'high',fieldResponse:0,
                 audio:{spawn:'Heal2',volume:38,pitch:112,
+                    cooldown:0,maxConcurrent:2}},
+            // Pixie revive: sequenced in spawnPixieDash;
+            // 258f, revive at 168f, authored sapling sprite.
+            pixie_revive: {images:['pixie_sapling','mote','mote_a',
+                'mote_b','leaf_a','leaf_b','star_b','ring_a','glow'],
+                layer:'overlay',space:'screen',blend:'normal',
+                interval:999,burstCount:1,duration:258,
+                maxParticles:150,life:258,scaleStart:1,scaleEnd:1,
+                opacityStart:240,opacityEnd:0,
+                colorStart:0x38b764,colorMid:0xa7f070,
+                colorEnd:0x257179,priority:'high',fieldResponse:0,
+                audio:{spawn:'Wind1',volume:30,pitch:132,
                     cooldown:0,maxConcurrent:2}},
             // Pixie defeat/escape: mote evaporates upward, 84f.
             // Sequenced sprite collapse lives in PixieBattle;
@@ -3942,13 +3966,14 @@
     // fades over roughly a second. Chain heal inserts 8f zaps
     // every 20f after the first arrival; soft connections hold
     // until the next jump, then fade.
-    function spawnPixieDash(x, y, opts, fire, chain) {
+    function spawnPixieDash(x, y, opts, fire, chain, revive) {
         var pc = core(); if (!pc) return null;
         opts = opts || {};
         var element = opts.element;
         if (element !== 'fire' && element !== 'water' &&
                 element !== 'earth' && element !== 'none') {
-            element = chain ? 'water' : fire ? 'fire' : 'none';
+            element = revive ? 'earth' : chain ? 'water' :
+                fire ? 'fire' : 'none';
         }
         var colors = {
             none:  [0x94b0c2, 0xf4f4f4, 0x566c86],
@@ -3957,7 +3982,8 @@
             fire:  [0xef7d57, 0xffcd75, 0xb13e53]
         }[element];
         var main = colors[0], light = colors[1], dark = colors[2];
-        var presetName = chain ? 'pixie_chain_heal' :
+        var presetName = revive ? 'pixie_revive' :
+            chain ? 'pixie_chain_heal' :
             fire ? 'pixie_fire_dash' : 'pixie_beneficial_dash';
         var points = [];
         if (chain && Array.isArray(opts.targets)) {
@@ -3981,8 +4007,9 @@
                 isFinite(Number(opts.hitFrames[hi])) ?
                 Number(opts.hitFrames[hi]) : 42 + hi * 20);
         }
+        if (revive) hitFrames = [168];
         var lastHit = hitFrames[hitFrames.length - 1];
-        var reformStart = lastHit + 30;
+        var reformStart = revive ? 210 : lastHit + 30;
         var duration = reformStart + 48;
         var tx = points[0].x, ty = points[0].y;
         var space = opts.space || 'screen';
@@ -4020,7 +4047,8 @@
             if (pc.loadBitmap) {
                 var bmp = pc.loadBitmap(image);
                 if (bmp && bmp.isError && bmp.isError()) {
-                    image = image.indexOf('smoke') === 0 ?
+                    image = image === 'pixie_sapling' ? 'leaf_a' :
+                        image.indexOf('smoke') === 0 ?
                         'dust_a' : 'mote';
                 }
             }
@@ -4044,7 +4072,14 @@
                     pp.opacity = Math.round(peak * fadeIn *
                         opacityScale);
                     var sc = size * (pos.scale || 1);
-                    pp.scaleX = sc; pp.scaleY = sc;
+                    pp.scaleX = pos.scaleX != null ?
+                        size * pos.scaleX : sc;
+                    pp.scaleY = pos.scaleY != null ?
+                        size * pos.scaleY : sc;
+                    // ParticleCore derives sprite scale from
+                    // start/end fields after onUpdate.
+                    pp.startScaleX = pp.endScaleX = pp.scaleX;
+                    pp.startScaleY = pp.endScaleY = pp.scaleY;
                     if (pos.rotation != null) pp.rotation = pos.rotation;
                     pp.tint = pos.tint != null ? pos.tint : main;
                 }
@@ -4201,10 +4236,114 @@
                 })(i);
             }
         }
-        explosion(tx, ty, 42, 1);
+        explosion(tx, ty, 42, revive ? 0.72 : 1);
         residue(tx, ty, 47,
-            chain && points.length > 1 ? hitFrames[1] : reformStart,
+            chain && points.length > 1 ? hitFrames[1] :
+            revive ? 96 : reformStart,
             5);
+        if (revive) {
+            // Pulsating orb: Pixie holds at the dead ally and
+            // emanates energy while the sapling gathers.
+            add('glow', 48, 126, 225, 0.72, function(t, age) {
+                var pulse = 0.82 +
+                    Math.sin(age * 0.24) * 0.16 +
+                    Math.sin(age * 0.071) * 0.08;
+                var fade = age < 12 ? age / 12 :
+                    age > 104 ? Math.max(0,
+                        1 - (age - 104) / 22) : 1;
+                return {x:tx, y:ty - 8, scale:pulse,
+                    opacityScale:fade,
+                    tint:age % 36 < 18 ? light : 0xf4f4f4};
+            });
+            add('mote', 48, 126, 255, 0.52, function(t, age) {
+                var pulse = 0.86 +
+                    Math.sin(age * 0.24 + 0.7) * 0.18;
+                var fade = age < 10 ? age / 10 :
+                    age > 106 ? Math.max(0,
+                        1 - (age - 106) / 20) : 1;
+                return {x:tx, y:ty - 8, scale:pulse,
+                    opacityScale:fade, tint:light};
+            });
+            for (i = 0; i < 30; i++) {
+                (function(i) {
+                    var start = 54 + i * 4;
+                    var a = i * 2.39996;
+                    var r = 18 + (i % 5) * 7;
+                    add(['mote','mote_a','star_b','leaf_b'][i % 4],
+                        start, 42, 165,
+                        0.24 + (i % 3) * 0.05,
+                        function(t) {
+                            var e = t * t * (3 - 2 * t);
+                            return {
+                                x:tx + Math.cos(a + t * 1.7) *
+                                    r * (0.35 + e),
+                                y:ty - 8 + Math.sin(a + t * 1.7) *
+                                    r * 0.58 * (0.35 + e) -
+                                    24 * e,
+                                scale:0.75 + t * 0.45,
+                                rotation:(i * 39 + t * 70) % 360,
+                                tint:i % 4 === 0 ?
+                                    0xf4f4f4 : light
+                            };
+                        });
+                })(i);
+            }
+            // Authored sapling, native 128x128. It grows from
+            // the ally feet with smootherstep scale, sways
+            // gently at full size, blooms at revive, then
+            // fades while leaves drift upward.
+            add('pixie_sapling', 84, 132, 255, 1,
+                function(t, age) {
+                    var grow = Math.min(1, age / 84);
+                    var ge = grow * grow * grow *
+                        (grow * (grow * 6 - 15) + 10);
+                    var fade = age < 96 ? 1 :
+                        Math.max(0, 1 - (age - 96) / 36);
+                    var sway = Math.sin(age * 0.055) *
+                        1.6 * ge;
+                    return {
+                        x:tx + sway,
+                        y:ty + 58 - 64 * ge,
+                        scaleX:0.24 + ge * 0.76,
+                        scaleY:0.05 + ge * 0.95,
+                        rotation:Math.sin(age * 0.045) *
+                            1.4 * ge,
+                        opacityScale:Math.min(1, age / 10) *
+                            fade,
+                        tint:0xf4f4f4
+                    };
+                }, 'normal');
+            add('ring_a', 84, 54, 150, 0.9, function(t) {
+                var e = 1 - Math.pow(1 - t, 3);
+                return {x:tx, y:ty + 54,
+                    scale:0.35 + e * 1.05, tint:light};
+            });
+            explosion(tx, ty - 12, 168, 0.9);
+            for (i = 0; i < 18; i++) {
+                (function(i) {
+                    var start = 166 + (i % 6) * 3;
+                    var ox = (Math.random() - 0.5) * 72;
+                    var oy = -Math.random() * 72;
+                    var drift = (Math.random() - 0.5) * 34;
+                    add(['leaf_a','leaf_b','leaf_c','mote_a'][i % 4],
+                        start, 54, 205,
+                        0.34 + Math.random() * 0.16,
+                        function(t) {
+                            var e = 1 - Math.pow(1 - t, 2);
+                            return {
+                                x:tx + ox + drift * e +
+                                    Math.sin(t * Math.PI * 2 +
+                                    i) * 5,
+                                y:ty + oy - 58 * e,
+                                scale:0.8 + t * 0.35,
+                                rotation:(i * 53 + t * 130) % 360,
+                                tint:i % 3 === 0 ?
+                                    0xf4f4f4 : light
+                            };
+                        }, 'normal');
+                })(i);
+            }
+        }
         // Chain zaps: bright jagged core, sampled long tail,
         // soft connection, arrival burst and residue.
         if (chain) {
@@ -4346,9 +4485,14 @@
                 {spawn:'Wind1', volume:30, pitch:132,
                 cooldown:0, maxConcurrent:2},
                 {x:x, y:y, space:space}, 'spawn');
-            if (chain && points.length > 1) {
-                // Invisible conductor for delayed zap/heal cues.
-                var cues = [];
+            if (revive || (chain && points.length > 1)) {
+                // Invisible conductor for delayed cues.
+                var cues = revive ? [
+                    {frame:84, spawn:'Saint1', volume:30,
+                        pitch:104, x:tx, y:ty},
+                    {frame:168, spawn:'Heal2', volume:42,
+                        pitch:112, x:tx, y:ty}
+                ] : [];
                 for (var qi = 1; qi < points.length; qi++) {
                     cues.push({frame:hitFrames[qi] - 8,
                         spawn:'Thunder1', volume:22,
@@ -4932,11 +5076,13 @@
         }
         if (key === 'pixie_beneficial_dash' ||
                 key === 'pixie_fire_dash' ||
-                key === 'pixie_chain_heal') {
+                key === 'pixie_chain_heal' ||
+                key === 'pixie_revive') {
             return spawnPixieDash(Number(x || 0),
                 Number(y || 0), opts || {},
                 key === 'pixie_fire_dash',
-                key === 'pixie_chain_heal');
+                key === 'pixie_chain_heal',
+                key === 'pixie_revive');
         }
         if (key === 'pixie_hide' || key === 'pixie_show' ||
                 key === 'pixie_loop') {

@@ -94,7 +94,7 @@
  * Restrictions are authored in the skill note. All listed
  * restrictions must pass. Presentation tags
  * $pixie_beneficial_dash, $pixie_fire_dash, and
- * $pixie_chain_heal are not restrictions. Other unknown
+ * $pixie_chain_heal, and pixie_revive are not restrictions. Other unknown
  * $pixie_ tags fail closed (ability skipped, previous tier
  * tried) so typos cannot make a restricted ability fire
  * unconditionally.
@@ -316,7 +316,8 @@
     var PRESENTATION_TAGS = {
         pixie_beneficial_dash: true,
         pixie_fire_dash: true,
-        pixie_chain_heal: true
+        pixie_chain_heal: true,
+        pixie_revive: true
     };
 
     function parseRestrictions(skill) {

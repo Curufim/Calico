@@ -1867,6 +1867,21 @@ Manual: ParticlePresets.spawn('pixie_chain_heal', homeX,
 homeY, {space:'screen', element:'water',
 targets:[{x:x1,y:y1},{x:x2,y:y2},{x:x3,y:y3}]});
 audio:false silences Wind/Thunder/Heal cues.
+pixie_revive (258f, revive 168f, overlay/screen, normal/add):
+Skill hookup: $pixie_revive on a revive skill. Starts exactly
+like pixie_beneficial_dash to the dead ally (arrival 42f),
+then Pixie becomes a small pulsating orb emanating energy.
+The authored img/particles/pixie_sapling.png sprite (128x128,
+roughly party-battler size) grows smoothly from the ally feet
+84-168f; the ally revives at exactly 1 HP as it blooms.
+Leaves drift upward while the plant fades 168-216f, Pixie
+reforms home 210-240f and settles by 258f. Element auto-reads
+Pixie's selected element, defaulting to earth presentation;
+$element:<name> overrides color. Manual:
+ParticlePresets.spawn('pixie_revive', homeX, homeY,
+{space:'screen', element:'earth', targetX:x, targetY:y});
+audio:false silences Wind/Saint/Heal cues. $multihit is
+ignored; BattleEngine queues the revive at 168f.
 No $multihit authoring needed for these tags; BattleEngine
 queues dash effects at 42f and chain heals on arrival.
 $multihit is ignored on $pixie_chain_heal. Untagged Pixie
