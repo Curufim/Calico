@@ -4291,7 +4291,7 @@
             // PixieBattle passes the visible-bounds anchor;
             // manual spawns fall back above the target center.
             var plantBaseY = isFinite(Number(opts.targetPlantBaseY)) ?
-                Number(opts.targetPlantBaseY) : ty - 24;
+                Number(opts.targetPlantBaseY) : ty - 16;
             // Pulsating orb: Pixie holds at the dead ally and
             // emanates energy while the plant grows and grays
             // out. It fades into the revive bloom.
@@ -4302,7 +4302,7 @@
                 var fade = age < 12 ? age / 12 :
                     age > 222 ? Math.max(0,
                         1 - (age - 222) / 24) : 1;
-                return {x:tx, y:ty - 8, scale:pulse,
+                return {x:tx, y:ty - 24, scale:pulse,
                     opacityScale:fade,
                     tint:age % 36 < 18 ? light : 0xf4f4f4};
             });
@@ -4312,7 +4312,7 @@
                 var fade = age < 10 ? age / 10 :
                     age > 222 ? Math.max(0,
                         1 - (age - 222) / 24) : 1;
-                return {x:tx, y:ty - 8, scale:pulse,
+                return {x:tx, y:ty - 24, scale:pulse,
                     opacityScale:fade, tint:light};
             });
             for (i = 0; i < 18; i++) {
@@ -4328,7 +4328,7 @@
                             return {
                                 x:tx + Math.cos(a + t * 1.7) *
                                     r * (0.35 + e),
-                                y:ty - 8 + Math.sin(a + t * 1.7) *
+                                y:ty - 24 + Math.sin(a + t * 1.7) *
                                     r * 0.58 * (0.35 + e) -
                                     24 * e,
                                 scale:0.75 + t * 0.45,
