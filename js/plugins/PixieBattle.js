@@ -60,18 +60,32 @@
  * accepted. Missing art falls back to a procedural four-wing
  * pixie tinted by dominant element.
  *
- * Casting motion: water/earth use pixie_beneficial_dash and
- * fire uses pixie_fire_dash (both 120f, impact 42f): Pixie
- * backs away facing opposite the target, shoots rapidly to
- * the target (fire: as a small fireball leaving an ember and
- * smoke trail), bursts in a small element explosion, waits
- * as residue, then reforms from a mote at her original
- * position. Water HP healing is skipped while every ally
- * is at full HP. Targeting: water/earth lowest-HP party
- * member, fire lowest-HP troop member, default skill 32
- * lowest-current-MP party member (random tie); Pixie never
- * targets herself. Pixie has no fake-thinking delay and no
- * target lines; both telegraphs are troop-exclusive.
+ * Casting motion is tag-authoritative:
+ *   $pixie_beneficial_dash (120f, impact 42f)
+ *   $pixie_fire_dash       (120f, impact 42f)
+ *   $pixie_chain_heal      (42f first arrival, then 8f zaps
+ *                           every 20f; reform/settle 48f
+ *                           after a 30f residue delay)
+ * Pixie backs away facing opposite the first target, shoots
+ * rapidly to it leaving a long element-colored tail, bursts
+ * in a small element explosion, waits as residue, then
+ * reforms from a mote at her original position. Fire dash
+ * collapses her into a fireball with ember/smoke plus tail.
+ * Chain heal instead zaps from each healed ally to the next
+ * living non-full ally in ascending current-HP order, never
+ * repeating and skipping dead/full-HP allies; a soft water
+ * connection remains until the next jump, then fades. Each
+ * heal uses the skill formula and lands on arrival.
+ * Element presentation auto-reads Pixie's selected element;
+ * $element:<name> overrides it. Fallback skill 32 is neutral
+ * unless overridden. Untagged Pixie skills use only their
+ * database animation. Water HP healing is skipped while
+ * every ally is at full HP. Targeting: water/earth
+ * lowest-HP party member, fire lowest-HP troop member,
+ * default skill 32 lowest-current-MP party member (random
+ * tie); Pixie never targets herself. Pixie has no
+ * fake-thinking delay and no target lines; both telegraphs
+ * are troop-exclusive.
  *
  * Glow/glitter: the original circular element glow is
  * retained. One tiny 1px white-centered element glitter
@@ -533,6 +547,9 @@
         this._castOffsetY = 0;
         this._castTargetX = 0;
         this._castTargetY = 0;
+        this._castPreset = null;
+        this._castChainPoints = null;
+        this._castChainHitFrames = null;
         this._castFacing = 1;
         this._castBodyScale = 1;
         this._castBodyOpacity = 255;
@@ -707,22 +724,47 @@
         this._castBodyOpacity = 255;
         this._castMoteOpacity = 0;
         this._castMoteElement = null;
+        this._castPreset = null;
+        this._castChainPoints = null;
+        this._castChainHitFrames = null;
         this.setIdleState();
     };
     // Casting motion, independent of dash offsets so charge dots
-    // and anchors ride the root. All elements share the 120f
-    // dash clock, impact 42f: back away facing opposite the
+    // and anchors ride the root. Tagged dash presets share the
+    // 120f clock, impact 42f: back away facing opposite the
     // target (0-22f), shoot to the target (22-42f; fire body
     // collapses into the fireball mote), explosion residue
-    // delay (42-72f), reform from a mote at home (72-102f),
-    // settle (102-120f).
+    // delay (42-72f), reform at home (72-102f), settle
+    // (102-120f). Chain heal keeps that first dash and the
+    // same 30f residue + 30f reform + 18f settle after its
+    // last arrival, inserting 8f zaps every 20f between
+    // arrivals (42/62/82f for three allies).
     Sprite_PixieBattle.prototype.startCastMotion = function(element,
-            targetX, targetY) {
+            targetX, targetY, opts) {
+        opts = opts || {};
+        var preset = opts.preset ||
+            (element === 'fire' ? 'pixie_fire_dash' :
+            'pixie_beneficial_dash');
         if (element !== 'water' && element !== 'earth' &&
-                element !== 'fire') return;
+                element !== 'fire' && element !== 'none') {
+            element = preset === 'pixie_chain_heal' ? 'water' :
+                preset === 'pixie_fire_dash' ? 'fire' : 'none';
+        }
         this._castElement = element;
+        this._castPreset = preset;
         this._castTimer = 0;
-        this._castDuration = 120;
+        this._castChainPoints = preset === 'pixie_chain_heal' &&
+            Array.isArray(opts.chainPoints) ?
+            opts.chainPoints.slice() : null;
+        this._castChainHitFrames =
+            preset === 'pixie_chain_heal' &&
+            Array.isArray(opts.chainHitFrames) ?
+            opts.chainHitFrames.slice() : null;
+        var lastHit = this._castChainHitFrames &&
+            this._castChainHitFrames.length ?
+            this._castChainHitFrames[
+                this._castChainHitFrames.length - 1] : 42;
+        this._castDuration = Math.max(120, lastHit + 78);
         this._castOffsetX = 0;
         this._castOffsetY = 0;
         this._castTargetX = Number(targetX != null ? targetX :
@@ -735,14 +777,19 @@
         this._castMoteOpacity = 0;
         this._castMoteElement = element;
         if (window.ParticlePresets) {
-            ParticlePresets.spawn(element === 'fire' ?
-                'pixie_fire_dash' : 'pixie_beneficial_dash',
-                this._targetX, this._targetY - 34, {
-                    space: 'screen', element: element,
-                    targetX: this._castTargetX,
-                    targetY: this._castTargetY - 34
-                });
+            var presetOpts = {
+                space: 'screen', element: element,
+                targetX: this._castTargetX,
+                targetY: this._castTargetY - 34
+            };
+            if (this._castChainPoints) {
+                presetOpts.targets = this._castChainPoints;
+                presetOpts.hitFrames = this._castChainHitFrames;
+            }
+            ParticlePresets.spawn(preset,
+                this._targetX, this._targetY - 34, presetOpts);
         }
+        return this._castDuration;
     };
     Sprite_PixieBattle.prototype._updateCastMotion = function() {
         if (!this._castElement) {
@@ -752,13 +799,18 @@
         }
         this._castTimer++;
         var frame = this._castTimer;
-        var fire = this._castElement === 'fire';
+        var fire = this._castPreset === 'pixie_fire_dash';
         var homeX = this._targetX, homeY = this._targetY;
         var goalX = this._castTargetX, goalY = this._castTargetY;
         var vx = goalX - homeX, vy = goalY - homeY;
         var vlen = Math.max(1, Math.sqrt(vx * vx + vy * vy));
         var ux = vx / vlen, uy = vy / vlen;
         var backX = homeX - ux * 30, backY = homeY - uy * 30 - 8;
+        var chainPoints = this._castChainPoints;
+        var chainHits = this._castChainHitFrames;
+        var lastHit = chainHits && chainHits.length ?
+            chainHits[chainHits.length - 1] : 42;
+        var reformStart = lastHit + 30;
         this._castBodyScale = 1;
         this._castBodyOpacity = 255;
         this._castMoteOpacity = 0;
@@ -772,8 +824,8 @@
             this._castFacing = ux >= 0 ? -1 : 1;
             this._castBodyScale = 1 - bt * 0.08;
         } else if (frame <= 42) {
-            // Rapid shot to the target, facing travel. Fire:
-            // body collapses into the fireball mote in flight.
+            // Rapid shot to the first target, facing travel.
+            // Fire: body collapses into the fireball mote.
             var st = (frame - 22) / 20;
             var se = st * st * (3 - 2 * st);
             se = Math.pow(se, 0.72);
@@ -794,19 +846,57 @@
                 this._castBodyScale =
                     1 + Math.sin(st * Math.PI) * 0.18;
             }
-        } else if (frame <= 72) {
-            // Explosion: body is residue at the target during
-            // the reform delay.
-            this._castOffsetX = goalX - homeX;
-            this._castOffsetY = goalY - homeY;
-            this._castFacing = ux >= 0 ? 1 : -1;
+        } else if (frame <= reformStart) {
+            // Residue at the current arrival, interrupted by
+            // 8f lightning zaps to each next chain ally. The
+            // body stays collapsed; the mote is the travelling
+            // core and the preset draws tail + soft connection.
+            var currentX = goalX, currentY = goalY;
+            var zapFrom = null, zapTo = null, zapT = 0;
+            if (chainPoints && chainHits) {
+                for (var ci = 0; ci < chainPoints.length; ci++) {
+                    if (frame >= chainHits[ci]) {
+                        currentX = chainPoints[ci].x;
+                        currentY = chainPoints[ci].y + 34;
+                    }
+                    if (ci > 0 && frame > chainHits[ci] - 8 &&
+                            frame <= chainHits[ci]) {
+                        zapFrom = chainPoints[ci - 1];
+                        zapTo = chainPoints[ci];
+                        zapT = (frame - (chainHits[ci] - 8)) / 8;
+                    }
+                }
+            }
+            if (zapFrom && zapTo) {
+                var ze = zapT * zapT * (3 - 2 * zapT);
+                var zdx = zapTo.x - zapFrom.x;
+                var zdy = zapTo.y - zapFrom.y;
+                var zlen = Math.max(1,
+                    Math.sqrt(zdx * zdx + zdy * zdy));
+                var jag = Math.sin(zapT * Math.PI * 3) * 7 *
+                    Math.sin(zapT * Math.PI);
+                currentX = zapFrom.x + zdx * ze -
+                    zdy / zlen * jag;
+                currentY = zapFrom.y + zdy * ze +
+                    zdx / zlen * jag + 34 -
+                    Math.sin(zapT * Math.PI) * 12;
+                this._castFacing = zdx >= 0 ? 1 : -1;
+                this._castMoteOpacity = 255;
+            } else {
+                this._castFacing = ux >= 0 ? 1 : -1;
+                this._castMoteOpacity =
+                    frame < reformStart - 10 ? 255 :
+                    Math.round(255 *
+                        (reformStart - frame) / 10);
+            }
+            this._castOffsetX = currentX - homeX;
+            this._castOffsetY = currentY - homeY;
             this._castBodyScale = 0.12;
             this._castBodyOpacity = 0;
-            this._castMoteOpacity = frame < 62 ? 255 :
-                Math.round(255 * (72 - frame) / 10);
-        } else if (frame <= 102) {
-            // Reform from a mote at the original position.
-            var rt = (frame - 72) / 30;
+        } else if (frame <= reformStart + 30) {
+            // Reform from a mote at the original position,
+            // exactly the beneficial-dash reform duration.
+            var rt = (frame - reformStart) / 30;
             var re = rt * rt * (3 - 2 * rt);
             this._castOffsetX = 0;
             this._castOffsetY = -Math.sin(rt * Math.PI) * 10;
@@ -815,7 +905,7 @@
             this._castBodyOpacity = Math.round(255 * re);
             this._castMoteOpacity = Math.round(255 * (1 - re));
         } else {
-            var tt = (frame - 102) / 18;
+            var tt = (frame - reformStart - 30) / 18;
             this._castOffsetX = 0;
             this._castOffsetY =
                 -Math.sin(tt * Math.PI) * 4 * (1 - tt);
@@ -823,6 +913,9 @@
         }
         if (frame >= this._castDuration) {
             this._castElement = null;
+            this._castPreset = null;
+            this._castChainPoints = null;
+            this._castChainHitFrames = null;
             this._castTimer = 0;
             this._castOffsetX = 0;
             this._castOffsetY = 0;
@@ -915,6 +1008,9 @@
         this._castBodyOpacity = 255;
         this._castMoteOpacity = 0;
         this._castMoteElement = null;
+        this._castPreset = null;
+        this._castChainPoints = null;
+        this._castChainHitFrames = null;
         this.setIdleState();
         if (result === 'defeat') {
             this._moteMode = 0; // 20f wait, then evaporate
@@ -1294,36 +1390,101 @@
                 if (spr && spr.setActionState) {
                     spr.setActionState(action._pixieElement || dominant());
                 }
-                if (spr && spr.startCastMotion &&
+                var pixiePreset = window.BattleEngine &&
+                    BattleEngine.pixieActionPreset ?
+                    BattleEngine.pixieActionPreset(action, attacker) :
+                    null;
+                if (pixiePreset) {
+                    action._pixiePreset = pixiePreset.name;
+                    action._pixiePresetElement =
+                        pixiePreset.element;
+                }
+                if (spr && spr.startCastMotion && pixiePreset &&
                         (action.targets || []).length > 0) {
-                    var dashTarget = lowestHp(action.targets || []);
-                    var tspr = dashTarget && this._spriteFor ?
-                        this._spriteFor(dashTarget) : null;
-                    var element = action._pixieElement || dominant();
-                    var goalX = tspr ? tspr.x : spr.x;
-                    var goalY = tspr ? tspr.y : spr.y;
-                    if (tspr && element !== 'fire') {
-                        // Beneficial dash impact is the target
-                        // sprite's visible center, not its feet.
-                        // Pixie root is feet-anchored and her body
-                        // center sits 34px above root, so place
-                        // root 34px below target center; preset
-                        // targetY (goalY - 34) then lands exactly
-                        // on the visible center too.
-                        var bounds = window.DoctrineCore &&
-                            DoctrineCore.anchor &&
-                            DoctrineCore.anchor.battlerBounds ?
-                            DoctrineCore.anchor.battlerBounds(tspr) :
-                            null;
-                        if (bounds) {
-                            goalX = bounds.centerX;
-                            goalY = bounds.centerY + 34;
-                        } else {
-                            goalY = tspr.y -
-                                ((tspr.height || 128) / 2) + 34;
+                    var element = pixiePreset.element;
+                    var scene = this;
+                    function targetPoint(target) {
+                        var tspr = target && scene._spriteFor ?
+                            scene._spriteFor(target) : null;
+                        if (!tspr) {
+                            return {x: spr.x, y: spr.y - 34};
                         }
+                        if (pixiePreset.name !==
+                                'pixie_fire_dash') {
+                            var bounds = window.DoctrineCore &&
+                                DoctrineCore.anchor &&
+                                DoctrineCore.anchor.battlerBounds ?
+                                DoctrineCore.anchor.battlerBounds(
+                                    tspr) : null;
+                            if (bounds) {
+                                return {x: bounds.centerX,
+                                    y: bounds.centerY};
+                            }
+                            return {x: tspr.x,
+                                y: tspr.y -
+                                    ((tspr.height || 128) / 2)};
+                        }
+                        return {x: tspr.x, y: tspr.y - 34};
                     }
-                    spr.startCastMotion(element, goalX, goalY);
+                    if (pixiePreset.name ===
+                            'pixie_chain_heal') {
+                        var seen = [];
+                        var eligible = (action.targets || [])
+                            .filter(function(target) {
+                                if (!target || target._isPixie ||
+                                        seen.indexOf(target) >= 0) {
+                                    return false;
+                                }
+                                seen.push(target);
+                                return target.isAlive &&
+                                    target.isAlive() &&
+                                    target.hp < target.mhp &&
+                                    !(target.hasFled &&
+                                    target.hasFled());
+                            }).sort(function(a, b) {
+                                return (a.hp - b.hp) ||
+                                    ((a.hp /
+                                        Math.max(1, a.mhp)) -
+                                    (b.hp /
+                                        Math.max(1, b.mhp)));
+                            });
+                        action._pixieChainPlan =
+                            eligible.map(function(target, index) {
+                                return {
+                                    target: target,
+                                    frame: 42 + index * 20,
+                                    hitIndex: index
+                                };
+                            });
+                        action._pixiePresentationFrames =
+                            eligible.length ?
+                            42 + (eligible.length - 1) * 20 + 78 :
+                            36;
+                        if (eligible.length) {
+                            var chainPoints =
+                                eligible.map(targetPoint);
+                            spr.startCastMotion(element,
+                                chainPoints[0].x,
+                                chainPoints[0].y + 34, {
+                                    preset: pixiePreset.name,
+                                    chainPoints: chainPoints,
+                                    chainHitFrames:
+                                        action._pixieChainPlan.map(
+                                            function(entry) {
+                                                return entry.frame;
+                                            })
+                                });
+                        }
+                    } else {
+                        var dashTarget =
+                            lowestHp(action.targets || []);
+                        var point = targetPoint(dashTarget);
+                        action._pixiePresentationFrames = 120;
+                        spr.startCastMotion(element, point.x,
+                            point.y + 34, {
+                                preset: pixiePreset.name
+                            });
+                    }
                 }
                 if (action._pixieFallback &&
                         !(action.targets || []).length) {
@@ -1346,10 +1507,13 @@
                 _PB_beginAction.call(this, action);
             }
             if (attacker && attacker._isPixie &&
+                    action._pixiePreset &&
                     (action.targets || []).length > 0) {
-                // Hold resolution through reform + settle (120f).
+                // Hold resolution through reform + settle.
                 this._resolveTimer = Math.max(
-                    this._resolveTimer || 0, 124);
+                    this._resolveTimer || 0,
+                    (Number(action._pixiePresentationFrames) ||
+                        120) + 4);
                 if (this._observeBattleState) {
                     this._observeBattleState(
                         'pixie_action_hold', action.type);

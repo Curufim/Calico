@@ -81,6 +81,19 @@
  *                              Default hits land at frames 12/36/60;
  *                              $multihit:[3:0.34, 9:0.33, 15:0.33] matches
  *                              them and is synthesized when absent/invalid.
+ *   $pixie_beneficial_dash   - Pixie skill tag: beneficial dash preset and
+ *                              sprite motion, impact/effect at 42f. Element
+ *                              is read from Pixie's selected element;
+ *                              $element:<name> overrides presentation.
+ *   $pixie_fire_dash         - Pixie skill tag: fireball dash preset and
+ *                              sprite motion, impact/effect at 42f, with
+ *                              the same automatic element reading.
+ *   $pixie_chain_heal        - Pixie all-ally heal tag: beneficial dash to
+ *                              the lowest-HP ally at 42f, then 8f zaps to
+ *                              each next living non-full ally every 20f;
+ *                              each heal lands on arrival. Dead/full-HP
+ *                              allies are skipped. Element auto-reads as
+ *                              above and defaults to water presentation.
  *   $holy_wings              - Skill/item tag: spawns the holy_wings preset
  *                              at each target's feet (screen space), audio
  *                              on the first spawned sequence only. Default
@@ -587,9 +600,59 @@
             beam: /\$beam_sequence(?![\w])/i.test(note),
             tri: /\$tri_slash(?![\w])/i.test(note),
             holy: /\$holy_wings(?![\w])/i.test(note),
+            pixieBeneficialDash:
+                /\$pixie_beneficial_dash(?![\w])/i.test(note),
+            pixieFireDash:
+                /\$pixie_fire_dash(?![\w])/i.test(note),
+            pixieChainHeal:
+                /\$pixie_chain_heal(?![\w])/i.test(note),
             // $beam_sequence takes no argument; a colon suffix is
             // an authoring error (warned once in _beginAction).
             beamMalformed: /\$beam_sequence\s*:/i.test(note)
+        };
+    }
+
+    // Pixie presentation tags are authoritative: an untagged Pixie
+    // skill uses its database animation only. The selected Pixie
+    // element is supplied by PixieAI on the action, so authors do
+    // not need $element merely to color the dash/tail; an explicit
+    // $element:<name> remains an override. Fallback skill 32 has
+    // no selected element and therefore uses neutral presentation.
+    function pixieActionPreset(action, attacker) {
+        if (!attacker || !attacker._isPixie || !action) return null;
+        var tags = actionPresetTags(action, attacker);
+        var names = [];
+        if (tags.pixieChainHeal) names.push('pixie_chain_heal');
+        if (tags.pixieFireDash) names.push('pixie_fire_dash');
+        if (tags.pixieBeneficialDash) {
+            names.push('pixie_beneficial_dash');
+        }
+        if (!names.length) return null;
+        var dbObj = tags.dbObj;
+        var note = dbObj ? normalizeNoteText(dbObj.note) : '';
+        var element = '';
+        var m = note.match(/\$element:\s*([a-z]+)/i);
+        if (m) {
+            var named = m[1].toLowerCase();
+            if (named === 'fire' || named === 'water' ||
+                    named === 'earth' || named === 'none') {
+                element = named;
+            }
+        }
+        if (!element && (action._pixieElement === 'fire' ||
+                action._pixieElement === 'water' ||
+                action._pixieElement === 'earth')) {
+            element = action._pixieElement;
+        }
+        if (!element) {
+            element = names[0] === 'pixie_chain_heal' ? 'water' :
+                names[0] === 'pixie_fire_dash' ? 'fire' : 'none';
+        }
+        return {
+            name: names[0],
+            element: element,
+            tags: names,
+            dbObj: dbObj
         };
     }
 
@@ -7223,16 +7286,41 @@
         }
         var holyRevive = category === 'revive' && scope !== 0 &&
             presetTags.holy;
-        // Pixie dash presets impact frame 42 (120f sequence):
-        // effects/damage/healing queue there even for buff
-        // category (earth utility), never frame 0.
-        var pixieBeneficial = !!(attacker && attacker._isPixie &&
-            action && (action._pixieElement === 'water' ||
-            action._pixieElement === 'earth' ||
-            action._pixieElement === 'fire') && scope !== 0);
+        // Pixie dash/chain presets are tag-authoritative. Dash
+        // impact is 42f; chain arrivals are planned per target by
+        // PixieBattle before this wrapper runs. Effects queue on
+        // arrival even for buff category (earth utility).
+        var pixiePreset = pixieActionPreset(action, attacker);
+        var pixieChain = !!(pixiePreset &&
+            pixiePreset.name === 'pixie_chain_heal');
+        var pixiePresentation = !!(pixiePreset && scope !== 0 &&
+            (!pixieChain || category === 'heal'));
+        if (pixiePreset && !pixiePresentation) {
+            console.warn('[BattleEngine] ' + pixiePreset.name +
+                ' suppressed: scope ' + scope + ' / category ' +
+                category + ' has no Pixie arrival to align with.');
+            pixiePreset = null;
+            pixieChain = false;
+        }
+        if (pixiePreset) {
+            action._pixiePreset = pixiePreset.name;
+            action._pixiePresetElement = pixiePreset.element;
+            if (pixiePreset.tags.length > 1) {
+                console.warn('[BattleEngine] Multiple Pixie preset ' +
+                    'tags (' + pixiePreset.tags.join(', ') +
+                    '); using ' + pixiePreset.name + ' only.');
+            }
+            if (taggedPresets.length > 0) {
+                console.warn('[BattleEngine] Pixie preset ' +
+                    pixiePreset.name + ' overrides preset tag(s) ' +
+                    taggedPresets.join(', ') + '.');
+                taggedPresets = [];
+                holyRevive = false;
+            }
+        }
         var alignable = ((category === 'damage' ||
                 category === 'heal') && scope !== 0) || holyRevive ||
-            pixieBeneficial;
+            pixiePresentation;
         var spawnPreset = null;
         if (taggedPresets.length > 0 && alignable &&
                 window.ParticlePresets &&
@@ -7261,22 +7349,58 @@
         if (alignable) {
             multiHitEntries =
                 this._parseMultiHitEntries(action, attacker);
-            if (!multiHitEntries && spawnPreset) {
+            if (pixieChain) {
+                // Chain arrival frames are the preset contract;
+                // an authored split cannot also describe the
+                // per-target sequence.
+                if (multiHitEntries) {
+                    console.warn('[BattleEngine] $multihit ignored ' +
+                        'on $pixie_chain_heal; heals land on chain ' +
+                        'arrival frames.');
+                }
+                multiHitEntries = null;
+            } else if (!multiHitEntries && spawnPreset) {
                 multiHitEntries = presetDefaultEntries(spawnPreset);
-            }
-            if (!multiHitEntries && pixieBeneficial) {
+            } else if (!multiHitEntries && pixiePresentation) {
                 // 10.5 authored frames x4 = impact frame 42.
                 multiHitEntries = [{animFrame: 10.5,
-                    multiplier: 1, hitIndex: 0}];
+                    multiplier: 1, hitIndex: 0,
+                    element: pixiePreset.element}];
             }
-            // Revive queues only when holy_wings actually spawns;
-            // a missing preset runtime keeps frame-0 revive.
-            if (category === 'revive' && spawnPreset !== 'holy') {
+            // Revive queues only for holy_wings or a tagged Pixie
+            // dash; otherwise it remains frame-0.
+            if (category === 'revive' && spawnPreset !== 'holy' &&
+                    !pixiePresentation) {
                 multiHitEntries = null;
             }
         }
+        var pixieChainPlan = pixieChain &&
+            Array.isArray(action._pixieChainPlan) ?
+            action._pixieChainPlan : null;
+        if (pixieChain && !pixieChainPlan) {
+            // PixieBattle normally plans this before _beginAction.
+            // Direct BattleEngine execution still sequences the
+            // normalized targets in lowest-current-HP order.
+            pixieChainPlan = targets.filter(function(target) {
+                return target && target.isAlive && target.isAlive() &&
+                    target.hp < target.mhp &&
+                    !(target.hasFled && target.hasFled());
+            }).sort(function(a, b) {
+                return (a.hp - b.hp) ||
+                    ((a.hp / Math.max(1, a.mhp)) -
+                    (b.hp / Math.max(1, b.mhp)));
+            }).map(function(target, index) {
+                return {target: target,
+                    frame: 42 + index * 20, hitIndex: index};
+            });
+            action._pixieChainPlan = pixieChainPlan;
+            action._pixiePresentationFrames = pixieChainPlan.length ?
+                pixieChainPlan[pixieChainPlan.length - 1].frame + 78 :
+                36;
+        }
         var firstTriggerFrame = null;
-        if (multiHitEntries && multiHitEntries.length > 0) {
+        if (!pixieChain && multiHitEntries &&
+                multiHitEntries.length > 0) {
             for (var eIdx = 0; eIdx < multiHitEntries.length; eIdx++) {
                 var eTrig = multihitTriggerFrame(
                     multiHitEntries[eIdx], frameStep);
@@ -7300,7 +7424,7 @@
         // A spawned preset is the animation: suppress the
         // database animation (including the default attack
         // animation) so nothing plays at frame 0 under it.
-        var animId = spawnPreset ? 0
+        var animId = (spawnPreset || pixiePresentation) ? 0
             : getActionAnimationId(action, attacker);
         var animData = (ENABLE_DB_ANIMATIONS && animId > 0 && typeof $dataAnimations !== 'undefined')
             ? $dataAnimations[animId]
@@ -7319,23 +7443,45 @@
         for (var tIdx = 0; tIdx < targets.length; tIdx++) {
             var target = targets[tIdx];
             if (!target || (target.hasFled && target.hasFled())) continue;
+            var targetEntries = multiHitEntries;
+            var targetFirstTrigger = firstTriggerFrame;
+            if (pixieChain) {
+                var chainEntry = null;
+                for (var cIdx = 0; cIdx < pixieChainPlan.length;
+                        cIdx++) {
+                    if (pixieChainPlan[cIdx].target === target) {
+                        chainEntry = pixieChainPlan[cIdx];
+                        break;
+                    }
+                }
+                // Dead/full-HP allies are not visited and receive
+                // neither the heal nor deferred database effects.
+                if (!chainEntry) continue;
+                targetEntries = [{
+                    animFrame: chainEntry.frame / frameStep,
+                    multiplier: 1,
+                    hitIndex: chainEntry.hitIndex,
+                    element: pixiePreset.element
+                }];
+                targetFirstTrigger = chainEntry.frame;
+            }
             // N11: database effects may remove the death state before
             // revive resolution; remember pre-effect death so the
             // sprite revive path still runs.
             target._wasDeadBeforeEffects = target.isDead();
-            if (firstTriggerFrame != null) {
+            if (targetFirstTrigger != null) {
                 // Defer database effects/statuses/counterstance
-                // to the first queued hit trigger; _fireHit
-                // applies them before that hit's damage/healing.
+                // to this target's first queued hit trigger;
+                // _fireHit applies them before damage/healing.
                 this._hitQueue.push({
                     kind: 'effects',
-                    triggerFrame: firstTriggerFrame,
+                    triggerFrame: targetFirstTrigger,
                     target: target,
                     attacker: attacker,
                     action: action,
                     dbObj: dbObj,
                     hitIndex: -1,
-                    totalHits: multiHitEntries.length
+                    totalHits: targetEntries.length
                 });
             } else {
                 this._applyActionEffects(attacker, action, target, dbObj);
@@ -7344,13 +7490,13 @@
             if (scope === 0) {
                 this._playBattlerAnimation(target, animId);
             } else if (category === 'revive') {
-                this._resolveReviveTarget(attacker, action, target, animId, multiHitEntries, frameStep, maxTriggerRef);
+                this._resolveReviveTarget(attacker, action, target, animId, targetEntries, frameStep, maxTriggerRef);
             } else if (category === 'heal' && (action.type === 'item' || action.type === 'skill')) {
-                this._resolveHealTarget(attacker, action, dbObj, target, animId, multiHitEntries, frameStep, maxTriggerRef);
+                this._resolveHealTarget(attacker, action, dbObj, target, animId, targetEntries, frameStep, maxTriggerRef);
             } else if (category === 'buff') {
                 this._playBattlerAnimation(target, animId);
             } else {
-                this._resolveDamageTarget(attacker, action, target, animId, multiHitEntries, frameStep, maxTriggerRef);
+                this._resolveDamageTarget(attacker, action, target, animId, targetEntries, frameStep, maxTriggerRef);
             }
         }
 
@@ -7382,6 +7528,8 @@
         // is unchanged; this only decides attack-row loop count.
         var presentationFrames = Math.max(
             maxTriggerRef.value,
+            pixiePresentation ?
+                (Number(action._pixiePresentationFrames) || 120) : 0,
             spawnPreset ? (PRESET_PRESENTATION_FRAMES[spawnPreset] || 0) : 0,
             (animData && Array.isArray(animData.frames))
                 ? animData.frames.length * frameStep : 0);
@@ -7392,7 +7540,8 @@
         // drained, double-counting the trigger span as dead tail.
         // The action concludes at the latest of: base tail, last
         // hit + 16f settle, or full database/preset presentation.
-        var baseTail = (multiHitEntries && multiHitEntries.length > 0) ? 24 : 30;
+        var baseTail = ((multiHitEntries &&
+            multiHitEntries.length > 0) || pixieChain) ? 24 : 30;
         this._resolveTimer = Math.max(baseTail,
             maxTriggerRef.value + 16, presentationFrames);
     };
@@ -9066,6 +9215,7 @@
         isAllTargetScope: isAllTargetScope,
         isAllyTargetScope: isAllyTargetScope,
         getActionCategory: getActionCategory,
+        pixieActionPreset: pixieActionPreset,
         getActionAnimationId: getActionAnimationId,
         getAnimationFrameStep: getAnimationFrameStep,
         getSkillTpCost: getSkillTpCost,

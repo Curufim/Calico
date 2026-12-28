@@ -1829,27 +1829,48 @@ Before keeping an effect:
 26. PIXIE PRESETS
 ----------------------------
 pixie_beneficial_dash (120f, impact 42f, overlay/screen, add):
-Pixie water/earth support. Sprite backs away facing opposite
-the lowest-HP ally 0-22f, shoots rapidly to that ally 22-42f,
-bursts in a blue (water) or green (earth) beneficial explosion
-at 42f (skill effect lands here), waits as mote residue
-42-72f, reforms from a mote at the original position
-72-102f, settles by 120f. Water is skipped while all allies
-are full HP.
+Skill hookup: $pixie_beneficial_dash. Pixie backs away facing
+opposite the first target 0-22f, shoots rapidly to it 22-42f
+leaving a long element-colored tail sampled along the exact
+path, bursts in a beneficial explosion at 42f (skill effect
+lands here), waits as mote residue 42-72f, reforms from a
+mote at the original position 72-102f, settles by 120f.
+Element auto-reads Pixie's selected element; fallback is
+neutral. $element:water|earth|fire|none overrides color.
 Manual: ParticlePresets.spawn('pixie_beneficial_dash', homeX,
 homeY, {space:'screen', element:'water', targetX:x,
-targetY:y}); element:'earth' for green. audio:false silences.
+targetY:y}); audio:false silences.
 pixie_fire_dash (120f, impact 42f, overlay/screen, add):
-Pixie fire action. Sprite backtracks facing opposite the
-lowest-HP troop member 0-22f, becomes a small fireball
-leaving an ember + smoke trail 22-42f, small explosion on
-target at 42f (skill effect lands here), smoke/ember residue
-42-72f, reforms from a mote at home 72-102f, settles 120f.
-Manual: ParticlePresets.spawn('pixie_fire_dash', homeX,
-homeY, {space:'screen', targetX:x, targetY:y});
+Skill hookup: $pixie_fire_dash. Pixie backtracks 0-22f,
+becomes a small fireball with ember/smoke and the same long
+tail 22-42f, explodes on target at 42f (skill effect lands
+here), smoke/ember residue 42-72f, reforms from a mote at
+home 72-102f and settles 120f. Element auto-reads as above.
+Manual: ParticlePresets.spawn('pixie_fire_dash', homeX, homeY,
+{space:'screen', element:'fire', targetX:x, targetY:y});
 audio:false silences.
-No $multihit authoring needed; BattleEngine queues the Pixie
-skill effect at 10.5 authored frames (42f) automatically.
+pixie_chain_heal (42f first hit, +20f per extra ally,
+overlay/screen, add):
+Skill hookup: $pixie_chain_heal on an all-ally heal. Starts
+exactly like pixie_beneficial_dash to the lowest-current-HP
+ally, heal landing at 42f. Pixie does not reform; she zaps
+in 8f to the next living non-full ally (heal 62f), then the
+next (82f), never repeating and skipping dead/full-HP
+allies. Each zap leaves a long tail and a soft connection
+between the two allies; the connection holds until Pixie
+jumps again, then fades. After the last arrival: 30f
+residue, 30f reform, 18f settle (160f total for 3 allies).
+Each heal uses the skill formula and lands on arrival.
+Element auto-reads Pixie's selected element, defaulting to
+water presentation; $element:<name> overrides.
+Manual: ParticlePresets.spawn('pixie_chain_heal', homeX,
+homeY, {space:'screen', element:'water',
+targets:[{x:x1,y:y1},{x:x2,y:y2},{x:x3,y:y3}]});
+audio:false silences Wind/Thunder/Heal cues.
+No $multihit authoring needed for these tags; BattleEngine
+queues dash effects at 42f and chain heals on arrival.
+$multihit is ignored on $pixie_chain_heal. Untagged Pixie
+skills use only their database animation.
 Pixie charge: damage/heal +100% per charge; status effects
 gain +1 duration turn per charge. Allocated abilities with
 a cooldown (skill MP cost > 0) start battle on 1-turn

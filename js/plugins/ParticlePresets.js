@@ -106,7 +106,7 @@
  * poison_bubbles, shadow_smoke, ground_splash, impact_sparks,
  * impact_spark, heal_motes, guard_spark, death_residue,
  * residue_heal, soul_departure, pixie_beneficial_dash,
- * pixie_fire_dash,
+ * pixie_fire_dash, pixie_chain_heal,
  * pixie_mote_evaporate, pixie_fireworks, pixie_hide, pixie_show,
  * pixie_loop. The pixie battle presets are battle-end residue:
  * defeat waits 20f in PixieBattle, then the sprite collapses
@@ -118,25 +118,40 @@
  *   {space:'screen'}); ParticlePresets.spawn('pixie_fireworks',
  *   x, y, {space:'screen', colorStart:0x41a6f6});
  * audio:false silences fireworks.
- * pixie_beneficial_dash is the water/earth support sequence
- * (120f, impact 42f): PixieBattle moves the sprite backward
- * facing away 0-22f, shoots it to the lowest-HP ally 22-42f;
- * this preset supplies anticipation motes, dash trail, the
- * blue/green beneficial explosion at 42f, mote residue during
- * the 42-72f delay, and converging reform motes 72-102f at
- * the home position, settling by 120f. Manual:
- * ParticlePresets.spawn('pixie_beneficial_dash', homeX, homeY,
- * {space:'screen', element:'water'|'earth', targetX:x,
+ * pixie_beneficial_dash is the support sequence (120f,
+ * impact 42f): PixieBattle moves the sprite backward facing
+ * away 0-22f, shoots it to the first target 22-42f; this
+ * preset supplies anticipation motes, a long element-colored
+ * tail sampled along the exact backtrack/shoot path, the
+ * beneficial explosion at 42f, mote residue during the
+ * 42-72f delay, and converging reform motes 72-102f at the
+ * home position, settling by 120f. Skill hookup:
+ * $pixie_beneficial_dash. Element auto-reads Pixie's selected
+ * element (neutral for fallback); $element:<name> overrides.
+ * Manual: ParticlePresets.spawn('pixie_beneficial_dash',
+ * homeX, homeY, {space:'screen',
+ * element:'water'|'earth'|'fire'|'none', targetX:x,
  * targetY:y}); audio:false silences its cues.
- * pixie_fire_dash is the matching fire sequence (120f, impact
- * 42f): Pixie backtracks 0-22f, becomes a small fireball with
- * ember + smoke trail 22-42f, explodes on the lowest-HP troop
- * member at 42f, waits as smoke/ember residue 42-72f, reforms
- * from a mote at home 72-102f and settles by 120f. Manual:
+ * pixie_fire_dash is the matching fireball sequence (120f,
+ * impact 42f): backtrack 0-22f, fireball + ember/smoke +
+ * long tail 22-42f, explosion at 42f, residue 42-72f,
+ * reform 72-102f, settle 120f. Skill hookup:
+ * $pixie_fire_dash, same automatic element reading. Manual:
  * ParticlePresets.spawn('pixie_fire_dash', homeX, homeY,
- * {space:'screen', targetX:x, targetY:y}); audio:false
- * silences. BattleEngine queues Pixie skill effects at
- * 10.5 authored frames (42f) for all three dash presets.
+ * {space:'screen', element:'fire', targetX:x, targetY:y});
+ * audio:false silences.
+ * pixie_chain_heal starts with the exact beneficial dash to
+ * the first ally (impact/heal 42f), then zaps in 8f to each
+ * next ally every 20f (62f, 82f, ...), leaving a long tail
+ * and a soft element connection that holds until the next
+ * jump and then fades. After the last arrival it keeps the
+ * beneficial 30f residue, 30f reform and 18f settle. Skill
+ * hookup: $pixie_chain_heal on an all-ally heal; PixieBattle
+ * orders living non-full allies by ascending current HP and
+ * BattleEngine lands each formula heal on arrival. Manual:
+ * ParticlePresets.spawn('pixie_chain_heal', homeX, homeY,
+ * {space:'screen', element:'water',
+ * targets:[{x:x1,y:y1},{x:x2,y:y2}]}); audio:false silences.
  * pixie_hide / pixie_show / pixie_loop are map sequences
  * (150f / 240f / 270f), sequenced with the PixieMap sprite:
  * hide backtracks away from the actor, slingshots into the
@@ -413,7 +428,7 @@
                 'star_b','spark_a','ring_a','glow'],
                 layer:'overlay',space:'screen',blend:'add',
                 interval:999,burstCount:1,duration:120,
-                maxParticles:64,life:120,scaleStart:0.4,scaleEnd:0.1,
+                maxParticles:100,life:120,scaleStart:0.4,scaleEnd:0.1,
                 opacityStart:220,opacityEnd:0,
                 colorStart:0x41a6f6,colorMid:0x73eff7,
                 colorEnd:0x3b5dc9,priority:'high',fieldResponse:0,
@@ -425,11 +440,23 @@
                 'smoke_b','smoke_c','spark_a','ring_a','glow','mote'],
                 layer:'overlay',space:'screen',blend:'add',
                 interval:999,burstCount:1,duration:120,
-                maxParticles:88,life:120,scaleStart:0.4,scaleEnd:0.1,
+                maxParticles:120,life:120,scaleStart:0.4,scaleEnd:0.1,
                 opacityStart:230,opacityEnd:0,
                 colorStart:0xef7d57,colorMid:0xffcd75,
                 colorEnd:0xb13e53,priority:'high',fieldResponse:0,
                 audio:{spawn:'Fire2',volume:34,pitch:110,
+                    cooldown:0,maxConcurrent:2}},
+            // Pixie chain heal: sequenced in spawnPixieDash;
+            // nominal three-ally duration 160f, hits 42/62/82f.
+            pixie_chain_heal: {images:['mote','mote_a','mote_b',
+                'star_b','spark_a','ring_a','glow'],
+                layer:'overlay',space:'screen',blend:'add',
+                interval:999,burstCount:1,duration:160,
+                maxParticles:170,life:160,scaleStart:0.4,scaleEnd:0.1,
+                opacityStart:220,opacityEnd:0,
+                colorStart:0x41a6f6,colorMid:0x73eff7,
+                colorEnd:0x3b5dc9,priority:'high',fieldResponse:0,
+                audio:{spawn:'Heal2',volume:38,pitch:112,
                     cooldown:0,maxConcurrent:2}},
             // Pixie defeat/escape: mote evaporates upward, 84f.
             // Sequenced sprite collapse lives in PixieBattle;
@@ -3908,28 +3935,56 @@
     }
 
     var _pixieDashSeq = 0;
-    // Pixie elemental dash presets. PixieBattle owns sprite
-    // motion on the same clock: backward anticipation 0-22f,
-    // rapid shoot 22-42f, explosion + residue delay 42-72f,
-    // reform at home 72-102f, settle to 120f. Impact frame 42.
-    // Water/earth: beneficial blue/green burst. Fire: Pixie is
-    // a small fireball in flight, ember + smoke trail, small
-    // explosion on target.
-    function spawnPixieDash(x, y, opts, fire) {
+    // Pixie dash/chain presets. PixieBattle owns sprite motion
+    // on the same clock: backward anticipation 0-22f, rapid
+    // shoot 22-42f, explosion + residue, reform at home, settle.
+    // A long tail is sampled along the exact sprite path and
+    // fades over roughly a second. Chain heal inserts 8f zaps
+    // every 20f after the first arrival; soft connections hold
+    // until the next jump, then fade.
+    function spawnPixieDash(x, y, opts, fire, chain) {
         var pc = core(); if (!pc) return null;
         opts = opts || {};
-        var element = fire ? 'fire' :
-            (opts.element === 'earth' ? 'earth' : 'water');
-        var main = element === 'fire' ? 0xef7d57 :
-            element === 'earth' ? 0x38b764 : 0x41a6f6;
-        var light = element === 'fire' ? 0xffcd75 :
-            element === 'earth' ? 0xa7f070 : 0x73eff7;
-        var dark = element === 'fire' ? 0xb13e53 :
-            element === 'earth' ? 0x257179 : 0x3b5dc9;
-        var presetName = fire ? 'pixie_fire_dash' :
-            'pixie_beneficial_dash';
-        var tx = Number(opts.targetX != null ? opts.targetX : x);
-        var ty = Number(opts.targetY != null ? opts.targetY : y);
+        var element = opts.element;
+        if (element !== 'fire' && element !== 'water' &&
+                element !== 'earth' && element !== 'none') {
+            element = chain ? 'water' : fire ? 'fire' : 'none';
+        }
+        var colors = {
+            none:  [0x94b0c2, 0xf4f4f4, 0x566c86],
+            water: [0x41a6f6, 0x73eff7, 0x3b5dc9],
+            earth: [0x38b764, 0xa7f070, 0x257179],
+            fire:  [0xef7d57, 0xffcd75, 0xb13e53]
+        }[element];
+        var main = colors[0], light = colors[1], dark = colors[2];
+        var presetName = chain ? 'pixie_chain_heal' :
+            fire ? 'pixie_fire_dash' : 'pixie_beneficial_dash';
+        var points = [];
+        if (chain && Array.isArray(opts.targets)) {
+            for (var pi = 0; pi < opts.targets.length; pi++) {
+                var op = opts.targets[pi] || {};
+                points.push({
+                    x: Number(op.x != null ? op.x : x),
+                    y: Number(op.y != null ? op.y : y)
+                });
+            }
+        }
+        if (!points.length) {
+            points.push({
+                x: Number(opts.targetX != null ? opts.targetX : x),
+                y: Number(opts.targetY != null ? opts.targetY : y)
+            });
+        }
+        var hitFrames = [];
+        for (var hi = 0; hi < points.length; hi++) {
+            hitFrames.push(opts.hitFrames &&
+                isFinite(Number(opts.hitFrames[hi])) ?
+                Number(opts.hitFrames[hi]) : 42 + hi * 20);
+        }
+        var lastHit = hitFrames[hitFrames.length - 1];
+        var reformStart = lastHit + 30;
+        var duration = reformStart + 48;
+        var tx = points[0].x, ty = points[0].y;
         var space = opts.space || 'screen';
         var tag = opts.tag || ('particlepreset:' + presetName + ':' +
             (++_pixieDashSeq));
@@ -3938,10 +3993,30 @@
         var dist = Math.max(1, Math.sqrt(dx * dx + dy * dy));
         var ux = dx / dist, uy = dy / dist;
         var px = -uy, py = ux;
+        var backX = x - ux * 30, backY = y - uy * 30 - 8;
+        function dashPoint(frame) {
+            if (frame <= 22) {
+                var bt = frame / 22;
+                var be = 1 - Math.pow(1 - bt, 3);
+                return {
+                    x: x + (backX - x) * be,
+                    y: y + (backY - y) * be -
+                        Math.sin(bt * Math.PI) * 6
+                };
+            }
+            var st = Math.min(1, (frame - 22) / 20);
+            var se = st * st * (3 - 2 * st);
+            se = Math.pow(se, 0.72);
+            return {
+                x: backX + (tx - backX) * se,
+                y: backY + (ty - backY) * se -
+                    Math.sin(st * Math.PI) * 24
+            };
+        }
         function add(image, start, life, peak, size, move, blend) {
             // Native copies can lack git-ignored fire-only
             // textures. Fall back to widely installed mote/dust
-            // art instead of rendering the fire dash invisible.
+            // art instead of rendering the dash invisible.
             if (pc.loadBitmap) {
                 var bmp = pc.loadBitmap(image);
                 if (bmp && bmp.isError && bmp.isError()) {
@@ -3964,7 +4039,10 @@
                     pp.x = pos.x; pp.y = pos.y;
                     var fadeIn = Math.min(1, age / 3);
                     var fadeOut = Math.pow(1 - t, 1.35);
-                    pp.opacity = Math.round(peak * fadeIn * fadeOut);
+                    var opacityScale = pos.opacityScale != null ?
+                        pos.opacityScale : fadeOut;
+                    pp.opacity = Math.round(peak * fadeIn *
+                        opacityScale);
                     var sc = size * (pos.scale || 1);
                     pp.scaleX = sc; pp.scaleY = sc;
                     if (pos.rotation != null) pp.rotation = pos.rotation;
@@ -3974,19 +4052,75 @@
             if (p) particles.push(p);
             return p;
         }
+        function explosion(cx, cy, start, strength) {
+            add('glow', start, 30, 235, 1.15 * strength,
+                function(t) {
+                    return {x:cx, y:cy,
+                        scale:0.45 + 1.25 * t,
+                        tint:t < 0.3 ? 0xf4f4f4 : light};
+                });
+            add('ring_a', start, 36, 190, 0.85 * strength,
+                function(t) {
+                    var e = 1 - Math.pow(1 - t, 3);
+                    return {x:cx, y:cy + 8,
+                        scale:0.35 + 1.15 * e, tint:light};
+                });
+            var count = Math.round(14 * strength);
+            for (var i = 0; i < count; i++) {
+                (function(i) {
+                    var a = i / count * Math.PI * 2 +
+                        (Math.random() - 0.5) * 0.35;
+                    var d = (34 + Math.random() * 42) * strength;
+                    var life = 32 + Math.round(Math.random() * 20);
+                    add(fire ? ['spark_a','ember_a','ember_b','mote'][i % 4] :
+                        ['spark_a','star_b','mote_a','mote_b'][i % 4],
+                        start, life, 230,
+                        0.32 + Math.random() * 0.18,
+                        function(t) {
+                            var e = 1 - Math.pow(1 - t, 3);
+                            return {x:cx + Math.cos(a) * d * e,
+                                y:cy + Math.sin(a) * d * 0.72 * e -
+                                    14 * t,
+                                scale:1 - t * 0.7,
+                                rotation:a * 180 / Math.PI,
+                                tint:i % 4 === 0 ? 0xf4f4f4 :
+                                    (i % 2 ? light : main)};
+                        });
+                })(i);
+            }
+        }
+        function residue(cx, cy, start, endFrame, count) {
+            for (var i = 0; i < count; i++) {
+                (function(i) {
+                    var a = i / count * Math.PI * 2;
+                    var life = Math.max(18,
+                        endFrame - (start + i * 2));
+                    add(fire ? ['ember_a','smoke_b','ember_b'][i % 3] :
+                        ['mote','mote_a','mote_b'][i % 3],
+                        start + i * 2, life, fire ? 115 : 130,
+                        0.30, function(t) {
+                            return {x:cx + Math.cos(a + t * 2.2) *
+                                    (18 - t * 8),
+                                y:cy + Math.sin(a + t * 2.2) * 11 -
+                                    t * 16,
+                                scale:0.8 + t * 0.4, tint:light};
+                        });
+                })(i);
+            }
+        }
         var i;
         // Anticipation: motes gather while Pixie backs away.
-        for (i = 0; i < 8; i++) {
+        for (i = 0; i < 6; i++) {
             (function(i) {
-                var a = i / 8 * Math.PI * 2;
+                var a = i / 6 * Math.PI * 2;
                 var r = 30 + Math.random() * 16;
                 add(fire ? ['ember_a','ember_b','mote'][i % 3] :
                     ['mote','mote_a','mote_b'][i % 3], i, 28, 150,
                     0.30 + Math.random() * 0.14, function(t) {
                         var e = t * t;
-                        return {x:x - ux * 26 * e +
+                        return {x:x - ux * 30 * e +
                                 Math.cos(a + t * 1.4) * r * (1 - t * 0.55),
-                            y:y - uy * 26 * e +
+                            y:y - uy * 30 * e - 8 * e +
                                 Math.sin(a + t * 1.4) * r * 0.62 *
                                 (1 - t * 0.55),
                             scale:0.8 + t * 0.5,
@@ -3994,47 +4128,54 @@
                     });
             })(i);
         }
-        // Dash trail along the shot path (22-42f), slight arc.
-        for (i = 0; i < 16; i++) {
+        // Long tail: two densities sampled on the exact sprite
+        // path. Outer motes live 66f; the brighter core lives
+        // 48f. Both drift slightly backward/down and shrink.
+        for (i = 0; i <= 42; i += 2) {
             (function(i) {
-                var at = i / 15;
-                var jitter = (Math.random() - 0.5) * 14;
-                add(fire ? ['ember_a','ember_b','spark_a'][i % 3] :
-                    ['mote','mote_a','star_b'][i % 3],
-                    22 + Math.round(at * 17), 22, 205,
-                    0.34 + Math.random() * 0.18, function(t) {
-                        var bx = x - ux * 26 +
-                            (tx - (x - ux * 26)) * at;
-                        var by = y - uy * 26 +
-                            (ty - (y - uy * 26)) * at -
-                            Math.sin(at * Math.PI) * 22;
-                        return {x:bx + px * jitter - ux * 18 * t,
-                            y:by + py * jitter - uy * 18 * t - 5 * t,
-                            scale:1 - t * 0.65,
-                            tint:i % 4 === 0 ? 0xf4f4f4 : light};
+                var pos = dashPoint(i);
+                var jitter = (Math.random() - 0.5) * 7;
+                var life = 58 + Math.round(Math.random() * 14);
+                add(fire ? ['ember_a','ember_b','mote'][i % 3] :
+                    ['mote','mote_a','mote_b'][i % 3],
+                    i, life, i < 22 ? 105 : 175,
+                    0.34 + Math.random() * 0.16, function(t) {
+                        return {x:pos.x + px * jitter -
+                                ux * 16 * t,
+                            y:pos.y + py * jitter -
+                                uy * 16 * t + 7 * t * t,
+                            scale:1 - t * 0.78,
+                            opacityScale:Math.pow(1 - t, 1.15),
+                            tint:i % 5 === 0 ? 0xf4f4f4 :
+                                (i % 2 ? light : main)};
                     });
             })(i);
+            if (i % 4 === 0) {
+                (function(i) {
+                    var pos = dashPoint(i);
+                    add(fire ? 'ember_b' : 'star_b', i, 48, 205,
+                        0.26 + Math.random() * 0.10, function(t) {
+                            return {x:pos.x - ux * 10 * t,
+                                y:pos.y - uy * 10 * t + 4 * t,
+                                scale:1 - t * 0.70,
+                                opacityScale:Math.pow(1 - t, 1.05),
+                                tint:i % 6 === 0 ? 0xf4f4f4 : light};
+                        });
+                })(i);
+            }
         }
         if (fire) {
             // Guaranteed visible fireball core, independent of
             // ember/smoke texture installation.
             add('glow', 22, 24, 255, 0.85, function(t) {
-                var e = Math.pow(t, 0.72);
-                return {x:x - ux * 26 +
-                        (tx - (x - ux * 26)) * e,
-                    y:y - uy * 26 +
-                        (ty - (y - uy * 26)) * e -
-                        Math.sin(t * Math.PI) * 22,
+                var pos = dashPoint(22 + t * 20);
+                return {x:pos.x, y:pos.y,
                     scale:0.75 + Math.sin(t * Math.PI) * 0.45,
                     tint:t < 0.35 ? 0xf4f4f4 : light};
             });
             add('mote', 22, 24, 255, 0.72, function(t) {
-                var e = Math.pow(t, 0.72);
-                return {x:x - ux * 26 +
-                        (tx - (x - ux * 26)) * e,
-                    y:y - uy * 26 +
-                        (ty - (y - uy * 26)) * e -
-                        Math.sin(t * Math.PI) * 22,
+                var pos = dashPoint(22 + t * 20);
+                return {x:pos.x, y:pos.y,
                     scale:0.8 + Math.sin(t * Math.PI) * 0.35,
                     tint:main};
             });
@@ -4042,20 +4183,17 @@
             // slate gray, expanding and drifting upward.
             for (i = 0; i < 14; i++) {
                 (function(i) {
-                    var at = i / 13;
+                    var frame = 24 + Math.round(i / 13 * 16);
+                    var pos = dashPoint(frame);
                     var jitter = (Math.random() - 0.5) * 10;
                     add(['smoke_a','smoke_b','smoke_c'][i % 3],
-                        24 + Math.round(at * 16),
-                        34 + Math.round(Math.random() * 14), 105,
-                        0.42 + Math.random() * 0.20, function(t) {
-                            var bx = x - ux * 26 +
-                                (tx - (x - ux * 26)) * at;
-                            var by = y - uy * 26 +
-                                (ty - (y - uy * 26)) * at -
-                                Math.sin(at * Math.PI) * 22;
-                            return {x:bx + px * jitter - ux * 12 * t,
-                                y:by + py * jitter - uy * 12 * t -
-                                    18 * t,
+                        frame, 34 + Math.round(Math.random() * 14),
+                        105, 0.42 + Math.random() * 0.20,
+                        function(t) {
+                            return {x:pos.x + px * jitter -
+                                    ux * 12 * t,
+                                y:pos.y + py * jitter -
+                                    uy * 12 * t - 18 * t,
                                 scale:0.7 + t * 1.15,
                                 rotation:(i * 47 + t * 35) % 360,
                                 tint:i % 2 ? 0x566c86 : 0x94b0c2};
@@ -4063,60 +4201,128 @@
                 })(i);
             }
         }
-        // Explosion at impact frame 42.
-        add('glow', 42, 30, 235, 1.15, function(t) {
-            return {x:tx, y:ty, scale:0.45 + 1.25 * t,
-                tint:t < 0.3 ? 0xf4f4f4 : light};
-        });
-        add('ring_a', 42, 36, 190, 0.85, function(t) {
-            var e = 1 - Math.pow(1 - t, 3);
-            return {x:tx, y:ty + 8, scale:0.35 + 1.15 * e,
-                tint:light};
-        });
-        for (i = 0; i < 18; i++) {
-            (function(i) {
-                var a = i / 18 * Math.PI * 2 +
-                    (Math.random() - 0.5) * 0.35;
-                var d = 34 + Math.random() * 42;
-                var life = 32 + Math.round(Math.random() * 20);
-                add(fire ? ['spark_a','ember_a','ember_b','mote'][i % 4] :
-                    ['spark_a','star_b','mote_a','mote_b'][i % 4],
-                    42, life, 230, 0.32 + Math.random() * 0.18,
-                    function(t) {
-                        var e = 1 - Math.pow(1 - t, 3);
-                        return {x:tx + Math.cos(a) * d * e,
-                            y:ty + Math.sin(a) * d * 0.72 * e -
-                                14 * t,
-                            scale:1 - t * 0.7,
-                            rotation:a * 180 / Math.PI,
-                            tint:i % 4 === 0 ? 0xf4f4f4 :
-                                (i % 2 ? light : main)};
-                    });
-            })(i);
+        explosion(tx, ty, 42, 1);
+        residue(tx, ty, 47,
+            chain && points.length > 1 ? hitFrames[1] : reformStart,
+            5);
+        // Chain zaps: bright jagged core, sampled long tail,
+        // soft connection, arrival burst and residue.
+        if (chain) {
+            for (var ci = 1; ci < points.length; ci++) {
+                (function(ci) {
+                    var from = points[ci - 1], to = points[ci];
+                    var hit = hitFrames[ci];
+                    var zapStart = hit - 8;
+                    var zdx = to.x - from.x, zdy = to.y - from.y;
+                    var zlen = Math.max(1,
+                        Math.sqrt(zdx * zdx + zdy * zdy));
+                    var zpx = -zdy / zlen, zpy = zdx / zlen;
+                    function zapPoint(t) {
+                        var e = t * t * (3 - 2 * t);
+                        var jag = Math.sin(t * Math.PI * 3) * 7 *
+                            Math.sin(t * Math.PI);
+                        return {
+                            x: from.x + zdx * e + zpx * jag,
+                            y: from.y + zdy * e + zpy * jag -
+                                Math.sin(t * Math.PI) * 12
+                        };
+                    }
+                    add('glow', zapStart, 12, 255, 0.78,
+                        function(t) {
+                            var pos = zapPoint(Math.min(1, t * 1.5));
+                            return {x:pos.x, y:pos.y,
+                                scale:0.65 +
+                                    Math.sin(Math.min(1, t * 1.5) *
+                                        Math.PI) * 0.45,
+                                tint:t < 0.35 ? 0xf4f4f4 : light};
+                        });
+                    add('mote', zapStart, 12, 255, 0.62,
+                        function(t) {
+                            var pos = zapPoint(Math.min(1, t * 1.5));
+                            return {x:pos.x, y:pos.y,
+                                scale:0.75 +
+                                    Math.sin(Math.min(1, t * 1.5) *
+                                        Math.PI) * 0.30,
+                                tint:main};
+                        });
+                    for (var ti = 0; ti <= 8; ti++) {
+                        (function(ti) {
+                            var pos = zapPoint(ti / 8);
+                            var jitter =
+                                (Math.random() - 0.5) * 6;
+                            add(['mote','mote_a','star_b'][ti % 3],
+                                zapStart + ti, 46, 190,
+                                0.30 + Math.random() * 0.12,
+                                function(t) {
+                                    return {x:pos.x + zpx * jitter,
+                                        y:pos.y + zpy * jitter +
+                                            6 * t * t,
+                                        scale:1 - t * 0.78,
+                                        opacityScale:
+                                            Math.pow(1 - t, 1.12),
+                                        tint:ti % 4 === 0 ?
+                                            0xf4f4f4 : light};
+                                });
+                        })(ti);
+                    }
+                    // Soft connection: holds at low opacity
+                    // until Pixie jumps again, then fades 18f.
+                    var fadeStart = ci + 1 < points.length ?
+                        hitFrames[ci + 1] - 8 : hit + 12;
+                    var connectionLife =
+                        Math.max(24, fadeStart - zapStart + 18);
+                    var segments = Math.max(8,
+                        Math.min(14, Math.round(zlen / 14)));
+                    for (var si = 0; si <= segments; si++) {
+                        (function(si) {
+                            var at = si / segments;
+                            var phase = Math.random() *
+                                Math.PI * 2;
+                            add(si % 3 === 0 ? 'star_b' : 'mote_a',
+                                zapStart, connectionLife, 92,
+                                0.24 + Math.random() * 0.08,
+                                function(t, age) {
+                                    var fade = age <=
+                                        fadeStart - zapStart ? 1 :
+                                        Math.max(0, 1 -
+                                            (age - (fadeStart -
+                                                zapStart)) / 18);
+                                    var sway = Math.sin(phase +
+                                        age * 0.16) * 2.4 *
+                                        Math.sin(at * Math.PI);
+                                    return {
+                                        x: from.x + zdx * at +
+                                            zpx * sway,
+                                        y: from.y + zdy * at +
+                                            zpy * sway -
+                                            Math.sin(at * Math.PI) * 8,
+                                        scale:0.85 +
+                                            Math.sin(phase +
+                                                age * 0.22) * 0.15,
+                                        opacityScale:fade,
+                                        tint:si % 4 === 0 ?
+                                            0xf4f4f4 : light
+                                    };
+                                });
+                        })(si);
+                    }
+                    explosion(to.x, to.y, hit, 0.82);
+                    residue(to.x, to.y, hit + 5,
+                        ci + 1 < points.length ?
+                            hitFrames[ci + 1] : reformStart, 4);
+                })(ci);
+            }
         }
-        // Mote residue held at target during the reform delay.
-        for (i = 0; i < 7; i++) {
+        // Reform: motes converge on the home position for the
+        // same 30f as beneficial dash, then settle 18f.
+        for (i = 0; i < 10; i++) {
             (function(i) {
-                var a = i / 7 * Math.PI * 2;
-                add(fire ? ['ember_a','smoke_b','ember_b'][i % 3] :
-                    ['mote','mote_a','mote_b'][i % 3], 47 + i * 3,
-                    38, fire ? 115 : 130, 0.30, function(t) {
-                        return {x:tx + Math.cos(a + t * 2.2) *
-                                (18 - t * 8),
-                            y:ty + Math.sin(a + t * 2.2) * 11 -
-                                t * 16,
-                            scale:0.8 + t * 0.4, tint:light};
-                    });
-            })(i);
-        }
-        // Reform: motes converge on the home position 72-102f.
-        for (i = 0; i < 12; i++) {
-            (function(i) {
-                var a = i / 12 * Math.PI * 2;
+                var a = i / 10 * Math.PI * 2;
                 var r = 42 + Math.random() * 22;
                 add(fire ? ['ember_a','mote','ember_b'][i % 3] :
-                    ['mote','mote_a','star_b'][i % 3], 72 + (i % 4),
-                    32, 205, 0.32 + Math.random() * 0.14,
+                    ['mote','mote_a','star_b'][i % 3],
+                    reformStart + (i % 4), 32, 205,
+                    0.32 + Math.random() * 0.14,
                     function(t) {
                         var e = t * t * (3 - 2 * t);
                         return {x:x + Math.cos(a - t * 1.8) *
@@ -4128,10 +4334,11 @@
                     });
             })(i);
         }
-        add('ring_a', 82, 32, 150, 0.7, function(t) {
-            return {x:x, y:y + 10, scale:1.25 - t * 0.65,
-                tint:light};
-        });
+        add('ring_a', reformStart + 10, 32, 150, 0.7,
+            function(t) {
+                return {x:x, y:y + 10, scale:1.25 - t * 0.65,
+                    tint:light};
+            });
         if (opts.audio !== false && pc.playAudioCue) {
             pc.playAudioCue(fire ?
                 {spawn:'Fire2', volume:34, pitch:110,
@@ -4139,9 +4346,41 @@
                 {spawn:'Wind1', volume:30, pitch:132,
                 cooldown:0, maxConcurrent:2},
                 {x:x, y:y, space:space}, 'spawn');
+            if (chain && points.length > 1) {
+                // Invisible conductor for delayed zap/heal cues.
+                var cues = [];
+                for (var qi = 1; qi < points.length; qi++) {
+                    cues.push({frame:hitFrames[qi] - 8,
+                        spawn:'Thunder1', volume:22,
+                        pitch:138 + qi * 6,
+                        x:points[qi].x, y:points[qi].y});
+                }
+                cues.push({frame:lastHit, spawn:'Heal2',
+                    volume:34, pitch:118,
+                    x:points[points.length - 1].x,
+                    y:points[points.length - 1].y});
+                var sounded = cues.map(function() { return false; });
+                add('mote', 0, duration, 0, 0.01, function(t, age) {
+                    for (var n = 0; n < cues.length; n++) {
+                        if (!sounded[n] && age >= cues[n].frame) {
+                            sounded[n] = true;
+                            pc.playAudioCue({
+                                spawn:cues[n].spawn,
+                                volume:cues[n].volume,
+                                pitch:cues[n].pitch,
+                                cooldown:0, maxConcurrent:2
+                            }, {x:cues[n].x, y:cues[n].y,
+                                space:space}, 'spawn');
+                        }
+                    }
+                    return {x:x, y:y, scale:0.01,
+                        opacityScale:0};
+                });
+            }
         }
         return {name:presetName, tag:tag,
-            particles:particles, duration:120, hitFrames:[42],
+            particles:particles, duration:duration,
+            hitFrames:hitFrames.slice(),
             element:element, active:true};
     }
 
@@ -4692,10 +4931,12 @@
                 Number(y || 0), opts || {});
         }
         if (key === 'pixie_beneficial_dash' ||
-                key === 'pixie_fire_dash') {
+                key === 'pixie_fire_dash' ||
+                key === 'pixie_chain_heal') {
             return spawnPixieDash(Number(x || 0),
                 Number(y || 0), opts || {},
-                key === 'pixie_fire_dash');
+                key === 'pixie_fire_dash',
+                key === 'pixie_chain_heal');
         }
         if (key === 'pixie_hide' || key === 'pixie_show' ||
                 key === 'pixie_loop') {
