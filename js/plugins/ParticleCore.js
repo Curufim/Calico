@@ -597,6 +597,19 @@
         var clean = String(filename).trim().replace(/\.(png|jpg|jpeg)$/i, '');
         if (!clean) return null;
         if (_bitmapCache[clean]) return _bitmapCache[clean];
+        if (clean === 'pixel') {
+            // Procedural exact 1x1 white particle. Tint supplies
+            // color; no git-ignored texture is required.
+            var pixel = new Bitmap(1, 1);
+            pixel.smooth = false;
+            if (pixel._context) {
+                pixel._context.fillStyle = '#f4f4f4';
+                pixel._context.fillRect(0, 0, 1, 1);
+            }
+            if (pixel._setDirty) pixel._setDirty();
+            _bitmapCache[clean] = pixel;
+            return pixel;
+        }
 
         var path = IMAGE_FOLDER + encodeURIComponent(clean) + '.png';
         if (typeof ImageManager !== 'undefined' && ImageManager._cache) {

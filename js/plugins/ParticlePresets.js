@@ -152,16 +152,19 @@
  * ParticlePresets.spawn('pixie_chain_heal', homeX, homeY,
  * {space:'screen', element:'water',
  * targets:[{x:x1,y:y1},{x:x2,y:y2}]}); audio:false silences.
- * pixie_revive is the long revive sequence (288f, revive
- * 213f): exact beneficial dash to the dead ally at 42f,
+ * pixie_revive is the long revive sequence (378f, revive
+ * 294f): exact beneficial dash to the dead ally at 42f,
  * Pixie collapses into a small pulsating orb emanating
  * energy while the screen darkens, and the authored
  * pixie_growing_plant sheet (8 frames, 128x128 cells)
- * grows in place from 66f to full size at 150f. The full
- * plant pulses three times (150-195f), grays out
- * (195-213f), the ally revives at 1 HP, and the gray
- * plant dissolves upward (213-255f) as the screen
- * undarkens. Pixie reforms home 240-270f, settles 288f.
+ * grows in place from 66f, one frame every 24f, with the
+ * lower stem anchored in the battler upper middle. Every
+ * growth frame pulses around that stem base; even frames
+ * release exact 1px particles at pulse peak. The full
+ * plant grays out slowly (258-294f), the ally revives at
+ * 1 HP, and the gray plant dissolves upward slowly
+ * (294-378f) as the screen undarkens. Pixie reforms home
+ * 330-360f, settles 378f.
  * Skill hookup: $pixie_revive on a revive skill. Element
  * auto-reads as above and defaults to earth presentation.
  * Manual: ParticlePresets.spawn('pixie_revive', homeX, homeY,
@@ -474,13 +477,14 @@
                 audio:{spawn:'Heal2',volume:38,pitch:112,
                     cooldown:0,maxConcurrent:2}},
             // Pixie revive: sequenced in spawnPixieDash;
-            // 288f, revive at 213f, authored growing-plant sheet.
+            // 378f, revive at 294f, authored growing-plant sheet.
             pixie_revive: {images:['vignette',
-                'pixie_growing_plant','leaf_a','leaf_b','leaf_c',
-                'mote','mote_a','mote_b','star_b','ring_a','glow'],
+                'pixie_growing_plant','pixel','leaf_a','leaf_b',
+                'leaf_c','mote','mote_a','mote_b','star_b','ring_a',
+                'glow'],
                 layer:'overlay',space:'screen',blend:'normal',
-                interval:999,burstCount:1,duration:288,
-                maxParticles:150,life:288,scaleStart:1,scaleEnd:1,
+                interval:999,burstCount:1,duration:378,
+                maxParticles:160,life:378,scaleStart:1,scaleEnd:1,
                 opacityStart:240,opacityEnd:0,
                 colorStart:0x38b764,colorMid:0xa7f070,
                 colorEnd:0x257179,priority:'high',fieldResponse:0,
@@ -4011,9 +4015,9 @@
                 isFinite(Number(opts.hitFrames[hi])) ?
                 Number(opts.hitFrames[hi]) : 42 + hi * 20);
         }
-        if (revive) hitFrames = [213];
+        if (revive) hitFrames = [294];
         var lastHit = hitFrames[hitFrames.length - 1];
-        var reformStart = revive ? 240 : lastHit + 30;
+        var reformStart = revive ? 330 : lastHit + 30;
         var duration = reformStart + 48;
         var tx = points[0].x, ty = points[0].y;
         var space = opts.space || 'screen';
@@ -4261,54 +4265,59 @@
         explosion(tx, ty, 42, revive ? 0.72 : 1);
         residue(tx, ty, 47,
             chain && points.length > 1 ? hitFrames[1] :
-            revive ? 150 : reformStart,
+            revive ? 258 : reformStart,
             5);
         if (revive) {
             // Screen darkening: native 960x540 vignette,
             // navy-tinted, easing in during orb formation,
-            // holding through growth/pulse/gray-out, then
-            // undarkening as the ally revives at 213f.
+            // holding through growth/gray-out, then
+            // undarkening slowly as the ally revives at 294f.
             var smootherDarken = function(t) {
                 t = Math.max(0, Math.min(1, t));
                 return t * t * t * (t * (t * 6 - 15) + 10);
             };
-            add('vignette', 42, 213, 218, 1,
+            add('vignette', 42, 336, 218, 1,
                 function(t, age) {
                     var frame = 42 + age;
                     var darken = frame < 84 ?
                         smootherDarken((frame - 42) / 42) :
-                        frame < 213 ? 1 :
-                        Math.max(0, 1 - (frame - 213) / 42);
+                        frame < 294 ? 1 :
+                        Math.max(0, 1 - (frame - 294) / 84);
                     return {x:480, y:270, scale:1,
                         opacityScale:darken,
                         tint:0x262b44};
                 }, 'normal');
+            // The lower stem sits in the battler upper middle.
+            // PixieBattle passes the visible-bounds anchor;
+            // manual spawns fall back above the target center.
+            var plantBaseY = isFinite(Number(opts.targetPlantBaseY)) ?
+                Number(opts.targetPlantBaseY) : ty - 24;
             // Pulsating orb: Pixie holds at the dead ally and
-            // emanates energy while the plant grows, pulses
-            // and grays out. It fades into the revive bloom.
-            add('glow', 48, 165, 225, 0.72, function(t, age) {
+            // emanates energy while the plant grows and grays
+            // out. It fades into the revive bloom.
+            add('glow', 48, 246, 225, 0.72, function(t, age) {
                 var pulse = 0.82 +
                     Math.sin(age * 0.24) * 0.16 +
                     Math.sin(age * 0.071) * 0.08;
                 var fade = age < 12 ? age / 12 :
-                    age > 141 ? Math.max(0,
-                        1 - (age - 141) / 24) : 1;
+                    age > 222 ? Math.max(0,
+                        1 - (age - 222) / 24) : 1;
                 return {x:tx, y:ty - 8, scale:pulse,
                     opacityScale:fade,
                     tint:age % 36 < 18 ? light : 0xf4f4f4};
             });
-            add('mote', 48, 165, 255, 0.52, function(t, age) {
+            add('mote', 48, 246, 255, 0.52, function(t, age) {
                 var pulse = 0.86 +
                     Math.sin(age * 0.24 + 0.7) * 0.18;
                 var fade = age < 10 ? age / 10 :
-                    age > 141 ? Math.max(0,
-                        1 - (age - 141) / 24) : 1;
+                    age > 222 ? Math.max(0,
+                        1 - (age - 222) / 24) : 1;
                 return {x:tx, y:ty - 8, scale:pulse,
                     opacityScale:fade, tint:light};
             });
-            for (i = 0; i < 30; i++) {
+            for (i = 0; i < 18; i++) {
                 (function(i) {
-                    var start = 54 + i * 4;
+                    var start = 54 + i * 11;
                     var a = i * 2.39996;
                     var r = 18 + (i % 5) * 7;
                     add(['mote','mote_a','star_b','leaf_b'][i % 4],
@@ -4331,29 +4340,28 @@
                 })(i);
             }
             // Authored growing plant: one static 128x128 cell
-            // per growth stage, shared baseline, no sway or
-            // drift. Frames advance every 12f from 66f, so
-            // the full plant lands at 150f. It then pulses
-            // three times around its rooted baseline
-            // (150-195f), grays out (195-213f), and after
-            // the revive dissolves upward (213-255f).
-            var plantBaseY = ty + 58;
+            // per growth stage, shared stem base, no sway or
+            // drift. Frames advance every 24f from 66f; every
+            // frame pulses once around the stem base. The
+            // full plant then grays out slowly (258-294f),
+            // and after the revive dissolves upward slowly
+            // (294-378f).
             var smoother = smootherDarken;
-            add('pixie_growing_plant', 66, 189, 255, 1,
+            add('pixie_growing_plant', 66, 312, 255, 1,
                 function(t, age) {
                     var frame = 66 + age;
                     var fadeIn = smoother(age / 6);
                     var pulse = 0;
-                    if (frame >= 150 && frame < 195) {
+                    if (frame >= 66 && frame < 258) {
                         pulse = Math.sin(
-                            (frame - 150) / 15 * Math.PI);
+                            ((frame - 66) % 24) / 24 * Math.PI);
                     }
-                    var gray = frame < 195 ? 0 :
-                        frame < 213 ?
-                            smoother((frame - 195) / 18) : 1;
-                    var dissolve = frame < 213 ? 0 :
-                        smoother((frame - 213) / 42);
-                    var scale = (1 + pulse * 0.04) *
+                    var gray = frame < 258 ? 0 :
+                        frame < 294 ?
+                            smoother((frame - 258) / 36) : 1;
+                    var dissolve = frame < 294 ? 0 :
+                        smoother((frame - 294) / 84);
+                    var scale = (1 + pulse * 0.045) *
                         (1 - dissolve * 0.08);
                     return {
                         x:tx,
@@ -4368,34 +4376,74 @@
                 }, 'normal', {
                     frameCols:8, frameRows:1,
                     frameStart:0, frameEnd:7,
-                    frameMode:'once', frameRate:1 / 12,
-                    frameOffset:-5.5
+                    frameMode:'once', frameRate:1 / 24,
+                    frameOffset:-2.74
                 });
-            // Soft energy pulse behind the full plant, synced
-            // to the same three rooted pulses.
-            add('glow', 150, 45, 150, 1.35, function(t, age) {
-                var pulse = Math.sin(age / 15 * Math.PI);
+            // Soft energy pulse behind the plant, synced to
+            // every growth-frame pulse.
+            add('glow', 66, 192, 150, 1.35, function(t, age) {
+                var pulse = Math.sin(
+                    (age % 24) / 24 * Math.PI);
                 return {x:tx, y:plantBaseY - 58,
                     scale:0.85 + pulse * 0.30,
                     opacityScale:pulse,
                     tint:light};
             });
+            // Even growth frames (2/4/6/8) release exact 1px
+            // particles at pulse peak. Origins follow each
+            // authored frame's visible width and height.
+            var plantFrameSizes = [
+                [37, 26], [37, 41], [44, 65], [42, 82],
+                [73, 91], [79, 103], [85, 115], [91, 120]
+            ];
+            for (i = 1; i < 8; i += 2) {
+                (function(frameIndex) {
+                    var start = 66 + frameIndex * 24 + 12;
+                    var size = plantFrameSizes[frameIndex];
+                    for (var j = 0; j < 7; j++) {
+                        (function(j) {
+                            var ox = (Math.random() - 0.5) *
+                                size[0];
+                            var oy = -Math.random() * size[1];
+                            var drift = (Math.random() - 0.5) * 36;
+                            var rise = 24 + Math.random() * 30;
+                            add('pixel', start + (j % 3), 54,
+                                235, 1, function(t) {
+                                    var e = 1 -
+                                        Math.pow(1 - t, 2);
+                                    return {
+                                        x:tx + ox + drift * e +
+                                            Math.sin(t * Math.PI *
+                                                2 + j) * 3,
+                                        y:plantBaseY + oy -
+                                            rise * e,
+                                        scale:1,
+                                        opacityScale:1 - t,
+                                        tint:j % 4 === 0 ?
+                                            0xf4f4f4 :
+                                            (j % 2 ? light : main)
+                                    };
+                                });
+                        })(j);
+                    }
+                })(i);
+            }
             add('ring_a', 84, 54, 150, 0.9, function(t) {
                 var e = 1 - Math.pow(1 - t, 3);
                 return {x:tx, y:ty + 54,
                     scale:0.35 + e * 1.05, tint:light};
             });
-            explosion(tx, ty - 12, 213, 0.9);
+            explosion(tx, ty - 12, 294, 0.9);
             // Gray leaves and motes shed upward while the
-            // whole plant rises and fades.
-            for (i = 0; i < 18; i++) {
+            // whole plant rises and fades slowly.
+            for (i = 0; i < 10; i++) {
                 (function(i) {
-                    var start = 211 + (i % 6) * 3;
+                    var start = 292 + (i % 5) * 4;
                     var ox = (Math.random() - 0.5) * 72;
-                    var oy = -Math.random() * 72;
+                    var oy = -Math.random() * 112;
                     var drift = (Math.random() - 0.5) * 34;
                     add(['leaf_a','leaf_b','leaf_c','mote_a'][i % 4],
-                        start, 54, 205,
+                        start, 78, 205,
                         0.34 + Math.random() * 0.16,
                         function(t) {
                             var e = 1 - Math.pow(1 - t, 2);
@@ -4403,7 +4451,7 @@
                                 x:tx + ox + drift * e +
                                     Math.sin(t * Math.PI * 2 +
                                     i) * 5,
-                                y:ty + oy - 58 * e,
+                                y:plantBaseY + oy - 58 * e,
                                 scale:0.8 + t * 0.35,
                                 rotation:(i * 53 + t * 130) % 360,
                                 tint:i % 3 === 0 ?
@@ -4413,13 +4461,13 @@
                         }, 'normal');
                 })(i);
             }
-            for (i = 0; i < 24; i++) {
+            for (i = 0; i < 12; i++) {
                 (function(i) {
-                    var start = 213 + (i % 12);
+                    var start = 294 + (i % 6) * 3;
                     var ox = (Math.random() - 0.5) * 84;
                     var oy = -Math.random() * 112;
                     add(i % 3 === 0 ? 'star_b' : 'mote_a',
-                        start, 42, 190,
+                        start, 66, 190,
                         0.24 + Math.random() * 0.12,
                         function(t) {
                             var e = 1 - Math.pow(1 - t, 2);
@@ -4584,7 +4632,7 @@
                 var cues = revive ? [
                     {frame:84, spawn:'Saint1', volume:30,
                         pitch:104, x:tx, y:ty},
-                    {frame:213, spawn:'Heal2', volume:42,
+                    {frame:294, spawn:'Heal2', volume:42,
                         pitch:112, x:tx, y:ty}
                 ] : [];
                 for (var qi = 1; qi < points.length; qi++) {

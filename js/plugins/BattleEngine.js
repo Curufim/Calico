@@ -91,9 +91,9 @@
  *   $pixie_revive            - Pixie revive tag: beneficial dash to the
  *                              dead ally, pulsating orb, screen darkening,
  *                              authored growing-plant sheet in place,
- *                              three pulses, gray-out, revive at 1 HP
- *                              and undarkening at 213f, upward dissolve,
- *                              reform and settle by 288f.
+ *                              per-frame pulses, slow gray-out, revive
+ *                              at 1 HP and undarkening at 294f, slow
+ *                              upward dissolve, settle by 378f.
  *   $pixie_chain_heal        - Pixie all-ally heal tag: beneficial dash to
  *                              the lowest-HP ally at 42f, then 8f zaps to
  *                              each next living non-full ally every 20f;
@@ -7369,9 +7369,9 @@
             if (pixieRevive) {
                 if (multiHitEntries) {
                     console.warn('[BattleEngine] $multihit ignored ' +
-                        'on $pixie_revive; revive lands at 213f.');
+                        'on $pixie_revive; revive lands at 294f.');
                 }
-                multiHitEntries = [{animFrame: 53.25, multiplier: 1,
+                multiHitEntries = [{animFrame: 73.5, multiplier: 1,
                     hitIndex: 0, element: pixiePreset.element}];
             } else if (pixieChain) {
                 // Chain arrival frames are the preset contract;

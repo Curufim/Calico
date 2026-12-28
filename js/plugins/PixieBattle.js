@@ -63,7 +63,7 @@
  * Casting motion is tag-authoritative:
  *   $pixie_beneficial_dash (120f, impact 42f)
  *   $pixie_fire_dash       (120f, impact 42f)
- *   $pixie_revive          (288f, revive 213f)
+ *   $pixie_revive          (378f, revive 294f)
  *   $pixie_chain_heal      (42f first arrival, then 8f zaps
  *                           every 20f; reform/settle 48f
  *                           after a 30f residue delay)
@@ -766,7 +766,7 @@
             this._castChainHitFrames.length ?
             this._castChainHitFrames[
                 this._castChainHitFrames.length - 1] : 42;
-        this._castDuration = preset === 'pixie_revive' ? 288 :
+        this._castDuration = preset === 'pixie_revive' ? 378 :
             Math.max(120, lastHit + 78);
         this._castOffsetX = 0;
         this._castOffsetY = 0;
@@ -785,6 +785,11 @@
                 targetX: this._castTargetX,
                 targetY: this._castTargetY - 34
             };
+            if (preset === 'pixie_revive' &&
+                    isFinite(Number(opts.targetPlantBaseY))) {
+                presetOpts.targetPlantBaseY =
+                    Number(opts.targetPlantBaseY);
+            }
             if (this._castChainPoints) {
                 presetOpts.targets = this._castChainPoints;
                 presetOpts.hitFrames = this._castChainHitFrames;
@@ -814,7 +819,7 @@
         var lastHit = chainHits && chainHits.length ?
             chainHits[chainHits.length - 1] : 42;
         var reformStart = this._castPreset === 'pixie_revive' ?
-            240 : lastHit + 30;
+            330 : lastHit + 30;
         this._castBodyScale = 1;
         this._castBodyOpacity = 255;
         this._castMoteOpacity = 0;
@@ -1422,11 +1427,15 @@
                                     tspr) : null;
                             if (bounds) {
                                 return {x: bounds.centerX,
-                                    y: bounds.centerY};
+                                    y: bounds.centerY,
+                                    plantBaseY: bounds.top +
+                                        bounds.height * 0.28};
                             }
                             return {x: tspr.x,
                                 y: tspr.y -
-                                    ((tspr.height || 128) / 2)};
+                                    ((tspr.height || 128) / 2),
+                                plantBaseY: tspr.y -
+                                    (tspr.height || 128) * 0.72};
                         }
                         return {x: tspr.x, y: tspr.y - 34};
                     }
@@ -1485,10 +1494,11 @@
                         var point = targetPoint(dashTarget);
                         action._pixiePresentationFrames =
                             pixiePreset.name === 'pixie_revive' ?
-                            288 : 120;
+                            378 : 120;
                         spr.startCastMotion(element, point.x,
                             point.y + 34, {
-                                preset: pixiePreset.name
+                                preset: pixiePreset.name,
+                                targetPlantBaseY: point.plantBaseY
                             });
                     }
                 }
