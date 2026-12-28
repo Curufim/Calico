@@ -1870,11 +1870,14 @@ audio:false silences Wind/Thunder/Heal cues.
 pixie_revive (258f, revive 168f, overlay/screen, normal/add):
 Skill hookup: $pixie_revive on a revive skill. Starts exactly
 like pixie_beneficial_dash to the dead ally (arrival 42f),
-then Pixie becomes a small pulsating orb emanating energy.
-The authored img/particles/pixie_sapling.png sprite (128x128,
-roughly party-battler size) grows smoothly from the ally feet
-84-168f; the ally revives at exactly 1 HP as it blooms.
-Leaves drift upward while the plant fades 168-216f, Pixie
+then Pixie becomes a small pulsating orb emanating energy
+while a native 960x540 navy vignette darkens the screen
+42-84f. A procedural plant made from whole helix-segment,
+leaf and petal particles (no cropped/sliced textures) grows
+slowly from the ally feet 66-168f to roughly party-battler
+size; the ally revives at exactly 1 HP as it blooms and the
+screen undarkens 168-210f. Leaves drift upward while the
+plant fades 168-222f, Pixie
 reforms home 210-240f and settles by 258f. Element auto-reads
 Pixie's selected element, defaulting to earth presentation;
 $element:<name> overrides color. Manual:

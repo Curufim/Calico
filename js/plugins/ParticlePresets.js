@@ -155,10 +155,11 @@
  * pixie_revive is the long revive sequence (258f, revive
  * 168f): exact beneficial dash to the dead ally at 42f,
  * Pixie collapses into a small pulsating orb emanating
- * energy, an authored 128x128 sapling grows smoothly to
- * roughly party-battler size, the ally revives at 1 HP as
- * it blooms, leaves drift upward while the plant fades,
- * then Pixie reforms home 210-240f and settles by 258f.
+ * energy while the screen darkens, a procedural whole-
+ * particle plant grows slowly to roughly party-battler
+ * size, the ally revives at 1 HP as it blooms and the
+ * screen undarkens, leaves drift upward while the plant
+ * fades, then Pixie reforms home 210-240f, settles 258f.
  * Skill hookup: $pixie_revive on a revive skill. Element
  * auto-reads as above and defaults to earth presentation.
  * Manual: ParticlePresets.spawn('pixie_revive', homeX, homeY,
@@ -471,12 +472,13 @@
                 audio:{spawn:'Heal2',volume:38,pitch:112,
                     cooldown:0,maxConcurrent:2}},
             // Pixie revive: sequenced in spawnPixieDash;
-            // 258f, revive at 168f, authored sapling sprite.
-            pixie_revive: {images:['pixie_sapling','mote','mote_a',
-                'mote_b','leaf_a','leaf_b','star_b','ring_a','glow'],
+            // 258f, revive at 168f, procedural particle plant.
+            pixie_revive: {images:['vignette','helix_segment',
+                'leaf_a','leaf_b','leaf_c','petal_a','petal_b',
+                'mote','mote_a','mote_b','star_b','ring_a','glow'],
                 layer:'overlay',space:'screen',blend:'normal',
                 interval:999,burstCount:1,duration:258,
-                maxParticles:150,life:258,scaleStart:1,scaleEnd:1,
+                maxParticles:190,life:258,scaleStart:1,scaleEnd:1,
                 opacityStart:240,opacityEnd:0,
                 colorStart:0x38b764,colorMid:0xa7f070,
                 colorEnd:0x257179,priority:'high',fieldResponse:0,
@@ -4047,8 +4049,7 @@
             if (pc.loadBitmap) {
                 var bmp = pc.loadBitmap(image);
                 if (bmp && bmp.isError && bmp.isError()) {
-                    image = image === 'pixie_sapling' ? 'leaf_a' :
-                        image.indexOf('smoke') === 0 ?
+                    image = image.indexOf('smoke') === 0 ?
                         'dust_a' : 'mote';
                 }
             }
@@ -4242,6 +4243,25 @@
             revive ? 96 : reformStart,
             5);
         if (revive) {
+            // Screen darkening: native 960x540 vignette,
+            // navy-tinted, easing in during orb formation,
+            // holding through growth, then undarkening as
+            // the ally revives at 168f.
+            var smootherDarken = function(t) {
+                t = Math.max(0, Math.min(1, t));
+                return t * t * t * (t * (t * 6 - 15) + 10);
+            };
+            add('vignette', 42, 174, 218, 1,
+                function(t, age) {
+                    var frame = 42 + age;
+                    var darken = frame < 84 ?
+                        smootherDarken((frame - 42) / 42) :
+                        frame < 168 ? 1 :
+                        Math.max(0, 1 - (frame - 168) / 42);
+                    return {x:480, y:270, scale:1,
+                        opacityScale:darken,
+                        tint:0x262b44};
+                }, 'normal');
             // Pulsating orb: Pixie holds at the dead ally and
             // emanates energy while the sapling gathers.
             add('glow', 48, 126, 225, 0.72, function(t, age) {
@@ -4288,31 +4308,142 @@
                         });
                 })(i);
             }
-            // Authored sapling, native 128x128. It grows from
-            // the ally feet with smootherstep scale, sways
-            // gently at full size, blooms at revive, then
-            // fades while leaves drift upward.
-            add('pixie_sapling', 84, 132, 255, 1,
-                function(t, age) {
-                    var grow = Math.min(1, age / 84);
-                    var ge = grow * grow * grow *
-                        (grow * (grow * 6 - 15) + 10);
-                    var fade = age < 96 ? 1 :
-                        Math.max(0, 1 - (age - 96) / 36);
-                    var sway = Math.sin(age * 0.055) *
-                        1.6 * ge;
-                    return {
-                        x:tx + sway,
-                        y:ty + 58 - 64 * ge,
-                        scaleX:0.24 + ge * 0.76,
-                        scaleY:0.05 + ge * 0.95,
-                        rotation:Math.sin(age * 0.045) *
-                            1.4 * ge,
-                        opacityScale:Math.min(1, age / 10) *
-                            fade,
-                        tint:0xf4f4f4
-                    };
-                }, 'normal');
+            // Procedural plant: whole helix segments form a
+            // curved stem, branches and roots; whole leaf and
+            // petal particles unfold at the nodes. No texture
+            // is cropped or sliced. Growth is deliberately
+            // slow: roots/stem begin at 66f, nodes and leaves
+            // stagger upward, and the crown completes just
+            // before the 168f revive bloom.
+            var plantBaseY = ty + 58;
+            var smoother = function(t) {
+                t = Math.max(0, Math.min(1, t));
+                return t * t * t * (t * (t * 6 - 15) + 10);
+            };
+            var plantFade = function(frame) {
+                return frame < 168 ? 1 :
+                    Math.max(0, 1 - (frame - 168) / 48);
+            };
+            var plantSegment = function(x1, y1, x2, y2, start,
+                    growFrames, thickness, tint) {
+                var segDx = x2 - x1, segDy = y2 - y1;
+                var segLen = Math.max(1,
+                    Math.sqrt(segDx * segDx + segDy * segDy));
+                var segAngle = Math.atan2(segDy, segDx) *
+                    180 / Math.PI;
+                add('helix_segment', start,
+                    Math.max(24, 216 - start), 242, 1,
+                    function(t, age) {
+                        var frame = start + age;
+                        var grow = smoother(age / growFrames);
+                        var sway = Math.sin(frame * 0.045 +
+                            x1 * 0.03) * 1.2 * grow;
+                        return {
+                            x:x1 + segDx * grow * 0.5 + sway,
+                            y:y1 + segDy * grow * 0.5,
+                            scaleX:Math.max(0.02,
+                                segLen * grow / 64),
+                            scaleY:thickness *
+                                (0.55 + grow * 0.45),
+                            rotation:segAngle,
+                            opacityScale:grow *
+                                plantFade(frame),
+                            tint:tint
+                        };
+                    }, 'normal');
+            };
+            var plantLeaf = function(x, y, start, size, rotation,
+                    tint, image) {
+                add(image, start, Math.max(24, 222 - start),
+                    248, size, function(t, age) {
+                        var frame = start + age;
+                        var unfold = smoother(age / 42);
+                        var release = frame < 168 ? 0 :
+                            smoother((frame - 168) / 54);
+                        return {
+                            x:x + Math.sin(frame * 0.05 +
+                                rotation) * 1.8 * unfold +
+                                Math.sin(release * Math.PI * 2 +
+                                rotation) * 7 * release,
+                            y:y - 34 * release,
+                            scale:0.18 + unfold * 0.82,
+                            rotation:rotation +
+                                (1 - unfold) *
+                                (rotation < 0 ? 34 : -34) +
+                                Math.sin(frame * 0.04 +
+                                rotation) * 2.2 * unfold +
+                                release * 55,
+                            opacityScale:unfold *
+                                plantFade(frame),
+                            tint:tint
+                        };
+                    }, 'normal');
+            };
+            // Roots spread first, low and wide.
+            plantSegment(tx, plantBaseY, tx - 42,
+                plantBaseY + 8, 66, 36, 0.52, dark);
+            plantSegment(tx, plantBaseY, tx + 44,
+                plantBaseY + 7, 70, 36, 0.52, dark);
+            plantSegment(tx, plantBaseY, tx - 24,
+                plantBaseY + 13, 76, 34, 0.42, main);
+            plantSegment(tx, plantBaseY, tx + 27,
+                plantBaseY + 13, 80, 34, 0.42, main);
+            // Curved main stem, node by node to battler height.
+            var stemPoints = [
+                [tx, plantBaseY],
+                [tx - 5, plantBaseY - 18],
+                [tx + 4, plantBaseY - 37],
+                [tx - 4, plantBaseY - 56],
+                [tx + 5, plantBaseY - 75],
+                [tx - 2, plantBaseY - 93],
+                [tx + 2, plantBaseY - 110]
+            ];
+            for (i = 0; i < stemPoints.length - 1; i++) {
+                plantSegment(stemPoints[i][0],
+                    stemPoints[i][1], stemPoints[i + 1][0],
+                    stemPoints[i + 1][1], 72 + i * 11, 34,
+                    0.78 - i * 0.07,
+                    i % 2 ? main : dark);
+            }
+            // Branches emerge only after their stem node.
+            plantSegment(tx - 4, plantBaseY - 56,
+                tx - 38, plantBaseY - 76, 112, 38, 0.46, main);
+            plantSegment(tx + 5, plantBaseY - 75,
+                tx + 40, plantBaseY - 94, 124, 38, 0.42, main);
+            plantSegment(tx - 2, plantBaseY - 93,
+                tx - 30, plantBaseY - 108, 136, 34, 0.38, dark);
+            plantSegment(tx + 2, plantBaseY - 110,
+                tx + 24, plantBaseY - 122, 146, 30, 0.34, main);
+            // Whole leaves unfold in pairs, lower to crown.
+            plantLeaf(tx - 22, plantBaseY - 34, 96, 0.72,
+                -38, main, 'leaf_a');
+            plantLeaf(tx + 23, plantBaseY - 43, 104, 0.68,
+                34, light, 'leaf_b');
+            plantLeaf(tx - 40, plantBaseY - 76, 126, 0.82,
+                -48, light, 'leaf_c');
+            plantLeaf(tx + 41, plantBaseY - 94, 138, 0.78,
+                44, main, 'leaf_a');
+            plantLeaf(tx - 31, plantBaseY - 108, 148, 0.72,
+                -42, main, 'leaf_b');
+            plantLeaf(tx + 25, plantBaseY - 122, 156, 0.66,
+                38, light, 'leaf_c');
+            plantLeaf(tx - 10, plantBaseY - 116, 152, 0.62,
+                -18, light, 'leaf_a');
+            plantLeaf(tx + 12, plantBaseY - 124, 160, 0.58,
+                16, main, 'leaf_b');
+            // Crown petals open around the orb at bloom.
+            for (i = 0; i < 5; i++) {
+                (function(i) {
+                    var a = -90 + (i - 2) * 34;
+                    var rad = a * Math.PI / 180;
+                    plantLeaf(tx + Math.cos(rad) * 22,
+                        plantBaseY - 116 +
+                        Math.sin(rad) * 18,
+                        150 + i * 3, 0.52, a + 90,
+                        i % 2 ? light : 0xf4f4f4,
+                        i % 2 ? 'petal_a' : 'petal_b');
+                })(i);
+            }
             add('ring_a', 84, 54, 150, 0.9, function(t) {
                 var e = 1 - Math.pow(1 - t, 3);
                 return {x:tx, y:ty + 54,

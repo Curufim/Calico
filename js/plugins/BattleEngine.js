@@ -89,8 +89,9 @@
  *                              sprite motion, impact/effect at 42f, with
  *                              the same automatic element reading.
  *   $pixie_revive            - Pixie revive tag: beneficial dash to the
- *                              dead ally, pulsating orb, authored sapling
- *                              growth, revive at 1 HP at 168f, reform and
+ *                              dead ally, pulsating orb, screen darkening,
+ *                              slow procedural plant growth, revive at
+ *                              1 HP and undarkening at 168f, reform and
  *                              settle by 258f.
  *   $pixie_chain_heal        - Pixie all-ally heal tag: beneficial dash to
  *                              the lowest-HP ally at 42f, then 8f zaps to
