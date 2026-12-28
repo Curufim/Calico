@@ -9,6 +9,9 @@
  * right-click, or the button closes it. Map input pauses while open.
  * Maximized history keeps the last 20 item/dialogue entries combined
  * and persists in save data. Scroll with wheel, Up/Down, PageUp/Down.
+ * The maximized panel border uses img/menu/panel_border_007.png as a
+ * 48x48 nine-slice sheet with 16px corners/edges. If that asset is
+ * missing, the plain panel border remains as fallback.
  *
  * Plugin commands:
  *   LogWindow open
@@ -67,6 +70,8 @@
         maxVisibleEntries: 6,
         maximizedWidthRatio: 0.70,
         maximizedHeightRatio: 0.70,
+        maximizedBorderFile: 'img/menu/panel_border_007.png',
+        maximizedBorderSlice: 16,
         desaturation: 0.85,
         transitionFrames: 24,
         buttonPressFrames: 12,
@@ -444,6 +449,12 @@
         this._panel.anchor.y = 0.5;
         this._panel.visible = false;
         this.addChild(this._panel);
+        this._panelBorderBitmap = Bitmap.load(
+            CONFIG.maximizedBorderFile);
+        var self = this;
+        this._panelBorderBitmap.addLoadListener(function() {
+            self._panelDirty = true;
+        });
 
         this._button = new Sprite(this._fallbackButtonBitmap());
         this.addChild(this._button);
@@ -708,6 +719,41 @@
         return Math.max(0, this._lines.length - this._visibleLineCount());
     };
 
+    Sprite_LogWindow.prototype._drawPanelBorder = function(bmp) {
+        var src = this._panelBorderBitmap;
+        if (!src || !src.isReady() || src.width < 32 ||
+                src.height < 32) {
+            return false;
+        }
+        var slice = Math.min(CONFIG.maximizedBorderSlice,
+            Math.floor(src.width / 2), Math.floor(src.height / 2),
+            Math.floor(bmp.width / 2), Math.floor(bmp.height / 2));
+        if (slice <= 0) return false;
+        var srcMidW = src.width - slice * 2;
+        var srcMidH = src.height - slice * 2;
+        var dstMidW = bmp.width - slice * 2;
+        var dstMidH = bmp.height - slice * 2;
+        var row, col, sx, sy, sw, sh, dx, dy, dw, dh;
+        for (row = 0; row < 3; row++) {
+            sy = row === 0 ? 0 : (row === 1 ? slice :
+                src.height - slice);
+            sh = row === 1 ? srcMidH : slice;
+            dy = row === 0 ? 0 : (row === 1 ? slice :
+                bmp.height - slice);
+            dh = row === 1 ? dstMidH : slice;
+            for (col = 0; col < 3; col++) {
+                sx = col === 0 ? 0 : (col === 1 ? slice :
+                    src.width - slice);
+                sw = col === 1 ? srcMidW : slice;
+                dx = col === 0 ? 0 : (col === 1 ? slice :
+                    bmp.width - slice);
+                dw = col === 1 ? dstMidW : slice;
+                bmp.blt(src, sx, sy, sw, sh, dx, dy, dw, dh);
+            }
+        }
+        return true;
+    };
+
     Sprite_LogWindow.prototype._drawPanel = function() {
         if (this._linesDirty) this._rebuildLines();
         var bmp = this._panel.bitmap;
@@ -716,8 +762,14 @@
         ctx.save();
         ctx.fillStyle = CONFIG.maximizedBackground;
         ctx.fillRect(0, 0, bmp.width, bmp.height);
-        ctx.strokeStyle = CONFIG.border;
-        ctx.strokeRect(0.5, 0.5, bmp.width - 1, bmp.height - 1);
+        ctx.restore();
+        if (!this._drawPanelBorder(bmp)) {
+            ctx.save();
+            ctx.strokeStyle = CONFIG.border;
+            ctx.strokeRect(0.5, 0.5, bmp.width - 1, bmp.height - 1);
+            ctx.restore();
+        }
+        ctx.save();
         ctx.font = CONFIG.maximizedFontSize + 'px GameFont, sans-serif';
         ctx.textBaseline = 'middle';
 
