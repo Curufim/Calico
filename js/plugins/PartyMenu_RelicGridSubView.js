@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.11 DoctrineCore Phase 4 Party Menu Relic Grid Sub-View: fixed relic states, icon-or-color mode, locked fixed relics, equip-mode cell dimming/desaturation, smooth open transitions, wheel scroll, live snake cursor, and compact tooltip.
+ * @plugindesc v1.11 DoctrineCore Phase 4 Party Menu Relic Grid Sub-View: fixed relic states, icon-or-color mode, locked fixed relics, equip-mode cell desaturation and neon handling highlights, smooth open transitions, wheel scroll, live snake cursor, and compact tooltip.
  * @author
  *
  * @param Image Directory
@@ -26,6 +26,17 @@
  * PORTRAIT: $portrait:<name> -> img/faces/<name>_mini.png in
  * empty_icon_frame_mini.png (img/shared/, 48x48); no tag ->
  * img/faces/actor<id>_mini.png; missing mini = frame only.
+ * Inventory and description are separate navy windows bordered by
+ * img/menu/panel_border_001.png (48x48 nine-slice, 16px slices),
+ * with a 4px gap between them. Their heights animate inversely
+ * over 12 frames as Status/Skill/New default Attack lines appear
+ * or disappear; the combined top, gap and bottom stay fixed.
+ * Missing border art falls back to a plain light outline.
+ * Equip mode keeps locked/possible/fixed-locked cells at full
+ * opacity with partial desaturation only. DoctrineCore neon
+ * highlight marks the whole grid in Unlock mode; in Equip mode it
+ * marks every unlocked cell and the inventory window, never the
+ * description window.
  */
 (function() {
     'use strict';
@@ -74,12 +85,12 @@
     // sprite shader applies blend first, the grayscale filter then
     // removes its hue. Equip mode normal.
     // Equip mode: locked/possible cells (and fixed_locked cell +
-    // piece) drop to this opacity plus partial desaturation.
+    // piece) keep full opacity and use partial desaturation only,
+    // so handling state remains readable without dimming.
     var UNLOCK_GRAYSCALE_INTENSITY  = 1.00;
     var UNLOCK_GREEN_TINT_INTENSITY = 0.85;
     var UNLOCK_GREEN_TINT_RGB       = { r: 167, g: 240, b: 112 };
     var UNLOCK_TINT_EASE_SPEED      = 0.10;
-    var EDIT_DIM_CELL_OPACITY     = 180;
     var EDIT_DIM_CELL_DESATURATION = 0.60;
     var EDIT_DIM_FADE_STEP        = 13; // ~6 frames = S19 fast 100ms
 
@@ -131,6 +142,16 @@
     var INV_DOT_GAP            = 1;
     var INV_QTY_SHAPE_GAP      = 8;
     var INV_NAME_QTY_GAP       = 6;
+    var INV_PANEL_BORDER       = 'panel_border_001';
+    var INV_PANEL_BORDER_SLICE = 16;
+    var INV_DESC_GAP           = 4;
+    var INV_DESC_LINE_H        = 18;
+    var INV_DESC_PAD_Y         = 12;
+    var INV_DESC_MIN_H         = INV_DESC_PAD_Y * 2 + INV_DESC_LINE_H;
+    var INV_DESC_MAX_H         = INV_DESC_PAD_Y * 2 + INV_DESC_LINE_H * 3;
+    var INV_DESC_ANIM_FRAMES   = 12;
+    var INV_PANEL_BG           = 'rgba(38,43,68,0.90)';
+    var INV_PANEL_FALLBACK_BORDER = 'rgba(244,244,244,0.28)';
     var INV_STAR_COLOR         = '#f7b643';
     var INV_COUNT_COLOR        = '#a3d4fb';
     var INV_CELLS_COLOR        = '#fad18a';
@@ -686,7 +707,7 @@
         // (relic view closed) tiles do no work, and idle active tiles
         // skip transform writes entirely.
         if (!this._gridViewActive) return;
-        var targetOpacity = this._dimmedInEdit ? EDIT_DIM_CELL_OPACITY : 255;
+        var targetOpacity = 255;
         var targetDesat = this._dimmedInEdit ? EDIT_DIM_CELL_DESATURATION : 0;
         var animating = this._flashFrames > 0 || this._pendingDrop ||
             Math.abs(this._dropOffsetY) > 0.01 || Math.abs(this._dropVelY) > 0.01 ||
@@ -747,8 +768,8 @@
         this.scale.x = scaleVal;
         this.scale.y = scaleVal;
 
-        // Equip mode: locked/possible cells ease to lower opacity
-        // plus partial desaturation (color-tone gray, no per-cell
+        // Equip mode: locked/possible cells ease into partial
+        // desaturation at full opacity (color-tone gray, no per-cell
         // filter pass over 400 tiles); unlocked cells stay normal.
         // Unlock mode target is 0: cells full saturation.
         if (this.opacity !== targetOpacity) {
@@ -760,7 +781,7 @@
         if (Math.abs(this._desatAmt - targetDesat) > 0.001) {
             var dDiff = targetDesat - this._desatAmt;
             var dStep = EDIT_DIM_CELL_DESATURATION *
-                EDIT_DIM_FADE_STEP / (255 - EDIT_DIM_CELL_OPACITY);
+                EDIT_DIM_FADE_STEP / 75;
             this._desatAmt += dDiff > 0 ? Math.min(dDiff, dStep)
                                         : Math.max(dDiff, -dStep);
             this.setColorTone([0, 0, 0, Math.round(255 * this._desatAmt)]);
@@ -850,14 +871,13 @@
             this._rebuildBitmap(relic, shapeData, boxW, boxH, this._isGhost, isValidPlacement, drawDot, hasIcon, iBmp);
         }
 
-        // N13: fixed_locked piece uses the exact cell tone targets:
-        // equip opacity/desaturation match fixed_locked cells;
-        // unlock restores full opacity/color. update() eases both
+        // N13: fixed_locked piece uses the exact cell tone target:
+        // equip desaturation matches fixed_locked cells at full
+        // opacity; unlock restores full color. update() eases
         // values at the cell transition rate. No separate slate
         // blend or stronger fixed-piece desaturation remains.
         this._dimInEdit = !!dimInEdit;
-        this._targetOpacity = this._isGhost ? 225
-            : (this._dimInEdit ? EDIT_DIM_CELL_OPACITY : 255);
+        this._targetOpacity = this._isGhost ? 225 : 255;
         this._targetDesatAmt = (!this._isGhost && this._dimInEdit)
             ? EDIT_DIM_CELL_DESATURATION : 0;
         this.setBlendColor([0, 0, 0, 0]);
@@ -939,7 +959,7 @@
                 Math.abs(this._desatAmt - this._targetDesatAmt) > 0.001) {
             var desatDiff = this._targetDesatAmt - this._desatAmt;
             var desatStep = EDIT_DIM_CELL_DESATURATION *
-                EDIT_DIM_FADE_STEP / (255 - EDIT_DIM_CELL_OPACITY);
+                EDIT_DIM_FADE_STEP / 75;
             this._desatAmt += desatDiff > 0
                 ? Math.min(desatDiff, desatStep)
                 : Math.max(desatDiff, -desatStep);
@@ -1013,6 +1033,8 @@
         this._hoverKey = '';
         this._hoverRelic = null;
         this._wheelDeltaAccum = 0;
+        this._infoPanelSnap = true;
+        this._infoPanelAnim = null;
         this._rotateVibrateFrames = 0;
         this._rotateBaseX = 0;
         this._rotateBaseY = 0;
@@ -1185,6 +1207,9 @@
         this._cellCursorSpr.visible = false;
         this._pageRoot.addChild(this._cellCursorSpr);
 
+        this._gridNeonSpr = DC.highlight.create({ color: 'yellow' });
+        this._pageRoot.addChild(this._gridNeonSpr);
+
         var rightColX = gridX + gridBoardW + COL_GAP_X;
         var rightColW = Math.max(240, innerX + innerW - rightColX);
 
@@ -1241,13 +1266,52 @@
         this._pageRoot.addChild(this._btnCancel);
         this._pageRoot.addChild(this._btnSave);
 
-        var invH = Math.max(96, controlsY - bodyY - 8);
+        var invTotalH = Math.max(96, controlsY - bodyY - 8);
+        this._infoPanelRect = {
+            x: rightColX, y: bodyY, w: rightColW, h: invTotalH
+        };
+        this._descH = INV_DESC_MIN_H;
+        this._descTargetH = INV_DESC_MIN_H;
+        var invH = Math.max(52,
+            invTotalH - INV_DESC_GAP - this._descH);
         this._invRect = { x: rightColX, y: bodyY, w: rightColW, h: invH };
-        this._invBmp = new Bitmap(rightColW, invH);
+        this._descRect = {
+            x: rightColX,
+            y: bodyY + invH + INV_DESC_GAP,
+            w: rightColW,
+            h: this._descH
+        };
+        // Allocate once at each window's maximum height. Animation
+        // redraws only the current-height region and crops the sprite
+        // frame, avoiding bitmap/texture reallocation every frame.
+        this._invBmp = new Bitmap(rightColW,
+            Math.max(52, invTotalH - INV_DESC_GAP - INV_DESC_MIN_H));
         this._invSpr = new Sprite(this._invBmp);
         this._invSpr.x = rightColX;
         this._invSpr.y = bodyY;
         this._pageRoot.addChild(this._invSpr);
+
+        this._descBmp = new Bitmap(rightColW, INV_DESC_MAX_H);
+        this._descSpr = new Sprite(this._descBmp);
+        this._descSpr.x = this._descRect.x;
+        this._descSpr.y = this._descRect.y;
+        this._pageRoot.addChild(this._descSpr);
+        this._inventoryNeonSpr = DC.highlight.create({
+            color: 'yellow'
+        });
+        this._pageRoot.addChild(this._inventoryNeonSpr);
+        this._applyInfoPanelGeometry();
+
+        this._invBorderBmp = loadGridBitmap(INV_PANEL_BORDER);
+        var borderSelf = this;
+        if (this._invBorderBmp &&
+                this._invBorderBmp.addLoadListener) {
+            this._invBorderBmp.addLoadListener(function() {
+                if (borderSelf._invBmp && borderSelf._descBmp) {
+                    borderSelf._refreshInfoPanel();
+                }
+            });
+        }
 
         this._dragRelicSpr = new Sprite_RelicBlockPiece();
         this._dragRelicSpr.visible = false;
@@ -1343,9 +1407,9 @@
     };
 
     PartyMenu_RelicGridSubViewController.prototype._getInventoryMetrics = function(groupedLength) {
-        var bonusBoxH = 44;
+        var bonusBoxH = this._descRect.h;
         var listTop = 34;
-        var listH = Math.max(40, this._invRect.h - listTop - bonusBoxH - 12);
+        var listH = Math.max(40, this._invRect.h - listTop - 12);
         var rowH = 24;
         var maxRows = Math.max(1, Math.floor((listH - 6) / rowH));
         var maxStartRow = Math.max(0, groupedLength - maxRows);
@@ -1450,6 +1514,10 @@
         this._relicRotation = 0;
         this._invIndex = 0;
         this._wheelDeltaAccum = 0;
+        this._infoPanelSnap = true;
+        this._infoPanelAnim = null;
+        this._infoPanelSnap = true;
+        this._infoPanelAnim = null;
         this._rotateVibrateFrames = 0;
         this._sessionSnapshots = {};
         // MAJOR-08: edits are provisional until Save/confirm; any other
@@ -1523,6 +1591,8 @@
             }
         }
         this._visible = false;
+        if (this._gridNeonSpr) this._gridNeonSpr.hide();
+        if (this._inventoryNeonSpr) this._inventoryNeonSpr.hide();
         this._portraitPendingBmp = null;
         this._rootLayer.visible = false;
         this._openProgress = 0;
@@ -1922,6 +1992,8 @@
         // MAJOR-23: kind computed inline from cell data (no per-cell
         // core adjacency call); applyState dirty-checks each tile.
         var cells = (state && state.cells) ? state.cells : null;
+        var neonEntries = [];
+        var neonSignature = this._mode + '|';
         for (var r = 0; r < GRID_DIM; r++) {
             for (var c = 0; c < GRID_DIM; c++) {
                 var tile = this._cellSprites[r] && this._cellSprites[r][c];
@@ -1948,7 +2020,30 @@
                 // via !hasRelic made that term unreachable.
                 var dimInEdit = isEdit && (kind === 'fixed_locked' || (!hasRelic && (kind === 'locked' || kind === 'possible')));
                 tile.applyState(kind, isSel, dimInEdit);
+                var neonCell = !isEdit ||
+                    kind === 'unlocked' || kind === 'fixed_unlocked';
+                neonSignature += neonCell ? '1' : '0';
+                if (isEdit && neonCell) {
+                    neonEntries.push({
+                        x: this._gridRect.x + c *
+                            (CELL_SPRITE_SIZE + GRID_CELL_GAP),
+                        y: this._gridRect.y + r *
+                            (CELL_SPRITE_SIZE + GRID_CELL_GAP),
+                        w: CELL_SPRITE_SIZE,
+                        h: CELL_SPRITE_SIZE
+                    });
+                }
             }
+        }
+        if (!isEdit) {
+            // Unlock mode: one neon contour around the whole grid,
+            // not 400 individual cell outlines.
+            this._gridNeonSpr.showTargets([{
+                x: this._gridRect.x, y: this._gridRect.y,
+                w: this._gridRect.w, h: this._gridRect.h
+            }], 'unlock-grid');
+        } else {
+            this._gridNeonSpr.showTargets(neonEntries, neonSignature);
         }
 
         this._cellCursorSpr.visible = false;
@@ -2090,7 +2185,7 @@
 
     PartyMenu_RelicGridSubViewController.prototype._formatRelicBonusesText = function(relic) {
         if (!relic || !relic.itemId || !window.RelicGridCore || typeof window.RelicGridCore.getRelicMeta !== 'function') {
-            return { statsLine: 'Stats: None', skillsLine: '' };
+            return { lines: [{ text: 'Status: None', color: '#e3e9fc' }] };
         }
         var meta = window.RelicGridCore.getRelicMeta(relic.itemId);
         var labels = {
@@ -2128,20 +2223,26 @@
             }
         }
 
-        var detailParts = [];
+        var lines = [{
+            text: 'Status: ' +
+                (statParts.length > 0 ? statParts.join(', ') : 'None'),
+            color: '#e3e9fc'
+        }];
         if (skillParts.length > 0) {
-            detailParts.push('Abilities: ' + skillParts.join(', '));
+            lines.push({
+                text: 'Skill: ' + skillParts.join(', '),
+                color: '#a3eebd'
+            });
         }
         var attackSkill = meta.attackSkillId && window.$dataSkills ?
             $dataSkills[meta.attackSkillId] : null;
         if (attackSkill && attackSkill.name) {
-            detailParts.push('New basic attack: ' + attackSkill.name);
+            lines.push({
+                text: 'New default Attack: ' + attackSkill.name,
+                color: '#f7b643'
+            });
         }
-        return {
-            statsLine: 'Stats: ' + (statParts.length > 0 ? statParts.join(', ') : 'None'),
-            // No ability or attack swap: hide the label entirely.
-            skillsLine: detailParts.join(', ')
-        };
+        return { lines: lines };
     };
 
     PartyMenu_RelicGridSubViewController.prototype._formatCompactTooltipText = function(relic) {
@@ -2321,9 +2422,127 @@
         return totalW;
     };
 
+
+    PartyMenu_RelicGridSubViewController.prototype._applyInfoPanelGeometry = function() {
+        if (!this._infoPanelRect) return;
+        var total = this._infoPanelRect;
+        var descH = Math.max(INV_DESC_MIN_H,
+            Math.min(INV_DESC_MAX_H, Math.round(this._descH)));
+        var invH = Math.max(52, total.h - INV_DESC_GAP - descH);
+        this._descH = descH;
+        this._invRect = { x: total.x, y: total.y, w: total.w, h: invH };
+        this._descRect = {
+            x: total.x,
+            y: total.y + invH + INV_DESC_GAP,
+            w: total.w,
+            h: descH
+        };
+        if (this._invSpr) {
+            this._invSpr.x = total.x;
+            this._invSpr.y = total.y;
+            this._invSpr.setFrame(0, 0, total.w, invH);
+        }
+        if (this._descSpr) {
+            this._descSpr.x = total.x;
+            this._descSpr.y = this._descRect.y;
+            this._descSpr.setFrame(0, 0, total.w, descH);
+        }
+        if (this._syncInventoryNeon) this._syncInventoryNeon();
+    };
+
+    PartyMenu_RelicGridSubViewController.prototype._setDescriptionHeight = function(lineCount) {
+        var target = INV_DESC_PAD_Y * 2 +
+            Math.max(1, Math.min(3, lineCount)) * INV_DESC_LINE_H;
+        this._descTargetH = target;
+        if (this._infoPanelSnap) {
+            this._infoPanelSnap = false;
+            this._infoPanelAnim = null;
+            this._descH = target;
+            this._applyInfoPanelGeometry();
+            return;
+        }
+        if (Math.round(this._descH) === target) {
+            this._descH = target;
+            this._infoPanelAnim = null;
+            this._applyInfoPanelGeometry();
+            return;
+        }
+        if (!this._infoPanelAnim ||
+                this._infoPanelAnim.to !== target) {
+            this._infoPanelAnim = {
+                from: this._descH,
+                to: target,
+                frame: 0
+            };
+        }
+    };
+
+    PartyMenu_RelicGridSubViewController.prototype._updateInfoPanelAnimation = function() {
+        var anim = this._infoPanelAnim;
+        if (!anim) return;
+        anim.frame++;
+        var t = Math.min(1, anim.frame / INV_DESC_ANIM_FRAMES);
+        // Smootherstep: quick, soft at both ends, no overshoot.
+        var e = t * t * t * (t * (t * 6 - 15) + 10);
+        this._descH = anim.from + (anim.to - anim.from) * e;
+        if (t >= 1) {
+            this._descH = anim.to;
+            this._infoPanelAnim = null;
+        }
+        this._applyInfoPanelGeometry();
+        this._refreshInfoPanel();
+    };
+
+    PartyMenu_RelicGridSubViewController.prototype._drawInfoWindow = function(bmp, height) {
+        var drawH = Math.max(1, Math.min(bmp.height,
+            Math.round(height || bmp.height)));
+        bmp.fillRect(0, 0, bmp.width, drawH, INV_PANEL_BG);
+        var src = this._invBorderBmp;
+        if (!src || !src.isReady || !src.isReady() ||
+                src.width < 32 || src.height < 32) {
+            var ctx = bmp._context;
+            if (ctx) {
+                ctx.save();
+                ctx.strokeStyle = INV_PANEL_FALLBACK_BORDER;
+                ctx.lineWidth = 1;
+                ctx.strokeRect(0.5, 0.5,
+                    bmp.width - 1, drawH - 1);
+                ctx.restore();
+            }
+            return;
+        }
+        var slice = Math.min(INV_PANEL_BORDER_SLICE,
+            Math.floor(src.width / 2), Math.floor(src.height / 2),
+            Math.floor(bmp.width / 2), Math.floor(drawH / 2));
+        var srcMidW = src.width - slice * 2;
+        var srcMidH = src.height - slice * 2;
+        var dstMidW = bmp.width - slice * 2;
+        var dstMidH = drawH - slice * 2;
+        var row, col, sx, sy, sw, sh, dx, dy, dw, dh;
+        for (row = 0; row < 3; row++) {
+            sy = row === 0 ? 0 : (row === 1 ? slice :
+                src.height - slice);
+            sh = row === 1 ? srcMidH : slice;
+            dy = row === 0 ? 0 : (row === 1 ? slice :
+                drawH - slice);
+            dh = row === 1 ? dstMidH : slice;
+            for (col = 0; col < 3; col++) {
+                sx = col === 0 ? 0 : (col === 1 ? slice :
+                    src.width - slice);
+                sw = col === 1 ? srcMidW : slice;
+                dx = col === 0 ? 0 : (col === 1 ? slice :
+                    bmp.width - slice);
+                dw = col === 1 ? dstMidW : slice;
+                bmp.blt(src, sx, sy, sw, sh, dx, dy, dw, dh);
+            }
+        }
+    };
+
     PartyMenu_RelicGridSubViewController.prototype._refreshInfoPanel = function() {
         var bmp = this._invBmp;
+        var descBmp = this._descBmp;
         bmp.clear();
+        descBmp.clear();
 
         var actor = this._currentActor();
         var state = this._getGridState(actor);
@@ -2331,7 +2550,20 @@
         var grouped = this._getGroupedUnequippedRelics(actor, state);
         var modeColor = getModeAccentColor(this._mode);
 
-        bmp.fillRect(0, 0, bmp.width, bmp.height, 'rgba(12,14,24,0.72)');
+        var inspectedRelic = null;
+        if (this._heldRelic && this._heldRelic.relic) {
+            inspectedRelic = this._heldRelic.relic;
+        } else if (grouped.length > 0) {
+            if (this._invIndex >= grouped.length) {
+                this._invIndex = Math.max(0, grouped.length - 1);
+            }
+            inspectedRelic = grouped[this._invIndex].relic;
+        }
+        var bonusText = this._formatRelicBonusesText(inspectedRelic);
+        this._setDescriptionHeight(bonusText.lines.length);
+
+        this._drawInfoWindow(bmp, this._invRect.h);
+        this._drawInfoWindow(descBmp, this._descRect.h);
 
         bmp.fontSize = INV_HEADER_FONT_SIZE;
         bmp.textColor = modeColor;
@@ -2339,26 +2571,16 @@
         bmp.outlineWidth = TEXT_OUTLINE_WIDTH;
         bmp.drawText(
             'Relics Inventory (' + unequipped.length + ')',
-            Math.round(12 + INV_HEADER_OFFSET_X),
-            Math.round(8 + INV_HEADER_OFFSET_Y),
-            Math.max(20, bmp.width - 24),
+            Math.round(16 + INV_HEADER_OFFSET_X),
+            Math.round(9 + INV_HEADER_OFFSET_Y),
+            Math.max(20, bmp.width - 32),
             22,
-            'left'
+            'center'
         );
 
         var metrics = this._getInventoryMetrics(grouped.length);
-        var bonusBoxH = metrics.bonusBoxH;
         var listTop = metrics.listTop;
         var listH = metrics.listH;
-        bmp.fillRect(10, listTop, bmp.width - 20, listH, 'rgba(11,14,24,0.65)');
-
-        var inspectedRelic = null;
-        if (this._heldRelic && this._heldRelic.relic) {
-            inspectedRelic = this._heldRelic.relic;
-        } else if (grouped.length > 0) {
-            if (this._invIndex >= grouped.length) this._invIndex = Math.max(0, grouped.length - 1);
-            inspectedRelic = grouped[this._invIndex].relic;
-        }
 
         if (grouped.length === 0) {
             bmp.fontSize = INV_EMPTY_FONT_SIZE;
@@ -2468,30 +2690,59 @@
             }
         }
 
-        var bonusY = bmp.height - bonusBoxH - 4;
-        bmp.fillRect(10, bonusY, bmp.width - 20, bonusBoxH, 'rgba(12,14,24,0.82)');
-        var bonusText = this._formatRelicBonusesText(inspectedRelic);
-        bmp.fontSize = INV_BONUS_FONT_SIZE;
-        bmp.outlineWidth = SMALL_OUTLINE_WIDTH;
-        drawAttrText(bmp, bonusText.statsLine,
-            Math.round(16 + INV_BONUS_OFFSET_X),
-            Math.round(bonusY + 5 + INV_BONUS_OFFSET_Y),
-            INV_BONUS_FONT_SIZE, '#e3e9fc', 17, Math.max(20, bmp.width - 32));
-        if (bonusText.skillsLine) {
-            drawAttrText(bmp, bonusText.skillsLine,
-                Math.round(16 + INV_BONUS_OFFSET_X),
-                Math.round(bonusY + 23 + INV_BONUS_OFFSET_Y),
-                INV_BONUS_FONT_SIZE, '#a3eebd', 17, Math.max(20, bmp.width - 32));
+        descBmp.fontSize = INV_BONUS_FONT_SIZE;
+        descBmp.outlineColor = 'rgba(38,43,68,0.85)';
+        descBmp.outlineWidth = SMALL_OUTLINE_WIDTH;
+        var descTextH = bonusText.lines.length * INV_DESC_LINE_H;
+        var descTextY = Math.round((this._descRect.h - descTextH) * 0.5);
+        for (var dl = 0; dl < bonusText.lines.length; dl++) {
+            var descLine = bonusText.lines[dl];
+            var descLineW = DC.text.width(descLine.text,
+                INV_BONUS_FONT_SIZE);
+            var descMaxW = Math.max(20, descBmp.width - 40);
+            // Centered as a text block, with a small left indent;
+            // long lines clamp to the same 20px inner margin.
+            var descX = Math.round((descBmp.width - descLineW) * 0.5) +
+                8 + Math.round(INV_BONUS_OFFSET_X);
+            descX = Math.max(20, Math.min(descX,
+                descBmp.width - 20 - Math.min(descLineW, descMaxW)));
+            drawAttrText(descBmp, descLine.text, descX,
+                descTextY + dl * INV_DESC_LINE_H +
+                    Math.round(INV_BONUS_OFFSET_Y),
+                INV_BONUS_FONT_SIZE, descLine.color,
+                INV_DESC_LINE_H, descMaxW);
         }
 
         bmp._setDirty();
+        descBmp._setDirty();
+    };
+
+    PartyMenu_RelicGridSubViewController.prototype._syncInventoryNeon = function() {
+        if (!this._inventoryNeonSpr || !this._invRect) return;
+        if (this._mode !== 'edit') {
+            this._inventoryNeonSpr.hide();
+            return;
+        }
+        // Equip mode only; description window is deliberately absent.
+        this._inventoryNeonSpr.showTargets([{
+            x: this._invRect.x, y: this._invRect.y,
+            w: this._invRect.w, h: this._invRect.h
+        }], 'equip-inventory|' + this._invRect.x + '|' +
+            this._invRect.y + '|' + this._invRect.w + '|' +
+            Math.round(this._invRect.h));
     };
 
     PartyMenu_RelicGridSubViewController.prototype._updateInventoryDimming = function() {
         if (!this._invSpr) return;
         var targetOp = (this._mode === 'unlock') ? UNLOCK_INV_DIM_OPACITY : 255;
-        if (this._invSpr.opacity !== targetOp) {
-            this._invSpr.opacity += ((targetOp - this._invSpr.opacity) > 0 ? 1 : ((targetOp - this._invSpr.opacity) < 0 ? -1 : 0)) * Math.min(Math.abs(targetOp - this._invSpr.opacity), 18);
+        var sprites = [this._invSpr, this._descSpr];
+        for (var i = 0; i < sprites.length; i++) {
+            var spr = sprites[i];
+            if (spr && spr.opacity !== targetOp) {
+                spr.opacity += ((targetOp - spr.opacity) > 0 ? 1 :
+                    ((targetOp - spr.opacity) < 0 ? -1 : 0)) *
+                    Math.min(Math.abs(targetOp - spr.opacity), 18);
+            }
         }
     };
 
@@ -2522,6 +2773,7 @@
         this._refreshRelicsAndGhost();
         this._refreshInfoPanel();
         this._refreshRotateSprite();
+        this._syncInventoryNeon();
         this._updateInventoryDimming();
     };
 
@@ -2886,6 +3138,7 @@
             this._openProgress = Math.min(1, this._openProgress + PAGE_TRANS_SPEED);
         }
         this._applyTransition(this._openProgress);
+        this._updateInfoPanelAnimation();
         this._updateUnlockTint();
         this._syncButtonFeedback();
         this._updateInventoryDimming();

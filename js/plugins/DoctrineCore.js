@@ -114,8 +114,8 @@
  * @help
  * DoctrineCore is a hard requirement: visual consumers throw a clear
  * error at load when window.DoctrineCore is absent. No fallbacks.
- * API: window.DoctrineCore.{snake,tooltip,gauge,skin,text,motion,anchor,
- * pointer,cache,diamond,state,button,iconCell,inventory,coin,dim,
+ * API: window.DoctrineCore.{snake,highlight,tooltip,gauge,skin,text,motion,
+ * anchor,pointer,cache,diamond,state,button,iconCell,inventory,coin,dim,
  * sparkle,audio}.
  * Frame pacing lives in FramePacing.js, not DoctrineCore.
  * Snake exemplar: DoctrineCore.snake.createRect({color:'green',
@@ -123,6 +123,11 @@
  * color is yellow. Menu contour: snake.showRect(x,y,w,h,true,target)
  * follows target's largest visible alpha body, rectangle fallback.
  * Battle contour: DoctrineCore.snake.createContour(opts).
+ * Neon highlight: DoctrineCore.highlight.create({color:'yellow'})
+ * then showRect(x,y,w,h,target) or showTargets(entries,signature).
+ * Entries are {x,y,w,h,target}; target alpha contour is followed
+ * when supplied, rectangle otherwise. White core, colored border,
+ * soft glow and slight neon flicker. Default color is yellow.
  */
 (function() {
     'use strict';
@@ -2223,6 +2228,183 @@
         ContourSnake: Sprite_BattlerEdgeSnake
     };
 
+
+    // ---- neon highlight ----
+    // Static geometry is rendered once into one bitmap; flicker is
+    // sprite opacity only. showTargets batches many contours (for
+    // example every unlocked relic cell) without per-target sprites
+    // or per-frame bitmap redraw/upload.
+    function resolveNeonColor(value, fallback) {
+        if (value == null) return fallback;
+        if (typeof value === 'string') {
+            var named = PALETTE[value] || value;
+            var match = /^#?([0-9a-f]{6})$/i.exec(named);
+            if (match) {
+                var n = parseInt(match[1], 16);
+                return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+            }
+            var semantic = COLORS[value];
+            if (semantic) return semantic.head.slice();
+            return fallback;
+        }
+        if (Array.isArray(value)) return value.slice(0, 3);
+        if (typeof value === 'object') return rgbArr(value);
+        return fallback;
+    }
+    function Sprite_DoctrineNeonHighlight() {
+        this.initialize.apply(this, arguments);
+    }
+    Sprite_DoctrineNeonHighlight.prototype =
+        Object.create(Sprite.prototype);
+    Sprite_DoctrineNeonHighlight.prototype.constructor =
+        Sprite_DoctrineNeonHighlight;
+    Sprite_DoctrineNeonHighlight.prototype.initialize = function(opts) {
+        Sprite.prototype.initialize.call(this);
+        this._opts = opts || {};
+        this._signature = null;
+        this._flickerFrame = 0;
+        this._contourKey = null;
+        this._contourPath = null;
+        this.visible = false;
+    };
+    Sprite_DoctrineNeonHighlight.prototype.setColor = function(color) {
+        if (this._opts.color === color) return;
+        this._opts.color = color;
+        this._signature = null;
+    };
+    Sprite_DoctrineNeonHighlight.prototype.hide = function() {
+        this.visible = false;
+        this._signature = null;
+    };
+    Sprite_DoctrineNeonHighlight.prototype.showRect =
+            function(x, y, w, h, target) {
+        this.showTargets([{ x: x, y: y, w: w, h: h, target: target }],
+            null);
+    };
+    Sprite_DoctrineNeonHighlight.prototype._traceEntry =
+            function(ctx, entry, originX, originY) {
+        var x = entry.x - originX;
+        var y = entry.y - originY;
+        var w = Math.max(1, entry.w);
+        var h = Math.max(1, entry.h);
+        ctx.beginPath();
+        if (entry.path && entry.path.count > 2) {
+            var path = entry.path;
+            var step = Math.max(1, Math.ceil(path.count /
+                Math.max(8, path.perimeter / 4)));
+            for (var i = 0; i < path.count; i += step) {
+                var nx = path.nx[i], ny = path.ny[i];
+                var nl = Math.sqrt(nx * nx + ny * ny);
+                if (nl > 0.0001) { nx /= nl; ny /= nl; }
+                var px = x + path.x[i] * w + nx * 0.5;
+                var py = y + path.y[i] * h + ny * 0.5;
+                if (i === 0) ctx.moveTo(px, py);
+                else ctx.lineTo(px, py);
+            }
+            ctx.closePath();
+        } else {
+            // Center the stroke on the visible rectangular border.
+            ctx.rect(x + 0.5, y + 0.5, Math.max(1, w - 1),
+                Math.max(1, h - 1));
+        }
+    };
+    Sprite_DoctrineNeonHighlight.prototype.showTargets =
+            function(entries, signature) {
+        entries = entries || [];
+        if (!entries.length) {
+            this.hide();
+            return;
+        }
+        if (signature != null && signature === this._signature &&
+                this.visible && this.bitmap) {
+            return;
+        }
+        var pad = 5;
+        var minX = Infinity, minY = Infinity;
+        var maxX = -Infinity, maxY = -Infinity;
+        var prepared = [];
+        for (var i = 0; i < entries.length; i++) {
+            var e = entries[i];
+            if (!e || !(e.w > 0) || !(e.h > 0)) continue;
+            var item = {
+                x: e.x, y: e.y, w: e.w, h: e.h,
+                path: e.target ? getMenuContour(this, e.target,
+                    Math.max(12, Math.round(e.w)),
+                    Math.max(12, Math.round(e.h))) : null
+            };
+            prepared.push(item);
+            minX = Math.min(minX, e.x);
+            minY = Math.min(minY, e.y);
+            maxX = Math.max(maxX, e.x + e.w);
+            maxY = Math.max(maxY, e.y + e.h);
+        }
+        if (!prepared.length) {
+            this.hide();
+            return;
+        }
+        var bw = Math.max(1, Math.ceil(maxX - minX) + pad * 2);
+        var bh = Math.max(1, Math.ceil(maxY - minY) + pad * 2);
+        if (!this.bitmap || this.bitmap.width !== bw ||
+                this.bitmap.height !== bh) {
+            this.bitmap = new Bitmap(bw, bh);
+        }
+        var bmp = this.bitmap;
+        bmp.clear();
+        var ctx = bmp._context;
+        var border = resolveNeonColor(this._opts.color,
+            [255, 205, 117]);
+        var core = resolveNeonColor(this._opts.coreColor,
+            [244, 244, 244]);
+        var thickness = Math.max(2, this._opts.thickness || 4);
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        var passes = [
+            { width: thickness + 5, color: border, alpha: 0.20 },
+            { width: thickness + 2, color: border, alpha: 0.38 },
+            { width: thickness, color: border, alpha: 0.96 },
+            { width: Math.max(1, thickness - 2), color: core,
+                alpha: 1 }
+        ];
+        for (var p = 0; p < passes.length; p++) {
+            ctx.lineWidth = passes[p].width;
+            ctx.strokeStyle = rgba(passes[p].color, passes[p].alpha);
+            for (var j = 0; j < prepared.length; j++) {
+                this._traceEntry(ctx, prepared[j],
+                    minX - pad, minY - pad);
+                ctx.stroke();
+            }
+        }
+        ctx.restore();
+        bmp._setDirty();
+        this.setFrame(0, 0, bw, bh);
+        this.x = Math.round(minX - pad);
+        this.y = Math.round(minY - pad);
+        this.visible = true;
+        this._signature = signature;
+    };
+    Sprite_DoctrineNeonHighlight.prototype.update = function() {
+        Sprite.prototype.update.call(this);
+        if (!this.visible) return;
+        this._flickerFrame++;
+        if (this._opts.flicker === false) {
+            this.opacity = 255;
+            return;
+        }
+        // Slight irregular neon breathing/flicker; scalar only.
+        var f = this._flickerFrame;
+        var level = 0.94 + Math.sin(f * 0.31) * 0.025 +
+            Math.sin(f * 1.73 + 1.7) * 0.018 +
+            ((f % 47) === 0 ? -0.055 : 0);
+        this.opacity = Math.round(255 * clamp(level, 0.86, 1));
+    };
+    var highlight = {
+        create: function(opts) {
+            return new Sprite_DoctrineNeonHighlight(opts);
+        },
+        NeonHighlight: Sprite_DoctrineNeonHighlight
+    };
+
     // ---- tooltip ----
     function Sprite_DoctrineTooltip() { this.initialize.apply(this, arguments); }
     Sprite_DoctrineTooltip.prototype = Object.create(Sprite.prototype);
@@ -2817,7 +2999,8 @@
         paletteCycle: PALETTE_CYCLE,
         clamp: clamp, clamp01: clamp01, nowMs: nowMs,
         rgbObj: rgbObj, rgbArr: rgbArr, rgba: rgba, mixRgb: mixRgb,
-        snake: snake, tooltip: tooltip, gauge: gauge, skin: skin,
+        snake: snake, highlight: highlight, tooltip: tooltip,
+        gauge: gauge, skin: skin,
         text: text, motion: motion, pointer: pointer,
         cache: { make: makeCache, shared: sharedCache, bitmap: cachedBitmap },
         diamond: diamond, state: state, button: button,
