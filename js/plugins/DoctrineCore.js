@@ -123,11 +123,13 @@
  * color is yellow. Menu contour: snake.showRect(x,y,w,h,true,target)
  * follows target's largest visible alpha body, rectangle fallback.
  * Battle contour: DoctrineCore.snake.createContour(opts).
- * Neon highlight: DoctrineCore.highlight.create({color:'yellow'})
- * then showRect(x,y,w,h,target) or showTargets(entries,signature).
- * Entries are {x,y,w,h,target}; target alpha contour is followed
- * when supplied, rectangle otherwise. White core, colored border,
- * soft glow and slight neon flicker. Default color is yellow.
+ * Neon highlight: DoctrineCore.highlight.create({color:'yellow',
+ * thickness:4}) then showRect(x,y,w,h,target) or
+ * showTargets(entries,signature). Entries are {x,y,w,h,target} or
+ * {x,y,w,h,points:[{x,y},...]} for an explicit polygon contour;
+ * target alpha contour is followed when supplied, rectangle
+ * otherwise. White core, colored border, soft glow and slight
+ * neon flicker. Default color is yellow, default thickness is 4.
  */
 (function() {
     'use strict';
@@ -2288,7 +2290,16 @@
         var w = Math.max(1, entry.w);
         var h = Math.max(1, entry.h);
         ctx.beginPath();
-        if (entry.path && entry.path.count > 2) {
+        if (entry.points && entry.points.length > 2) {
+            for (var pi = 0; pi < entry.points.length; pi++) {
+                var point = entry.points[pi];
+                var px2 = point.x - originX;
+                var py2 = point.y - originY;
+                if (pi === 0) ctx.moveTo(px2, py2);
+                else ctx.lineTo(px2, py2);
+            }
+            ctx.closePath();
+        } else if (entry.path && entry.path.count > 2) {
             var path = entry.path;
             var step = Math.max(1, Math.ceil(path.count /
                 Math.max(8, path.perimeter / 4)));
@@ -2328,6 +2339,7 @@
             if (!e || !(e.w > 0) || !(e.h > 0)) continue;
             var item = {
                 x: e.x, y: e.y, w: e.w, h: e.h,
+                points: e.points || null,
                 path: e.target ? getMenuContour(this, e.target,
                     Math.max(12, Math.round(e.w)),
                     Math.max(12, Math.round(e.h))) : null

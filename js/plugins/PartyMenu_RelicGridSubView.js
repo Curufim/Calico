@@ -34,8 +34,10 @@
  * Missing border art falls back to a plain light outline.
  * Equip mode keeps locked/possible/fixed-locked cells at full
  * opacity with partial desaturation only. DoctrineCore neon
- * highlight marks the whole grid in Unlock mode; in Equip mode it
- * marks every unlocked cell and the inventory window, never the
+ * highlight marks the whole grid in Unlock mode with a 3px
+ * invisible bounds pad; in Equip mode adjacent unlocked cells
+ * merge into single-entity outer contours at slightly reduced
+ * thickness, alongside the inventory window and never the
  * description window.
  */
 (function() {
@@ -166,6 +168,8 @@
         ? Math.max(4, Math.min(20, window.RelicGridCore.gridSize())) : 20;
     var CELL_SPRITE_SIZE   = 20;
     var GRID_CELL_GAP      = 1;
+    var CELL_NEON_THICKNESS = 3.5;
+    var GRID_NEON_PAD       = 3;
     var RELIC_MAX_BOX      = 6;
     var PAGE_MARGIN        = 10;
     var PAGE_PAD_X         = 16;
@@ -199,6 +203,150 @@
         LCK: 'rgba(249,153,121,0.58)',
         LUK: 'rgba(249,153,121,0.58)'
     };
+    // Builds one neon polygon per connected unlocked-cell entity.
+    // Coordinate compression keeps the exact 20px cells and 1px
+    // gaps: occupied bands are cells, bridges between orthogonal
+    // neighbours, and corner junctions for L/T/cross shapes. The
+    // directed boundary therefore omits every shared internal edge
+    // while disconnected groups (including diagonal-only contact)
+    // remain separate. Enclosed holes keep their inner boundary.
+    function buildCellNeonEntries(unlocked, originX, originY) {
+        var bands = GRID_DIM * 2 - 1;
+        var occupied = [];
+        var i, r, c;
+        for (i = 0; i < bands * bands; i++) occupied.push(false);
+        function cellAt(row, col) {
+            return row >= 0 && row < GRID_DIM &&
+                col >= 0 && col < GRID_DIM &&
+                !!unlocked[row * GRID_DIM + col];
+        }
+        for (r = 0; r < GRID_DIM; r++) {
+            for (c = 0; c < GRID_DIM; c++) {
+                if (!cellAt(r, c)) continue;
+                occupied[(r * 2) * bands + c * 2] = true;
+                if (cellAt(r, c + 1)) {
+                    occupied[(r * 2) * bands + c * 2 + 1] = true;
+                }
+                if (cellAt(r + 1, c)) {
+                    occupied[(r * 2 + 1) * bands + c * 2] = true;
+                }
+            }
+        }
+        for (r = 0; r < GRID_DIM - 1; r++) {
+            for (c = 0; c < GRID_DIM - 1; c++) {
+                var tl = cellAt(r, c), tr = cellAt(r, c + 1);
+                var bl = cellAt(r + 1, c), br = cellAt(r + 1, c + 1);
+                var count = (tl ? 1 : 0) + (tr ? 1 : 0) +
+                    (bl ? 1 : 0) + (br ? 1 : 0);
+                if (count >= 3) {
+                    occupied[(r * 2 + 1) * bands + c * 2 + 1] = true;
+                }
+            }
+        }
+
+        var coords = [0];
+        for (i = 0; i < bands; i++) {
+            coords.push(coords[i] + (i % 2 === 0 ?
+                CELL_SPRITE_SIZE : GRID_CELL_GAP));
+        }
+        var vertexCols = bands + 1;
+        var edgesByStart = [];
+        for (i = 0; i < vertexCols * vertexCols; i++) {
+            edgesByStart.push([]);
+        }
+        function addEdge(x1, y1, x2, y2, dir) {
+            var edge = {
+                from: y1 * vertexCols + x1,
+                to: y2 * vertexCols + x2,
+                dir: dir,
+                used: false
+            };
+            edgesByStart[edge.from].push(edge);
+        }
+        function occupiedAt(br, bc) {
+            return br >= 0 && br < bands && bc >= 0 && bc < bands &&
+                occupied[br * bands + bc];
+        }
+        for (var br = 0; br < bands; br++) {
+            for (var bc = 0; bc < bands; bc++) {
+                if (!occupiedAt(br, bc)) continue;
+                // Directions: 0 east, 1 south, 2 west, 3 north.
+                // Each directed edge keeps occupied area on its right.
+                if (!occupiedAt(br - 1, bc)) {
+                    addEdge(bc, br, bc + 1, br, 0);
+                }
+                if (!occupiedAt(br, bc + 1)) {
+                    addEdge(bc + 1, br, bc + 1, br + 1, 1);
+                }
+                if (!occupiedAt(br + 1, bc)) {
+                    addEdge(bc + 1, br + 1, bc, br + 1, 2);
+                }
+                if (!occupiedAt(br, bc - 1)) {
+                    addEdge(bc, br + 1, bc, br, 3);
+                }
+            }
+        }
+
+        function nextEdge(vertex, incomingDir) {
+            var candidates = edgesByStart[vertex];
+            // Right turn first separates diagonal pinch points into
+            // their own loops; then straight, left, and back.
+            var preference = [1, 0, 3, 2];
+            for (var p = 0; p < preference.length; p++) {
+                var wanted = (incomingDir + preference[p]) % 4;
+                for (var e = 0; e < candidates.length; e++) {
+                    if (!candidates[e].used &&
+                            candidates[e].dir === wanted) {
+                        return candidates[e];
+                    }
+                }
+            }
+            return null;
+        }
+
+        var entries = [];
+        for (i = 0; i < edgesByStart.length; i++) {
+            for (var j = 0; j < edgesByStart[i].length; j++) {
+                var first = edgesByStart[i][j];
+                if (first.used) continue;
+                var points = [];
+                var current = first;
+                var start = first.from;
+                var lastDir = -1;
+                var guard = bands * bands * 4 + 4;
+                while (current && !current.used && guard-- > 0) {
+                    current.used = true;
+                    if (current.dir !== lastDir) {
+                        points.push({
+                            x: originX + coords[current.from % vertexCols],
+                            y: originY + coords[Math.floor(
+                                current.from / vertexCols)]
+                        });
+                    }
+                    lastDir = current.dir;
+                    if (current.to === start) break;
+                    current = nextEdge(current.to, current.dir);
+                }
+                if (points.length < 4) continue;
+                var minX = Infinity, minY = Infinity;
+                var maxX = -Infinity, maxY = -Infinity;
+                for (var k = 0; k < points.length; k++) {
+                    minX = Math.min(minX, points[k].x);
+                    minY = Math.min(minY, points[k].y);
+                    maxX = Math.max(maxX, points[k].x);
+                    maxY = Math.max(maxY, points[k].y);
+                }
+                entries.push({
+                    x: minX, y: minY,
+                    w: Math.max(1, maxX - minX),
+                    h: Math.max(1, maxY - minY),
+                    points: points
+                });
+            }
+        }
+        return entries;
+    }
+
     // Draws text segment by segment; ATK/AGI/DEF/LCK substrings always
     // take their attribute color, including inside relic names.
     function drawAttrText(bmp, text, x, y, fontSize, baseColor, lineH, maxW) {
@@ -1209,6 +1357,13 @@
 
         this._gridNeonSpr = DC.highlight.create({ color: 'yellow' });
         this._pageRoot.addChild(this._gridNeonSpr);
+        this._cellNeonSpr = DC.highlight.create({
+            color: 'yellow',
+            thickness: CELL_NEON_THICKNESS
+        });
+        this._cellNeonSignature = null;
+        this._cellNeonEntries = [];
+        this._pageRoot.addChild(this._cellNeonSpr);
 
         var rightColX = gridX + gridBoardW + COL_GAP_X;
         var rightColW = Math.max(240, innerX + innerW - rightColX);
@@ -1592,6 +1747,7 @@
         }
         this._visible = false;
         if (this._gridNeonSpr) this._gridNeonSpr.hide();
+        if (this._cellNeonSpr) this._cellNeonSpr.hide();
         if (this._inventoryNeonSpr) this._inventoryNeonSpr.hide();
         this._portraitPendingBmp = null;
         this._rootLayer.visible = false;
@@ -1992,7 +2148,7 @@
         // MAJOR-23: kind computed inline from cell data (no per-cell
         // core adjacency call); applyState dirty-checks each tile.
         var cells = (state && state.cells) ? state.cells : null;
-        var neonEntries = [];
+        var unlockedCells = [];
         var neonSignature = this._mode + '|';
         for (var r = 0; r < GRID_DIM; r++) {
             for (var c = 0; c < GRID_DIM; c++) {
@@ -2023,27 +2179,29 @@
                 var neonCell = !isEdit ||
                     kind === 'unlocked' || kind === 'fixed_unlocked';
                 neonSignature += neonCell ? '1' : '0';
-                if (isEdit && neonCell) {
-                    neonEntries.push({
-                        x: this._gridRect.x + c *
-                            (CELL_SPRITE_SIZE + GRID_CELL_GAP),
-                        y: this._gridRect.y + r *
-                            (CELL_SPRITE_SIZE + GRID_CELL_GAP),
-                        w: CELL_SPRITE_SIZE,
-                        h: CELL_SPRITE_SIZE
-                    });
-                }
+                unlockedCells[r * GRID_DIM + c] = isEdit && neonCell;
             }
         }
         if (!isEdit) {
             // Unlock mode: one neon contour around the whole grid,
-            // not 400 individual cell outlines.
+            // expanded by a tiny invisible pad so it does not sit
+            // tight against the outer cells.
+            this._cellNeonSpr.hide();
             this._gridNeonSpr.showTargets([{
-                x: this._gridRect.x, y: this._gridRect.y,
-                w: this._gridRect.w, h: this._gridRect.h
-            }], 'unlock-grid');
+                x: this._gridRect.x - GRID_NEON_PAD,
+                y: this._gridRect.y - GRID_NEON_PAD,
+                w: this._gridRect.w + GRID_NEON_PAD * 2,
+                h: this._gridRect.h + GRID_NEON_PAD * 2
+            }], 'unlock-grid-pad' + GRID_NEON_PAD);
         } else {
-            this._gridNeonSpr.showTargets(neonEntries, neonSignature);
+            this._gridNeonSpr.hide();
+            if (neonSignature !== this._cellNeonSignature) {
+                this._cellNeonEntries = buildCellNeonEntries(
+                    unlockedCells, this._gridRect.x, this._gridRect.y);
+                this._cellNeonSignature = neonSignature;
+            }
+            this._cellNeonSpr.showTargets(this._cellNeonEntries,
+                neonSignature);
         }
 
         this._cellCursorSpr.visible = false;
