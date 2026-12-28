@@ -63,7 +63,7 @@
  * Casting motion is tag-authoritative:
  *   $pixie_beneficial_dash (120f, impact 42f)
  *   $pixie_fire_dash       (120f, impact 42f)
- *   $pixie_revive          (258f, revive 168f)
+ *   $pixie_revive          (288f, revive 213f)
  *   $pixie_chain_heal      (42f first arrival, then 8f zaps
  *                           every 20f; reform/settle 48f
  *                           after a 30f residue delay)
@@ -766,7 +766,7 @@
             this._castChainHitFrames.length ?
             this._castChainHitFrames[
                 this._castChainHitFrames.length - 1] : 42;
-        this._castDuration = preset === 'pixie_revive' ? 258 :
+        this._castDuration = preset === 'pixie_revive' ? 288 :
             Math.max(120, lastHit + 78);
         this._castOffsetX = 0;
         this._castOffsetY = 0;
@@ -814,7 +814,7 @@
         var lastHit = chainHits && chainHits.length ?
             chainHits[chainHits.length - 1] : 42;
         var reformStart = this._castPreset === 'pixie_revive' ?
-            210 : lastHit + 30;
+            240 : lastHit + 30;
         this._castBodyScale = 1;
         this._castBodyOpacity = 255;
         this._castMoteOpacity = 0;
@@ -1485,7 +1485,7 @@
                         var point = targetPoint(dashTarget);
                         action._pixiePresentationFrames =
                             pixiePreset.name === 'pixie_revive' ?
-                            258 : 120;
+                            288 : 120;
                         spr.startCastMotion(element, point.x,
                             point.y + 34, {
                                 preset: pixiePreset.name

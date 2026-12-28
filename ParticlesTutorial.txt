@@ -1867,24 +1867,26 @@ Manual: ParticlePresets.spawn('pixie_chain_heal', homeX,
 homeY, {space:'screen', element:'water',
 targets:[{x:x1,y:y1},{x:x2,y:y2},{x:x3,y:y3}]});
 audio:false silences Wind/Thunder/Heal cues.
-pixie_revive (258f, revive 168f, overlay/screen, normal/add):
+pixie_revive (288f, revive 213f, overlay/screen, normal/add):
 Skill hookup: $pixie_revive on a revive skill. Starts exactly
 like pixie_beneficial_dash to the dead ally (arrival 42f),
 then Pixie becomes a small pulsating orb emanating energy
 while a native 960x540 navy vignette darkens the screen
-42-84f. A procedural plant made from whole helix-segment,
-leaf and petal particles (no cropped/sliced textures) grows
-slowly from the ally feet 66-168f to roughly party-battler
-size; the ally revives at exactly 1 HP as it blooms and the
-screen undarkens 168-210f. Leaves drift upward while the
-plant fades 168-222f, Pixie
-reforms home 210-240f and settles by 258f. Element auto-reads
-Pixie's selected element, defaulting to earth presentation;
-$element:<name> overrides color. Manual:
+42-84f. The authored pixie_growing_plant sheet (8 frames,
+128x128 cells, img/particles/pixie_growing_plant.png) grows
+in place at the ally feet, one frame every 12f from 66f to
+full party-battler size at 150f, with no sway or drift. The
+full plant pulses three times around its rooted baseline
+150-195f, grays out 195-213f, and the ally revives at
+exactly 1 HP at 213f. The gray plant then dissolves upward
+213-255f with gray leaves/motes while the screen undarkens;
+Pixie reforms home 240-270f and settles by 288f. Element
+auto-reads Pixie's selected element, defaulting to earth
+presentation; $element:<name> overrides color. Manual:
 ParticlePresets.spawn('pixie_revive', homeX, homeY,
 {space:'screen', element:'earth', targetX:x, targetY:y});
 audio:false silences Wind/Saint/Heal cues. $multihit is
-ignored; BattleEngine queues the revive at 168f.
+ignored; BattleEngine queues the revive at 213f.
 No $multihit authoring needed for these tags; BattleEngine
 queues dash effects at 42f and chain heals on arrival.
 $multihit is ignored on $pixie_chain_heal. Untagged Pixie

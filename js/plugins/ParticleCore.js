@@ -50,6 +50,8 @@
  *   onUpdate(p,t) may set p.tint to a hex number/string as an explicit
  *   override, analogous to p.opacity. Set p.tint=null to resume the ramp.
  *   p.currentTint always contains the last applied numeric tint.
+ *   desaturation: 0..1 grayscale amount. onUpdate may animate
+ *   p.desaturation; pooled sprites are cleared before reuse.
  *
  * Flipbooks:
  *   Legacy: frames:1|3, frameIndex, animSpeed (frames per update).
@@ -809,6 +811,8 @@
             image: null,
             tint: null,
             currentTint: 0xffffff,
+            desaturation: 0,
+            _desaturationApplied: 0,
             colorRamp: null,
             blend: 'normal',
             depth: 0,
@@ -881,9 +885,33 @@
         return null;
     }
 
+    function applyParticleDesaturation(p, force) {
+        if (!p || !p.sprite) return;
+        var amount = Math.max(0, Math.min(1,
+            Number(p.desaturation) || 0));
+        if (!force && Math.abs(amount -
+                (Number(p._desaturationApplied) || 0)) <= 0.001) {
+            return;
+        }
+        p._desaturationApplied = amount;
+        if (window.DoctrineCore && DoctrineCore.state &&
+                DoctrineCore.state.setDesaturation) {
+            DoctrineCore.state.setDesaturation(p.sprite, amount);
+        } else if (p.sprite.setColorTone) {
+            p.sprite.setColorTone([0, 0, 0,
+                Math.round(amount * 255)]);
+        }
+    }
+
     function resetParticleSprite(p) {
         var spr = p && p.sprite;
         if (!spr) return;
+        if (window.DoctrineCore && DoctrineCore.state &&
+                DoctrineCore.state.clearDesaturation) {
+            DoctrineCore.state.clearDesaturation(spr);
+        } else if (spr.setColorTone) {
+            spr.setColorTone([0, 0, 0, 0]);
+        }
         spr.visible = false;
         spr.bitmap = null;
         spr.opacity = 255;
@@ -916,6 +944,8 @@
         p.opacity = null;
         p.tint = null;
         p.currentTint = 0xffffff;
+        p.desaturation = 0;
+        p._desaturationApplied = 0;
         p.colorRamp = null;
         p.image = null;
         p.blend = 'normal';
@@ -1679,6 +1709,7 @@
             scaleY: p.sprite && p.sprite.scale ? p.sprite.scale.y : p.startScaleY,
             opacity: p.sprite ? p.sprite.opacity : p.startOpacity,
             tint: p.currentTint,
+            desaturation: p.desaturation,
             image: p.image,
             blend: p.blend,
             layer: p.layer,
@@ -1749,7 +1780,11 @@
             animSpeed: trail.animSpeed
         };
         if (!cfg.image && !cfg.images) cfg.image = state.image;
-        if (trail.inheritColor !== false) cfg.tint = state.tint;
+        if (trail.inheritColor !== false) {
+            cfg.tint = state.tint;
+            cfg.desaturation = trail.desaturation != null ?
+                trail.desaturation : state.desaturation;
+        }
         if (trail.colorStart != null) cfg.colorStart = trail.colorStart;
         if (trail.colorMid != null) cfg.colorMid = trail.colorMid;
         if (trail.colorEnd != null) cfg.colorEnd = trail.colorEnd;
@@ -2258,6 +2293,9 @@
         p.protected = !!cfg.protected;
         p.opacity = null;
         p.tint = null;
+        p.desaturation = Math.max(0, Math.min(1,
+            Number(cfg.desaturation) || 0));
+        p._desaturationApplied = 0;
         p.colorRamp = resolveColorRamp(cfg);
         p.currentTint = colorAtRamp(p.colorRamp, 0);
         p.depth = internalContext && internalContext.descendant ?
@@ -2417,6 +2455,7 @@
             spr.skew.y = p.skewYStart;
         }
         spr.tint = p.currentTint;
+        applyParticleDesaturation(p, true);
         if (spr.zIndex !== undefined) {
             spr.zIndex = cfg.zIndex != null ? Number(cfg.zIndex) : 0;
         }
@@ -2893,6 +2932,7 @@
                 p.onUpdate(p, t);
             }
             if (!p.active) continue;
+            applyParticleDesaturation(p, false);
             // N20: onUpdate is authoritative for position (laser
             // segments, tracked endpoints, cast runes). Recompute the
             // draw point after it runs; previously the sprite rendered
