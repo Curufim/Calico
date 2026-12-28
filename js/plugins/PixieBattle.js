@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.4 PixieBattle: untargetable fourth party member, hidden CTB gauge, PixieAI database skills, charge dots, glow/glitter, defeat/victory mote sequences.
+ * @plugindesc v1.5 PixieBattle: untargetable fourth party member, hidden CTB gauge, PixieAI database skills, charge dots, glow/glitter, defeat/victory mote sequences.
  * @author
  *
  *
@@ -52,12 +52,13 @@
  *     no charge, no dot. Dots follow the battler sprite.
  *
  * Sprite sheet contract is PixieMap's: img/characters/pixie.png
- * and pixie_<element>.png, 32x32 cells, 8x9 (256x288), with
- * 8 frames in every row. Battle uses row 4 (battle idle side),
- * rows 5/6/7 (fire/water/earth action) and row 8 (retreat).
- * The former 192x288 Pixie sheet is not accepted. Missing art
- * falls back to a procedural four-wing pixie tinted by
- * dominant element.
+ * and pixie_<element>.png, 48x48 cells, 8x5 (384x240), with
+ * 8 frames in every row. Battle always uses row 4 (east);
+ * skill presentation is carried by particle dash animations,
+ * not elemental sprite rows. With no allocated points the
+ * base pixie sheet is used. Former Pixie sheets are not
+ * accepted. Missing art falls back to a procedural four-wing
+ * pixie tinted by dominant element.
  *
  * Casting motion: water/earth use pixie_beneficial_dash and
  * fire uses pixie_fire_dash (both 120f, impact 42f): Pixie
@@ -99,18 +100,14 @@
         throw new Error('PixieBattle requires PixieAI (load PixieAI.js first)');
     }
 
-    var CELL = 32;
-    var ROWS = { battleIdle: 4, fire: 5, water: 6, earth: 7, retreat: 8 };
+    var CELL = 48;
+    var ROWS = { battleIdle: 4 };
     var SHEET_COLUMNS = 8;
-    var SHEET_ROWS = 9;
+    var SHEET_ROWS = 5;
     var FRAME_COUNT = 8;
-    // Total cycle durations are unchanged from the former
-    // 4-frame idle/retreat and 6-frame action rows; the same
-    // duration is now redistributed across 8 frames.
-    var FRAME_CYCLES = {
-        battleIdle: 44, fire: 42, water: 42, earth: 42, retreat: 28
-    };
+    var FRAME_CYCLES = { battleIdle: 44 };
     var ELEMENT_COLORS = {
+        none:  { main: '#94b0c2', light: '#f4f4f4', dark: '#566c86', tint: 0x94b0c2 },
         water: { main: '#41a6f6', light: '#73eff7', dark: '#3b5dc9', tint: 0x41a6f6 },
         earth: { main: '#38b764', light: '#a7f070', dark: '#257179', tint: 0x38b764 },
         fire:  { main: '#ef7d57', light: '#ffcd75', dark: '#b13e53', tint: 0xef7d57 }
@@ -129,7 +126,7 @@
     var FIREWORKS_FRAMES = 150;
 
     function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
-    function dominant() { return PixieCore.dominantElement() || 'water'; }
+    function dominant() { return PixieCore.dominantElement() || 'none'; }
 
     function partyMembers() {
         if (typeof $gameParty === 'undefined' || !$gameParty ||
@@ -211,8 +208,8 @@
     Game_PixieBattler.prototype.battlerName = function() {
         return PixieCore.spriteName();
     };
-    Game_PixieBattler.prototype.svRows = function() { return 9; };
-    Game_PixieBattler.prototype.svCols = function() { return 6; };
+    Game_PixieBattler.prototype.svRows = function() { return 5; };
+    Game_PixieBattler.prototype.svCols = function() { return 8; };
     Game_PixieBattler.prototype.attackSkillId = function() {
         return PixieAI.skillId('fire', PixieCore.tier('fire')) ||
             PixieAI.FALLBACK_SKILL_ID;
@@ -334,8 +331,10 @@
             // usable, unless it is the rejected former sheet.
             var desiredBmp = sheetBitmap(desired);
             if (!bitmapUsable(desiredBmp) ||
-                    (desiredBmp.width === CELL * 6 &&
-                     desiredBmp.height === CELL * 9)) {
+                    (desiredBmp.width === 256 &&
+                     desiredBmp.height === 288) ||
+                    (desiredBmp.width === 192 &&
+                     desiredBmp.height === 288)) {
                 return _artCache.art;
             }
         }
@@ -343,9 +342,10 @@
         for (var i = 0; i < names.length; i++) {
             var bmp = sheetBitmap(names[i]);
             if (!bitmapUsable(bmp)) continue;
-            // Former 6-column Pixie sheets are intentionally
-            // rejected instead of being sliced as legacy MV art.
-            if (bmp.width === CELL * 6 && bmp.height === CELL * 9) {
+            // Former Pixie sheets are intentionally rejected
+            // instead of being sliced as legacy MV art.
+            if ((bmp.width === 256 && bmp.height === 288) ||
+                    (bmp.width === 192 && bmp.height === 288)) {
                 continue;
             }
             var kind = 'single';
@@ -477,7 +477,7 @@
     //-----------------------------------------------------------------
     // Sprite_PixieBattle. Root anchor = feet, like battler sprites,
     // so target lines, gauges and anchors resolve identically.
-    // _frame is a 32x64 logical frame (hover body above feet).
+    // _frame is a 48x64 logical frame (hover body above feet).
     //-----------------------------------------------------------------
     function Sprite_PixieBattle() { this.initialize.apply(this, arguments); }
     Sprite_PixieBattle.prototype = Object.create(Sprite.prototype);
@@ -490,7 +490,7 @@
         this._isPixieSprite = true;
         this.anchor.x = 0.5;
         this.anchor.y = 1;
-        this._frame = { x: 0, y: 0, width: 32, height: 64 };
+        this._frame = { x: 0, y: 0, width: 48, height: 64 };
         this.x = this._targetX = pos ? pos.x : 170;
         this.y = this._targetY = pos ? pos.y : 375;
         this._tick = Math.floor(Math.random() * 60);
@@ -657,10 +657,12 @@
         if (ROWS[stateName] != null) this.setActionState(stateName);
     };
     Sprite_PixieBattle.prototype.setActionState = function(element) {
-        this._state = ROWS[element] != null ? element : 'battleIdle';
+        // Battle sprite remains on the east row for every skill;
+        // elemental presentation is particle/dash motion only.
+        this._state = 'battleIdle';
         this._stateFrame = 0;
-        this._currentState = this._state;
-        this._oneShotPlaying = this._state !== 'battleIdle';
+        this._currentState = element || 'idle';
+        this._oneShotPlaying = false;
     };
     Sprite_PixieBattle.prototype.setIdleState = function() {
         this._state = 'battleIdle';
@@ -1058,7 +1060,7 @@
 
         var el = dominant();
         var bob = Math.sin(this._tick * 0.06) * 3;
-        var action = this._state !== 'battleIdle';
+        var action = !!this._castElement;
         var frameCycle = FRAME_CYCLES[this._state] ||
             FRAME_CYCLES.battleIdle;
         this._stateFrame = Math.floor((this._tick % frameCycle) *
@@ -1096,9 +1098,9 @@
             } else {
                 this._body.setFrame(0, 0, art.bitmap.width, art.bitmap.height);
             }
-            this._body.scale.x = 1.6 * bodyScale * this._castBodyScale *
+            this._body.scale.x = bodyScale * this._castBodyScale *
                 this._castFacing;
-            this._body.scale.y = 1.6 * bodyScale * this._castBodyScale;
+            this._body.scale.y = bodyScale * this._castBodyScale;
             this._body.y = -14 + bob;
             this._body.opacity = Math.round(bodyOpacity *
                 this._castBodyOpacity / 255);
@@ -1107,9 +1109,9 @@
             this._fallback.visible = moteT < 1;
             drawProcedural(this._fallback.bitmap, el,
                 this._stateFrame, this._tick, action);
-            this._fallback.scale.x = 1.35 * bodyScale *
+            this._fallback.scale.x = bodyScale *
                 this._castBodyScale * this._castFacing;
-            this._fallback.scale.y = 1.35 * bodyScale *
+            this._fallback.scale.y = bodyScale *
                 this._castBodyScale;
             this._fallback.y = -10 + bob;
             this._fallback.opacity = Math.round(bodyOpacity *

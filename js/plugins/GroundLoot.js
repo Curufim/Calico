@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.1 Ground loot: fake-3D spinning icons, rarity beams, run-over pickup.
+ * @plugindesc v1.2 Ground loot: fake-3D spinning icons, rarity beams, run-over pickup.
  * @author Calico
  *
  * @param Default Anchor Type
@@ -120,17 +120,23 @@
         edgeVisibleSpin: 0.22,
         iconGlowSize: 64,
         iconGlowOpacity: 112,
+        beamTipHeight: 18,
         tiers: {
             white:  { rank: 0, color: '#f4f4f4', core: '#ffffff',
-                width: 10, motes: 0, opacity: 120, ring: false },
+                width: 32, motes: 0, opacity: 150, ring: false,
+                iconGlowSize: 52, iconGlowOpacity: 54 },
             green:  { rank: 1, color: '#a7f070', core: '#f4f4f4',
-                width: 14, motes: 3, opacity: 140, ring: false },
+                width: 32, motes: 3, opacity: 175, ring: false,
+                iconGlowSize: 60, iconGlowOpacity: 82 },
             blue:   { rank: 2, color: '#41a6f6', core: '#73eff7',
-                width: 18, motes: 5, opacity: 160, ring: true },
-            purple: { rank: 3, color: '#5d275d', core: '#ef7d57',
-                width: 24, motes: 8, opacity: 185, ring: true },
+                width: 32, motes: 5, opacity: 200, ring: true,
+                iconGlowSize: 68, iconGlowOpacity: 112 },
+            purple: { rank: 3, color: '#b13e53', core: '#ef7d57',
+                width: 32, motes: 8, opacity: 225, ring: true,
+                iconGlowSize: 76, iconGlowOpacity: 146 },
             yellow: { rank: 4, color: '#ffcd75', core: '#ffffff',
-                width: 32, motes: 12, opacity: 215, ring: true }
+                width: 32, motes: 12, opacity: 245, ring: true,
+                iconGlowSize: 84, iconGlowOpacity: 182 }
         }
     };
 
@@ -395,7 +401,7 @@
     function beamBitmap(tierName) {
         if (_beamBitmaps[tierName]) return _beamBitmaps[tierName];
         var tier = CONFIG.tiers[tierName] || CONFIG.tiers.white;
-        var w = 64, h = CONFIG.beamHeight + 8;
+        var w = 96, h = CONFIG.beamHeight + 8;
         var bmp = new Bitmap(w, h);
         var ctx = bmp._context;
         var cx = w / 2;
@@ -416,10 +422,10 @@
             ctx.fillStyle = grad;
             ctx.beginPath();
             ctx.moveTo(cx, 0);
-            ctx.quadraticCurveTo(cx + half * 0.35, baseY * 0.55,
-                cx + half, baseY);
+            ctx.lineTo(cx + half, CONFIG.beamTipHeight);
+            ctx.lineTo(cx + half, baseY);
             ctx.lineTo(cx - half, baseY);
-            ctx.quadraticCurveTo(cx - half * 0.35, baseY * 0.55, cx, 0);
+            ctx.lineTo(cx - half, CONFIG.beamTipHeight);
             ctx.closePath();
             ctx.fill();
         }
@@ -451,7 +457,7 @@
     function iconGlowBitmap(tierName) {
         if (_iconGlowBitmaps[tierName]) return _iconGlowBitmaps[tierName];
         var tier = CONFIG.tiers[tierName] || CONFIG.tiers.white;
-        var size = CONFIG.iconGlowSize;
+        var size = tier.iconGlowSize || CONFIG.iconGlowSize;
         var center = size / 2;
         var bmp = new Bitmap(size, size);
         var ctx = bmp._context;
@@ -653,7 +659,8 @@
         var glowPulse = 0.92 + Math.sin(frame * 0.045 +
             entry.phase) * 0.08;
         this._iconGlow.y = this._icon.y;
-        this._iconGlow.opacity = Math.round(CONFIG.iconGlowOpacity *
+        this._iconGlow.opacity = Math.round(
+            (this._tier.iconGlowOpacity || CONFIG.iconGlowOpacity) *
             glowPulse * spawnEase * (1 - pickupEase));
         var edgeT = clamp((CONFIG.edgeVisibleSpin - Math.abs(spin)) /
             CONFIG.edgeVisibleSpin, 0, 1);

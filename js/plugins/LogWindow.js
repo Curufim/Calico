@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.0 LogWindow: minimized item-gain log and maximized item/dialogue history.
+ * @plugindesc v1.1 LogWindow: minimized item-gain log and maximized item/dialogue history.
  * @author Calico
  *
  * @help
@@ -54,13 +54,19 @@
         maximizedWidthRatio: 0.70,
         maximizedHeightRatio: 0.70,
         desaturation: 0.85,
-        transitionFrames: 12,
+        transitionFrames: 24,
+        buttonPressFrames: 12,
         background: 'rgba(38,43,68,0.72)',
         maximizedBackground: 'rgba(38,43,68,0.92)',
         border: 'rgba(244,244,244,0.28)',
         text: '#f4f4f4',
         mutedText: '#94b0c2',
-        scrollbar: '#94b0c2'
+        scrollbar: '#94b0c2',
+        eventName: '#ffcd75',
+        beamColors: {
+            white: '#f4f4f4', green: '#a7f070', blue: '#41a6f6',
+            purple: '#ef7d57', yellow: '#ffcd75'
+        }
     };
 
     if (typeof Input !== 'undefined' && Input.keyMapper &&
@@ -84,6 +90,30 @@
     }
     function screenW() { return Graphics.boxWidth || 960; }
     function screenH() { return Graphics.boxHeight || 540; }
+    function beamName(value) {
+        var names = ['white', 'green', 'blue', 'purple', 'yellow'];
+        if (typeof value === 'number' && value >= 1 && value <= 5) {
+            return names[value - 1];
+        }
+        value = String(value || '').toLowerCase();
+        return CONFIG.beamColors[value] ? value : 'white';
+    }
+    function beamOfItem(item) {
+        var note = item && item.note ? String(item.note) : '';
+        var match = note.match(
+            /\$beam\s*:\s*(white|green|blue|purple|yellow|[1-5])(?![\w])/i);
+        if (!match) return 'white';
+        return beamName(/^[1-5]$/.test(match[1]) ?
+            Number(match[1]) : match[1]);
+    }
+    function beamColor(entry) {
+        return CONFIG.beamColors[beamName(entry && entry.beam)] ||
+            CONFIG.text;
+    }
+    function smootherStep(t) {
+        t = clamp(t, 0, 1);
+        return t * t * t * (t * (t * 6 - 15) + 10);
+    }
 
     function sanitizeEntry(entry) {
         if (!entry || typeof entry !== 'object') return null;
@@ -91,7 +121,8 @@
             return {
                 type: 'item',
                 name: String(entry.name || ''),
-                quantity: Math.max(1, Math.floor(Number(entry.quantity) || 1))
+                quantity: Math.max(1, Math.floor(Number(entry.quantity) || 1)),
+                beam: beamName(entry.beam)
             };
         }
         if (entry.type === 'dialogue') {
@@ -134,7 +165,8 @@
         if (showMinimized && entry.type === 'item') {
             _pendingItems.push({
                 name: entry.name,
-                quantity: entry.quantity
+                quantity: entry.quantity,
+                beam: entry.beam
             });
         }
         var sprite = currentLogSprite();
@@ -142,9 +174,9 @@
         return entry;
     }
 
-    function addItem(name, quantity) {
+    function addItem(name, quantity, beam) {
         return addEntry({
-            type: 'item', name: name, quantity: quantity
+            type: 'item', name: name, quantity: quantity, beam: beam
         }, true);
     }
 
@@ -173,7 +205,7 @@
         _LogWindow_Game_Party_gainItem.call(this, item, amount, includeEquip);
         if (!item || _suppressGainDepth > 0 || !(amount > 0)) return;
         var gained = this.numItems(item) - before;
-        if (gained > 0) addItem(item.name || '', gained);
+        if (gained > 0) addItem(item.name || '', gained, beamOfItem(item));
     };
 
     var _LogWindow_Game_Actor_tradeItemWithParty =
@@ -247,6 +279,7 @@
         this._panelDirty = true;
         this._buttonHover = false;
         this._buttonPressed = false;
+        this._buttonPressFrame = CONFIG.buttonPressFrames;
         this._inputGuardFrames = 0;
         this._activeEntries = [];
         this._entryPool = [];
@@ -321,11 +354,23 @@
     };
 
     Sprite_LogWindow.prototype._layout = function() {
+        var pressT = clamp(this._buttonPressFrame /
+            CONFIG.buttonPressFrames, 0, 1);
+        var pressOffset = Math.sin(pressT * Math.PI) * 3;
         this._button.x = this._buttonX();
-        this._button.y = this._buttonY() +
-            (this._buttonPressed ? 3 : (this._buttonHover ? -2 : 0));
+        this._button.y = this._buttonY() + pressOffset +
+            (this._buttonPressed ? 3 :
+                (this._buttonHover ? -2 : 0));
+        var fadeOpacity = this._scene && this._scene._fadeSprite ?
+            this._scene._fadeSprite.opacity : 0;
+        this._button.opacity = clamp(255 - fadeOpacity, 0, 255);
         this._panel.x = Math.round(screenW() / 2);
-        this._panel.y = Math.round(screenH() / 2);
+        if (this._transition === 0) {
+            this._panel.y = Math.round(screenH() / 2);
+        }
+    };
+    Sprite_LogWindow.prototype._animateButtonPress = function() {
+        this._buttonPressFrame = 0;
     };
 
     Sprite_LogWindow.prototype._refreshButtonIcon = function() {
@@ -365,7 +410,7 @@
         ctx.fillStyle = CONFIG.background;
         ctx.fillRect(0, 0, bmp.width, bmp.height);
         ctx.font = CONFIG.fontSize + 'px GameFont, sans-serif';
-        ctx.fillStyle = CONFIG.text;
+        ctx.fillStyle = beamColor(entry);
         ctx.textBaseline = 'middle';
         ctx.textAlign = 'left';
         ctx.fillText(this._truncateName(entry.name),
@@ -522,14 +567,26 @@
                     type: 'item',
                     name: entry.name,
                     quantity: entry.quantity,
+                    beam: entry.beam,
                     entryEnd: true
                 });
             } else {
                 var prefix = entry.eventName ? entry.eventName + ': ' : '';
-                var wrapped = this._wrapText(prefix + entry.text, textWidth);
+                var bmp = this._measureBitmap;
+                bmp.fontSize = CONFIG.maximizedFontSize;
+                var prefixWidth = prefix ?
+                    bmp.measureTextWidth(prefix) : 0;
+                var first = this._wrapText(entry.text,
+                    Math.max(40, textWidth - prefixWidth));
+                var wrapped = [first.shift() || ''];
+                if (first.length) {
+                    wrapped = wrapped.concat(this._wrapText(
+                        first.join(' '), textWidth));
+                }
                 for (var j = 0; j < wrapped.length; j++) {
                     lines.push({
                         type: 'dialogue',
+                        eventName: j === 0 ? entry.eventName : '',
                         text: wrapped[j],
                         entryEnd: j === wrapped.length - 1
                     });
@@ -574,15 +631,22 @@
                 start + visible); i++) {
             var line = this._lines[i];
             if (line.type === 'item') {
-                ctx.fillStyle = CONFIG.text;
+                ctx.fillStyle = beamColor(line);
                 ctx.textAlign = 'left';
                 ctx.fillText(this._truncateName(line.name), 24, y);
                 ctx.textAlign = 'right';
                 ctx.fillText(line.quantity + 'x', bmp.width - 36, y);
             } else {
-                ctx.fillStyle = CONFIG.text;
                 ctx.textAlign = 'left';
-                ctx.fillText(line.text, 24, y);
+                var x = 24;
+                if (line.eventName) {
+                    var prefix = line.eventName + ': ';
+                    ctx.fillStyle = CONFIG.eventName;
+                    ctx.fillText(prefix, x, y);
+                    x += ctx.measureText(prefix).width;
+                }
+                ctx.fillStyle = CONFIG.text;
+                ctx.fillText(line.text, x, y);
             }
             y += CONFIG.maximizedLineHeight +
                 (line.entryEnd ? CONFIG.maximizedEntryGap : 0);
@@ -658,6 +722,7 @@
 
     Sprite_LogWindow.prototype.open = function() {
         if (this._open && this._transition >= 0) return;
+        this._animateButtonPress();
         this._open = true;
         this._transition = 1;
         this._transitionFrame = 0;
@@ -684,6 +749,7 @@
 
     Sprite_LogWindow.prototype.close = function() {
         if (!this._open || this._transition < 0) return;
+        this._animateButtonPress();
         this._transition = -1;
         this._transitionFrame = 0;
         this._inputGuardFrames = CONFIG.transitionFrames;
@@ -787,6 +853,9 @@
     Sprite_LogWindow.prototype.update = function() {
         Sprite.prototype.update.call(this);
         if (this._inputGuardFrames > 0) this._inputGuardFrames--;
+        if (this._buttonPressFrame < CONFIG.buttonPressFrames) {
+            this._buttonPressFrame++;
+        }
         this._refreshButtonIcon();
         if (this._open) {
             this._buttonHover = this._pointerOverButton();
@@ -794,21 +863,26 @@
             this._updateOpenInput();
             if (this._transition !== 0) {
                 this._transitionFrame++;
-                var t = easeOutCubic(this._transitionFrame /
+                var t = smootherStep(this._transitionFrame /
                     CONFIG.transitionFrames);
                 if (this._transition > 0) {
                     this._desatAmount = CONFIG.desaturation * t;
                     this._panel.opacity = Math.round(255 * t);
+                    this._panel.y = Math.round(screenH() / 2 +
+                        (1 - t) * 12);
                     if (this._transitionFrame >= CONFIG.transitionFrames) {
                         this._transition = 0;
                         this._desatAmount = CONFIG.desaturation;
                         this._panel.opacity = 255;
+                        this._panel.y = Math.round(screenH() / 2);
                     }
                 } else {
-                    var closeT = easeInCubic(this._transitionFrame /
+                    var closeT = smootherStep(this._transitionFrame /
                         CONFIG.transitionFrames);
                     this._desatAmount = CONFIG.desaturation * (1 - closeT);
                     this._panel.opacity = Math.round(255 * (1 - closeT));
+                    this._panel.y = Math.round(screenH() / 2 +
+                        closeT * 10);
                     if (this._transitionFrame >= CONFIG.transitionFrames) {
                         this._open = false;
                         this._transition = 0;

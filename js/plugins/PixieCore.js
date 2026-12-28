@@ -41,7 +41,9 @@
  * Dominant element / sprite variant:
  *   Highest allocated points wins. On a tie, the element whose
  *   point was spent last wins; otherwise water > earth > fire.
- *   Sprite names are pixie (base) and pixie_<element> (variant).
+ *   With no allocated points there is no dominant element and
+ *   the base pixie sprite is used. Otherwise sprite names are
+ *   pixie_<element> (variant).
  *
  * Action priority:
  *   Only allocated elements (points > 0) can act. Power and
@@ -256,6 +258,7 @@
     }
 
     function dominantElement() {
+        if (pointsSpent() <= 0) return null;
         var bestPoints = -1;
         var i, element, points;
         for (i = 0; i < ELEMENTS.length; i++) {
@@ -486,7 +489,10 @@
 
         dominantElement: dominantElement,
         spriteVariant: dominantElement,
-        spriteName: function() { return 'pixie_' + dominantElement(); },
+        spriteName: function() {
+            var element = dominantElement();
+            return element ? 'pixie_' + element : 'pixie';
+        },
         baseSpriteName: function() { return 'pixie'; },
         charge: function(element) {
             var key = normalizeElement(element);

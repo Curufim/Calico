@@ -1193,6 +1193,11 @@
     };
     Sprite_DashPlumes.prototype.update = function() {
         Sprite.prototype.update.call(this);
+        var scene = this.parent;
+        var fadeOpacity = scene && scene._fadeSprite ?
+            scene._fadeSprite.opacity : 0;
+        this.opacity = Math.max(0, Math.min(255,
+            255 - fadeOpacity));
         ensureState($gamePlayer);
         var charges = $gamePlayer._bmCharges;
         if (charges < this._lastCharges) {

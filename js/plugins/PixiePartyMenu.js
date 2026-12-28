@@ -26,10 +26,11 @@
  *   img/characters/pixie_water.png    dominant water variant
  *   img/characters/pixie_earth.png    dominant earth variant
  *   img/characters/pixie_fire.png     dominant fire variant
- * The Pixie sheet is 256x288: 32x32 cells, 8 columns x 9 rows,
+ * The Pixie sheet is 384x240: 48x48 cells, 8 columns x 5 rows,
  * 8 frames per row; the first south-facing frame renders here.
- * The former 192x288 Pixie sheet is not accepted. A 32x32 image
- * renders whole. A standard MV character sheet renders its
+ * With no allocated points the base pixie sheet is used.
+ * Former Pixie sheets are not accepted. A 48x48 image renders
+ * whole. A standard MV character sheet renders its
  * first south-facing frame. Missing art uses a procedural
  * placeholder; locked state renders a silhouette.
  */
@@ -113,6 +114,7 @@
 
     function dominantFor(points, lastAllocated) {
         points = clonePoints(points);
+        if (spentFor(points) <= 0) return null;
         var best = -1;
         var i, element;
         for (i = 0; i < ELEMENTS.length; i++) {
@@ -367,14 +369,17 @@
 
     PixieVisual.prototype._desiredSpriteName = function() {
         if (!this._unlocked) return 'pixie';
-        return 'pixie_' + dominantFor(this._points,
+        var element = dominantFor(this._points,
             this._lastAllocated);
+        return element ? 'pixie_' + element : 'pixie';
     };
 
     PixieVisual.prototype._drawFallback = function(element, unlocked) {
         var bmp = this.fallback.bitmap;
         var ctx = bmp._context;
-        var info = ELEMENT_INFO[element] || ELEMENT_INFO.water;
+        var info = ELEMENT_INFO[element] || {
+            color: '#94b0c2', light: '#f4f4f4', dark: '#566c86'
+        };
         bmp.clear();
         ctx.save();
         ctx.translate(26, 22);
@@ -438,15 +443,16 @@
         if (!this._spriteReady || force) {
             this._spriteReady = true;
             var frameW, frameH, frameX = 0, frameY = 0;
-            if (bmp.width === 32 && bmp.height === 32) {
-                frameW = 32; frameH = 32;
-            } else if (bmp.width === 256 && bmp.height === 288) {
-                // Pixie sheet contract: 32x32 cells, 8x9.
-                frameW = 32; frameH = 32;
-            } else if (bmp.width === 192 && bmp.height === 288) {
-                // Former 6-column Pixie sheet: no compatibility.
-                // Reject it here instead of slicing it as a
-                // legacy MV sheet into a cut-off 16x36 frame.
+            if (bmp.width === 48 && bmp.height === 48) {
+                frameW = 48; frameH = 48;
+            } else if (bmp.width === 384 && bmp.height === 240) {
+                // Pixie sheet contract: 48x48 cells, 8x5.
+                frameW = 48; frameH = 48;
+            } else if ((bmp.width === 256 && bmp.height === 288) ||
+                    (bmp.width === 192 && bmp.height === 288)) {
+                // Former Pixie sheets: no compatibility.
+                // Reject them here instead of slicing them as a
+                // legacy MV sheet into a cut-off frame.
                 this.centerSprite.visible = false;
                 this.fallback.visible = true;
                 return;
@@ -465,8 +471,8 @@
             }
             this.centerSprite.bitmap = bmp;
             this.centerSprite.setFrame(frameX, frameY, frameW, frameH);
-            var fit = Math.min(1, 32 / Math.max(frameW, frameH));
-            if (frameW <= 32 && frameH <= 32) fit = 1;
+            var fit = Math.min(1, 48 / Math.max(frameW, frameH));
+            if (frameW <= 48 && frameH <= 48) fit = 1;
             this.centerSprite.scale.x = fit * this.scale;
             this.centerSprite.scale.y = fit * this.scale;
             if (this._unlocked) {
@@ -578,9 +584,10 @@
 
     PixieBlock.prototype.tooltipText = function() {
         if (!PC.isUnlocked()) return '??? · A companion yet to be found';
-        return 'Pixie · ' + ELEMENT_INFO[
-            dominantFor(this.points, this.lastAllocated)].label +
-            ' dominant · Open allocation';
+        var element = dominantFor(this.points, this.lastAllocated);
+        return element ? 'Pixie · ' + ELEMENT_INFO[element].label +
+            ' dominant · Open allocation' :
+            'Pixie · No element allocated · Open allocation';
     };
 
     PixieBlock.prototype.update = function() {

@@ -503,9 +503,10 @@
             }
             return text;
         }
-        return 'Pixie · ' + ELEMENT_INFO[
-            PM.dominantFor(this.stagedPoints, this.stagedLast)].label +
-            ' dominant';
+        var element = PM.dominantFor(this.stagedPoints,
+            this.stagedLast);
+        return element ? 'Pixie · ' + ELEMENT_INFO[element].label +
+            ' dominant' : 'Pixie · No element allocated';
     };
 
     PixieSubMenuController.prototype._resetTooltip = function() {

@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.5 PixieMap: elastic arc-following map pixie, idle roaming/looping, hide/show sequences, directional state sheet, Y-sorted layer, glow/glitter/trail, cutscene visibility, discovery hooks.
+ * @plugindesc v1.6 PixieMap: elastic arc-following map pixie, idle roaming/looping, hide/show sequences, directional state sheet, Y-sorted layer, glow/glitter/trail, cutscene visibility, discovery hooks.
  * @author
  *
  * @help
@@ -16,16 +16,15 @@
  *   img/characters/pixie_water.png    dominant water
  *   img/characters/pixie_earth.png    dominant earth
  *   img/characters/pixie_fire.png     dominant fire
- * Accepted format: 32x32 cells, 8 columns x 9 rows (256x288),
+ * Accepted format: 48x48 cells, 8 columns x 5 rows (384x240),
  * anchor center-bottom. Every row has 8 frames. Rows:
- *   0 map south        1 map north
- *   2 map west         3 map east
- *   4 battle idle side (reserved for PixieBattle)
- *   5 fire action      6 water action   7 earth action
- *   8 retreat
- * The former 192x288 Pixie sheet is not accepted. A single
- * 32x32 image and legacy MV character sheets also load (south
- * frame) so placeholder art works before the full sheet.
+ *   0 map south        1 map east
+ *   2 map west         3 map north
+ *   4 battle east (reserved for PixieBattle)
+ * Former Pixie sheets are not accepted. A single 48x48 image
+ * and legacy MV character sheets also load (south frame) so
+ * placeholder art works before the full sheet.
+ * With no allocated points the base pixie sheet is used.
  * Missing variant art falls back to base art, then to a procedural
  * four-wing pixie tinted by dominant element. Variant changes
  * crossfade. Bitmap.load is used directly so missing optional art
@@ -103,17 +102,17 @@
         throw new Error('PixieMap requires PixieCore (load PixieCore.js first)');
     }
 
-    var CELL = 32;
+    var CELL = 48;
     var ROWS = {
-        south: 0, north: 1, west: 2, east: 3,
-        battleIdle: 4, fire: 5, water: 6, earth: 7, retreat: 8
+        south: 0, east: 1, west: 2, north: 3, battle: 4
     };
     var SHEET_COLUMNS = 8;
-    var SHEET_ROWS = 9;
+    var SHEET_ROWS = 5;
     var FRAME_COUNT = 8;
     var FRAME_CYCLE = 24; // unchanged 4-frame x 6f cycle duration
-    var FRAME_COUNTS = [8, 8, 8, 8, 8, 8, 8, 8, 8];
+    var FRAME_COUNTS = [8, 8, 8, 8, 8];
     var ELEMENT_COLORS = {
+        none:  { main: '#94b0c2', light: '#f4f4f4', dark: '#566c86' },
         water: { main: '#41a6f6', light: '#73eff7', dark: '#3b5dc9' },
         earth: { main: '#38b764', light: '#a7f070', dark: '#257179' },
         fire:  { main: '#ef7d57', light: '#ffcd75', dark: '#b13e53' }
@@ -161,7 +160,7 @@
     function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 
     function element() {
-        return PixieCore.dominantElement() || 'water';
+        return PixieCore.dominantElement() || 'none';
     }
 
     function sheetBitmap(name) {
@@ -182,7 +181,7 @@
 
     // Resolve desired variant art, then base art, then null
     // (procedural fallback). Returns {bitmap, name, kind} where
-    // kind is 'sheet' (accepted 8x9), 'single', or 'legacy'.
+    // kind is 'sheet' (accepted 8x5), 'single', or 'legacy'.
     // Successful resolution is cached by desired sprite name;
     // bitmap identity/dimensions validate the cache each frame.
     function resolveArt() {
@@ -197,8 +196,10 @@
             // usable, unless it is the rejected former sheet.
             var desiredBmp = sheetBitmap(desired);
             if (!bitmapUsable(desiredBmp) ||
-                    (desiredBmp.width === CELL * 6 &&
-                     desiredBmp.height === CELL * 9)) {
+                    (desiredBmp.width === 256 &&
+                     desiredBmp.height === 288) ||
+                    (desiredBmp.width === 192 &&
+                     desiredBmp.height === 288)) {
                 return _artCache.art;
             }
         }
@@ -206,9 +207,10 @@
         for (var i = 0; i < names.length; i++) {
             var bmp = sheetBitmap(names[i]);
             if (!bitmapUsable(bmp)) continue;
-            // Former 6-column Pixie sheets are intentionally
-            // rejected instead of being sliced as legacy MV art.
-            if (bmp.width === CELL * 6 && bmp.height === CELL * 9) {
+            // Former Pixie sheets are intentionally rejected
+            // instead of being sliced as legacy MV art.
+            if ((bmp.width === 256 && bmp.height === 288) ||
+                    (bmp.width === 192 && bmp.height === 288)) {
                 continue;
             }
             var kind = null;
@@ -1523,7 +1525,7 @@
         }
         if (_retreat) {
             _retreat.frame++;
-            row = ROWS.retreat;
+            row = ROWS.battle;
             rise = _retreat.frame * 1.6;
             this._opacity = clamp(255 -
                 _retreat.frame * (255 / 60), 0, 255);
