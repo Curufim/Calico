@@ -100,7 +100,11 @@
         staggeredExtraFrames: 36, // longer than weak/resist popups
         staggeredSlidePixels: 28, // short left slide during fade-out
         spriteFlashFrames: 48, // white flash on staggered enemy sprite
-        spriteFlashPeakAlpha: 220
+        spriteFlashPeakAlpha: 220,
+        breakHitStopFrames: 8,
+        breakSlowFrames: 30, // real frames held at breakSlowScale
+        breakSlowScale: 0.35,
+        breakSlowRecoveryFrames: 18 // ease scale back to 1
     };
     // ============================================================
 
@@ -464,6 +468,61 @@
             spr._staggerPulseTint = false;
         }
     }
+    function triggerBreakSlowMotion(scene) {
+        if (!scene) return;
+        if (scene.triggerHitStop) {
+            scene.triggerHitStop(CONFIG.breakHitStopFrames);
+        }
+        var slow = scene._staggerSlowMotion;
+        if (!slow) {
+            slow = scene._staggerSlowMotion = {
+                holdFrames: 0, recoveryFrames: 0, accumulator: 0
+            };
+        }
+        // A second break refreshes the effect instead of stacking
+        // durations or slowing below the configured scale.
+        slow.holdFrames = Math.max(slow.holdFrames,
+            Math.max(0, Math.floor(CONFIG.breakSlowFrames) || 0));
+        slow.recoveryFrames = Math.max(0,
+            Math.floor(CONFIG.breakSlowRecoveryFrames) || 0);
+        slow.accumulator = Math.min(slow.accumulator, 0.999);
+    }
+    function staggerSlowScale(scene) {
+        var slow = scene && scene._staggerSlowMotion;
+        if (!slow) return 1;
+        var floor = Math.max(0.05, Math.min(1,
+            Number(CONFIG.breakSlowScale) || 1));
+        if (slow.holdFrames > 0) return floor;
+        var recovery = Math.max(0,
+            Math.floor(CONFIG.breakSlowRecoveryFrames) || 0);
+        if (slow.recoveryFrames > 0 && recovery > 0) {
+            var t = 1 - slow.recoveryFrames / recovery;
+            var eased = 1 - Math.pow(1 - t, 3);
+            return floor + (1 - floor) * eased;
+        }
+        return 1;
+    }
+    function advanceStaggerSlowMotion(scene) {
+        var slow = scene && scene._staggerSlowMotion;
+        if (!slow || (slow.holdFrames <= 0 &&
+                slow.recoveryFrames <= 0)) return true;
+        // Existing hit-stop owns the first real frames. Slow time
+        // starts only after it drains, preserving 8f freeze + 30f
+        // at 0.35x + eased recovery.
+        if (scene.isHitStopActive && scene.isHitStopActive()) {
+            return true;
+        }
+        var scale = staggerSlowScale(scene);
+        if (slow.holdFrames > 0) slow.holdFrames--;
+        else if (slow.recoveryFrames > 0) slow.recoveryFrames--;
+        slow.accumulator += scale;
+        if (slow.accumulator < 1) return false;
+        slow.accumulator -= 1;
+        if (slow.holdFrames <= 0 && slow.recoveryFrames <= 0) {
+            slow.accumulator = 0;
+        }
+        return true;
+    }
     function startBreak(scene, enemy) {
         if (!enemy || enemy.hp <= 0 ||
                 (enemy.isDead && enemy.isDead())) return;
@@ -476,6 +535,7 @@
         st.thresholdValue = rollThreshold(enemy);
         enemy._charge = 0;
         playBreakSe();
+        triggerBreakSlowMotion(scene);
         var gauge = gaugeFor(scene, enemy);
         if (gauge && gauge._staggerFx) {
             gauge._staggerFx.flash = CONFIG.breakFlashFrames;
@@ -938,7 +998,12 @@
 
         var _BS_update = Scene_Battle.prototype.update;
         Scene_Battle.prototype.update = function() {
-            _BS_update.call(this);
+            // Battle simulation/children advance at the stagger
+            // time scale. Weak/resist/staggered text remains
+            // real-time so the break callout stays readable.
+            if (advanceStaggerSlowMotion(this)) {
+                _BS_update.call(this);
+            }
             updatePopups();
         };
         var _BS_terminate = Scene_Battle.prototype.terminate;
@@ -1007,6 +1072,17 @@
         },
         discover: function(enemyId) {
             discovered[String(enemyId)] = true;
+        },
+        slowMotionState: function(scene) {
+            var slow = scene && scene._staggerSlowMotion;
+            return {
+                active: !!(slow && (slow.holdFrames > 0 ||
+                    slow.recoveryFrames > 0)),
+                scale: staggerSlowScale(scene),
+                holdFrames: slow ? slow.holdFrames : 0,
+                recoveryFrames: slow ? slow.recoveryFrames : 0,
+                accumulator: slow ? slow.accumulator : 0
+            };
         },
         discoveredIds: function() {
             var out = [];

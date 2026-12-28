@@ -92,9 +92,12 @@
  * and grants no elemental charge.
  *
  * Restrictions are authored in the skill note. All listed
- * restrictions must pass. Unknown $pixie_ tags fail closed
- * (ability skipped, previous tier tried) so typos cannot make
- * a restricted ability fire unconditionally.
+ * restrictions must pass. Presentation tags
+ * $pixie_beneficial_dash, $pixie_fire_dash, and
+ * $pixie_chain_heal are not restrictions. Other unknown
+ * $pixie_ tags fail closed (ability skipped, previous tier
+ * tried) so typos cannot make a restricted ability fire
+ * unconditionally.
  *   $pixie_min_charge:N        element charge >= N
  *   $pixie_max_charge:N        element charge <= N
  *   $pixie_charge:N            element charge == N
@@ -307,6 +310,14 @@
         pixie_dead_ally: 'deadAlly',
         pixie_no_dead_ally: 'noDeadAlly'
     };
+    // Presentation hookups share the $pixie_ namespace but do
+    // not restrict ability validity. Keep this allowlist exact:
+    // unrecognized $pixie_ tags still fail closed below.
+    var PRESENTATION_TAGS = {
+        pixie_beneficial_dash: true,
+        pixie_fire_dash: true,
+        pixie_chain_heal: true
+    };
 
     function parseRestrictions(skill) {
         var note = (skill && skill.note) || '';
@@ -315,8 +326,9 @@
         var match;
         while ((match = re.exec(note)) !== null) {
             var tag = match[1].toLowerCase();
-            if (tag === 'pixie_cooldown') {
-                continue; // cooldown authoring, not a restriction
+            if (tag === 'pixie_cooldown' ||
+                    PRESENTATION_TAGS[tag]) {
+                continue; // authoring/presentation, not a restriction
             } else if (FLAG_TAGS[tag]) {
                 restrictions.push({ key: FLAG_TAGS[tag], value: true });
             } else if (RESTRICTION_TAGS[tag]) {
