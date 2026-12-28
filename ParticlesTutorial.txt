@@ -1889,9 +1889,38 @@ targetPlantBaseY:y}); audio:false silences Wind/Saint/Heal.
 Authored $multihit is ignored; BattleEngine queues the revive
 at 294f.
 
+pixie_prismatic_barrage (126f, launches 24/42/60f, impacts
+42/60/78f, overlay/screen, add):
+Skill hookup: $pixie_prismatic_barrage on the fire tier-2
+damage skill. Pixie does not dash; she stays home and turns
+into a slightly larger white pulsing orb with a thick
+spinning prismatic border flashing red/blue/green. Three
+pointy lance missiles launch staggered by 18f. At each
+launch BattleEngine polls the currently living enemies and
+chooses one uniformly at random, so shots may split across
+targets or repeat on the same target; an enemy killed by an
+earlier shot is excluded from later polls. Fire, water and
+earth are shuffled, one element per shot. Each missile
+travels 18f on a shallow arc and paints a long seamless
+tapered brush tail joined under the point, ending in an
+element-colored burst and rings. Each impact deals one
+third of the skill formula with that shot element rate,
+stagger relation and damage-number color; database effects
+apply once per distinct target on its first impact.
+Authored $multihit is ignored.
+Manual: ParticlePresets.spawn('pixie_prismatic_barrage',
+homeX, homeY, {space:'screen',
+targets:[{x:x1,y:y1},{x:x2,y:y2},{x:x3,y:y3}]});
+one target point repeats for all three manual shots;
+elements:['fire','water','earth'] fixes manual order,
+otherwise it is shuffled. audio:false silences cues.
+pixie_prismatic_missile is the single-shot component used
+by BattleEngine after each launch-time target poll.
+
 No $multihit authoring needed for these tags; BattleEngine
 queues dash effects at 42f and chain heals on arrival.
-$multihit is ignored on $pixie_chain_heal. Untagged Pixie
+$multihit is ignored on $pixie_chain_heal and
+$pixie_prismatic_barrage. Untagged Pixie
 skills use only their database animation.
 Pixie charge: damage/heal +100% per charge; status effects
 gain +1 duration turn per charge. Allocated abilities with

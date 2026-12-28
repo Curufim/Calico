@@ -67,6 +67,9 @@
  *   $pixie_chain_heal      (42f first arrival, then 8f zaps
  *                           every 20f; reform/settle 48f
  *                           after a 30f residue delay)
+ *   $pixie_prismatic_barrage (126f; stationary prismatic orb,
+ *                           missile launches 24/42/60f,
+ *                           impacts 42/60/78f)
  * Pixie backs away facing opposite the first target, shoots
  * rapidly to it leaving a long element-colored tail, bursts
  * in a small element explosion, waits as residue, then
@@ -750,7 +753,9 @@
                 element !== 'fire' && element !== 'none') {
             element = preset === 'pixie_revive' ? 'earth' :
                 preset === 'pixie_chain_heal' ? 'water' :
-                preset === 'pixie_fire_dash' ? 'fire' : 'none';
+                preset === 'pixie_fire_dash' ||
+                preset === 'pixie_prismatic_barrage' ?
+                'fire' : 'none';
         }
         this._castElement = element;
         this._castPreset = preset;
@@ -767,6 +772,7 @@
             this._castChainHitFrames[
                 this._castChainHitFrames.length - 1] : 42;
         this._castDuration = preset === 'pixie_revive' ? 378 :
+            preset === 'pixie_prismatic_barrage' ? 126 :
             Math.max(120, lastHit + 78);
         this._castOffsetX = 0;
         this._castOffsetY = 0;
@@ -789,6 +795,9 @@
                     isFinite(Number(opts.targetPlantBaseY))) {
                 presetOpts.targetPlantBaseY =
                     Number(opts.targetPlantBaseY);
+            }
+            if (preset === 'pixie_prismatic_barrage') {
+                presetOpts.orbOnly = true;
             }
             if (this._castChainPoints) {
                 presetOpts.targets = this._castChainPoints;
@@ -823,7 +832,41 @@
         this._castBodyScale = 1;
         this._castBodyOpacity = 255;
         this._castMoteOpacity = 0;
-        if (frame <= 22) {
+        if (this._castPreset ===
+                'pixie_prismatic_barrage') {
+            this._castOffsetX = 0;
+            this._castOffsetY =
+                -Math.sin(Math.min(1, frame / 84) *
+                    Math.PI) * 5;
+            this._castFacing = 1;
+            if (frame <= 18) {
+                var collapseT = frame / 18;
+                var collapseE = collapseT * collapseT *
+                    (3 - 2 * collapseT);
+                this._castBodyScale =
+                    1 - collapseE * 0.88;
+                this._castBodyOpacity = Math.round(
+                    255 * (1 - collapseE));
+            } else if (frame <= 84) {
+                this._castBodyScale = 0.12;
+                this._castBodyOpacity = 0;
+            } else if (frame <= 114) {
+                var reformT = (frame - 84) / 30;
+                var reformE = reformT * reformT *
+                    (3 - 2 * reformT);
+                this._castOffsetY =
+                    -Math.sin(reformT * Math.PI) * 10;
+                this._castBodyScale =
+                    0.18 + reformE * 0.82;
+                this._castBodyOpacity =
+                    Math.round(255 * reformE);
+            } else {
+                var settleT = (frame - 114) / 12;
+                this._castOffsetY =
+                    -Math.sin(settleT * Math.PI) * 4 *
+                    (1 - settleT);
+            }
+        } else if (frame <= 22) {
             // Backtrack, facing opposite the target.
             var bt = frame / 22;
             var be = 1 - Math.pow(1 - bt, 3);
@@ -1488,6 +1531,13 @@
                                             })
                                 });
                         }
+                    } else if (pixiePreset.name ===
+                            'pixie_prismatic_barrage') {
+                        action._pixiePresentationFrames = 126;
+                        spr.startCastMotion(element,
+                            spr._targetX, spr._targetY, {
+                                preset: pixiePreset.name
+                            });
                     } else {
                         var dashTarget =
                             lowestHp(action.targets || []);

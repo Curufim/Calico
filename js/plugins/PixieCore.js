@@ -48,7 +48,9 @@
  * Action priority:
  *   Only allocated elements (points > 0) can act. Power and
  *   frequency are separate: score is tier weight (1/2/3) +
- *   charge x2, never spent points (1/3/6). Ties resolve
+ *   charge x2 + 1 when PixieAI's selected valid skill for
+ *   that element has an authored cooldown, never spent
+ *   points (1/3/6). Ties resolve
  *   water > earth > fire. Anti-repeat removes the previous
  *   element when another valid allocated action is available;
  *   it may repeat when it is the only allocated element or all
@@ -275,7 +277,7 @@
         return 'water';
     }
 
-    function actionDescriptor(element) {
+    function actionDescriptor(element, scoreBonus) {
         if (!element) {
             return {
                 element: null,
@@ -283,20 +285,24 @@
                 tier: 0,
                 charge: 0,
                 empowered: false,
+                scoreBonus: 0,
                 score: 0
             };
         }
         var charge = _state.charges[element];
+        var tierWeight = tierForPoints(_state.points[element]);
+        var bonus = Number(scoreBonus) || 0;
         return {
             element: element,
             action: element,
-            tier: tierForPoints(_state.points[element]),
+            tier: tierWeight,
                 points: _state.points[element],
             charge: charge,
             empowered: charge > 0,
             multiplier: 1 + charge,
-            tierWeight: tierForPoints(_state.points[element]),
-            score: tierForPoints(_state.points[element]) + charge * 2
+            tierWeight: tierWeight,
+            scoreBonus: bonus,
+            score: tierWeight + charge * 2 + bonus
         };
     }
 
@@ -325,11 +331,13 @@
         options = options || {};
         var invalid = elementSet(options.invalidElements ||
             options.excludeElements);
+        var scoreBonuses = options.scoreBonuses || {};
         var queue = [];
         for (var i = 0; i < ELEMENTS.length; i++) {
             var element = ELEMENTS[i];
             if (_state.points[element] > 0 && !invalid[element]) {
-                queue.push(actionDescriptor(element));
+                queue.push(actionDescriptor(element,
+                    scoreBonuses[element]));
             }
         }
         queue.sort(function(a, b) {

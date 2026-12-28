@@ -107,6 +107,7 @@
  * impact_spark, heal_motes, guard_spark, death_residue,
  * residue_heal, soul_departure, pixie_beneficial_dash,
  * pixie_fire_dash, pixie_chain_heal, pixie_revive,
+ * pixie_prismatic_barrage, pixie_prismatic_missile,
  * pixie_mote_evaporate, pixie_fireworks, pixie_hide, pixie_show,
  * pixie_loop. The pixie battle presets are battle-end residue:
  * defeat waits 20f in PixieBattle, then the sprite collapses
@@ -171,6 +172,23 @@
  * Manual: ParticlePresets.spawn('pixie_revive', homeX, homeY,
  * {space:'screen', element:'earth', targetX:x, targetY:y});
  * audio:false silences Wind/Saint/Heal cues.
+ * pixie_prismatic_barrage is the fire tier-2 sequence
+ * (126f): Pixie stays home, collapses into a larger white
+ * pulsing orb with a thick spinning red/blue/green border,
+ * and launches pointy brush missiles at 24/42/60f. Each
+ * missile travels 18f on a shallow arc, painting a seamless
+ * tapered element tail joined under its lance head, then
+ * bursts with an element ring at 42/60/78f. BattleEngine
+ * polls living enemies at each launch and chooses uniformly
+ * at random, repeats allowed; fire/water/earth order is
+ * shuffled. Skill hookup: $pixie_prismatic_barrage.
+ * Manual: ParticlePresets.spawn('pixie_prismatic_barrage',
+ * homeX, homeY, {space:'screen',
+ * targets:[{x:x1,y:y1},{x:x2,y:y2},{x:x3,y:y3}]});
+ * one target point repeats for all three shots;
+ * elements:['fire','water','earth'] fixes manual order;
+ * audio:false silences cues. pixie_prismatic_missile is the
+ * single-shot component BattleEngine spawns after polling.
  * pixie_hide / pixie_show / pixie_loop are map sequences
  * (150f / 240f / 270f), sequenced with the PixieMap sprite:
  * hide backtracks away from the actor, slingshots into the
@@ -491,6 +509,32 @@
                 colorEnd:0x257179,priority:'high',fieldResponse:0,
                 audio:{spawn:'Wind1',volume:30,pitch:132,
                     cooldown:0,maxConcurrent:2}},
+            // Pixie prismatic barrage: sequenced in
+            // spawnPixiePrismaticBarrage; battle missiles are
+            // spawned separately after launch-time polling.
+            pixie_prismatic_barrage: {images:['glow','orb_a',
+                'mote','mote_a','star_b','helix_segment',
+                'diamond_a','ring_a','pierce_lance','spark_a',
+                'mote_b','ring_b'],
+                layer:'overlay',space:'screen',blend:'add',
+                interval:999,burstCount:1,duration:126,
+                maxParticles:260,life:126,scaleStart:1,
+                scaleEnd:1,opacityStart:240,opacityEnd:0,
+                colorStart:0xf4f4f4,colorMid:0x73eff7,
+                colorEnd:0xb13e53,priority:'high',
+                fieldResponse:0,
+                audio:{spawn:'Magic1',volume:32,pitch:118,
+                    cooldown:0,maxConcurrent:2}},
+            pixie_prismatic_missile: {images:['helix_segment',
+                'mote_a','mote_b','glow','pierce_lance',
+                'ring_a','ring_b','spark_a','star_b'],
+                layer:'overlay',space:'screen',blend:'add',
+                interval:999,burstCount:1,duration:70,
+                maxParticles:70,life:70,scaleStart:1,
+                scaleEnd:1,opacityStart:240,opacityEnd:0,
+                colorStart:0xef7d57,colorMid:0xffcd75,
+                colorEnd:0xb13e53,priority:'high',
+                fieldResponse:0},
             // Pixie defeat/escape: mote evaporates upward, 84f.
             // Sequenced sprite collapse lives in PixieBattle;
             // this preset is the particle evaporation itself.
@@ -4674,6 +4718,554 @@
     }
 
 
+    var _pixiePrismaticSeq = 0;
+    // Pixie fire tier-2 prismatic barrage. Battle use is split
+    // deliberately: PixieBattle spawns the stationary orb, then
+    // BattleEngine polls living enemies at each launch frame and
+    // spawns one missile, so a target killed by shot one cannot
+    // be selected by shot two. Manual barrage spawns orb plus
+    // three delayed missiles toward opts.targets (one point is
+    // repeated). Launches 24/42/60f, travel 18f, impacts
+    // 42/60/78f, reform/settle complete at 126f.
+    function spawnPixiePrismaticMissile(x, y, opts) {
+        var pc = core(); if (!pc) return null;
+        opts = opts || {};
+        var element = opts.element;
+        if (element !== 'fire' && element !== 'water' &&
+                element !== 'earth') element = 'fire';
+        var colors = {
+            fire: [0xef7d57, 0xffcd75, 0xb13e53],
+            water: [0x41a6f6, 0x73eff7, 0x3b5dc9],
+            earth: [0x38b764, 0xa7f070, 0x257179]
+        }[element];
+        var main = colors[0], light = colors[1], dark = colors[2];
+        var tx = Number(opts.targetX != null ? opts.targetX : x);
+        var ty = Number(opts.targetY != null ? opts.targetY : y);
+        var start = Math.max(0, Math.round(
+            Number(opts.startFrame) || 0));
+        var travel = Math.max(6, Math.round(
+            Number(opts.travelFrames) || 18));
+        var space = opts.space || 'screen';
+        var tag = opts.tag || ('particlepreset:' +
+            'pixie_prismatic_missile:' +
+            (++_pixiePrismaticSeq));
+        var particles = [];
+        var dx = tx - x, dy = ty - y;
+        var dist = Math.max(1, Math.sqrt(dx * dx + dy * dy));
+        var ux = dx / dist, uy = dy / dist;
+        var px = -uy, py = ux;
+        var arc = Math.min(54, Math.max(24, dist * 0.14));
+        function missilePoint(t) {
+            var e = t * t * (3 - 2 * t);
+            e = Math.pow(e, 0.78);
+            return {
+                x: x + dx * e,
+                y: y + dy * e -
+                    Math.sin(t * Math.PI) * arc
+            };
+        }
+        function missileAngle(t) {
+            var a = missilePoint(Math.max(0, t - 0.025));
+            var b = missilePoint(Math.min(1, t + 0.025));
+            return Math.atan2(b.y - a.y, b.x - a.x) *
+                180 / Math.PI;
+        }
+        function add(image, delay, life, peak, size, move,
+                blend) {
+            if (pc.loadBitmap) {
+                var bmp = pc.loadBitmap(image);
+                if (bmp && bmp.isError && bmp.isError()) {
+                    image = 'mote';
+                }
+            }
+            var particle = pc.spawn({
+                image:image, x:x, y:y,
+                life:start + delay + life,
+                layer:'overlay', space:space,
+                blend:blend || 'add', tag:tag,
+                priority:'high', fieldResponse:0,
+                scaleStart:size, scaleEnd:size,
+                opacityStart:0, opacityEnd:0,
+                colorStart:main, colorEnd:dark,
+                onUpdate:function(pp) {
+                    var age = pp.age - start - delay;
+                    if (age < 0) { pp.opacity = 0; return; }
+                    var t = Math.min(1, age / life);
+                    var pos = move(t, age);
+                    pp.x = pos.x; pp.y = pos.y;
+                    var opacityScale = pos.opacityScale != null ?
+                        pos.opacityScale :
+                        Math.pow(1 - t, 1.2);
+                    pp.opacity = Math.round(peak *
+                        Math.min(1, age / 2) * opacityScale);
+                    pp.scaleX = size * (pos.scaleX != null ?
+                        pos.scaleX : (pos.scale || 1));
+                    pp.scaleY = size * (pos.scaleY != null ?
+                        pos.scaleY : (pos.scale || 1));
+                    pp.startScaleX = pp.endScaleX = pp.scaleX;
+                    pp.startScaleY = pp.endScaleY = pp.scaleY;
+                    if (pos.rotation != null) {
+                        pp.rotation = pos.rotation;
+                    }
+                    pp.tint = pos.tint != null ? pos.tint : main;
+                }
+            });
+            if (particle) particles.push(particle);
+            return particle;
+        }
+        // Seamless brush tail: overlapping tapered strokes are
+        // sampled every frame on the missile path. Their heads
+        // sit under the point, widths shrink with age, and the
+        // whole stroke fades like wet paint lifting off.
+        for (var i = 0; i <= travel; i++) {
+            (function(i) {
+                var t = i / travel;
+                var pos = missilePoint(t);
+                var angle = missileAngle(t);
+                add('helix_segment', i, 42, 205, 1,
+                    function(tt) {
+                        var width = (1 - tt) *
+                            (0.55 + Math.sin(t * Math.PI) *
+                            0.45);
+                        return {
+                            x:pos.x - ux * 18 * tt +
+                                px * Math.sin(tt * 5 + i) *
+                                2.5 * tt,
+                            y:pos.y - uy * 18 * tt +
+                                py * Math.sin(tt * 5 + i) *
+                                2.5 * tt + 5 * tt * tt,
+                            scaleX:0.72 - tt * 0.28,
+                            scaleY:Math.max(0.12,
+                                2.15 * width),
+                            rotation:angle,
+                            opacityScale:
+                                Math.pow(1 - tt, 1.08),
+                            tint:i % 5 === 0 ? 0xf4f4f4 :
+                                (i % 2 ? light : main)
+                        };
+                    });
+                if (i % 2 === 0) {
+                    add(i % 4 === 0 ? 'mote_a' : 'mote_b',
+                        i, 38, 175, 0.58,
+                        function(tt) {
+                            return {
+                                x:pos.x - ux * 13 * tt,
+                                y:pos.y - uy * 13 * tt +
+                                    4 * tt * tt,
+                                scale:1 - tt * 0.82,
+                                opacityScale:
+                                    Math.pow(1 - tt, 1.15),
+                                tint:i % 6 === 0 ?
+                                    0xf4f4f4 : light
+                            };
+                        });
+                }
+            })(i);
+        }
+        // Pointy head: authored lance, white core, element
+        // sheath and a short forward flare. Slightly larger
+        // than ordinary Pixie dash cores.
+        add('glow', 0, travel + 3, 225, 1.05, function(t) {
+            var mt = Math.min(1, t * (travel + 3) / travel);
+            var pos = missilePoint(mt);
+            return {x:pos.x, y:pos.y,
+                scale:0.72 + Math.sin(mt * Math.PI) * 0.42,
+                opacityScale:mt >= 1 ?
+                    Math.max(0, 1 - (t * (travel + 3) -
+                        travel) / 3) : 1,
+                tint:light};
+        });
+        add('pierce_lance', 0, travel + 2, 255, 1,
+            function(t) {
+                var mt = Math.min(1,
+                    t * (travel + 2) / travel);
+                var pos = missilePoint(mt);
+                return {x:pos.x, y:pos.y,
+                    scaleX:0.92 +
+                        Math.sin(mt * Math.PI) * 0.18,
+                    scaleY:1.55,
+                    rotation:missileAngle(mt),
+                    opacityScale:mt >= 1 ?
+                        Math.max(0, 1 - (t * (travel + 2) -
+                            travel) / 2) : 1,
+                    tint:main};
+            });
+        add('pierce_lance', 0, travel + 2, 255, 1,
+            function(t) {
+                var mt = Math.min(1,
+                    t * (travel + 2) / travel);
+                var pos = missilePoint(mt);
+                return {x:pos.x + ux * 5,
+                    y:pos.y + uy * 5,
+                    scaleX:0.68 +
+                        Math.sin(mt * Math.PI) * 0.12,
+                    scaleY:0.78,
+                    rotation:missileAngle(mt),
+                    opacityScale:mt >= 1 ?
+                        Math.max(0, 1 - (t * (travel + 2) -
+                            travel) / 2) : 1,
+                    tint:0xf4f4f4};
+            });
+        // Impact burst and ring in the shot element color.
+        add('glow', travel, 28, 245, 1.35, function(t) {
+            return {x:tx, y:ty,
+                scale:0.42 + 1.45 * t,
+                tint:t < 0.28 ? 0xf4f4f4 : light};
+        });
+        add('ring_a', travel, 34, 220, 1.05, function(t) {
+            var e = 1 - Math.pow(1 - t, 3);
+            return {x:tx, y:ty + 7,
+                scale:0.32 + 1.35 * e, tint:light};
+        });
+        add('ring_b', travel + 3, 30, 175, 0.9, function(t) {
+            var e = 1 - Math.pow(1 - t, 3);
+            return {x:tx, y:ty + 7,
+                scale:0.25 + 1.15 * e, tint:main};
+        });
+        for (var j = 0; j < 18; j++) {
+            (function(j) {
+                var a = j / 18 * Math.PI * 2 +
+                    (Math.random() - 0.5) * 0.3;
+                var d = 42 + Math.random() * 52;
+                var life = 30 + Math.round(
+                    Math.random() * 20);
+                add(['spark_a','star_b','mote_a','mote_b'][j % 4],
+                    travel, life, 240,
+                    0.38 + Math.random() * 0.20,
+                    function(t) {
+                        var e = 1 - Math.pow(1 - t, 3);
+                        return {
+                            x:tx + Math.cos(a) * d * e,
+                            y:ty + Math.sin(a) * d * 0.72 * e -
+                                16 * t,
+                            scale:1 - t * 0.72,
+                            rotation:a * 180 / Math.PI,
+                            tint:j % 4 === 0 ? 0xf4f4f4 :
+                                (j % 2 ? light : main)
+                        };
+                    });
+            })(j);
+        }
+        if (opts.audio !== false && pc.playAudioCue) {
+            var launchCue = element === 'fire' ?
+                {spawn:'Fire2', volume:30, pitch:126} :
+                element === 'water' ?
+                {spawn:'Water1', volume:28, pitch:124} :
+                {spawn:'Earth1', volume:28, pitch:118};
+            launchCue.cooldown = 0;
+            launchCue.maxConcurrent = 3;
+            if (start > 0) {
+                var soundedLaunch = false;
+                var soundedImpact = false;
+                add('mote', 0, travel + 2, 0, 0.01,
+                    function(t, age) {
+                        if (!soundedLaunch && age >= 0) {
+                            soundedLaunch = true;
+                            pc.playAudioCue(launchCue,
+                                {x:x, y:y, space:space},
+                                'spawn');
+                        }
+                        if (!soundedImpact &&
+                                age >= travel) {
+                            soundedImpact = true;
+                            pc.playAudioCue({
+                                spawn:'Explosion1',
+                                volume:30, pitch:124,
+                                cooldown:0,
+                                maxConcurrent:3
+                            }, {x:tx, y:ty, space:space},
+                            'spawn');
+                        }
+                        return {x:x, y:y, scale:0.01,
+                            opacityScale:0};
+                    });
+            } else {
+                pc.playAudioCue(launchCue,
+                    {x:x, y:y, space:space}, 'spawn');
+                var soundedImpactNow = false;
+                add('mote', 0, travel + 2, 0, 0.01,
+                    function(t, age) {
+                        if (!soundedImpactNow &&
+                                age >= travel) {
+                            soundedImpactNow = true;
+                            pc.playAudioCue({
+                                spawn:'Explosion1',
+                                volume:30, pitch:124,
+                                cooldown:0,
+                                maxConcurrent:3
+                            }, {x:tx, y:ty, space:space},
+                            'spawn');
+                        }
+                        return {x:x, y:y, scale:0.01,
+                            opacityScale:0};
+                    });
+            }
+        }
+        return {name:'pixie_prismatic_missile', tag:tag,
+            particles:particles, duration:start + travel + 52,
+            hitFrames:[start + travel], element:element,
+            active:true};
+    }
+
+    function spawnPixiePrismaticBarrage(x, y, opts) {
+        var pc = core(); if (!pc) return null;
+        opts = opts || {};
+        var space = opts.space || 'screen';
+        var tag = opts.tag || ('particlepreset:' +
+            'pixie_prismatic_barrage:' +
+            (++_pixiePrismaticSeq));
+        var particles = [];
+        var prismatic = [0xb13e53, 0x41a6f6, 0x38b764];
+        var prismaticLight = [0xffcd75, 0x73eff7, 0xa7f070];
+        function add(image, start, life, peak, size, move) {
+            if (pc.loadBitmap) {
+                var bmp = pc.loadBitmap(image);
+                if (bmp && bmp.isError && bmp.isError()) {
+                    image = 'mote';
+                }
+            }
+            var particle = pc.spawn({
+                image:image, x:x, y:y, life:start + life,
+                layer:'overlay', space:space, blend:'add',
+                tag:tag, priority:'high', fieldResponse:0,
+                scaleStart:size, scaleEnd:size,
+                opacityStart:0, opacityEnd:0,
+                colorStart:0xf4f4f4, colorEnd:0xf4f4f4,
+                onUpdate:function(pp) {
+                    var age = pp.age - start;
+                    if (age < 0) { pp.opacity = 0; return; }
+                    var t = Math.min(1, age / life);
+                    var pos = move(t, age);
+                    pp.x = pos.x; pp.y = pos.y;
+                    pp.opacity = Math.round(peak *
+                        Math.min(1, age / 3) *
+                        (pos.opacityScale != null ?
+                            pos.opacityScale :
+                            Math.pow(1 - t, 1.15)));
+                    pp.scaleX = size * (pos.scaleX != null ?
+                        pos.scaleX : (pos.scale || 1));
+                    pp.scaleY = size * (pos.scaleY != null ?
+                        pos.scaleY : (pos.scale || 1));
+                    pp.startScaleX = pp.endScaleX = pp.scaleX;
+                    pp.startScaleY = pp.endScaleY = pp.scaleY;
+                    if (pos.rotation != null) {
+                        pp.rotation = pos.rotation;
+                    }
+                    pp.tint = pos.tint != null ?
+                        pos.tint : 0xf4f4f4;
+                }
+            });
+            if (particle) particles.push(particle);
+            return particle;
+        }
+        function orbEnvelope(age) {
+            if (age < 18) {
+                var t = age / 18;
+                return t * t * (3 - 2 * t);
+            }
+            if (age > 84) {
+                return Math.max(0, 1 - (age - 84) / 24);
+            }
+            return 1;
+        }
+        // White pulsing core, slightly larger than prior Pixie
+        // orb work: roughly 86px across at pulse peak.
+        add('glow', 0, 112, 235, 1.28, function(t, age) {
+            var pulse = 0.88 + Math.sin(age * 0.24) * 0.13 +
+                Math.sin(age * 0.071) * 0.06;
+            return {x:x, y:y, scale:pulse,
+                opacityScale:orbEnvelope(age),
+                tint:0xf4f4f4};
+        });
+        add('orb_a', 0, 112, 255, 1.18, function(t, age) {
+            var pulse = 0.90 + Math.sin(age * 0.24 + 0.7) *
+                0.11;
+            return {x:x, y:y, scale:pulse,
+                opacityScale:orbEnvelope(age),
+                tint:0xf4f4f4};
+        });
+        add('mote', 0, 112, 255, 0.92, function(t, age) {
+            var pulse = 0.86 + Math.sin(age * 0.31) * 0.14;
+            return {x:x, y:y, scale:pulse,
+                opacityScale:orbEnvelope(age),
+                tint:0xf4f4f4};
+        });
+        // Thick spinning prismatic border: eighteen overlapping
+        // tangential strokes, flashing red/blue/green in
+        // sequence. A second counter-rotating broken ring
+        // keeps the border from reading as a plain circle.
+        for (var i = 0; i < 18; i++) {
+            (function(i) {
+                add('helix_segment', 0, 112, 245, 1,
+                    function(t, age) {
+                        var angle = i / 18 * Math.PI * 2 +
+                            age * 0.075;
+                        var radius = 39 +
+                            Math.sin(age * 0.24) * 3;
+                        var flash = 0.62 + 0.38 *
+                            Math.sin(age * 0.42 -
+                                i * Math.PI * 2 / 3);
+                        return {
+                            x:x + Math.cos(angle) * radius,
+                            y:y + Math.sin(angle) * radius *
+                                0.88,
+                            scaleX:0.58,
+                            scaleY:2.35,
+                            rotation:angle * 180 / Math.PI +
+                                90,
+                            opacityScale:
+                                orbEnvelope(age) * flash,
+                            tint:flash > 0.88 ?
+                                prismaticLight[i % 3] :
+                                prismatic[i % 3]
+                        };
+                    });
+            })(i);
+        }
+        for (var j = 0; j < 12; j++) {
+            (function(j) {
+                add('diamond_a', 0, 112, 220, 0.42,
+                    function(t, age) {
+                        var angle = j / 12 * Math.PI * 2 -
+                            age * 0.052;
+                        var radius = 47 +
+                            Math.sin(age * 0.19 + j) * 2;
+                        var flash = 0.45 + 0.55 *
+                            Math.abs(Math.sin(age * 0.30 -
+                                j * 1.7));
+                        return {
+                            x:x + Math.cos(angle) * radius,
+                            y:y + Math.sin(angle) * radius *
+                                0.88,
+                            scale:0.75 + flash * 0.45,
+                            rotation:angle * 180 / Math.PI +
+                                45,
+                            opacityScale:
+                                orbEnvelope(age) * flash,
+                            tint:prismaticLight[j % 3]
+                        };
+                    });
+            })(j);
+        }
+        // Prismatic motes shed while the orb holds.
+        for (var k = 0; k < 18; k++) {
+            (function(k) {
+                var start = 8 + k * 4;
+                var angle = k * 2.39996;
+                add(['mote','mote_a','star_b'][k % 3],
+                    start, 42, 180, 0.34,
+                    function(t) {
+                        var e = 1 - Math.pow(1 - t, 2);
+                        return {
+                            x:x + Math.cos(angle + t * 1.5) *
+                                (34 + 28 * e),
+                            y:y + Math.sin(angle + t * 1.5) *
+                                (30 + 22 * e) - 18 * t,
+                            scale:0.8 + t * 0.45,
+                            rotation:k * 37 + t * 90,
+                            tint:k % 4 === 0 ? 0xf4f4f4 :
+                                prismaticLight[k % 3]
+                        };
+                    });
+            })(k);
+        }
+        // Reform motes converge as the border dissolves.
+        for (var r = 0; r < 12; r++) {
+            (function(r) {
+                var angle = r / 12 * Math.PI * 2;
+                add(['mote','mote_a','star_b'][r % 3],
+                    84 + (r % 4), 34, 215, 0.40,
+                    function(t) {
+                        var e = t * t * (3 - 2 * t);
+                        var radius = 54 * (1 - e);
+                        return {
+                            x:x + Math.cos(angle - t * 1.7) *
+                                radius,
+                            y:y + Math.sin(angle - t * 1.7) *
+                                radius * 0.72 -
+                                Math.sin(t * Math.PI) * 7,
+                            scale:0.75 + t * 0.55,
+                            tint:r % 3 === 0 ? 0xf4f4f4 :
+                                prismaticLight[r % 3]
+                        };
+                    });
+            })(r);
+        }
+        add('ring_a', 94, 32, 165, 0.92, function(t) {
+            return {x:x, y:y + 10,
+                scale:1.25 - t * 0.62,
+                tint:0xf4f4f4};
+        });
+        var handles = [];
+        if (!opts.orbOnly) {
+            var points = [];
+            if (Array.isArray(opts.targets)) {
+                for (var pi = 0; pi < opts.targets.length;
+                        pi++) {
+                    var op = opts.targets[pi] || {};
+                    points.push({
+                        x:Number(op.x != null ? op.x : x),
+                        y:Number(op.y != null ? op.y : y)
+                    });
+                }
+            }
+            if (!points.length) {
+                points.push({
+                    x:Number(opts.targetX != null ?
+                        opts.targetX : x),
+                    y:Number(opts.targetY != null ?
+                        opts.targetY : y)
+                });
+            }
+            var elements = Array.isArray(opts.elements) ?
+                opts.elements.slice(0, 3) :
+                ['fire', 'water', 'earth'];
+            while (elements.length < 3) {
+                elements.push(['fire', 'water', 'earth']
+                    [elements.length]);
+            }
+            if (!Array.isArray(opts.elements)) {
+                for (var si = elements.length - 1; si > 0;
+                        si--) {
+                    var swap = Math.floor(Math.random() *
+                        (si + 1));
+                    var held = elements[si];
+                    elements[si] = elements[swap];
+                    elements[swap] = held;
+                }
+            }
+            for (var shot = 0; shot < 3; shot++) {
+                var point = points[Math.min(shot,
+                    points.length - 1)];
+                handles.push(spawnPixiePrismaticMissile(x, y, {
+                    space:space,
+                    element:elements[shot],
+                    targetX:point.x,
+                    targetY:point.y,
+                    startFrame:24 + shot * 18,
+                    travelFrames:18,
+                    audio:opts.audio,
+                    tag:tag + ':shot' + shot
+                }));
+            }
+        }
+        if (opts.audio !== false && pc.playAudioCue) {
+            pc.playAudioCue({spawn:'Magic1', volume:32,
+                pitch:118, cooldown:0, maxConcurrent:2},
+                {x:x, y:y, space:space}, 'spawn');
+        }
+        var allParticles = particles.slice();
+        for (var hi = 0; hi < handles.length; hi++) {
+            if (handles[hi] && handles[hi].particles) {
+                allParticles = allParticles.concat(
+                    handles[hi].particles);
+            }
+        }
+        return {name:'pixie_prismatic_barrage', tag:tag,
+            particles:allParticles, duration:126,
+            hitFrames:[42, 60, 78], active:true};
+    }
+
     var _pixieFireworkSeq = 0;
     // Pixie victory fireworks: explicit sequenced bursts with
     // guaranteed-visible glow/mote cores. The generic emitter
@@ -5218,6 +5810,14 @@
         if (key === 'pixie_fireworks') {
             return spawnPixieFireworks(Number(x || 0),
                 Number(y || 0), opts || {});
+        }
+        if (key === 'pixie_prismatic_barrage') {
+            return spawnPixiePrismaticBarrage(
+                Number(x || 0), Number(y || 0), opts || {});
+        }
+        if (key === 'pixie_prismatic_missile') {
+            return spawnPixiePrismaticMissile(
+                Number(x || 0), Number(y || 0), opts || {});
         }
         if (key === 'pixie_beneficial_dash' ||
                 key === 'pixie_fire_dash' ||

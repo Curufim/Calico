@@ -100,6 +100,16 @@
  *                              each heal lands on arrival. Dead/full-HP
  *                              allies are skipped. Element auto-reads as
  *                              above and defaults to water presentation.
+ *   $pixie_prismatic_barrage - Pixie fire tier-2 barrage tag: Pixie stays
+ *                              home and becomes a white prismatic orb.
+ *                              Three pointy brush missiles launch at
+ *                              24/42/60f, each polling living enemies at
+ *                              launch and choosing one uniformly at
+ *                              random (repeats allowed). Fire/water/earth
+ *                              order is shuffled; impacts land 18f after
+ *                              launch at 42/60/78f for one third of the
+ *                              skill formula each. Authored $multihit is
+ *                              ignored.
  *   $holy_wings              - Skill/item tag: spawns the holy_wings preset
  *                              at each target's feet (screen space), audio
  *                              on the first spawned sequence only. Default
@@ -614,6 +624,8 @@
                 /\$pixie_chain_heal(?![\w])/i.test(note),
             pixieRevive:
                 /\$pixie_revive(?![\w])/i.test(note),
+            pixiePrismaticBarrage:
+                /\$pixie_prismatic_barrage(?![\w])/i.test(note),
             // $beam_sequence takes no argument; a colon suffix is
             // an authoring error (warned once in _beginAction).
             beamMalformed: /\$beam_sequence\s*:/i.test(note)
@@ -630,6 +642,9 @@
         if (!attacker || !attacker._isPixie || !action) return null;
         var tags = actionPresetTags(action, attacker);
         var names = [];
+        if (tags.pixiePrismaticBarrage) {
+            names.push('pixie_prismatic_barrage');
+        }
         if (tags.pixieRevive) names.push('pixie_revive');
         if (tags.pixieChainHeal) names.push('pixie_chain_heal');
         if (tags.pixieFireDash) names.push('pixie_fire_dash');
@@ -656,7 +671,9 @@
         if (!element) {
             element = names[0] === 'pixie_revive' ? 'earth' :
                 names[0] === 'pixie_chain_heal' ? 'water' :
-                names[0] === 'pixie_fire_dash' ? 'fire' : 'none';
+                names[0] === 'pixie_fire_dash' ||
+                names[0] === 'pixie_prismatic_barrage' ?
+                'fire' : 'none';
         }
         return {
             name: names[0],
@@ -7308,9 +7325,12 @@
             pixiePreset.name === 'pixie_chain_heal');
         var pixieRevive = !!(pixiePreset &&
             pixiePreset.name === 'pixie_revive');
+        var pixieBarrage = !!(pixiePreset &&
+            pixiePreset.name === 'pixie_prismatic_barrage');
         var pixiePresentation = !!(pixiePreset && scope !== 0 &&
             (!pixieChain || category === 'heal') &&
-            (!pixieRevive || category === 'revive'));
+            (!pixieRevive || category === 'revive') &&
+            (!pixieBarrage || category === 'damage'));
         if (pixiePreset && !pixiePresentation) {
             console.warn('[BattleEngine] ' + pixiePreset.name +
                 ' suppressed: scope ' + scope + ' / category ' +
@@ -7318,6 +7338,7 @@
             pixiePreset = null;
             pixieChain = false;
             pixieRevive = false;
+            pixieBarrage = false;
         }
         if (pixiePreset) {
             action._pixiePreset = pixiePreset.name;
@@ -7373,6 +7394,13 @@
                 }
                 multiHitEntries = [{animFrame: 73.5, multiplier: 1,
                     hitIndex: 0, element: pixiePreset.element}];
+            } else if (pixieBarrage) {
+                if (multiHitEntries) {
+                    console.warn('[BattleEngine] $multihit ignored ' +
+                        'on $pixie_prismatic_barrage; three random ' +
+                        'shots land at 42/60/78f.');
+                }
+                multiHitEntries = null;
             } else if (pixieChain) {
                 // Chain arrival frames are the preset contract;
                 // an authored split cannot also describe the
@@ -7464,7 +7492,38 @@
 
         var maxTriggerRef = { value: 0 };
 
-        for (var tIdx = 0; tIdx < targets.length; tIdx++) {
+        if (pixieBarrage) {
+            var barrageElements = ['fire', 'water', 'earth'];
+            for (var bIdx = barrageElements.length - 1;
+                    bIdx > 0; bIdx--) {
+                var swapIdx = Math.floor(Math.random() *
+                    (bIdx + 1));
+                var heldElement = barrageElements[bIdx];
+                barrageElements[bIdx] =
+                    barrageElements[swapIdx];
+                barrageElements[swapIdx] = heldElement;
+            }
+            action._pixieBarrageElements = barrageElements;
+            action._pixieBarrageEffectTargets = [];
+            action._pixiePresentationFrames = 126;
+            for (var shotIdx = 0; shotIdx < 3; shotIdx++) {
+                this._hitQueue.push({
+                    kind: 'pixieBarrageLaunch',
+                    triggerFrame: 24 + shotIdx * 18,
+                    target: attacker,
+                    attacker: attacker,
+                    action: action,
+                    dbObj: dbObj,
+                    element: barrageElements[shotIdx],
+                    hitIndex: shotIdx,
+                    totalHits: 3
+                });
+            }
+            maxTriggerRef.value = 78;
+        }
+
+        for (var tIdx = 0; !pixieBarrage &&
+                tIdx < targets.length; tIdx++) {
             var target = targets[tIdx];
             if (!target || (target.hasFled && target.hasFled())) continue;
             var targetEntries = multiHitEntries;
@@ -7565,13 +7624,165 @@
         // The action concludes at the latest of: base tail, last
         // hit + 16f settle, or full database/preset presentation.
         var baseTail = ((multiHitEntries &&
-            multiHitEntries.length > 0) || pixieChain) ? 24 : 30;
+            multiHitEntries.length > 0) || pixieChain ||
+            pixieBarrage) ? 24 : 30;
         this._resolveTimer = Math.max(baseTail,
             maxTriggerRef.value + 16, presentationFrames);
     };
 
+    Scene_Battle.prototype._pixieBarrageDamage = function(
+            attacker, action, target, element) {
+        var skill = action && action.skillId &&
+            typeof $dataSkills !== 'undefined' ?
+            $dataSkills[action.skillId] : null;
+        if (!skill || !skill.damage || skill.damage.type === 0) {
+            return 0;
+        }
+        var rawDamage = 0;
+        try {
+            var gameAction = new Game_Action(attacker);
+            gameAction.setSkill(action.skillId);
+            rawDamage = gameAction.evalDamageFormula(target);
+        } catch (e) {
+            console.warn('[BattleEngine] Pixie barrage skill ' +
+                action.skillId + ' formula failed:', e.message);
+            rawDamage = attacker.atk * 4 - target.def * 2;
+        }
+        var baseDamage = Math.max(1, Math.floor(rawDamage));
+        var dbElementRate = 1;
+        if (skill.damage.elementId > 0 && target.elementRate) {
+            dbElementRate =
+                target.elementRate(skill.damage.elementId);
+            if (dbElementRate !== 0) {
+                baseDamage =
+                    Math.floor(baseDamage * dbElementRate);
+            }
+        }
+        if (skill.damage.variance > 0) {
+            var amp = Math.floor(Math.max(
+                Math.abs(baseDamage) *
+                skill.damage.variance / 100, 0));
+            if (amp > 0) {
+                baseDamage += Math.floor(
+                    Math.random() * (amp * 2 + 1)) - amp;
+            }
+        }
+        if (skill.hitType === 1 && target.pdr != null) {
+            baseDamage = Math.floor(baseDamage * target.pdr);
+        }
+        if (skill.hitType === 2 && target.mdr != null) {
+            baseDamage = Math.floor(baseDamage * target.mdr);
+        }
+        if (target.isGuard && target.isGuard()) {
+            baseDamage = Math.floor(baseDamage / 2);
+        }
+        baseDamage = Math.max(1, Math.floor(
+            baseDamage * pixieEffectMultiplier(action)));
+        var hitRate = target.elementRate &&
+            ELEMENT_IDS[element] ?
+            target.elementRate(ELEMENT_IDS[element]) : 1;
+        var elementalBase = dbElementRate === 0 ?
+            baseDamage * hitRate :
+            baseDamage * hitRate / dbElementRate;
+        var style = rollDamageStyle(attacker, target);
+        return {
+            damage: elementalBase > 0 ? Math.max(1,
+                Math.floor(elementalBase *
+                    styleMultiplier(style) / 3)) : 0,
+            style: style
+        };
+    };
+
+    Scene_Battle.prototype._firePixieBarrageLaunch =
+            function(hit) {
+        var attacker = hit.attacker;
+        var action = hit.action;
+        var pool = (typeof $gameTroop !== 'undefined' &&
+            $gameTroop && $gameTroop.members ?
+            $gameTroop.members() : []).filter(function(target) {
+                return target && !target._isPixie &&
+                    target.isAlive && target.isAlive() &&
+                    !(target.hasFled && target.hasFled()) &&
+                    (!target.isActiveCombatant ||
+                    target.isActiveCombatant());
+            });
+        if (!pool.length) return;
+        var target = pool[Math.floor(Math.random() *
+            pool.length)];
+        var result = this._pixieBarrageDamage(
+            attacker, action, target, hit.element);
+        var attackerSpr = this._spriteFor ?
+            this._spriteFor(attacker) : null;
+        var targetSpr = this._spriteFor ?
+            this._spriteFor(target) : null;
+        if (window.ParticlePresets &&
+                ParticlePresets.spawn && attackerSpr &&
+                targetSpr) {
+            var bounds = window.DoctrineCore &&
+                DoctrineCore.anchor &&
+                DoctrineCore.anchor.battlerBounds ?
+                DoctrineCore.anchor.battlerBounds(targetSpr) :
+                null;
+            ParticlePresets.spawn('pixie_prismatic_missile',
+                attackerSpr._targetX != null ?
+                    attackerSpr._targetX : attackerSpr.x,
+                (attackerSpr._targetY != null ?
+                    attackerSpr._targetY : attackerSpr.y) - 34, {
+                    space: 'screen',
+                    element: hit.element,
+                    targetX: bounds ? bounds.centerX :
+                        targetSpr.x,
+                    targetY: bounds ? bounds.centerY :
+                        targetSpr.y - 34,
+                    travelFrames: 18
+                });
+        }
+        var effectTargets =
+            action._pixieBarrageEffectTargets || [];
+        action._pixieBarrageEffectTargets = effectTargets;
+        var firstForTarget =
+            effectTargets.indexOf(target) < 0;
+        if (firstForTarget) effectTargets.push(target);
+        this._hitQueue.push({
+            kind: firstForTarget ? 'pixieBarrageImpact' :
+                undefined,
+            triggerFrame: hit.triggerFrame + 18,
+            target: target,
+            attacker: attacker,
+            action: action,
+            dbObj: hit.dbObj,
+            damage: result.damage,
+            style: result.style,
+            element: hit.element,
+            hitIndex: hit.hitIndex,
+            totalHits: 3
+        });
+        this._hitQueue.sort(function(a, b) {
+            var aLaunch = a.kind === 'pixieBarrageLaunch' ?
+                1 : 0;
+            var bLaunch = b.kind === 'pixieBarrageLaunch' ?
+                1 : 0;
+            return (a.triggerFrame - b.triggerFrame) ||
+                (aLaunch - bLaunch) ||
+                ((a.hitIndex || 0) - (b.hitIndex || 0));
+        });
+    };
+
     Scene_Battle.prototype._fireHit = function(hit) {
         if (!hit || !hit.target) return;
+        if (hit.kind === 'pixieBarrageLaunch') {
+            this._firePixieBarrageLaunch(hit);
+            return;
+        }
+        if (hit.kind === 'pixieBarrageImpact') {
+            if (hit.target.isAlive && hit.target.isAlive() &&
+                    !(hit.target.hasFled &&
+                    hit.target.hasFled())) {
+                this._applyActionEffects(hit.attacker,
+                    hit.action, hit.target, hit.dbObj);
+            }
+            hit.kind = undefined;
+        }
         if (hit.kind === 'effects') {
             // Deferred database effects/statuses/counterstance:
             // fire even if the target died before the first hit

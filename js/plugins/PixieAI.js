@@ -57,8 +57,9 @@
  * ==========
  * Load after PixieCore, before PixieBattle. PixieCore owns
  * allocation, element charge and element priority (tier weight
- * + charge x2, tie water > earth > fire, anti-repeat). PixieAI
- * owns which ability inside the chosen element is used.
+ * + charge x2 + 1 when the element's selected valid skill has
+ * an authored cooldown, tie water > earth > fire, anti-repeat).
+ * PixieAI owns which ability inside the chosen element is used.
  *
  * Ability table (database skill IDs, editable in parameters):
  *   fallback 32
@@ -94,7 +95,8 @@
  * Restrictions are authored in the skill note. All listed
  * restrictions must pass. Presentation tags
  * $pixie_beneficial_dash, $pixie_fire_dash, and
- * $pixie_chain_heal, and pixie_revive are not restrictions. Other unknown
+ * $pixie_chain_heal, $pixie_revive, and
+ * $pixie_prismatic_barrage are not restrictions. Other unknown
  * $pixie_ tags fail closed (ability skipped, previous tier
  * tried) so typos cannot make a restricted ability fire
  * unconditionally.
@@ -317,7 +319,8 @@
         pixie_beneficial_dash: true,
         pixie_fire_dash: true,
         pixie_chain_heal: true,
-        pixie_revive: true
+        pixie_revive: true,
+        pixie_prismatic_barrage: true
     };
 
     function parseRestrictions(skill) {
@@ -556,18 +559,24 @@
         var abilities = {};
         var validElements = [];
         var allocatedElements = [];
+        var scoreBonuses = {};
         for (var i = 0; i < ELEMENTS.length; i++) {
             var element = ELEMENTS[i];
             if (context.tiers[element] <= 0) continue;
             allocatedElements.push(element);
             abilities[element] = chooseAbility(element, context);
-            if (abilities[element]) validElements.push(element);
+            if (abilities[element]) {
+                validElements.push(element);
+                scoreBonuses[element] =
+                    abilities[element].cooldownTurns > 0 ? 1 : 0;
+            }
         }
 
         var invalidElements = [];
         while (true) {
             var descriptor = PixieCore.chooseAction({
-                invalidElements: invalidElements
+                invalidElements: invalidElements,
+                scoreBonuses: scoreBonuses
             });
             if (!descriptor || !descriptor.element) break;
             var ability = abilities[descriptor.element];
@@ -591,6 +600,8 @@
                     targets: ability.targets,
                     charge: descriptor.charge,
                     multiplier: descriptor.multiplier,
+                    score: descriptor.score,
+                    scoreBonus: descriptor.scoreBonus,
                     cooldownTurns: ability.cooldownTurns,
                     fallback: false,
                     chargeElements: chargeElements,
