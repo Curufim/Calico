@@ -3,7 +3,7 @@
  * @author
  *
  * @param Numbers Sheet Name
- * @desc Filename inside img/battle/ (without .png). Sheet size: 288x32 (12 glyphs x 24x32). Order: 0123456789!+
+ * @desc Filename inside img/battleui/ (without .png). Sheet size: 288x32 (12 glyphs x 24x32). Order: 0123456789!+
  * @default numbers
  *
  * @param Total Duration Frames
@@ -34,7 +34,7 @@
  * @help
  * BattleDamage.js (v1.2)
  * ======================
- * Sprite Sheet Format (img/battle/numbers.png):
+ * Sprite Sheet Format (img/battleui/numbers.png):
  *   Dimensions: 288 x 32 px
  *   12 cells of 24 x 32 px in exact order:
  *     0  1  2  3  4  5  6  7  8  9  !  +
@@ -101,7 +101,7 @@
     // Customization — Sheet Layout, Weight Curves, Hold & Spread
     // ================================================================
     var GLYPH_ORDER          = '0123456789!+';
-    var SHEET_DIR            = 'img/battle/';
+    var SHEET_DIR            = 'img/battleui/';
     var GLYPH_W              = 24;
     var GLYPH_H              = 32;
 

@@ -4,7 +4,7 @@
  *
  * @param Heart Directory
  * @desc Folder containing heart sprite files.
- * @default img/battle/
+ * @default img/battleui/
  *
  * @param Full Heart File
  * @desc Full heart PNG filename (no extension). White fill + black outline (tinted at runtime).
@@ -91,7 +91,7 @@
     }
 
     var params = PluginManager.parameters('BattleEnemyHealth');
-    var HEART_DIR       = String(params['Heart Directory']     || 'img/battle/');
+    var HEART_DIR       = String(params['Heart Directory']     || 'img/battleui/');
     var FULL_FILE       = String(params['Full Heart File']     || 'heart_full');
     var HALF_FILE       = String(params['Half Heart File']     || 'heart_half');
     var EMPTY_FILE      = String(params['Empty Heart File']    || 'heart_empty');

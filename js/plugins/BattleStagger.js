@@ -8,7 +8,7 @@
  * Optional threshold override: $stagger:0.5 (max-HP ratio) or
  * $stagger:120 (flat stagger points). Skill/item element uses the
  * existing $fire/$water/$earth/$physical or $element:<name> note.
- * Assets: img/battle/stagger/. Edit CONFIG at the top of this file.
+ * Assets: img/battleui/. Edit CONFIG at the top of this file.
  */
 (function() {
     'use strict';
@@ -17,8 +17,8 @@
     // CONFIG: edit stagger tuning here.
     // ============================================================
     var CONFIG = {
-        assetDir: 'img/battle/stagger/',
-        baseGaugeDir: 'img/battle/',
+        assetDir: 'img/battleui/',
+        baseGaugeDir: 'img/battleui/',
         baseGaugeFile: 'enemy_action_empty',
         fullGaugeFile: 'enemy_action_full',
         gaugeFiles: {
@@ -875,8 +875,21 @@
             }
             var lethal = !!(enemy && hpDamage && finalDamage > 0 &&
                 enemy.hp > 0 && finalDamage >= enemy.hp);
+            var weakTpBonus = !!(enemy && hpDamage &&
+                finalDamage > 0 && enemy.hp > 0 && attacker &&
+                attacker.isActor && attacker.isActor() &&
+                relation(enemy, hitElement ||
+                    actionElement(act, attacker)) === 'weak');
             _BS_applyDamage.call(this, attacker, target, finalDamage,
                 style, hitIndex, totalHits, action, hitElement);
+            if (weakTpBonus && window.$gameParty &&
+                    $gameParty.gainGroupTp) {
+                // BattleEngine already charged 1 TP per damage
+                // point; this matching bonus makes weakness hits
+                // charge 2 TP per point, including lethal hits.
+                $gameParty.gainGroupTp(
+                    Math.max(0, Math.floor(finalDamage)));
+            }
             if (!enemy || !hpDamage || !(finalDamage > 0)) return;
             if (lethal || enemy.hp <= 0 ||
                     (enemy.isAlive && !enemy.isAlive())) {

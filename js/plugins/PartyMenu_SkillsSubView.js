@@ -4,7 +4,7 @@
  *
  * @param Image Directory
  * @desc Folder path for UI sprites (with trailing slash). Mini portraits load from img/faces/.
- * @default img/battle/
+ * @default img/menu/
  *
  * @param Dim Opacity
  * @desc Background dim overlay opacity (0-255) while submenu is open.
@@ -47,7 +47,7 @@
  * ====================================================
  * Load AFTER DoctrineCore.js (hard requirement) and Scene_PartyMenu.js.
  *
- * SPRITES (in img/battle/ by default, with automatic fallbacks):
+ * SPRITES (in img/menu/ or img/shared/ by default, with automatic fallbacks):
  *   window_main.png        - 96x96 px (32x32 corners)
  *   window_description.png - 96x96 px (32x32 corners)
  *   status_window.png      - 96x96 px (32x32 corners) - target popup box
@@ -78,7 +78,8 @@
 
     var PLUGIN_NAME   = 'PartyMenu_SkillsSubView';
     var params        = PluginManager.parameters(PLUGIN_NAME);
-    var IMG_DIR       = String(params['Image Directory'] || 'img/battle/');
+    var IMG_DIR       = String(params['Image Directory'] || 'img/menu/');
+    var SHARED_DIR = 'img/shared/';
     var FACE_DIR      = 'img/faces/';
     var DIM_OPACITY   = Math.max(0, Math.min(255, Number(params['Dim Opacity'] != null ? params['Dim Opacity'] : 135)));
     var KEY_LEFT_TAB  = Number(params['Left Arrow Key'] != null ? params['Left Arrow Key'] : 81);  // Q
@@ -192,7 +193,10 @@
         if (!name) return null;
         var clean = String(name).replace(/\.png$/i, '').trim();
         if (!clean) return null;
-        return DC.skin.load(IMG_DIR, clean);
+        var shared = clean.indexOf('element_') === 0 ||
+            clean === 'empty_icon_frame_mini' ||
+            clean === 'window_description' || clean === 'window_main';
+        return DC.skin.load(shared ? SHARED_DIR : IMG_DIR, clean);
     }
 
     // Mini portrait: $portrait:<name> -> img/faces/<name>_mini.png;
@@ -648,7 +652,7 @@
         this._root = new Sprite();
         this._rootLayer.addChild(this._root);
 
-        this._descWindow = DC.skin.createNineSlice(IMG_DIR, 'window_description', { fallbackKind: 'item', corner: CORNER_SIZE, width: this._descW, height: DESC_HEIGHT });
+        this._descWindow = DC.skin.createNineSlice(SHARED_DIR, 'window_description', { fallbackKind: 'item', corner: CORNER_SIZE, width: this._descW, height: DESC_HEIGHT });
         this._descWindow.setSize(this._descW, DESC_HEIGHT);
         this._descWindow.visible = false;
         this._root.addChild(this._descWindow);
@@ -659,7 +663,7 @@
         this._descTextSprite.visible = false;
         this._root.addChild(this._descTextSprite);
 
-        this._mainWindow = DC.skin.createNineSlice(IMG_DIR, 'window_main', { fallbackKind: 'item', corner: CORNER_SIZE, width: PANEL_WIDTH, height: 140 });
+        this._mainWindow = DC.skin.createNineSlice(SHARED_DIR, 'window_main', { fallbackKind: 'item', corner: CORNER_SIZE, width: PANEL_WIDTH, height: 140 });
         this._root.addChild(this._mainWindow);
 
         this._cellPool = [];

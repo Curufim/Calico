@@ -399,7 +399,7 @@
         }
     }
 
-    var ENEMY_ACTION_DIR            = 'img/battle/';
+    var ENEMY_ACTION_DIR            = 'img/battleui/';
     var ENEMY_ACTION_EMPTY_FILE     = 'enemy_action_empty';
     var ENEMY_ACTION_FULL_FILE      = 'enemy_action_full';
     var ENEMY_ACTION_NATIVE_W       = 110;
@@ -2163,7 +2163,7 @@
         ENEMY_ACTION_DIR, ENEMY_ACTION_EMPTY_FILE);
     var ENEMY_ACTION_FULL_BMP = ImageManager.loadBitmap(
         ENEMY_ACTION_DIR, ENEMY_ACTION_FULL_FILE);
-    var ENEMY_NUMERALS_BMP = ImageManager.loadBitmap('img/battle/', 'numerals');
+    var ENEMY_NUMERALS_BMP = ImageManager.loadBitmap('img/battleui/', 'numerals');
     function enemyHexTint(hex) {
         return parseInt(String(hex).replace('#', ''), 16);
     }
@@ -8087,7 +8087,10 @@
 
         if ((attacker && attacker.isActor && attacker.isActor()) ||
             (target && target.isActor && target.isActor())) {
-            $gameParty.gainGroupTp(1);
+            // TP charge: 1 TP per point of HP damage. BattleStagger
+            // adds the same amount again for a weakness hit, making
+            // weakness damage charge 2 TP per point.
+            $gameParty.gainGroupTp(Math.max(0, Math.floor(damage)));
         }
 
         if (target.hp <= 0 && !target.isStateAffected(target.deathStateId())) {

@@ -169,7 +169,7 @@ S19 TIMING_SCALE: FAST=100ms; STANDARD=200ms; EMPHASIS=400ms; ALL_DURATIONS_FROM
 S20 EASING_FAMILY: ONE_ACROSS_BATTLE+MENUS+MAP; SINGLE_AUTHORSHIP_FEEL=REQUIRED
 S21 POLISH_ORDER: FUNCTION>FEEDBACK>DECORATION; DECORATION_ON_BROKEN_INTERACTION=PROHIBITED
 S22 CANONICAL_BUTTON: SOURCE=PartyMenu_RelicGridSubView.createModeButton+modeButtonWidth+DoctrineCore.button.create; ALL_NEW_BUTTONS=MUST_USE_THIS_SETUP; DEVIATION=EXPLICIT_OP_ORDER_ONLY+REPORTED_EXCEPTION
-  CONSTRUCTION: DC.button.create({label,sheet:'button',dir:'img/battle/',width:modeButtonWidth(label),height:36,fontSize:15,color:<accent>,leftW:12,midW:17,rightW:12,srcH:36})
+  CONSTRUCTION: DC.button.create({label,sheet:'button',dir:'img/shared/',width:modeButtonWidth(label),height:36,fontSize:15,color:<accent>,leftW:12,midW:17,rightW:12,srcH:36})
   SHEET:42x36; THREE_SLICE_LEFT12+MID17_REPEATED+RIGHT12; SRC_H=36; RENDER_H=36; SCALE_Y=1
   WIDTH: inner=max(24,textWidth(label,15)+2*2); repeats=max(1,ceil(inner/17)); width=12+repeats*17+12; PAD_X=2; MIN_INNER=24; GAP_X=2
   LABEL: FONT_SIZE=15; CENTERED_FULL_BOX drawText(label,0,0,w,36,'center'); OUTLINE=rgba(38,43,68,0.92)_WIDTH3; DEFAULT_COLOR=#f4f4f4; SELECTED=#f4f4f4; UNSELECTED=MODE_ACCENT(equip=#a3eebd,unlock=#f7b643)

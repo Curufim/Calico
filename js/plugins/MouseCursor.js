@@ -3,7 +3,7 @@
  * @author Calico
  *
  * @param Cursor File
- * @desc Sheet in img/system/, 8 frames in one row: map, event, menu, menu pressed, ally, ally pressed, enemy, enemy pressed.
+ * @desc Sheet in img/shared/, 8 frames in one row: map, event, menu, menu pressed, ally, ally pressed, enemy, enemy pressed.
  * @default cursors
  *
  * @param Frame Size
@@ -94,7 +94,7 @@
     var FRAME_INDEX = { map: 0, event: 1, menu: 2, ally: 4, enemy: 6 };
     var PRESSED_INDEX = { menu: 3, ally: 5, enemy: 7 };
 
-    var bitmap = ImageManager.loadSystem(FILE);
+    var bitmap = ImageManager.loadBitmap('img/shared/', FILE, 0, true);
     var sprite = new Sprite(bitmap);
     sprite._noInterpolate = true;
     sprite._mouseCursor = true;

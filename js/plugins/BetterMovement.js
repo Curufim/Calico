@@ -114,7 +114,7 @@
  * during events, messages, menus and forced move routes. Followers
  * teleport-catch-up after a dash.
  *
- * Dash charges are shown top-left as plumes (img/battle/plume.png),
+ * Dash charges are shown top-left as plumes (img/shared/plume.png),
  * shifted right to leave room for a 32x32 circular cooldown gauge at
  * the far left: gray disc (opacity 180) with a blue fill sweep that
  * fills as the dash cooldown elapses. The gauge is visible only while
@@ -1159,7 +1159,7 @@
         this._gaugeFrame = 0;      // entrance fade frames elapsed
         this._gaugeCooldown = -1;  // last drawn cooldown; -1 forces draw
         this.addChild(this._gauge);
-        var bitmap = ImageManager.loadBitmap('img/battle/', 'plume');
+        var bitmap = ImageManager.loadBitmap('img/shared/', 'plume');
         for (var i = 0; i < MAX_CHARGES; i++) {
             var spr = new Sprite(bitmap);
             spr.anchor.x = 0.5;

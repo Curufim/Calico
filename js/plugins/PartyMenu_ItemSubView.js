@@ -4,7 +4,7 @@
  *
  * @param Image Directory
  * @desc Folder path for UI sprites (with trailing slash). Mini portraits load from img/faces/.
- * @default img/battle/
+ * @default img/menu/
  *
  * @param Dim Opacity
  * @desc Background dim overlay opacity (0-255) while submenu is open.
@@ -27,7 +27,7 @@
  *   $portrait:actor1   -> loads img/faces/actor1_mini.png
  *   (no tag -> img/faces/actor<id>_mini.png; missing mini = frame only)
  *
- * SPRITES (in img/battle/ by default, with automatic fallbacks):
+ * SPRITES (in img/menu/ or img/shared/ by default, with automatic fallbacks):
  *   item_window.png        - 96x96 px (32x32 corners)
  *   window_description.png - 96x96 px (32x32 corners)
  *   status_window.png      - 96x96 px (32x32 corners)
@@ -50,7 +50,8 @@
 
     var PLUGIN_NAME   = 'PartyMenu_ItemSubView';
     var params        = PluginManager.parameters(PLUGIN_NAME);
-    var IMG_DIR       = String(params['Image Directory'] || 'img/battle/');
+    var IMG_DIR       = String(params['Image Directory'] || 'img/menu/');
+    var SHARED_DIR = 'img/shared/';
     var FACE_DIR      = 'img/faces/';
     var DIM_OPACITY   = Math.max(0, Math.min(255, Number(params['Dim Opacity'] != null ? params['Dim Opacity'] : 135)));
     var KEY_LEFT_TAB  = Number(params['Left Arrow Key'] != null ? params['Left Arrow Key'] : 81);  // Q
@@ -142,7 +143,9 @@
     var SNAKE_DIM_RGB           = { r: 155, g: 165, b: 185 };
 
     function loadUiSprite(name) {
-        return DC.skin.load(IMG_DIR, name);
+        var dir = (name === 'coin' ||
+            name === 'empty_icon_frame_mini') ? SHARED_DIR : IMG_DIR;
+        return DC.skin.load(dir, name);
     }
 
     // Mini portrait: $portrait:<name> -> img/faces/<name>_mini.png;
@@ -576,7 +579,7 @@
         this._panelRoot = new Sprite();
         this._root.addChild(this._panelRoot);
 
-        this._descWindow = DC.skin.createNineSlice(IMG_DIR, 'window_description', { fallbackKind: 'item', corner: CORNER_SIZE, width: this._descW, height: DESC_HEIGHT });
+        this._descWindow = DC.skin.createNineSlice(SHARED_DIR, 'window_description', { fallbackKind: 'item', corner: CORNER_SIZE, width: this._descW, height: DESC_HEIGHT });
         this._descWindow.setSize(this._descW, DESC_HEIGHT);
         this._panelRoot.addChild(this._descWindow);
 

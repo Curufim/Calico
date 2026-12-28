@@ -95,7 +95,8 @@
     function screenHeight() {
         return Graphics.height || 540;
     }
-    var BATTLE_SPRITE_DIR = 'img/battle/';
+    var BATTLE_SPRITE_DIR = 'img/battleui/';
+    var SHARED_SPRITE_DIR = 'img/shared/';
 
     // Boss HP reveal tuning. Duration is authored in seconds;
     // set BOSS_HP_REVEAL_SE.name to '' for a silent reveal.
@@ -698,7 +699,7 @@
         return bmp;
     }
     window.BattleHUDHpAlphaMaskBitmap = hpAlphaMaskBitmap;
-    var EMPTY_ICON_FRAME_BMP  = DoctrineCore.skin.load(BATTLE_SPRITE_DIR, EMPTY_FRAME_FILE);
+    var EMPTY_ICON_FRAME_BMP  = DoctrineCore.skin.load(SHARED_SPRITE_DIR, EMPTY_FRAME_FILE);
     var ACTION_MENU_SHEET_BMP = DoctrineCore.skin.load(BATTLE_SPRITE_DIR, ACTION_MENU_FILE);
     var COMPASS_BMP           = DoctrineCore.skin.load(BATTLE_SPRITE_DIR, COMPASS_FILE);
     var COMPASS_POINTER_BMP   = DoctrineCore.skin.load(BATTLE_SPRITE_DIR, COMPASS_POINTER_FILE);
@@ -1611,7 +1612,7 @@
     };
 
     // ================================================================
-    // Sprite_ComboFloating – floating digits from img/battle/numbers.png
+    // Sprite_ComboFloating – floating digits from img/battleui/numbers.png
     // ================================================================
     // Nearest: skin.load is smooth, and linear filtering bleeds
     // neighbouring glyphs across the 24px cell boundary.

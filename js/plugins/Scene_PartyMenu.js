@@ -4,7 +4,7 @@
  *
  * @param Image Directory
  * @desc Folder path for party/battle UI sprites (with trailing slash).
- * @default img/battle/
+ * @default img/menu/
  *
  * @param Left Arrow Key
  * @desc Keyboard key code for cycling to previous party member tab (default 81 = Q).
@@ -19,7 +19,7 @@
  * ============================
  * Load AFTER DoctrineCore.js (hard requirement) and RelicGridCore.js.
  *
- * SPRITES (in img/battle/ by default, with automatic fallbacks if missing):
+ * SPRITES (in img/menu/ or img/shared/ by default, with automatic fallbacks if missing):
  *   status_window.png - 96x96 px (32x32 corners)
  *   grid_window.png   - 144x144 px border (32x32 nine-slice corners)
  *   grid_window_in.png - 121x109 px solid inner, centered/stretched
@@ -63,7 +63,8 @@
     var PLUGIN_NAME = 'Scene_PartyMenu';
     var params = PluginManager.parameters(PLUGIN_NAME);
 
-    var IMG_DIR       = String(params['Image Directory'] || 'img/battle/');
+    var IMG_DIR       = String(params['Image Directory'] || 'img/menu/');
+    var SHARED_DIR = 'img/shared/';
     var FACE_DIR      = 'img/faces/';
     var KEY_LEFT_TAB  = Number(params['Left Arrow Key'] != null ? params['Left Arrow Key'] : 81); // Q
     var KEY_RIGHT_TAB = Number(params['Right Arrow Key'] != null ? params['Right Arrow Key'] : 69); // E
@@ -219,7 +220,9 @@
     // DoctrineCore loaders & procedural fallbacks (core cache)
     // ================================================================
     function loadUiBitmap(name) {
-        return DC.skin.load(IMG_DIR, name);
+        var dir = (name === 'coin' ||
+            name === 'empty_icon_frame_mini') ? SHARED_DIR : IMG_DIR;
+        return DC.skin.load(dir, name);
     }
 
     function getFallbackArrowSheet() {
@@ -258,7 +261,7 @@
 
     function createPartyButton(label, keyName, width) {
         var btn = DC.button.create({
-            label: label, sheet: 'button', dir: IMG_DIR,
+            label: label, sheet: 'button', dir: SHARED_DIR,
             width: width, height: BTN_RENDER_H, fontSize: BTN_FONT_SIZE,
             leftW: BTN_LEFT_W, midW: BTN_MID_W, rightW: BTN_RIGHT_W,
             srcH: BTN_SRC_H
@@ -1192,7 +1195,7 @@
         // icon + frame in every state, including drag/carry lift
         // (audit 4.2), and the yellow lines around icon/frame.
         // Lift reads through scale and the insertion line instead.
-        // empty_icon_frame_mini (48x48, img/battle/) behind the actor icon.
+        // empty_icon_frame_mini (48x48, img/shared/) behind the actor icon.
         row._frameSpr = new Sprite(loadUiBitmap('empty_icon_frame_mini'));
         row.addChild(row._frameSpr);
         row._portraitSpr = new Sprite();

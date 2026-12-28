@@ -4,7 +4,7 @@
  *
  * @param Image Directory
  * @desc Folder path for UI sprites (with trailing slash). Mini portraits load from img/faces/.
- * @default img/battle/
+ * @default img/menu/
  *
  * @param Left Arrow Key
  * @desc Keyboard key code for cycling to previous actor tab (default 81 = Q).
@@ -24,7 +24,7 @@
  * Load AFTER DoctrineCore.js (hard requirement), RelicGridCore.js and Scene_PartyMenu.js.
  *
  * PORTRAIT: $portrait:<name> -> img/faces/<name>_mini.png in
- * empty_icon_frame_mini.png (img/battle/, 48x48); no tag ->
+ * empty_icon_frame_mini.png (img/shared/, 48x48); no tag ->
  * img/faces/actor<id>_mini.png; missing mini = frame only.
  */
 (function() {
@@ -37,7 +37,8 @@
 
     var PLUGIN_NAME    = 'PartyMenu_RelicGridSubView';
     var params         = PluginManager.parameters(PLUGIN_NAME);
-    var IMG_DIR        = String(params['Image Directory'] || 'img/battle/');
+    var IMG_DIR        = String(params['Image Directory'] || 'img/menu/');
+    var SHARED_DIR = 'img/shared/';
     var FACE_DIR       = 'img/faces/';
     var KEY_LEFT_TAB   = Number(params['Left Arrow Key'] != null ? params['Left Arrow Key'] : 81);  // Q
     var KEY_RIGHT_TAB  = Number(params['Right Arrow Key'] != null ? params['Right Arrow Key'] : 69); // E
@@ -212,7 +213,8 @@
         if (!name) return null;
         var clean = String(name).replace(/\.png$/i, '').trim();
         if (!clean) return null;
-        return DC.skin.load(IMG_DIR, clean);
+        return DC.skin.load(clean === 'empty_icon_frame_mini' ?
+            SHARED_DIR : IMG_DIR, clean);
     }
 
     // Mini portrait: $portrait:<name> -> img/faces/<name>_mini.png;
@@ -325,7 +327,7 @@
         // in the row so every button renders at one explicit width.
         var width = explicitWidth || DC.button.width(label);
         var btn = DC.button.create({
-            label: label, sheet: 'button', dir: IMG_DIR,
+            label: label, sheet: 'button', dir: SHARED_DIR,
             width: width, height: BTN_RENDER_H, fontSize: BTN_FONT_SIZE,
             color: MODE_EDIT_COLOR,
             leftW: BTN_LEFT_W, midW: BTN_MID_W, rightW: BTN_RIGHT_W,
@@ -343,6 +345,22 @@
         btn._consumerColor = MODE_EDIT_COLOR;
         btn._sheetSynced = false;
         return btn;
+    }
+
+    function gainRelicItemSilently(item, amount) {
+        var gain = function() {
+            $gameParty.gainItem(item, amount, false);
+        };
+        // Snapshot restoration is an internal relic transfer, not
+        // a pickup: keep it out of LogWindow without consuming a
+        // pending suppressNextPickup count.
+        if (window.LogWindow &&
+                typeof LogWindow.withItemGainsSuppressed ===
+                    'function') {
+            LogWindow.withItemGainsSuppressed(gain);
+        } else {
+            gain();
+        }
     }
 
     function captureRelicSessionSnapshot(actor, gridState) {
@@ -409,7 +427,7 @@
                 var targetNum = snapshot.partyCounts[idStr];
                 var currentNum = $gameParty.numItems(item);
                 if (currentNum < targetNum) {
-                    $gameParty.gainItem(item, targetNum - currentNum, false);
+                    gainRelicItemSilently(item, targetNum - currentNum);
                 } else if (currentNum > targetNum) {
                     $gameParty.loseItem(item, currentNum - targetNum, false);
                 }
@@ -1123,11 +1141,6 @@
         this._pointsSpr.x = ptsX;
         this._pointsSpr.y = innerY + 6 + Math.round((PORTRAIT_BOX_SIZE - 32) * 0.5);
         this._pageRoot.addChild(this._pointsSpr);
-
-        this._miniGaugeSpr = DC.gauge.createMini(null);
-        this._miniGaugeSpr.x = ptsX + 301;
-        this._miniGaugeSpr.y = innerY + 6 + Math.round((PORTRAIT_BOX_SIZE - DC.gauge.miniH) * 0.5);
-        this._pageRoot.addChild(this._miniGaugeSpr);
 
         var modeW = 190;
         var modeH = 30;
@@ -1882,9 +1895,6 @@
             this._portraitSpr.visible = false;
         }
 
-        this._miniGaugeSpr._miniActor = actor;
-        this._miniGaugeSpr.visible = !!actor;
-        if (actor) this._miniGaugeSpr.refreshMini();
         var pBmp = this._pointsBmp;
         pBmp.clear();
         pBmp.fontSize = POINTS_FONT_SIZE;

@@ -133,7 +133,7 @@ To run or develop Calico:
 
 1. Start from a fresh engine project (the game title in `data/System.json` is still the default `Project1`).
 2. Copy this repository's `data/`, `js/plugins/`, `js/plugins.js`, `js/beams/`, and `enemyai/` into the project folder, overwriting the defaults.
-3. Supply the referenced assets (battle UI images in `img/battle/`, particle images in `img/particles/`, character sheets, audio) — plugin parameters document the expected folders.
+3. Supply the referenced assets (battle UI images in `img/battleui/`, menu images in `img/menu/`, shared UI images in `img/shared/`, dialogue images in `img/dialogue/`, particle images in `img/particles/`, character sheets, audio) — plugin parameters document the expected folders.
 4. Playtest from the editor, or serve the project folder over HTTP and open `index.html` in a browser.
 
 Plugin enable/disable state and parameters live in `js/plugins.js` (editor-generated — edit through the plugin manager, not by hand).

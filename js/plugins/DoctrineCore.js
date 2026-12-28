@@ -717,7 +717,7 @@
     var MINI_GAUGE_W = 90, MINI_GAUGE_H = 10, MINI_STAR = 8;
     var MINI_STAR_GAP = 2; // 1px wider than original 1px gap (OP)
     function miniBitmap(name) {
-        var bmp = loadSkin('img/battle/', name);
+        var bmp = loadSkin('img/shared/', name);
         return (bmp && bmp.isReady && bmp.isReady() && bmp.width > 0) ? bmp : null;
     }
     function drawMiniStar(ctx, x, y, state, desaturated, alpha) {
@@ -961,7 +961,7 @@
     Sprite_DoctrineNineSlice.prototype.initialize = function(dir, sheetName, opts) {
         Sprite.prototype.initialize.call(this);
         opts = opts || {};
-        this._dir = dir || 'img/battle/';
+        this._dir = dir || 'img/menu/';
         this._sheetName = sheetName;
         this._fallbackKind = opts.fallbackKind || 'item';
         this._corner = opts.corner || 32;
@@ -2350,7 +2350,7 @@
     };
 
     // ---- button (S6/S7/S9/S22 canonical) ----
-    var BTN_SHEET = 'button', BTN_DIR = 'img/battle/';
+    var BTN_SHEET = 'button', BTN_DIR = 'img/shared/';
     var BTN_LEFT_W = 12, BTN_MID_W = 17, BTN_RIGHT_W = 12;
     var BTN_SRC_H = 36, BTN_RENDER_H = 36, BTN_FONT_SIZE = 15;
     var BTN_MIN_INNER = 24, BTN_PAD_X = 2;

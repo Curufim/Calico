@@ -39,10 +39,10 @@
  * the sequence instantly; second input exits by fading a snapshot
  * of the result screen out over Scene_Map (BattleTransition return
  * dither suppressed). Game over click resets to title.
- * Result title sits inside img/battle/result_frame.png (77x48:
+ * Result title sits inside img/battleui/result_frame.png (77x48:
  * 19px left segment, 39px stretchable middle, 19px right segment);
  * procedural fallback frame renders if the asset is absent.
- * Row portrait: empty_icon_frame_mini.png (img/battle/, 48x48) with
+ * Row portrait: empty_icon_frame_mini.png (img/shared/, 48x48) with
  * $portrait:<name> -> img/faces/<name>_mini.png; no tag ->
  * img/faces/actor<id>_mini.png; missing mini = frame only (no
  * fallback to the full portrait or to actor1).
@@ -63,7 +63,9 @@
     var ME_VOLUME = Math.max(0, Math.min(100, Number(params['ME Volume'] != null ? params['ME Volume'] : 90)));
     var SE_VOLUME = Math.max(0, Math.min(100, Number(params['Level Up SE Volume'] != null ? params['Level Up SE Volume'] : 90)));
 
-    var IMG_DIR = 'img/battle/';
+    var IMG_DIR = 'img/battleui/';
+    var MENU_DIR = 'img/menu/';
+    var SHARED_DIR = 'img/shared/';
     var FACE_DIR = 'img/faces/';
     // Phase budget (frames @60fps): 48+42+270+132+48 = 540 = 9.0s.
     var DIM_FRAMES = 48;
@@ -100,7 +102,12 @@
     // Retained only for the direct result_frame Bitmap.load below
     // (ImageManager cache would stall on a missing asset).
     var _cache = {};
-    function loadBmp(name) { return DC.skin.load(IMG_DIR, name); }
+    function loadBmp(name) {
+        var dir = (name === 'status_window' || name === 'item_window') ?
+            MENU_DIR : (name === 'coin' ||
+            name === 'empty_icon_frame_mini') ? SHARED_DIR : IMG_DIR;
+        return DC.skin.load(dir, name);
+    }
     var clamp = DC.clamp;
     var easeOutCubic = DC.motion.easeOutCubic;
     var easeOutBack = DC.motion.easeOutBack;
@@ -313,7 +320,7 @@
         this.statusCont = new Sprite();
         this.statusCont.y = statusCY;
         this.stage.addChild(this.statusCont);
-        this.statusWin = DC.skin.createNineSlice(IMG_DIR, 'status_window',
+        this.statusWin = DC.skin.createNineSlice(MENU_DIR, 'status_window',
             { fallbackKind: 'status', corner: CORNER, width: WIN_W, height: statusH });
         this.statusWin.x = -WIN_W / 2; this.statusWin.y = -statusH / 2;
         this.statusCont.addChild(this.statusWin);
@@ -330,7 +337,7 @@
             this.lootCont = new Sprite();
             this.lootCont.y = lootCY;
             this.stage.addChild(this.lootCont);
-            this.lootWin = DC.skin.createNineSlice(IMG_DIR, 'item_window',
+            this.lootWin = DC.skin.createNineSlice(MENU_DIR, 'item_window',
                 { fallbackKind: 'item', corner: CORNER, width: WIN_W, height: lootH });
             this.lootWin.x = -WIN_W / 2; this.lootWin.y = -lootH / 2;
             this.lootCont.addChild(this.lootWin);

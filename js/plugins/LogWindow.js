@@ -5,7 +5,7 @@
  * @help
  * Map only. Item gains slide in beside the 32x32 log button at the
  * bottom-right, hold for two seconds, then slide up and fade.
- * Press C or click img/system/log_window.png to maximize. C, Esc,
+ * Press C or click img/menu/log_window.png to maximize. C, Esc,
  * right-click, or the button closes it. Map input pauses while open.
  * Maximized history keeps the last 20 item/dialogue entries combined
  * and persists in save data. Scroll with wheel, Up/Down, PageUp/Down.
@@ -31,6 +31,7 @@
  *   LogWindow.hidePickups(); LogWindow.showPickups();
  *   LogWindow.togglePickups(); LogWindow.setPickupsHidden(true);
  *   LogWindow.pickupsHidden(); LogWindow.suppressNextPickup(count);
+ *   LogWindow.withItemGainsSuppressed(callback);
  *
  * While pickups are hidden, item gains still enter inventory but
  * create neither a minimized pickup entry nor a history entry.
@@ -271,6 +272,15 @@
         syncPickupSuppression();
         return _suppressNextPickups;
     }
+    function withItemGainsSuppressed(callback) {
+        if (typeof callback !== 'function') return undefined;
+        _suppressGainDepth++;
+        try {
+            return callback();
+        } finally {
+            _suppressGainDepth--;
+        }
+    }
 
     function addDialogue(eventName, text) {
         if (!String(text || '').trim()) return null;
@@ -459,7 +469,7 @@
         this._button = new Sprite(this._fallbackButtonBitmap());
         this.addChild(this._button);
         this._buttonIcon = new Sprite(
-            Bitmap.load('img/system/' + CONFIG.buttonFile + '.png'));
+            Bitmap.load('img/menu/' + CONFIG.buttonFile + '.png'));
         this._buttonIcon.visible = false;
         this._button.addChild(this._buttonIcon);
     };
@@ -1168,6 +1178,7 @@
         setPickupsHidden: setPickupsHidden,
         pickupsHidden: pickupsHidden,
         suppressNextPickup: suppressNextPickup,
+        withItemGainsSuppressed: withItemGainsSuppressed,
         entries: function() {
             ensureSaveData();
             return JSON.parse(JSON.stringify(_entries));

@@ -575,6 +575,24 @@
         return null;
     }
 
+    function gainRelicItemSilently(item, amount) {
+        if (!item || !$gameParty ||
+                typeof $gameParty.gainItem !== 'function') return;
+        var gain = function() {
+            $gameParty.gainItem(item, amount, false);
+        };
+        // Unequipped/displaced relics returning to inventory are
+        // internal transfers, not pickups: never log them, and do
+        // not consume a pending suppressNextPickup count.
+        if (window.LogWindow &&
+                typeof LogWindow.withItemGainsSuppressed ===
+                    'function') {
+            LogWindow.withItemGainsSuppressed(gain);
+        } else {
+            gain();
+        }
+    }
+
     function queueInventoryReturn(state, itemId) {
         var id = Math.floor(Number(itemId) || 0);
         if (!state || id <= 0) return;
@@ -607,7 +625,7 @@
                 retained.push(itemId);
                 continue;
             }
-            $gameParty.gainItem(item, 1, false);
+            gainRelicItemSilently(item, 1);
         }
         state._pendingInventoryReturns = retained;
     }
@@ -1435,7 +1453,7 @@
         var returnedAttackItemIds = [];
         for (var gi = 0; gi < detachedAttack.length; gi++) {
             var gItem = $dataItems && $dataItems[detachedAttack[gi].itemId];
-            if (gItem && $gameParty) $gameParty.gainItem(gItem, 1, false);
+            if (gItem && $gameParty) gainRelicItemSilently(gItem, 1);
             returnedAttackItemIds.push(detachedAttack[gi].itemId);
         }
 
@@ -1506,7 +1524,7 @@
         delete state.equipped[instanceId];
 
         if (item && $gameParty) {
-            $gameParty.gainItem(item, 1, false);
+            gainRelicItemSilently(item, 1);
         }
 
         bumpStateEpoch(state.actorId);

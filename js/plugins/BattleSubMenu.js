@@ -4,7 +4,7 @@
  *
  * @param Image Directory
  * @desc Folder path for submenu sprites (with trailing slash).
- * @default img/battle/
+ * @default img/shared/
  *
  * @param Dim Opacity
  * @desc Background dim overlay opacity (0-255) while submenu is open.
@@ -43,7 +43,7 @@
  * =========================
  * Load DoctrineCore FIRST, then AFTER BattleUI.js (and before or after BattleTarget.js).
  *
- * REQUIRED SPRITES (in img/battle/ by default):
+ * REQUIRED SPRITES (in img/shared/ by default):
  *   window_main.png        - 96x96 px (32x32 corners, 32x32 edges, 32x32 center)
  *   window_description.png - 96x96 px (32x32 corners, 32x32 edges, 32x32 center)
  *   element_frame.png      - 32x37 px
@@ -96,7 +96,7 @@
     var params = (rawParams && Object.keys(rawParams).length > 0)
         ? rawParams
         : PluginManager.parameters('BattleSubMenu');
-    var IMG_DIR     = String(params['Image Directory'] || 'img/battle/');
+    var IMG_DIR     = String(params['Image Directory'] || 'img/shared/');
     var DIM_OPACITY = Math.max(0, Math.min(255, Number(params['Dim Opacity'] != null ? params['Dim Opacity'] : 135)));
 
     var USE_SE_BY_CATEGORY = {

@@ -107,7 +107,7 @@
         // composite from every Pixie-menu frame (S24).
         this._backdrop = null;
 
-        this._panel = DC.skin.createNineSlice('img/battle/',
+        this._panel = DC.skin.createNineSlice('img/menu/',
             'pixie_window', {
                 fallbackKind: 'status', corner: 32,
                 width: PANEL_W, height: PANEL_H
@@ -155,7 +155,7 @@
     PixieSubMenuController.prototype._makeButton = function(label) {
         var width = Math.max(160, DC.button.width(label));
         var button = DC.button.create({
-            label: label, sheet: 'button', dir: 'img/battle/',
+            label: label, sheet: 'button', dir: 'img/shared/',
             width: width, height: 36, fontSize: 15,
             leftW: 12, midW: 17, rightW: 12, srcH: 36
         });

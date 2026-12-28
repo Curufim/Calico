@@ -4,7 +4,7 @@
  *
  * @param Image Directory
  * @desc Folder path for UI sprites (with trailing slash). Mini portraits load from img/faces/.
- * @default img/battle/
+ * @default img/menu/
  *
  * @param Dim Opacity
  * @desc Background dim overlay opacity (0-255) while status submenu is open.
@@ -27,7 +27,7 @@
  * ==============================================
  * Load AFTER DoctrineCore.js (hard requirement) and Scene_PartyMenu.js.
  *
- * SPRITES (in img/battle/ by default, with automatic fallbacks):
+ * SPRITES (in img/menu/ or img/shared/ by default, with automatic fallbacks):
  *   status_window.png    - 96x96 px (32x32 corners) - single status panel
  *   empty_icon_frame_mini.png - 48x48 px portrait frame
  *   gauge_mini_empty.png - 90x10 px HP gauge background (native)
@@ -48,7 +48,8 @@
 
     var PLUGIN_NAME      = 'PartyMenu_StatusSubView';
     var params           = PluginManager.parameters(PLUGIN_NAME);
-    var IMG_DIR          = String(params['Image Directory'] || 'img/battle/');
+    var IMG_DIR          = String(params['Image Directory'] || 'img/menu/');
+    var SHARED_DIR = 'img/shared/';
     var FACE_DIR         = 'img/faces/';
     var DIM_OPACITY      = Math.max(0, Math.min(255, Number(params['Dim Opacity'] != null ? params['Dim Opacity'] : 135)));
     var STATUS_BTN_KEY   = String(params['Status Button Key'] || 'status');
@@ -122,7 +123,10 @@
     var SNAKE_KO_RGB         = { r: 155, g: 165, b: 185 };
 
     function loadStatusBitmap(name) {
-        return DC.skin.load(IMG_DIR, name);
+        var shared = name === 'empty_icon_frame_mini' ||
+            name === 'gauge_mini_empty' || name === 'hp_mini_full' ||
+            name === 'mana_star_mini' || name === 'mp_mini_full';
+        return DC.skin.load(shared ? SHARED_DIR : IMG_DIR, name);
     }
 
     // Mini portrait: $portrait:<name> -> img/faces/<name>_mini.png;

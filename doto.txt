@@ -41,5 +41,5 @@
 [DONE] Tint yellow event names in maximized window.
 [DONE] GroundLoot: Make all beams the same width use yellow for refence, beams are the same width from bottom to top, only the very tip gets pointy(extra details will convey rarity increase), add a overlay radial glow(like pixie has in battle look at that one) to icon and make it weaker/stronger dependind on rarity and make all the colors more vivid(purple for example barely can be seen).
 [DONE] Logwindow button and dash plumes should fade out/in with the rest of the screen
-Change TP charge rule so elemental hits that trigger target troop weakness get charge TP 2x more(1 point of damage = 1 charge, if its weakness it chages 2 instead)
-RelicGrid_SubView: Remove HP/MP from this menu. Whenever unequipping relics they get readded to inventory so they trigger Logwindow make them not trigger it.
+[DONE] Change TP charge rule so elemental hits that trigger target troop weakness get charge TP 2x more(1 point of damage = 1 charge, if its weakness it chages 2 instead)
+[DONE] RelicGrid_SubView: Remove HP/MP from this menu. Whenever unequipping relics they get readded to inventory so they trigger Logwindow make them not trigger it.
