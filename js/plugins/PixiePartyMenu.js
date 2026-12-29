@@ -10,23 +10,22 @@
  * Scene_PartyMenu.js and owns allocation interaction.
  *
  * The Scene_PartyMenu block is one whole-surface button and a
- * simple shadow of the allocation subview: elemental pie slices
- * plus the three-socket gemstone centerpiece, without point
- * slots, buttons, pool, or socket interaction. Locked state
- * hides every point/gem and leaves the ??? teaser with empty
- * sockets.
+ * immutable shadow of the allocation subview: elemental pie
+ * slices plus the three-socket gemstone centerpiece with all
+ * three gems always shown, regardless of allocation or lock
+ * state, without point slots, buttons, pool, or interaction.
  *
- * Point slots fill sequentially from the center outward:
- * tier 1 = 1 triangle slot, tier 2 = 2 square slots,
- * tier 3 = 3 five-point-diamond slots. Allocated sockets contain
- * element-colored gems; the next sequential socket is available;
- * later sockets are locked/dimmed.
+ * In the allocation subview the center gems are tier 1. Point
+ * slots then fill sequentially outward: tier 2 = 2 square
+ * slots, tier 3 = 3 five-point-diamond slots. The next
+ * sequential socket is available; later sockets are locked.
  *
  * Centerpiece assets:
  *   img/menu/pixie_sockets.png    128x128 three-socket frame
  *   img/menu/pixie_gemstone.png   36x36 grayscale round gem
  * Water/earth/fire gems occupy the top/lower-left/lower-right
- * sockets when that element has at least one allocated point.
+ * sockets as the tier-1 point in the subview; the PartyMenu
+ * block always shows all three gems.
  * The grayscale gem is tinted by element. Glow, inner highlight,
  * and particle speed/intensity scale with the element tier.
  * Missing art uses procedural socket/gem fallbacks.
@@ -140,9 +139,8 @@
         var i, angle, x, y;
         ctx.beginPath();
         if (tier === 1) {
-            ctx.moveTo(cx, cy - radius);
-            ctx.lineTo(cx + radius * 0.92, cy + radius * 0.72);
-            ctx.lineTo(cx - radius * 0.92, cy + radius * 0.72);
+            // Tier 1 is the round center gemstone itself.
+            ctx.arc(cx, cy, radius, 0, Math.PI * 2);
             ctx.closePath();
         } else if (tier === 2) {
             ctx.rect(cx - radius * 0.82, cy - radius * 0.82,
@@ -189,7 +187,9 @@
         var i, element, info, start, end;
         var centerR = centerRadius ||
             Math.max(12, radius * 0.20);
-        var bandInner = [centerR, ringRadii[0], ringRadii[1]];
+        // Only two outer bands remain: tier 2 and tier 3. The
+        // center circle belongs to the tier-1 gemstones.
+        var bandInner = [centerR, ringRadii[0]];
         for (i = 0; i < ELEMENTS.length; i++) {
             element = ELEMENTS[i];
             info = ELEMENT_INFO[element];
@@ -197,16 +197,15 @@
             end = info.angle + Math.PI / 3;
             var allocated = points ?
                 clonePoints(points)[element] : 6;
-            for (var tier = 1; tier <= 3; tier++) {
+            for (var tier = 2; tier <= 3; tier++) {
                 // A tier band stays dim until the previous tier
-                // is fully allocated (tier2 needs 1 point,
+                // is fully allocated (tier2 needs the tier-1 gem,
                 // tier3 needs 3 points in this element).
-                var tierOpen = tier === 1 ||
-                    allocated >= TIER_COSTS[tier - 1];
+                var tierOpen = allocated >= TIER_COSTS[tier - 1];
                 ctx.save();
                 ctx.beginPath();
-                ctx.arc(cx, cy, ringRadii[tier - 1], start, end);
-                ctx.arc(cx, cy, bandInner[tier - 1], end, start,
+                ctx.arc(cx, cy, ringRadii[tier - 2], start, end);
+                ctx.arc(cx, cy, bandInner[tier - 2], end, start,
                     true);
                 ctx.closePath();
                 ctx.globalAlpha = !unlocked ? 0.08 :
@@ -294,17 +293,20 @@
     }
 
     function drawSockets(ctx, cx, cy, radii, sizes, points,
-            pointsAvailable, unlocked, highlight) {
+            pointsAvailable, unlocked, highlight, hidden) {
         if (!unlocked) return;
         for (var e = 0; e < ELEMENTS.length; e++) {
             var element = ELEMENTS[e];
-            for (var tier = 1; tier <= 3; tier++) {
+            for (var tier = 2; tier <= 3; tier++) {
                 for (var slot = 0; slot < TIER_SLOT_COUNTS[tier];
                         slot++) {
                     var pos = slotPosition(cx, cy, element, tier, slot,
                         radii);
                     var state = slotState(points, pointsAvailable,
                         element, tier, slot, unlocked);
+                    if (hidden && hidden.element === element &&
+                            hidden.tier === tier &&
+                            hidden.slot === slot) continue;
                     var highlighted = !!(highlight &&
                         highlight.element === element &&
                         highlight.tier === tier &&
@@ -451,9 +453,14 @@
             center = SOCKET_CENTERS[element];
             entry = {
                 glow: new Sprite(_assetCache.glow),
+                placementGlow: new Sprite(_assetCache.glow),
                 gem: new Sprite(fallbackGemBitmap()),
                 highlight: new Sprite(_assetCache.highlight),
-                particles: []
+                particles: [],
+                placementOffsetY: 0,
+                placementVelY: 0,
+                placementFalling: false,
+                placementGlowFrames: 0
             };
             entry.glow.anchor.x = 0.5;
             entry.glow.anchor.y = 0.5;
@@ -463,6 +470,14 @@
             entry.glow.blendMode = 1;
             entry.glow.visible = false;
             this.effectRoot.addChild(entry.glow);
+            entry.placementGlow.anchor.x = 0.5;
+            entry.placementGlow.anchor.y = 0.5;
+            entry.placementGlow.x = center.x;
+            entry.placementGlow.y = center.y;
+            entry.placementGlow.tint = info.lightTint;
+            entry.placementGlow.blendMode = 1;
+            entry.placementGlow.visible = false;
+            this.effectRoot.addChild(entry.placementGlow);
             this.gems[element] = entry;
         }
 
@@ -517,6 +532,19 @@
         this.effectRoot.y = y;
     };
 
+    PixieVisual.prototype.triggerPlacement = function(element) {
+        var entry = this.gems[element];
+        if (!entry) return;
+        // Relic-grid weight: the gem drops into its socket,
+        // lands with a small bounce/squash, and the socket
+        // flashes an element-colored glow on impact.
+        entry.placementOffsetY = -30;
+        entry.placementVelY = 1.4;
+        entry.placementFalling = true;
+        entry.placementGlowFrames = 0;
+        this._updateEffects();
+    };
+
     PixieVisual.prototype.refresh = function(points, lastAllocated,
             unlocked, force) {
         this._points = clonePoints(points);
@@ -565,17 +593,62 @@
             entry.glow.visible = active;
             entry.highlight.visible = active;
             if (!active) {
+                entry.placementOffsetY = 0;
+                entry.placementVelY = 0;
+                entry.placementFalling = false;
+                entry.placementGlowFrames = 0;
+                entry.placementGlow.visible = false;
+                entry.gem.y = center.y;
                 for (var p = 0; p < entry.particles.length; p++) {
                     entry.particles[p].visible = false;
                 }
                 continue;
             }
+            if (entry.placementFalling) {
+                entry.placementOffsetY += entry.placementVelY;
+                if (entry.placementOffsetY >= 0) {
+                    entry.placementOffsetY = 0;
+                    entry.placementVelY = -2.6;
+                    entry.placementFalling = false;
+                    entry.placementGlowFrames = 18;
+                } else {
+                    entry.placementVelY += 0.55;
+                }
+            } else if (Math.abs(entry.placementOffsetY) > 0.01 ||
+                    Math.abs(entry.placementVelY) > 0.01) {
+                var springForce = -entry.placementOffsetY * 0.26;
+                entry.placementVelY =
+                    (entry.placementVelY + springForce) * 0.72;
+                entry.placementOffsetY += entry.placementVelY;
+                if (Math.abs(entry.placementOffsetY) < 0.05 &&
+                        Math.abs(entry.placementVelY) < 0.05) {
+                    entry.placementOffsetY = 0;
+                    entry.placementVelY = 0;
+                }
+            }
+            if (entry.placementGlowFrames > 0) {
+                var glowProgress = 1 -
+                    entry.placementGlowFrames / 18;
+                entry.placementGlow.visible = true;
+                entry.placementGlow.scale.x =
+                    0.75 + glowProgress * 0.85;
+                entry.placementGlow.scale.y =
+                    entry.placementGlow.scale.x;
+                entry.placementGlow.opacity = Math.round(
+                    205 * (1 - glowProgress));
+                entry.placementGlowFrames--;
+            } else {
+                entry.placementGlow.visible = false;
+            }
 
             var pulse = Math.sin(this.tick *
                 (0.025 + tier * 0.018) + info.phase);
             var gemPulse = 1 + pulse * 0.008 * tier;
-            entry.gem.scale.x = gemPulse;
-            entry.gem.scale.y = gemPulse;
+            var squash = entry.placementGlowFrames > 14 ?
+                (entry.placementGlowFrames - 14) / 4 : 0;
+            entry.gem.y = center.y + entry.placementOffsetY;
+            entry.gem.scale.x = gemPulse * (1 + squash * 0.12);
+            entry.gem.scale.y = gemPulse * (1 - squash * 0.10);
             entry.gem.opacity = 225 + tier * 10;
 
             var glowScale = 0.96 + tier * 0.10 +
@@ -676,8 +749,10 @@
 
     PixieBlock.prototype.refresh = function() {
         this._draw();
-        this.visual.refresh(this.points, this.lastAllocated,
-            PC.isUnlocked(), true);
+        // Immutable centerpiece: sockets and all three gems are
+        // always shown at tier 1, whatever the allocation is.
+        this.visual.refresh({ water: 1, earth: 1, fire: 1 },
+            'water', true, true);
     };
 
     PixieBlock.prototype.setHovered = function(hovered) {
@@ -704,10 +779,12 @@
             bmp.drawText(PC.pointsAvailable() + '/' + PC.pointsEarned(),
                 this.width - 52, 5, 40, 20, 'right');
         }
-        // Simple subview shadow: pie proportions only. Point
-        // slots and allocation detail belong to the subview.
+        // Immutable subview shadow: fixed pie proportions with
+        // the socket/gem centerpiece. Point slots and allocation
+        // detail belong to the subview.
         drawCircle(ctx, this.centerX, this.centerY, this.circleRadius,
-            [28, 45, 62], unlocked, this.hovered, 18, this.points);
+            [45, 62], true, this.hovered, 28,
+            { water: 1, earth: 1, fire: 1 });
         ctx.restore();
         bmp._setDirty();
     };
@@ -733,6 +810,7 @@
         ELEMENT_INFO: ELEMENT_INFO,
         TIER_COSTS: TIER_COSTS.slice(),
         TIER_SLOT_COUNTS: TIER_SLOT_COUNTS.slice(),
+        SOCKET_CENTERS: SOCKET_CENTERS,
         clonePoints: clonePoints,
         spentFor: spentFor,
         tierForPoints: tierForPoints,

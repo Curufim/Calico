@@ -12,11 +12,12 @@
  *
  * Layout: 760x500 centered window, large three-slice circle with
  * the three-socket gemstone centerpiece, Points:#/#, point pool,
- * Reset, and Exit/Save beside the screen-centered circle. Every point is one
- * slot: tier 1 has 1 triangle slot, tier 2 has 2 square slots,
+ * Reset, and Exit/Save beside the screen-centered circle. The
+ * center gemstones are tier 1; tier 2 has 2 square slots and
  * tier 3 has 3 five-point-diamond slots. Slots fill sequentially
- * from the center outward, so a later ring stays locked until the
- * previous ring is full.
+ * outward, so a later ring stays locked until the previous tier
+ * is full. Placing a point drops the gem/shape into its socket
+ * with a bounce, squash, and element-colored socket glow.
  *
  * Interaction is staged until Save: click an available socket,
  * drag a pool point into it, drag the outermost allocated gem out
@@ -59,8 +60,8 @@
     var CENTER_X = 380; // panel center = screen center
     var CENTER_Y = 250;
     var CIRCLE_RADIUS = 236;
-    var RING_RADII = [108, 172, CIRCLE_RADIUS];
-    var SOCKET_RADII = [0, 76, 140, 204];
+    var RING_RADII = [172, CIRCLE_RADIUS];
+    var SOCKET_RADII = [0, 0, 140, 204];
     var SOCKET_SIZES = [0, 21, 22, 22];
     var SIDE_X = 584;
     var SIDE_W = 160;
@@ -89,6 +90,7 @@
         this.pressTarget = null;
         this.drag = null;
         this._lastAllocatedClick = null;
+        this._placement = null;
         this.committedPoints = { water: 1, earth: 0, fire: 0 };
         this.committedLast = 'water';
         this.stagedPoints = { water: 1, earth: 0, fire: 0 };
@@ -128,6 +130,18 @@
         this._rootLayer.addChild(this._content);
         this._rootLayer.addChild(this.visual.effectRoot);
 
+        this._placementGlow = new Sprite(this._makeGlowBitmap());
+        this._placementGlow.anchor.x = 0.5;
+        this._placementGlow.anchor.y = 0.5;
+        this._placementGlow.blendMode = 1;
+        this._placementGlow.visible = false;
+        this._rootLayer.addChild(this._placementGlow);
+        this._placementSprite = new Sprite(new Bitmap(96, 96));
+        this._placementSprite.anchor.x = 0.5;
+        this._placementSprite.anchor.y = 0.5;
+        this._placementSprite.visible = false;
+        this._rootLayer.addChild(this._placementSprite);
+
         this.dragSprite = new Sprite(new Bitmap(64, 64));
         this.dragSprite.anchor.x = 0.5;
         this.dragSprite.anchor.y = 0.5;
@@ -151,6 +165,138 @@
         this._rootLayer.addChild(this._tooltipSpr);
         this._tooltipOpacity = 0;
         this._hoverKey = '';
+    };
+
+    PixieSubMenuController.prototype._makeGlowBitmap = function() {
+        var bmp = new Bitmap(96, 96);
+        var ctx = bmp._context;
+        var gradient = ctx.createRadialGradient(48, 48, 0,
+            48, 48, 48);
+        gradient.addColorStop(0, 'rgba(244,244,244,0.95)');
+        gradient.addColorStop(0.42, 'rgba(244,244,244,0.42)');
+        gradient.addColorStop(1, 'rgba(244,244,244,0)');
+        ctx.fillStyle = gradient;
+        ctx.fillRect(0, 0, 96, 96);
+        bmp._setDirty();
+        bmp.smooth = true;
+        return bmp;
+    };
+
+    PixieSubMenuController.prototype._socketForPoint = function(
+            element, point) {
+        if (point <= 1) return { element: element, tier: 1, slot: 0 };
+        if (point <= 3) {
+            return { element: element, tier: 2, slot: point - 2 };
+        }
+        return { element: element, tier: 3, slot: point - 4 };
+    };
+
+    PixieSubMenuController.prototype._triggerPlacement = function(
+            element) {
+        var target = this._socketForPoint(element,
+            this.stagedPoints[element]);
+        this._placement = null;
+        this._placementSprite.visible = false;
+        this._placementGlow.visible = false;
+        if (target.tier === 1) {
+            this.visual.triggerPlacement(element);
+            return;
+        }
+        var pos = PM.slotPosition(CENTER_X, CENTER_Y, element,
+            target.tier, target.slot, SOCKET_RADII);
+        var info = ELEMENT_INFO[element];
+        var bmp = this._placementSprite.bitmap;
+        var ctx = bmp._context;
+        bmp.clear();
+        var radius = SOCKET_SIZES[target.tier];
+        ctx.save();
+        PM.shapePath(ctx, target.tier, 48, 48, radius);
+        ctx.fillStyle = info.color;
+        ctx.fill();
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = info.dark;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(48, 48 - radius * 0.72);
+        ctx.lineTo(48 + radius * 0.42, 48);
+        ctx.lineTo(48, 48 + radius * 0.72);
+        ctx.lineTo(48 - radius * 0.42, 48);
+        ctx.closePath();
+        ctx.globalAlpha = 0.42;
+        ctx.fillStyle = info.light;
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(48 - radius * 0.28, 48 - radius * 0.34,
+            Math.max(1.4, radius * 0.14), 0, Math.PI * 2);
+        ctx.globalAlpha = 0.9;
+        ctx.fillStyle = '#f4f4f4';
+        ctx.fill();
+        ctx.restore();
+        bmp._setDirty();
+        this._placement = {
+            element: element, tier: target.tier, slot: target.slot,
+            x: pos.x, y: pos.y, offsetY: -34, velY: 1.4,
+            falling: true, glowFrames: 0
+        };
+        this._placementSprite.x = PANEL_X + pos.x;
+        this._placementSprite.y = PANEL_Y + pos.y - 34;
+        this._placementSprite.scale.x = 1.08;
+        this._placementSprite.scale.y = 1.08;
+        this._placementSprite.visible = true;
+        this._placementGlow.x = PANEL_X + pos.x;
+        this._placementGlow.y = PANEL_Y + pos.y;
+        this._placementGlow.tint = info.lightTint;
+        this._placementGlow.visible = false;
+        this._draw();
+    };
+
+    PixieSubMenuController.prototype._updatePlacement = function() {
+        var placement = this._placement;
+        if (!placement) return;
+        if (placement.falling) {
+            placement.offsetY += placement.velY;
+            if (placement.offsetY >= 0) {
+                placement.offsetY = 0;
+                placement.velY = -2.6;
+                placement.falling = false;
+                placement.glowFrames = 18;
+                this._draw();
+            } else {
+                placement.velY += 0.55;
+            }
+        } else if (Math.abs(placement.offsetY) > 0.01 ||
+                Math.abs(placement.velY) > 0.01) {
+            var springForce = -placement.offsetY * 0.26;
+            placement.velY = (placement.velY + springForce) * 0.72;
+            placement.offsetY += placement.velY;
+            if (Math.abs(placement.offsetY) < 0.05 &&
+                    Math.abs(placement.velY) < 0.05) {
+                placement.offsetY = 0;
+                placement.velY = 0;
+            }
+        }
+        var squash = placement.glowFrames > 14 ?
+            (placement.glowFrames - 14) / 4 : 0;
+        this._placementSprite.y = PANEL_Y + placement.y +
+            placement.offsetY;
+        this._placementSprite.scale.x = 1 + squash * 0.12;
+        this._placementSprite.scale.y = 1 - squash * 0.10;
+        if (placement.glowFrames > 0) {
+            var progress = 1 - placement.glowFrames / 18;
+            var glowScale = 0.75 + progress * 0.85;
+            this._placementGlow.visible = true;
+            this._placementGlow.scale.x = glowScale;
+            this._placementGlow.scale.y = glowScale;
+            this._placementGlow.opacity = Math.round(
+                205 * (1 - progress));
+            placement.glowFrames--;
+        } else if (!placement.falling &&
+                placement.offsetY === 0 && placement.velY === 0) {
+            this._placement = null;
+            this._placementSprite.visible = false;
+            this._placementGlow.visible = false;
+            this._draw();
+        }
     };
 
     PixieSubMenuController.prototype._makeButton = function(label) {
@@ -198,6 +344,9 @@
         this.pressTarget = null;
         this.drag = null;
         this._lastAllocatedClick = null;
+        this._placement = null;
+        this._placementSprite.visible = false;
+        this._placementGlow.visible = false;
         this._visible = true;
         this._closing = false;
         this._openProgress = 0;
@@ -295,18 +444,20 @@
         ctx.save();
 
         PM.drawCircle(ctx, CENTER_X, CENTER_Y, CIRCLE_RADIUS,
-            RING_RADII, unlocked, false, 38, this.stagedPoints);
+            RING_RADII, unlocked, false, 108, this.stagedPoints);
         if (unlocked) {
             var highlight = this.drag && this.drag.target &&
                     this.drag.target.kind === 'socket' ?
                 this.drag.target : this.hoverTarget;
             PM.drawSockets(ctx, CENTER_X, CENTER_Y, SOCKET_RADII,
                 SOCKET_SIZES, this.stagedPoints,
-                this.pointsAvailable(), true, highlight);
+                this.pointsAvailable(), true, highlight,
+                this._placement && this._placement.falling ?
+                    this._placement : null);
         } else {
             // Read-only teaser: socket silhouettes only, no points.
             for (var e = 0; e < ELEMENTS.length; e++) {
-                for (var tier = 1; tier <= 3; tier++) {
+                for (var tier = 2; tier <= 3; tier++) {
                     for (var slot = 0; slot < TIER_SLOT_COUNTS[tier];
                             slot++) {
                         var pos = PM.slotPosition(CENTER_X, CENTER_Y,
@@ -410,9 +561,24 @@
         }
         var nearest = null;
         var nearestDistance = 34 * 34;
+        for (var g = 0; g < ELEMENTS.length; g++) {
+            var gemElement = ELEMENTS[g];
+            var center = PM.SOCKET_CENTERS[gemElement];
+            var gdx = local.x - (CENTER_X + center.x);
+            var gdy = local.y - (CENTER_Y + center.y);
+            var gemDistance = gdx * gdx + gdy * gdy;
+            if (gemDistance <= 26 * 26 &&
+                    gemDistance <= nearestDistance) {
+                nearestDistance = gemDistance;
+                nearest = {
+                    kind: 'socket', element: gemElement,
+                    tier: 1, slot: 0, x: local.x, y: local.y
+                };
+            }
+        }
         for (var e = 0; e < ELEMENTS.length; e++) {
             var element = ELEMENTS[e];
-            for (var tier = 1; tier <= 3; tier++) {
+            for (var tier = 2; tier <= 3; tier++) {
                 for (var slot = 0; slot < TIER_SLOT_COUNTS[tier];
                         slot++) {
                     var pos = PM.slotPosition(CENTER_X, CENTER_Y,
@@ -484,8 +650,9 @@
             var state = this.socketState(target.element, target.tier,
                 target.slot);
             var text = info.label + ' Tier ' + target.tier +
-                ' · Point ' + (target.slot + 1) + '/' +
-                TIER_SLOT_COUNTS[target.tier] + ' · ' +
+                (target.tier === 1 ? ' · Gemstone' :
+                    ' · Point ' + (target.slot + 1) + '/' +
+                    TIER_SLOT_COUNTS[target.tier]) + ' · ' +
                 info.descriptions[target.tier - 1];
             if (target.element === 'water' && target.tier === 1) {
                 text += ' · Default point, freely reallocatable';
@@ -553,6 +720,7 @@
         this.stagedPoints[element]++;
         this.stagedLast = element;
         this.refresh();
+        this._triggerPlacement(element);
         DC.audio.confirm();
         return true;
     };
@@ -569,6 +737,9 @@
     PixieSubMenuController.prototype._resetStaged = function() {
         if (!PC.isUnlocked()) return false;
         this.stagedPoints = { water: 0, earth: 0, fire: 0 };
+        this._placement = null;
+        this._placementSprite.visible = false;
+        this._placementGlow.visible = false;
         this.refresh();
         DC.audio.confirm();
         return true;
@@ -663,11 +834,7 @@
                 return this._allocateStaged(target.element);
             }
             this.stagedPoints[drag.element]--;
-            this.stagedPoints[target.element]++;
-            this.stagedLast = target.element;
-            this.refresh();
-            DC.audio.confirm();
-            return true;
+            return this._allocateStaged(target.element);
         }
         if (drag.source === 'socket') {
             var dx = drag.x - CENTER_X;
@@ -807,6 +974,7 @@
                 this._closeProgress + 1 / CLOSE_FRAMES);
             this._applyTransform();
             this.visual.update();
+            this._updatePlacement();
             if (this._closeProgress >= 1) this._finishClose();
             return;
         }
@@ -816,6 +984,7 @@
             this._applyTransform();
         }
         this.visual.update();
+        this._updatePlacement();
 
         var cursor = this._cursorXY();
         var frame = Graphics.frameCount || 0;
