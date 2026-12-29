@@ -38,6 +38,7 @@
  *   formation_banner.png - 176x41 px formation banner
  *   formation_segment.png - 176x63 px repeatable formation well
  *   formation_bottom.png - 176x22 px formation bottom cap
+ *   numerals.png (img/battleui/) - 72x24 px, three 24x24 cells I/II/III
  *
  * FORMATION PORTRAIT: $portrait:<name> -> img/faces/<name>_mini.png;
  *   no tag -> img/faces/actor<id>_mini.png; missing mini = frame only
@@ -135,18 +136,22 @@
     var GRID_W          = 248;
     var GRID_H          = 248;
     var FORMATION_W     = 176;
-    var FORMATION_H     = 248;
+    var FORMATION_H     = 249; // 38 + 3*63 + 22, see segment note
     var ITEM_W          = STATUS_W + PANEL_GAP_X + FORMATION_W +
         PANEL_GAP_X + GRID_W; // 844, unchanged total row width
     var PIXIE_W         = 150; // square, same height as item block
     var PIXIE_H         = 150;
     var ITEM_PANEL_W    = ITEM_W - PIXIE_W - PANEL_GAP_X; // 684
     // Authored formation sprites, native size: banner 176x41,
-    // repeatable segment 176x63, bottom cap 176x22. Segments start
-    // under the banner ornament at y37; three members total 248px,
-    // fewer members end the body early (59 + 63 * count).
+    // repeatable segment 176x63, bottom cap 176x22. The banner
+    // ornament (y31-40) fades into the segment border blue at
+    // y38-40, the same blue as segment rows 0-1; segments start
+    // at y38 so those rows coincide instead of the segment white
+    // border line (row 2) cutting across the ornament at y39 and
+    // clipping its final blue row. Three members total 249px,
+    // fewer members end the body early (60 + 63 * count).
     var FORMATION_BANNER_H = 41;
-    var FORMATION_SEGMENT_Y = 37;
+    var FORMATION_SEGMENT_Y = 38;
     var FORMATION_SEGMENT_H = 63;
     var FORMATION_BOTTOM_H = 22;
     var FORMATION_MAX = 3;
@@ -159,13 +164,20 @@
     var LABEL_TOP_Y     = 10;
     var FORMATION_ROW_H   = FORMATION_SEGMENT_H;
     var FORMATION_ROW_W   = FORMATION_W;
-    // Numeral diamond (30) + 5px gap + frame/portrait (48), group
-    // centered in the well; 5px from well left border to numeral.
-    var FORMATION_NUMERAL_SIZE = 30;
+    // Authored numeral cell (24, img/battleui/numerals.png) + 5px
+    // gap + frame/portrait (48) = 77px group centered in the well
+    // interior (x47-129): numeral x50, frame x79, 3px margins.
+    // Numeral center aligns with frame center (y8 + 24 = 32).
+    var FORMATION_NUMERAL_SIZE = 24;
     var FORMATION_FRAME_SIZE = 48;
-    var FORMATION_FRAME_X = 80;
+    var FORMATION_FRAME_X = 79;
     var FORMATION_FRAME_Y = 8;
-    var FORMATION_NUMERAL_X = 60;
+    var FORMATION_NUMERAL_X = 50;
+    var FORMATION_NUMERAL_Y = 20;
+    // Banner plate is y0-29 (center 14.5); Dogica 15px ink spans
+    // baseline-14..baseline-1, so baseline 22.25 (drawText y6,
+    // lineHeight 22) centers ink at 14.75 on the plate.
+    var FORMATION_LABEL_Y = 6;
     var ITEM_H          = 150;
     var BOTTOM_BUTTON_LIFT_Y = 8;
     var BOTTOM_Y        = SCREEN_H - BOTTOM_MARGIN_Y - BTN_RENDER_H - BOTTOM_BUTTON_LIFT_Y;
@@ -181,11 +193,15 @@
     var OPEN_TOTAL_FRAMES    = TIME_STANDARD_FRAMES + STAGGER_FRAMES * 5;
     var PAGE_TRANS_SPEED  = 1 / OPEN_TOTAL_FRAMES;
     var OPEN_SLIDE_Y      = 14;
+    // Subview return: main groups rise/fade back in a fast
+    // staggered cascade (S2/S19 fast), returning target travels
+    // POPOUT_OFFSET_Y. Interruptible: reopening retargets at once.
+    var RETURN_SLIDE_Y    = 8;
+    var RETURN_TOTAL_FRAMES = TIME_FAST_FRAMES + STAGGER_FRAMES * 5;
     var TAB_SLIDE_X       = 14;
     var POPOUT_SPEED      = 1 / TIME_STANDARD_FRAMES;
-    var POPOUT_OFFSET_Y   = 36;
+    var POPOUT_OFFSET_Y   = 36; // return travel, not off-screen
     var COLOR_LERP_SPD    = 0.26;
-    var DIMMED_PANEL_OPAC = 148;
     // Single-layer paper parallax: 2px/s is the diagonal vector
     // magnitude, so each axis advances sqrt(2)px/s. Fractional
     // tile phase renders every frame for continuous motion;
@@ -205,11 +221,16 @@
 
     var TOOLTIP_FONT_SIZE    = 14;
 
-    // Two chasing snakes selection highlight (2px thick, clean transparent track)
+    // Two chasing snakes selection highlight (2px thick, clean
+    // transparent track). Length scales with target perimeter
+    // (see _updateSnakeCursor): a fixed 100px read as a short
+    // dash on 400-684px panels beside subview cells where 32-64px
+    // covers a quarter of the loop. Pad expands only the
+    // rectangle fallback; contour mode cancels it exactly.
     var SNAKE_THICKNESS   = 2;
     var SNAKE_LENGTH      = 100;
     var SNAKE_SPEED       = 2.4;
-    var SNAKE_PAD         = 0;
+    var SNAKE_PAD         = 2;
     var SNAKE_HEAD_RGB    = { r: 255, g: 216, b: 59 };
     var SNAKE_ACCENT_RGB  = { r: 120, g: 195, b: 255 };
     var SNAKE_TAIL_DESAT  = 0.55;
@@ -358,6 +379,10 @@
 
         this._hoverKey = '';
         this._tooltipOpacity = 0;
+        this._formationHoverTone = 0;
+        this._formationLabelHover = false;
+        this._popoutPanel = null;
+        this._returnFrame = RETURN_TOTAL_FRAMES; // settled
         this._previewGoldHoverIndex = -1;
         this._formationOrder = [];
         this._formationPreview = null;
@@ -365,6 +390,40 @@
         this._formationCursor = 0;
         this._formationDrag = null;
         this._formationCarry = null;
+
+        // Subview wrappers assign _activeSubPanel directly and
+        // own update while visible, so a poll in this scene's
+        // update can miss the open entirely (activation outside
+        // update) and with it the close transition. Watch the
+        // assignment itself: every close path (cancel handlers,
+        // Pixie _finishClose, relic save/cancel) funnels through
+        // it, so the return animation triggers exactly once.
+        var self = this;
+        var activeSubPanel = null;
+        Object.defineProperty(this, '_activeSubPanel', {
+            enumerable: true,
+            configurable: true,
+            get: function() { return activeSubPanel; },
+            set: function(next) {
+                next = next || null;
+                if (next === activeSubPanel) return;
+                var closed = activeSubPanel;
+                activeSubPanel = next;
+                self._popoutPanel = next;
+                if (closed) {
+                    var returnKey =
+                        self._popoutKeyForPanel(closed);
+                    if (self._popoutProgress &&
+                            self._popoutProgress[returnKey] != null) {
+                        self._popoutProgress[returnKey] = 1;
+                    }
+                    if (!next) {
+                        self._returnFrame = 0;
+                        self._openProgress = 1;
+                    }
+                }
+            }
+        });
 
         this._onWheel = function(event) {
             if (!event) return;
@@ -549,9 +608,24 @@
         this._formationBottomSpr = new Sprite(
             loadUiBitmap('formation_bottom'));
         this._formationPanel.addChild(this._formationBottomSpr);
+        // The banner plate (y0-29) is separated from the ornament
+        // (y31-40) by a fully transparent row (y30), so the snake
+        // contour extractor's largest-body trace followed only the
+        // ornament+well and cut across under the plate. A 9x1
+        // near-invisible bridge (alpha 18/255, above the extractor
+        // threshold of 8) joins plate to ornament at the center
+        // diamond so the contour wraps the whole block.
+        this._formationBridgeSpr = new Sprite(DC.cache.bitmap(
+            'formationContourBridge', 9, 1, function(bmp) {
+                bmp.fillRect(0, 0, 9, 1, 'rgba(38,43,68,0.07)');
+            }));
+        this._formationBridgeSpr.x = 84;
+        this._formationBridgeSpr.y = 30;
+        this._formationPanel.addChild(this._formationBridgeSpr);
         this._formationPanel._parts = [this._formationBannerSpr]
             .concat(this._formationSegmentSprs)
-            .concat([this._formationBottomSpr]);
+            .concat([this._formationBottomSpr,
+                this._formationBridgeSpr]);
         this._contentRoot.addChild(this._formationPanel);
         this._createFormationContent(formationLeft);
 
@@ -814,10 +888,32 @@
     Scene_PartyMenu.prototype._openGroupState = function(groupIndex) {
         var frames = this._openProgress * OPEN_TOTAL_FRAMES;
         var local = DC.motion.staggerT(frames, groupIndex, TIME_STANDARD_FRAMES);
-        var eased = DC.motion.easeOutCubic(local);
+        // Ease-out with a mild settle overshoot (about 1.4px past
+        // home at OPEN_SLIDE_Y) so groups land instead of stopping
+        // dead; opacity stays on the plain ease-out family (S1/S20).
+        var eased = DC.motion.easeOutBack(local);
         return {
             offsetY: Math.round((1 - eased) * OPEN_SLIDE_Y),
-            opacity: Math.round(255 * eased)
+            opacity: Math.round(255 * DC.motion.easeOutCubic(local))
+        };
+    };
+
+    // Return cascade after a subview closes: fast staggered rise
+    // + fade, settled (zero offset, full opacity) once
+    // _returnFrame reaches RETURN_TOTAL_FRAMES. Triggered by the
+    // popout state machine, advanced in update (S2/S19/S24: pure
+    // arithmetic, no allocation beyond the state object the open
+    // path already builds per group).
+    Scene_PartyMenu.prototype._returnGroupState = function(groupIndex) {
+        if (this._returnFrame >= RETURN_TOTAL_FRAMES) {
+            return { offsetY: 0, opacity: 255 };
+        }
+        var local = DC.motion.staggerT(this._returnFrame,
+            groupIndex, TIME_FAST_FRAMES);
+        var eased = DC.motion.easeOutCubic(local);
+        return {
+            offsetY: Math.round((1 - eased) * RETURN_SLIDE_Y),
+            opacity: Math.round(255 * (0.7 + 0.3 * eased))
         };
     };
 
@@ -848,17 +944,21 @@
             var def = panelDefs[i];
             if (!def.panel || !def.content) continue;
             var state = this._openGroupState(def.group);
+            var retState = this._returnGroupState(def.group);
             var popOffset = this._popoutOffsetY[def.key] || 0;
             var popOpacity = this._popoutOpacity[def.key] != null ? this._popoutOpacity[def.key] : 255;
             var lift = (!this._activeSubPanel && focusKey === def.key) ? HOVER_LIFT_Y : 0;
-            var opacity = Math.min(popOpacity, state.opacity);
+            var opacity = Math.min(popOpacity, state.opacity,
+                retState.opacity);
             var visible = !this._popoutHidden[def.key] && state.opacity > 0;
+            var groupOffsetY = popOffset + state.offsetY +
+                retState.offsetY - lift;
             def.panel.x = def.panel._anchorX + tabOffsetX;
-            def.panel.y = def.panel._anchorY + popOffset + state.offsetY - lift;
+            def.panel.y = def.panel._anchorY + groupOffsetY;
             def.panel.opacity = opacity;
             def.panel.visible = visible;
             def.content.x = def.content._anchorX + tabOffsetX;
-            def.content.y = def.content._anchorY + popOffset + state.offsetY - lift;
+            def.content.y = def.content._anchorY + groupOffsetY;
             def.content.opacity = opacity;
             def.content.visible = visible;
             var tone = lift ? HOVER_TONE : 0;
@@ -870,9 +970,11 @@
                 // unrelated refresh. setTone composes with the
                 // grayscale/tint owner stack and restores exact.
                 this._formationHoverTone = tone;
-                if (this._formationLabelSpr) {
-                    DC.state.setTone(this._formationLabelSpr, tone);
-                }
+                // Label color carries the hover state itself
+                // (white -> palette yellow); redraw only on this
+                // change, never per refresh (S24). No tone stack
+                // on the label: it would wash the yellow out.
+                this._drawFormationLabel(tone !== 0);
                 for (var fid in this._formationRowsById) {
                     this._applyFormationRowTone(
                         this._formationRowsById[fid]);
@@ -896,23 +998,28 @@
         this._syncItemPreviewCoinLayer();
 
         var btnState = this._openGroupState(4);
+        var btnReturn = this._returnGroupState(4);
         if (this._buttons) {
             for (var b = 0; b < this._buttons.length; b++) {
                 var btn = this._buttons[b];
                 var btnPop = this._popoutOffsetY[btn._keyName] || 0;
-                btn.y = btn._anchorY + btnPop + buttonOffsetY(btn) + btnState.offsetY;
-                btn.opacity = Math.min(btn.opacity, btnState.opacity);
+                btn.y = btn._anchorY + btnPop + buttonOffsetY(btn) +
+                    btnState.offsetY + btnReturn.offsetY;
+                btn.opacity = Math.min(btn.opacity, btnState.opacity,
+                    btnReturn.opacity);
                 if (btnState.opacity <= 0) btn.visible = false;
                 else if (!this._popoutHidden[btn._keyName]) btn.visible = true;
             }
         }
 
         var hudState = this._openGroupState(5);
+        var hudReturn = this._returnGroupState(5);
         var arrows = [this._leftArrow, this._rightArrow];
         for (var a = 0; a < arrows.length; a++) {
             if (!arrows[a]) continue;
-            arrows[a].y += hudState.offsetY;
-            arrows[a].opacity = Math.min(arrows[a].opacity, hudState.opacity);
+            arrows[a].y += hudState.offsetY + hudReturn.offsetY;
+            arrows[a].opacity = Math.min(arrows[a].opacity,
+                hudState.opacity, hudReturn.opacity);
             arrows[a].visible = hudState.opacity > 0;
         }
 
@@ -925,13 +1032,17 @@
             else if (focusKey === 'pixie' || focusKey === 'item') snakeGroup = 3;
             else if (focusKey.indexOf('btn_') === 0) snakeGroup = 4;
             var snakeState = this._openGroupState(snakeGroup);
+            var snakeReturn = this._returnGroupState(snakeGroup);
             this._snakeSprite.y = this._snakeSprite._targetY -
                 (this._snakeSprite._contourPad || 0) +
-                snakeState.offsetY - HOVER_LIFT_Y;
+                (this._popoutOffsetY[focusKey] || 0) +
+                snakeState.offsetY + snakeReturn.offsetY -
+                HOVER_LIFT_Y;
             this._snakeSprite.x = this._snakeSprite._targetX -
                 (this._snakeSprite._contourPad || 0) +
                 (snakeGroup <= 3 ? tabOffsetX : 0);
-            this._snakeSprite.opacity = snakeState.opacity;
+            this._snakeSprite.opacity = Math.min(snakeState.opacity,
+                snakeReturn.opacity);
         }
 
         // S18 banner travel/fade instead of instant visibility. Real
@@ -967,9 +1078,46 @@
         return false;
     };
 
+    Scene_PartyMenu.prototype._popoutKeyForPanel = function(panel) {
+        if (panel === 'skills') return 'btn_skills';
+        if (panel === 'config') return 'btn_config';
+        if (panel === 'save') return 'btn_save';
+        return panel; // status / grid / pixie / item share the key
+    };
+
     Scene_PartyMenu.prototype._updateWindowPopoutsAndDimming = function() {
         var keys = ['status', 'grid', 'pixie', 'item', 'btn_skills', 'btn_config', 'btn_save'];
-        var anyPopped = false;
+
+        // Subview wrappers own update while their page is visible.
+        // The old code let
+        // the target travel SCREEN_H+36px down over 12 frames it
+        // never got: progress froze at 1/12 behind the subview,
+        // and on return the block rendered one frame about 132px
+        // below home at partial opacity, then snapped home (the
+        // pixie/skills flicker). Detect the close here instead:
+        // start the returning target fully away (36px down,
+        // transparent) and let it rise/fade home over the
+        // standard 12 frames, with the group return cascade.
+        // Snapping _openProgress home prevents a half-finished
+        // entrance from replaying behind the return. The
+        // _activeSubPanel watcher in initialize normally performs
+        // this transition at assignment time; this poll remains
+        // as a fallback if the property was ever replaced.
+        var activePanel = this._activeSubPanel || null;
+        if (activePanel !== this._popoutPanel) {
+            var closedPanel = this._popoutPanel;
+            this._popoutPanel = activePanel;
+            if (closedPanel) {
+                var returnKey = this._popoutKeyForPanel(closedPanel);
+                if (this._popoutProgress[returnKey] != null) {
+                    this._popoutProgress[returnKey] = 1;
+                }
+                if (!activePanel) {
+                    this._returnFrame = 0;
+                    this._openProgress = 1;
+                }
+            }
+        }
 
         for (var i = 0; i < keys.length; i++) {
             var k = keys[i];
@@ -983,15 +1131,18 @@
                 }
                 this._popoutProgress[k] = cur;
             }
-            if (cur > 0.001) anyPopped = true;
-            var easedPop = DC.motion.easeOutCubic(cur);
+            // Away-ness a = cur^3: opening eases in (slow start,
+            // S1 exit), closing reverses it as an ease-out
+            // entrance (fast first step, gentle settle) with the
+            // same curve, so interrupting either direction never
+            // jumps. Travel is POPOUT_OFFSET_Y only; the subview
+            // page covers the rest of the exchange.
+            var easedPop = DC.motion.easeInCubic(cur);
             // Item window fades in place; downward travel read as a bug
             // because it crossed the button row while disappearing.
             var outOffsetY = (k === 'item') ? 0 :
-                Math.round(easedPop * (SCREEN_H + POPOUT_OFFSET_Y));
-            var baseOp = Math.round(255 * (1 - easedPop));
-            var focusDim = (!this._activeSubPanel && anyPopped) ? DIMMED_PANEL_OPAC : 255;
-            var finalOp = Math.min(baseOp, focusDim);
+                Math.round(easedPop * POPOUT_OFFSET_Y);
+            var finalOp = Math.round(255 * (1 - easedPop));
             var isHidden = cur >= 0.999;
             this._popoutOffsetY[k] = outOffsetY;
             this._popoutOpacity[k] = finalOp;
@@ -1171,12 +1322,39 @@
         this._formationLabelBmp = new Bitmap(FORMATION_W, FORMATION_BANNER_H);
         this._formationLabelSpr = new Sprite(this._formationLabelBmp);
         this._formationContent.addChild(this._formationLabelSpr);
+        this._drawFormationLabel(false);
+
+        // Authored I/II/III cells, native 24x24 (S23), shared with
+        // the battle queue diamonds. Nearest sampling is the
+        // CalicoPixelGrid default for UI sprites.
+        this._formationNumeralsBmp = DC.skin.load(
+            'img/battleui/', 'numerals');
 
         // Neon highlight follows the hovered/carried frame+portrait.
         this._formationNeon = DC.highlight.create({
             color: 'yellow', thickness: 3.5
         });
         this._formationContent.addChild(this._formationNeon);
+    };
+
+    // White on the teal banner plate, palette yellow while the
+    // block holds hover/focus; dark outline keeps both legible
+    // on teal. Called only when the hover state changes (S24).
+    Scene_PartyMenu.prototype._drawFormationLabel = function(hovered) {
+        if (!this._formationLabelBmp) return;
+        if (this._formationLabelHover === hovered &&
+                this._formationLabelDrawn) return;
+        this._formationLabelHover = hovered;
+        this._formationLabelDrawn = true;
+        var lb = this._formationLabelBmp;
+        lb.clear();
+        lb.fontSize = LABEL_FONT_SIZE;
+        lb.textColor = hovered ? '#ffcd75' : '#f4f4f4';
+        lb.outlineColor = 'rgba(38,43,68,0.92)';
+        lb.outlineWidth = 3;
+        lb.drawText('Formation', 0, FORMATION_LABEL_Y,
+            FORMATION_W, LABEL_H, 'center');
+        lb._setDirty();
     };
 
     Scene_PartyMenu.prototype._formationRowPitch = function(count) {
@@ -1210,10 +1388,8 @@
         row.addChild(row._frameSpr);
         row._portraitSpr = new Sprite();
         row.addChild(row._portraitSpr);
-        row._diamondSpr = new Sprite();
-        row._diamondSpr.anchor.x = 0.5;
-        row._diamondSpr.anchor.y = 0.5;
-        row.addChild(row._diamondSpr);
+        row._numeralSpr = new Sprite(this._formationNumeralsBmp);
+        row.addChild(row._numeralSpr);
         row._targetX = 0;
         row._targetY = 0;
         row._slot = -1;
@@ -1249,15 +1425,8 @@
                 this._formationHeight(count);
         }
 
-        // Label centered in the authored banner.
-        var lb = this._formationLabelBmp;
-        lb.clear();
-        lb.fontSize = LABEL_FONT_SIZE;
-        lb.textColor = '#262b44';
-        lb.outlineColor = 'rgba(244,244,244,0.35)';
-        lb.outlineWidth = 2;
-        lb.drawText('Formation', 0, 9, FORMATION_W, LABEL_H, 'center');
-        lb._setDirty();
+        // Label is drawn by _drawFormationLabel on hover change
+        // only; refresh must not redraw it (S24).
 
         var byId = {};
         var i, actor;
@@ -1271,7 +1440,6 @@
                 delete this._formationRowsById[id];
             }
         }
-        var numerals = ['I', 'II', 'III'];
         for (i = 0; i < count; i++) {
             actor = byId[order[i]];
             if (!actor) continue;
@@ -1306,12 +1474,14 @@
             row._portraitSpr.opacity = 255;
             row._portraitSpr.x = FORMATION_FRAME_X;
             row._portraitSpr.y = FORMATION_FRAME_Y;
-            row._diamondSpr.bitmap = DC.diamond.queueBitmap(
-                FORMATION_NUMERAL_SIZE, numerals[i] || String(i + 1));
-            row._diamondSpr.setFrame(0, 0, FORMATION_NUMERAL_SIZE,
-                FORMATION_NUMERAL_SIZE);
-            row._diamondSpr.x = FORMATION_NUMERAL_X;
-            row._diamondSpr.y = Math.floor(FORMATION_SEGMENT_H / 2);
+            row._numeralSpr.bitmap = this._formationNumeralsBmp;
+            row._numeralSpr.setFrame(i * FORMATION_NUMERAL_SIZE, 0,
+                FORMATION_NUMERAL_SIZE, FORMATION_NUMERAL_SIZE);
+            row._numeralSpr.x = FORMATION_NUMERAL_X;
+            row._numeralSpr.y = FORMATION_NUMERAL_Y;
+            row._numeralSpr.scale.x = 1;
+            row._numeralSpr.scale.y = 1;
+            row._numeralSpr.opacity = 255;
             row.opacity = 255;
             this._applyFormationRowTone(row);
         }
@@ -1366,7 +1536,7 @@
         if (row._lastRowTone === tone) return;
         row._lastRowTone = tone;
         var parts = [row._frameSpr, row._portraitSpr,
-            row._diamondSpr];
+            row._numeralSpr];
         for (var i = 0; i < parts.length; i++) {
             if (parts[i]) DC.state.setTone(parts[i], tone);
         }
@@ -2197,7 +2367,10 @@
         var actor = this.currentActor();
         var name = actor ? actor.name() : 'Party';
         if (key === 'status') return name + ' · Party Status';
-        if (key === 'formation') return 'Formation · Drag to reorder';
+        if (key === 'formation') {
+            return 'Battle formation positions\n' +
+                'Drag & Drop to reorder party';
+        }
         if (key === 'grid') return name + ' · Relic Grid';
         if (key === 'pixie') return this._pixieBlock ? this._pixieBlock.tooltipText() : 'Pixie · Elemental Allocation';
         if (key === 'item') return 'Inventory · Items';
@@ -2451,13 +2624,26 @@
                 this._snakeSprite.setSize(SNAKE_THICKNESS,
                     GOLD_SNAKE_LENGTH);
                 this._snakeSprite.setOptions({
-                    speed: GOLD_SNAKE_SPEED
+                    speed: GOLD_SNAKE_SPEED, pad: 1
                 });
             }
-        } else if (this._snakeGoldMode) {
-            this._snakeGoldMode = false;
-            this._snakeSprite.setSize(SNAKE_THICKNESS, SNAKE_LENGTH);
-            this._snakeSprite.setOptions({ speed: SNAKE_SPEED });
+        } else {
+            // Length proportional to loop size, clamped: about
+            // 14% of the perimeter per snake (subview cells sit
+            // near 25% at 32px; 14% on a panel keeps the same
+            // two-dash read without covering the border). Dirty-
+            // checked so setSize runs only on target change (S24).
+            var snakeLen = Math.max(64, Math.min(168,
+                Math.round((b.w + b.h) * 2 * 0.14)));
+            if (this._snakeGoldMode ||
+                    this._snakeLengthApplied !== snakeLen) {
+                this._snakeGoldMode = false;
+                this._snakeLengthApplied = snakeLen;
+                this._snakeSprite.setSize(SNAKE_THICKNESS, snakeLen);
+                this._snakeSprite.setOptions({
+                    speed: SNAKE_SPEED, pad: SNAKE_PAD
+                });
+            }
         }
         var snap = !this._snakeRect.init;
         this._snakeRect.x = b.x;
@@ -2618,6 +2804,9 @@
 
         if (this._openProgress < 1) {
             this._openProgress = Math.min(1, this._openProgress + PAGE_TRANS_SPEED);
+        }
+        if (this._returnFrame < RETURN_TOTAL_FRAMES) {
+            this._returnFrame++;
         }
 
         // MAJOR-07: document wheel listener is the single wheel

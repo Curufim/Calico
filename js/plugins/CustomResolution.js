@@ -38,7 +38,13 @@
  * plugins).
  *
  * - Forces RPG Maker MV's screen, renderer, and NW.js desktop window to match
- *   ScreenWidth x ScreenHeight (default 960x540) on startup.
+ *   ScreenWidth x ScreenHeight (default 960x540) on startup. The desktop
+ *   window is sized so its inner viewport (window.innerWidth/innerHeight)
+ *   equals the custom resolution; OS window chrome is added on top. The
+ *   NW.js window is obtained via require('nw.gui') (the route stock MV
+ *   itself uses; the bare `nw` global is not present in MV's NW.js).
+ *   Bounded correction passes run during boot only; later user resizes,
+ *   fullscreen, and CalicoPixelGrid display scaling are left alone.
  * - Optionally enters fullscreen on startup via "Start Fullscreen".
  * - Displays a static, non-flickering grey box in the top-right corner with
  *   only the current resolution ("960 x 540").
@@ -68,9 +74,56 @@
     var SHOW_RES_BOX     = parseBool(params['ShowResolutionBox'], false);
 
     var _fullscreenApplied = false;
+    var _nwWindow = null;
+    var _windowCorrectionTimer = null;
+    var _windowCorrectionAttempts = 0;
 
     function isNwjsDesktop() {
         return typeof Utils !== 'undefined' && typeof Utils.isNwjs === 'function' && Utils.isNwjs();
+    }
+
+    // MV's bundled NW.js does not expose the bare `nw` global; stock MV
+    // reaches the window through require('nw.gui') (SceneManager.initNwjs,
+    // Graphics error printer, SceneManager.showDevTools). The previous
+    // `typeof nw === 'undefined'` guard therefore made every desktop
+    // resize a silent no-op and the playtest window stayed at the MV
+    // default 816x624. Resolve require('nw.gui') first, `nw` as fallback
+    // for newer NW.js runtimes.
+    function getNwWindow() {
+        if (_nwWindow) return _nwWindow;
+        if (!isNwjsDesktop()) return null;
+        try {
+            if (typeof require === 'function') {
+                var gui = require('nw.gui');
+                if (gui && gui.Window && typeof gui.Window.get === 'function') {
+                    _nwWindow = gui.Window.get();
+                }
+            }
+        } catch (e) {
+            _nwWindow = null;
+        }
+        if (!_nwWindow) {
+            try {
+                if (typeof nw !== 'undefined' && nw.Window &&
+                        typeof nw.Window.get === 'function') {
+                    _nwWindow = nw.Window.get();
+                }
+            } catch (e2) {
+                _nwWindow = null;
+            }
+        }
+        return _nwWindow;
+    }
+
+    function isFullscreenActive(win) {
+        if (typeof document !== 'undefined' &&
+                (document.fullscreenElement ||
+                 document.webkitFullscreenElement ||
+                 document.mozFullScreenElement ||
+                 document.msFullscreenElement)) {
+            return true;
+        }
+        return !!(win && win.isFullscreen === true);
     }
 
     function applyGameResolution() {
@@ -97,50 +150,98 @@
         }
     }
 
+    // Size the NW.js window so the inner viewport equals the custom
+    // resolution. resizeTo() takes outer (frame-included) dimensions, so
+    // the current chrome delta (outer - inner) is added to the target.
+    // DOM outerWidth/outerHeight are used for the delta: they are always
+    // present, unlike win.width/win.height across NW.js versions.
+    // NW.js window resizes are asynchronous: window.innerWidth does NOT
+    // reflect resizeTo() synchronously, so no same-tick re-measure /
+    // resizeBy correction is done here (that overshot by the full
+    // default-to-target delta). scheduleWindowSizeCorrection() verifies
+    // and corrects on later ticks instead.
     function resizeDesktopWindow() {
-        if (!isNwjsDesktop()) return;
-        if (typeof nw === 'undefined' || !nw.Window) return;
+        var win = getNwWindow();
+        if (!win || typeof window === 'undefined') return;
+        if (isFullscreenActive(win)) return;
 
         try {
-            var win = nw.Window.get();
-            if (!win) return;
+            var innerW = window.innerWidth  || TARGET_WIDTH;
+            var innerH = window.innerHeight || TARGET_HEIGHT;
+            if (innerW === TARGET_WIDTH && innerH === TARGET_HEIGHT) return;
 
-            // Compute frame/chrome delta between outer window and inner viewport
-            var innerW = (typeof window !== 'undefined' && window.innerWidth)  ? window.innerWidth  : TARGET_WIDTH;
-            var innerH = (typeof window !== 'undefined' && window.innerHeight) ? window.innerHeight : TARGET_HEIGHT;
-            var outerW = win.width  || TARGET_WIDTH;
-            var outerH = win.height || TARGET_HEIGHT;
-
+            var outerW = window.outerWidth  || win.width  || innerW;
+            var outerH = window.outerHeight || win.height || innerH;
             var chromeW = Math.max(0, outerW - innerW);
             var chromeH = Math.max(0, outerH - innerH);
-
             var goalOuterW = TARGET_WIDTH + chromeW;
             var goalOuterH = TARGET_HEIGHT + chromeH;
 
             if (typeof win.resizeTo === 'function') {
                 win.resizeTo(goalOuterW, goalOuterH);
+            } else if (typeof win.resizeBy === 'function') {
+                win.resizeBy(TARGET_WIDTH - innerW, TARGET_HEIGHT - innerH);
+            } else {
+                return;
             }
 
-            // Re-measure inner viewport after resizeTo and fine-tune if needed
-            var afterInnerW = (typeof window !== 'undefined' && window.innerWidth)  ? window.innerWidth  : goalOuterW;
-            var afterInnerH = (typeof window !== 'undefined' && window.innerHeight) ? window.innerHeight : goalOuterH;
-            var diffW = TARGET_WIDTH - afterInnerW;
-            var diffH = TARGET_HEIGHT - afterInnerH;
-
-            if ((Math.abs(diffW) >= 1 || Math.abs(diffH) >= 1) && typeof win.resizeBy === 'function') {
-                win.resizeBy(diffW, diffH);
-            }
-
-            var finalW = win.width  || goalOuterW;
-            var finalH = win.height || goalOuterH;
-            if (typeof screen !== 'undefined' && screen.availWidth && screen.availHeight && typeof win.moveTo === 'function') {
-                var cx = Math.max(0, Math.floor((screen.availWidth - finalW) / 2));
-                var cy = Math.max(0, Math.floor((screen.availHeight - finalH) / 2));
+            if (typeof screen !== 'undefined' && screen.availWidth &&
+                    screen.availHeight && typeof win.moveTo === 'function') {
+                var availLeft = screen.availLeft || 0;
+                var availTop  = screen.availTop  || 0;
+                var cx = availLeft + Math.max(0,
+                    Math.floor((screen.availWidth - goalOuterW) / 2));
+                var cy = availTop + Math.max(0,
+                    Math.floor((screen.availHeight - goalOuterH) / 2));
                 win.moveTo(cx, cy);
             }
         } catch (e) {
-            // Ignore NW.js errors
+            // Ignore NW.js errors; correction passes retry during boot.
         }
+    }
+
+    // One async verification pass: if the settled inner viewport still
+    // differs from the target (late chrome, launcher re-size, rounding),
+    // nudge by the exact remaining delta. Returns true when settled.
+    function correctDesktopWindowSize() {
+        var win = getNwWindow();
+        if (!win || typeof window === 'undefined') return true;
+        if (isFullscreenActive(win)) return true;
+        try {
+            var diffW = TARGET_WIDTH - (window.innerWidth || TARGET_WIDTH);
+            var diffH = TARGET_HEIGHT - (window.innerHeight || TARGET_HEIGHT);
+            if (diffW === 0 && diffH === 0) return true;
+            if (typeof win.resizeBy === 'function') {
+                win.resizeBy(diffW, diffH);
+            } else if (typeof win.resizeTo === 'function') {
+                win.resizeTo((window.outerWidth || TARGET_WIDTH) + diffW,
+                             (window.outerHeight || TARGET_HEIGHT) + diffH);
+            } else {
+                return true;
+            }
+        } catch (e) {
+            return true;
+        }
+        return false;
+    }
+
+    // Bounded boot-only correction: at most 3 passes (50/200/500 ms
+    // after Scene_Boot starts), then never again. This converges even if
+    // an early pass measures a not-yet-settled resize, and it cannot
+    // fight later user resizes, F4 fullscreen, or CalicoPixelGrid,
+    // which owns display scaling inside whatever viewport it is given
+    // (integer scale >= 1, fractional fit below native).
+    function scheduleWindowSizeCorrection() {
+        if (_windowCorrectionTimer || _windowCorrectionAttempts >= 3) return;
+        if (!isNwjsDesktop()) return;
+        var delays = [50, 150, 300];
+        _windowCorrectionTimer = setTimeout(function() {
+            _windowCorrectionTimer = null;
+            _windowCorrectionAttempts++;
+            if (!correctDesktopWindowSize()) {
+                scheduleWindowSizeCorrection();
+            }
+        }, delays[_windowCorrectionAttempts]);
     }
 
     function applyStartupFullscreen() {
@@ -156,10 +257,10 @@
             // Fallback to NW.js below
         }
 
-        if (isNwjsDesktop() && typeof nw !== 'undefined' && nw.Window) {
+        var win = getNwWindow();
+        if (win) {
             try {
-                var win = nw.Window.get();
-                if (win && typeof win.enterFullscreen === 'function') {
+                if (typeof win.enterFullscreen === 'function') {
                     win.enterFullscreen();
                 }
             } catch (e) {
@@ -211,11 +312,11 @@
         resizeDesktopWindow();
         _Scene_Boot_start.call(this);
         applyStartupFullscreen();
-        // Second pass on next tick in case NW.js or playtest launcher finishes window setup slightly late
-        setTimeout(function() {
-            applyGameResolution();
-            resizeDesktopWindow();
-        }, 50);
+        // Async verification/correction in case NW.js or the playtest
+        // launcher finishes window setup slightly late. Skipped while
+        // fullscreen (including StartFullscreen), so it never fights
+        // F4/fullscreen or CalicoPixelGrid scaling.
+        scheduleWindowSizeCorrection();
     };
 
     // ------------------------------------------------------------------------
@@ -306,5 +407,35 @@
             _resBoxSprite.y = margin;
         }
     };
+
+    // Diagnostic / manual re-apply surface for native verification
+    // (playtest console: CustomResolution.state()).
+    if (typeof window !== 'undefined') {
+        window.CustomResolution = {
+            targetWidth: TARGET_WIDTH,
+            targetHeight: TARGET_HEIGHT,
+            resizeWindow: function() {
+                _windowCorrectionAttempts = 0;
+                resizeDesktopWindow();
+                scheduleWindowSizeCorrection();
+            },
+            state: function() {
+                var win = getNwWindow();
+                return {
+                    targetWidth: TARGET_WIDTH,
+                    targetHeight: TARGET_HEIGHT,
+                    innerWidth: window.innerWidth,
+                    innerHeight: window.innerHeight,
+                    outerWidth: window.outerWidth,
+                    outerHeight: window.outerHeight,
+                    devicePixelRatio: window.devicePixelRatio || 1,
+                    nwjs: isNwjsDesktop(),
+                    nwWindowResolved: !!win,
+                    fullscreen: isFullscreenActive(win),
+                    correctionAttempts: _windowCorrectionAttempts
+                };
+            }
+        };
+    }
 
 })();

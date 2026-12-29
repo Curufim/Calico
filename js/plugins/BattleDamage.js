@@ -531,15 +531,17 @@
         var normalizedStyle;
         if (style === 'mp' && STYLE_CONFIGS['mp']) {
             normalizedStyle = 'mp';
-        } else if (isHeal && style === 'revive' && STYLE_CONFIGS['revive']) {
+        } else if (style === 'revive' && STYLE_CONFIGS['revive']) {
             normalizedStyle = 'revive';
-        } else if (isHeal) {
+        } else if (isHeal || style === 'heal') {
             normalizedStyle = 'heal';
         } else {
             normalizedStyle = STYLE_CONFIGS[style] ? style : 'hit';
         }
         var cfg = STYLE_CONFIGS[normalizedStyle];
-        var text = this._buildTextString(amount, normalizedStyle, !!isHeal);
+        var text = this._buildTextString(amount, normalizedStyle,
+            !!isHeal || normalizedStyle === 'heal' ||
+            normalizedStyle === 'revive');
         var sheetBmp = getNumbersBitmap();
         var spread = spreadBias || { offsetX: 0, offsetY: 0, exitX: 0, exitUp: 0 };
 
@@ -567,9 +569,19 @@
         var stepX = GLYPH_W + GLYPH_SPACING;
         var totalW = GLYPH_W + Math.max(0, validChars.length - 1) * stepX;
         var startX = -totalW * 0.5;
-        var tintVal = cfg.tintHex
-            ? hexToNumberTint(cfg.tintHex)
-            : (elementTint != null ? elementTint : 0xFFFFFF);
+        // OP order: healing numbers are always green and never
+        // follow the element color code, whatever element tag
+        // or tint the caller resolved. MP numbers stay blue
+        // and revive numbers stay gold (distinct semantics);
+        // only plain damage styles take the element tint.
+        var tintVal;
+        if (normalizedStyle === 'heal') {
+            tintVal = hexToNumberTint(STYLE_CONFIGS.heal.tintHex);
+        } else if (cfg.tintHex) {
+            tintVal = hexToNumberTint(cfg.tintHex);
+        } else {
+            tintVal = elementTint != null ? elementTint : 0xFFFFFF;
+        }
         var hIdx = Math.max(0, Number(hitIndex) || 0);
         var hTotal = Math.max(1, Number(totalHits) || 1);
         var compression = hTotal > 1
@@ -906,13 +918,24 @@
             var actObj = null;
             if (action && action.type === 'skill' && action.skillId) actObj = $dataSkills[action.skillId];
             else if (action && action.type === 'item' && action.itemId) actObj = $dataItems[action.itemId];
-            if (actObj && actObj.damage &&
-                    (actObj.damage.type === 2 || actObj.damage.type === 6)) {
+            var dmgType = actObj && actObj.damage
+                ? actObj.damage.type : 1;
+            var popupIsHeal = false;
+            if (dmgType === 2 || dmgType === 4 || dmgType === 6) {
+                // MP damage/drain/recover: blue MP numbers.
                 popupStyle = 'mp';
+            } else if (dmgType === 3 &&
+                    !(target.isUndead && target.isUndead())) {
+                // HP recover routed here: green heal number,
+                // never the element tint. Heal-on-undead is
+                // damage and keeps the hit/element presentation.
+                popupStyle = 'heal';
+                popupIsHeal = true;
             }
-            var elementTint = getActionElementTint(action, attacker, hitElement);
-            this.spawnDamagePopup(target, damage, popupStyle, false, 0,
-                hitIndex, totalHits, elementTint);
+            var elementTint = popupIsHeal ? null
+                : getActionElementTint(action, attacker, hitElement);
+            this.spawnDamagePopup(target, damage, popupStyle,
+                popupIsHeal, 0, hitIndex, totalHits, elementTint);
         }
     };
 

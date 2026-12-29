@@ -104,7 +104,13 @@
         breakHitStopFrames: 8,
         breakSlowFrames: 30, // real frames held at breakSlowScale
         breakSlowScale: 0.35,
-        breakSlowRecoveryFrames: 18 // ease scale back to 1
+        breakSlowRecoveryFrames: 18, // ease scale back to 1
+        // Full-screen white flash on break (OP order): real-time
+        // decay across the hit-stop + slow-motion hold, paired
+        // with the existing Break SE. 24f covers the 8f hit-stop
+        // and the first half of the 30f slow hold.
+        screenFlashFrames: 24,
+        screenFlashPeakAlpha: 150
     };
     // ============================================================
 
@@ -438,7 +444,77 @@
             AudioManager.playSe(CONFIG.breakSe);
         }
     }
+
+    // ---- Break screen flash (one pooled overlay, reused) ----
+    // Bounded: a single 1x1 solid sprite scaled to the screen
+    // (uniform color, same pattern as the gauge flash), created
+    // once and reparented to the scene top on each break. No
+    // per-frame allocation; decay runs in real frames from the
+    // Scene_Battle update wrapper, outside the slow-motion gate,
+    // so it fades through the hit-stop and slow hold instead of
+    // freezing with the simulation.
+    var screenFlash = {
+        sprite: null, framesLeft: 0, totalFrames: 1, owner: null
+    };
+    function triggerScreenFlash(scene, enemy) {
+        if (!scene || !scene.addChild) return;
+        if (!screenFlash.sprite) {
+            screenFlash.sprite = new Sprite();
+            screenFlash.sprite.bitmap = new Bitmap(1, 1);
+            screenFlash.sprite.bitmap.fillRect(0, 0, 1, 1, '#f4f4f4');
+            screenFlash.sprite.visible = false;
+        }
+        var spr = screenFlash.sprite;
+        spr.x = 0;
+        spr.y = 0;
+        spr.scale.x = (typeof Graphics !== 'undefined' &&
+            Graphics.width) || 960;
+        spr.scale.y = (typeof Graphics !== 'undefined' &&
+            Graphics.height) || 540;
+        // A second break refreshes the flash; it never stacks.
+        screenFlash.totalFrames = Math.max(1,
+            Math.floor(CONFIG.screenFlashFrames) || 1);
+        screenFlash.framesLeft = screenFlash.totalFrames;
+        screenFlash.owner = enemy || null;
+        spr.opacity = Math.max(0, Math.min(255,
+            Math.round(CONFIG.screenFlashPeakAlpha) || 0));
+        spr.visible = spr.opacity > 0;
+        scene.addChild(spr); // top of the scene
+    }
+    function updateScreenFlash() {
+        if (screenFlash.framesLeft <= 0) return;
+        screenFlash.framesLeft--;
+        var spr = screenFlash.sprite;
+        if (!spr) {
+            screenFlash.framesLeft = 0;
+            screenFlash.owner = null;
+            return;
+        }
+        if (screenFlash.framesLeft <= 0) {
+            spr.visible = false;
+            spr.opacity = 0;
+            screenFlash.owner = null;
+            return;
+        }
+        var t = 1 - screenFlash.framesLeft / screenFlash.totalFrames;
+        spr.opacity = Math.round(Math.max(0, Math.min(255,
+            CONFIG.screenFlashPeakAlpha)) * Math.pow(1 - t, 1.6));
+        spr.visible = spr.opacity > 0;
+    }
+    function cancelScreenFlash(enemy) {
+        // Death precedence: a lethal hit on the flash owner
+        // removes its flash; another enemy's death does not
+        // cancel a live break flash.
+        if (enemy && screenFlash.owner !== enemy) return;
+        screenFlash.framesLeft = 0;
+        screenFlash.owner = null;
+        if (screenFlash.sprite) {
+            screenFlash.sprite.visible = false;
+            screenFlash.sprite.opacity = 0;
+        }
+    }
     function cancelStaggerForDeath(scene, enemy) {
+        cancelScreenFlash(enemy);
         var st = ensureState(enemy);
         st.buildup = 0;
         st.active = false;
@@ -536,6 +612,7 @@
         enemy._charge = 0;
         playBreakSe();
         triggerBreakSlowMotion(scene);
+        triggerScreenFlash(scene, enemy);
         var gauge = gaugeFor(scene, enemy);
         if (gauge && gauge._staggerFx) {
             gauge._staggerFx.flash = CONFIG.breakFlashFrames;
@@ -659,9 +736,16 @@
                 : (element && !known ? CONFIG.incognitoDesaturation : 0);
             if (fx.lastDesat !== desat) {
                 fx.lastDesat = desat;
+                // OP order: desaturation applies only to the
+                // action frame/empty sprite. The fill sprites
+                // (enemy_action_full, incl. the speed-transition
+                // previous fill) are never desaturated; clear
+                // explicitly so no earlier state can linger.
+                // The drain overlay (also enemy_action_full)
+                // never receives desaturation either.
                 setDesat(this._bgSprite, desat);
-                setDesat(this._fillSprite, desat);
-                setDesat(this._prevFillSprite, desat);
+                setDesat(this._fillSprite, 0);
+                setDesat(this._prevFillSprite, 0);
             }
 
             if (locked || fx.ending) {
@@ -1018,6 +1102,9 @@
                 _BS_update.call(this);
             }
             updatePopups();
+            // Screen flash decays in real time through the
+            // hit-stop / slow-motion window (see trigger).
+            updateScreenFlash();
         };
         var _BS_terminate = Scene_Battle.prototype.terminate;
         Scene_Battle.prototype.terminate = function() {
@@ -1025,6 +1112,7 @@
                 popupPool[i].active = false;
                 popupPool[i].sprite.visible = false;
             }
+            cancelScreenFlash(null);
             if (_BS_terminate) _BS_terminate.call(this);
         };
     }
@@ -1094,7 +1182,8 @@
                 scale: staggerSlowScale(scene),
                 holdFrames: slow ? slow.holdFrames : 0,
                 recoveryFrames: slow ? slow.recoveryFrames : 0,
-                accumulator: slow ? slow.accumulator : 0
+                accumulator: slow ? slow.accumulator : 0,
+                screenFlashFramesLeft: screenFlash.framesLeft
             };
         },
         discoveredIds: function() {

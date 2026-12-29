@@ -1203,8 +1203,8 @@
     // ---- snake: menu visible-area contour ----
     // Rect snakes may receive the focused display object. Its visible
     // alpha is composited once, the largest connected body is traced,
-    // simplified adaptively, cached, and resampled to at most 256
-    // points. Per-frame work is only a bounded signature walk plus the
+    // simplified adaptively, cached, and resampled to at most 768
+    // points (spacing about 1.5px on menu panels). Per-frame work is only a bounded signature walk plus the
     // existing two-snake pixel draw; extraction never repeats for a
     // settled target. Missing/unreadable alpha falls back to rectangle.
     var menuContourCache = [];
@@ -1591,10 +1591,18 @@
     }
     function contourBuildPath(loop, extractScale, pad, width, height) {
         var maxDim = Math.max(width, height);
+        // Large menu panels (400-684px) previously simplified at
+        // 2-3px tolerance with a 224-256 point cap and resampled
+        // every 5-6.5px, so their snake cut corners and wobbled
+        // beside subview cells traced at 0.5px/native scale.
+        // Tolerance stays sub-pixel to 640px and the cap/resample
+        // scale with size; extraction is cached per target, and
+        // per-frame draw cost is bounded by snake length, not by
+        // path point count (S24).
         var tolerance = maxDim <= 320 ? 0.5 :
-            maxDim <= 640 ? 2 : 3;
+            maxDim <= 640 ? 0.75 : 1;
         var cap = maxDim <= 96 ? 160 :
-            maxDim <= 320 ? 192 : maxDim <= 640 ? 224 : 256;
+            maxDim <= 320 ? 256 : maxDim <= 640 ? 320 : 384;
         var simplified = contourSimplifyClosed(loop,
             tolerance * extractScale, cap);
         if (!simplified) return null;
@@ -1616,8 +1624,8 @@
             perimeter += length;
         }
         if (perimeter < 12) return null;
-        var count = Math.max(8, Math.min(256,
-            Math.ceil(perimeter / 2)));
+        var count = Math.max(8, Math.min(768,
+            Math.ceil(perimeter / 1.5)));
         var spacing = perimeter / count;
         var xs = new Float32Array(count);
         var ys = new Float32Array(count);
@@ -1657,7 +1665,10 @@
         var matrix = contourRelativeMatrix(owner, target);
         if (!matrix || typeof document === 'undefined') return null;
         var pad = 4;
-        var extractScale = Math.min(1, 320 / Math.max(width, height));
+        // Native scale up to 512px (status panel is 400 wide);
+        // the 684px item panel extracts at 0.75 instead of 0.47.
+        // One-time per cached target, never per frame.
+        var extractScale = Math.min(1, 512 / Math.max(width, height));
         var extractW = Math.max(4, Math.ceil((width + pad * 2) *
             extractScale));
         var extractH = Math.max(4, Math.ceil((height + pad * 2) *
@@ -1786,7 +1797,10 @@
         ctx.lineWidth = thick;
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
-        var step = Math.min(2, len);
+        // 1px vertices: 2px chords visibly cut tight corners.
+        // Segment count is bounded by snake length (<=168 in
+        // Scene_PartyMenu, <=64 in subviews), two snakes.
+        var step = Math.min(1, len);
         var segments = Math.max(1, Math.ceil(len / step));
         var bands = 20;
         for (var s = 0; s < count; s++) {
@@ -2457,29 +2471,50 @@
     };
     Sprite_DoctrineTooltip.prototype.show = function(str, px, py) {
         var fontSize = this._opts.fontSize || CFG.tooltipFontSize;
-        var padX = 8, boxH = fontSize + 8;
-        var textW = dogicaTextWidth(str, fontSize);
+        var padX = 8;
+        // Multiline: '\n' splits lines; box grows upward from
+        // the single-line anchor so the bottom edge (and cursor
+        // clearance) is unchanged. Single-line geometry is
+        // byte-identical to the previous box.
+        var lines = String(str).split('\n');
+        var lineH = fontSize + 4;
+        var boxH = fontSize + 8 + (lines.length - 1) * lineH;
+        var textW = 0;
+        for (var li = 0; li < lines.length; li++) {
+            textW = Math.max(textW,
+                dogicaTextWidth(lines[li], fontSize));
+        }
         var boxW = Math.round(textW + padX * 2);
         if (!this.bitmap || this.bitmap.width !== boxW || this.bitmap.height !== boxH) {
             this.bitmap = new Bitmap(boxW, boxH);
+            this._shownText = null;
         }
-        var bmp = this.bitmap, ctx = bmp._context;
-        bmp.clear();
-        ctx.save();
-        ctx.fillStyle = 'rgba(38,43,70,0.94)';
-        ctx.fillRect(0, 0, boxW, boxH);
-        ctx.strokeStyle = this._opts.border || '#f7b643';
-        ctx.lineWidth = 1;
-        ctx.strokeRect(0.5, 0.5, boxW - 1, boxH - 1);
-        ctx.restore();
-        bmp.fontSize = fontSize;
-        bmp.textColor = this._opts.color || '#f4f4f4';
-        bmp.outlineColor = 'rgba(38,43,68,0.92)';
-        bmp.outlineWidth = 2;
-        bmp.drawText(String(str), padX, 2, textW + 2, boxH, 'left');
-        bmp._setDirty();
+        // updateHover calls show every frame; redraw only when
+        // the text changes, repositioning is free (S24).
+        if (this._shownText !== String(str)) {
+            this._shownText = String(str);
+            var bmp = this.bitmap, ctx = bmp._context;
+            bmp.clear();
+            ctx.save();
+            ctx.fillStyle = 'rgba(38,43,70,0.94)';
+            ctx.fillRect(0, 0, boxW, boxH);
+            ctx.strokeStyle = this._opts.border || '#f7b643';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(0.5, 0.5, boxW - 1, boxH - 1);
+            ctx.restore();
+            bmp.fontSize = fontSize;
+            bmp.textColor = this._opts.color || '#f4f4f4';
+            bmp.outlineColor = 'rgba(38,43,68,0.92)';
+            bmp.outlineWidth = 2;
+            for (var di = 0; di < lines.length; di++) {
+                bmp.drawText(lines[di], padX, 2 + di * lineH,
+                    textW + 2, fontSize + 8, 'left');
+            }
+            bmp._setDirty();
+        }
         var ox = this._opts.offsetX != null ? this._opts.offsetX : 12;
-        var oy = this._opts.offsetY != null ? this._opts.offsetY : -boxH - 8;
+        var oy = this._opts.offsetY != null ?
+            this._opts.offsetY - (boxH - (fontSize + 8)) : -boxH - 8;
         this.x = clamp(Math.round(px + ox), 8, Graphics.width - boxW - 8);
         this.y = clamp(Math.round(py + oy), 8, Graphics.height - boxH - 8);
         this.visible = true;

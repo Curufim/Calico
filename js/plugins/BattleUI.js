@@ -546,7 +546,8 @@
     // Filter-area bounds for empty container sprites. Shipped PIXI
     // Sprite.getBounds measures only the sprite's own texture frame
     // and ignores children; a bitmap-less container (party plate
-    // row, diamond node) therefore reports 0x0. WebGLFilterManager
+    // portrait/mana/HP-bar, diamond node) therefore reports 0x0.
+    // WebGLFilterManager
     // uses getBounds as the filter area, so attaching the
     // DoctrineCore desaturation filter to such a container rendered
     // every child into a 0x0 filter texture: unselected diamond
@@ -1242,7 +1243,7 @@
         // Dramatic entrance staged over BOSS_HP_REVEAL_SECONDS
         // (OP order): center diamond flash + hairline, frame draws
         // outward from center, fill sweeps in behind a bright
-        // leading edge, name fades/slides in, gauge settles.
+        // leading edge, name fades/slides in; gauge y is fixed.
         // Purely presentational: battle flow and input never wait on
         // it, and boss death / battle end resets it with no residue.
         var ENTRANCE_FRAMES = BOSS_HP_REVEAL_FRAMES;
@@ -1271,13 +1272,16 @@
             stageT(80 / 180, 80 / 180));
         var nameEase = DoctrineCore.motion.easeOutCubic(
             stageT(107 / 180, 67 / 180));
-        var settleStart = ENTRANCE_FRAMES * 147 / 180;
-        var settleLen = Math.max(1, ENTRANCE_FRAMES * 33 / 180);
-        var settleY = ef >= settleStart && ef < ENTRANCE_FRAMES
-            ? Math.sin((ef - settleStart) / settleLen * Math.PI) * 1.5 : 0;
+        // OP order: no vertical settle drift. The former
+        // fractional sine offset (up to 1.5px, non-integer y)
+        // made the gauge bob up/down and resample sub-pixel
+        // before snapping to its settled row at entrance end
+        // (S13). The gauge now holds its settled integer y for
+        // the whole 5s reveal; frame/sweep/name staging above
+        // is unchanged.
         this.visible = true;
         this.opacity = hudAlpha;
-        this.y = TP_TOP_MARGIN + TP_BAR_H + 2 + settleY;
+        this.y = TP_TOP_MARGIN + TP_BAR_H + 2;
 
         var target = bossFacts.hpRatio;
         var prev = this._displayRatio;
@@ -2778,7 +2782,6 @@
             container.x = 0;
             container.y = rowTop;
             container.z = 2;
-            installFilterBounds(container);
             this.addChild(container);
 
             var portrait = new Sprite_AllyPortrait(actor);
@@ -2822,6 +2825,31 @@
             statusSprite.y = actionBar.y + BAR_ACT_H + STATUS_OFFSET_Y;
             container.addChild(statusSprite);
 
+            // OP order: desaturation is never applied to
+            // action_bar_full.png, only to the action frame.
+            // Dimming therefore targets each plate part
+            // individually instead of filtering the whole row
+            // container (which desaturated the fill/trail with
+            // everything else). Exempt: action fill + trail
+            // (action_bar_full), and the preview/ghost/FX
+            // segments riding over the fill. Desaturated:
+            // portrait, mana stars, HP bar, action frame
+            // (action_bar_empty) + its ready diamond, queue
+            // pip and status icons. Container targets need
+            // union filter bounds; leaf sprites use their own.
+            // Targets/caches are built once per row rebuild;
+            // the per-frame update only compares cached amounts.
+            installFilterBounds(portrait);
+            installFilterBounds(manaStars);
+            installFilterBounds(hpBar);
+            var desatTargets = [portrait, manaStars, hpBar,
+                actionBar._bgSprite, actionBar._readyDiamond,
+                queueSprite, statusSprite];
+            var desatCaches = [];
+            for (var di = 0; di < desatTargets.length; di++) {
+                desatCaches.push({ lastSat: null, filter: null });
+            }
+
             this._rowSprites.push({
                 actor: actor,
                 index: idx,
@@ -2832,6 +2860,8 @@
                 actionBar: actionBar,
                 queueSprite: queueSprite,
                 statusSprite: statusSprite,
+                desatTargets: desatTargets,
+                desatCaches: desatCaches,
                 baseX: 0,
                 slideAmount: 0,
                 slideFrom: 0,
@@ -3013,7 +3043,6 @@
                 row.statusSprite.opacity = 255;
             }
 
-            if (!row._satCache) row._satCache = { lastSat: null, filter: null };
             var dimCtx = presentation.participantDimming;
             var dimmed;
             var targetAlpha;
@@ -3027,11 +3056,17 @@
                 targetAlpha = dimmed ? ALLY_DIM_OPACITY : 255;
                 dimDesat = dimmed ? ALLY_DIM_DESAT : 0;
             }
+            // Opacity dim still covers the whole plate (fill
+            // included); only desaturation exempts the action
+            // fill (see _initRowSprites target list).
             row.container.opacity += (targetAlpha - row.container.opacity) * ALLY_DIM_LERP_SPEED;
             if (Math.abs(targetAlpha - row.container.opacity) < 0.5) {
                 row.container.opacity = targetAlpha;
             }
-            applyDesaturation(row.container, row._satCache, dimDesat);
+            for (var dti = 0; dti < row.desatTargets.length; dti++) {
+                applyDesaturation(row.desatTargets[dti],
+                    row.desatCaches[dti], dimDesat);
+            }
         });
 
         this._applyPreviews(scene, presentation);
