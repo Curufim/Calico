@@ -43,3 +43,9 @@
 [DONE] Logwindow button and dash plumes should fade out/in with the rest of the screen
 [DONE] Change TP charge rule so elemental hits that trigger target troop weakness get charge TP 2x more(1 point of damage = 1 charge, if its weakness it chages 2 instead)
 [DONE] RelicGrid_SubView: Remove HP/MP from this menu. Whenever unequipping relics they get readded to inventory so they trigger Logwindow make them not trigger it.
+Scene_PartyMenu: Whenever closing pixie subview the pixie window block moves/flickers from a bottom position, much further down the designated spot. this also happens with 'skill' button. Make a nicer animation for the main menu opening and a better transition when subviews open/close. all quick and smooth.
+Make the screen flash white when an enemy gets staggered(during the fake slow mo moment).
+During the 5 second boss gauge appearing animation the gauge moves up/down slightly before settling in position fix that.
+BattleDamage: Healing numbers don't follow element color code, they are always green.
+BattleUI & BattleEnemyHealth: Desaturation never is applied to action_bar_full.png or enemy_action_full.png only to action frame.
+CustomResolution: Fix the plugin to have the playtest window to be the same size as the custom resolution(rn the window is at the same rpg mv default resolution).
