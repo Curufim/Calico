@@ -35,6 +35,9 @@
  *                             screen, and drifted down-left at 2px/s;
  *                             gradient fallback remains if absent
  *   empty_icon_frame_mini.png - 48x48 px formation portrait frame
+ *   formation_banner.png - 176x41 px formation banner
+ *   formation_segment.png - 176x63 px repeatable formation well
+ *   formation_bottom.png - 176x22 px formation bottom cap
  *
  * FORMATION PORTRAIT: $portrait:<name> -> img/faces/<name>_mini.png;
  *   no tag -> img/faces/actor<id>_mini.png; missing mini = frame only
@@ -49,7 +52,7 @@
  *   Enter / Left-Click                        : Activate/focus selected window, button, or arrow
  *   Pixie block                               : Whole-surface button; opens PartyMenu_PixieSubMenu allocation window
  *   Formation block                           : Drag actor rows to reorder formation slots
- *                                               (top = slot I, most targetable); click selects tab
+ *                                               (top = slot I, most targetable)
  *   Esc / Cancel or Right-Click               : Return from sub-panel to main page, or exit to Map
  */
 (function() {
@@ -138,10 +141,15 @@
     var PIXIE_W         = 150; // square, same height as item block
     var PIXIE_H         = 150;
     var ITEM_PANEL_W    = ITEM_W - PIXIE_W - PANEL_GAP_X; // 684
-    // Formation skin reuses status_window, tinted teal-green: between
-    // the blue status block (left) and yellow/orange grid block
-    // (right) on the hue wheel, so it converses with both (S14).
-    var FORMATION_TINT  = [-42, 38, -14, 0];
+    // Authored formation sprites, native size: banner 176x41,
+    // repeatable segment 176x63, bottom cap 176x22. Segments start
+    // under the banner ornament at y37; three members total 248px,
+    // fewer members end the body early (59 + 63 * count).
+    var FORMATION_BANNER_H = 41;
+    var FORMATION_SEGMENT_Y = 37;
+    var FORMATION_SEGMENT_H = 63;
+    var FORMATION_BOTTOM_H = 22;
+    var FORMATION_MAX = 3;
     // Normalized block labels (status / formation / relic): same
     // font size, same row height, same left indent from block edge,
     // same top offset from block edge.
@@ -149,10 +157,15 @@
     var LABEL_H         = 22;
     var LABEL_INDENT_X  = 16;
     var LABEL_TOP_Y     = 10;
-    var FORMATION_LABEL_H = 36; // label row + breathing room
-    var FORMATION_ROW_H   = 56;
-    var FORMATION_ROW_W   = 132; // diamond + framed icon + mini gauge
-    var FORMATION_STAGGER_X = 22; // depth stagger per slot (3 members)
+    var FORMATION_ROW_H   = FORMATION_SEGMENT_H;
+    var FORMATION_ROW_W   = FORMATION_W;
+    // Numeral diamond (30) + 5px gap + frame/portrait (48), group
+    // centered in the well; 5px from well left border to numeral.
+    var FORMATION_NUMERAL_SIZE = 30;
+    var FORMATION_FRAME_SIZE = 48;
+    var FORMATION_FRAME_X = 80;
+    var FORMATION_FRAME_Y = 8;
+    var FORMATION_NUMERAL_X = 60;
     var ITEM_H          = 150;
     var BOTTOM_BUTTON_LIFT_Y = 8;
     var BOTTOM_Y        = SCREEN_H - BOTTOM_MARGIN_Y - BTN_RENDER_H - BOTTOM_BUTTON_LIFT_Y;
@@ -514,21 +527,31 @@
         this._statusContentSpr.y = TOP_Y + 8;
         this._contentRoot.addChild(this._statusContentSpr);
 
-        // Formation Window (top-middle): status_window skin reused,
-        // tinted teal-green between blue status and yellow grid.
-        // Not maximizable; actor rows reorder in place by drag.
+        // Formation Window (top-middle): authored banner + one
+        // repeatable well segment per member (max 3) + bottom cap.
+        // Not maximizable; frame+portrait rows reorder by drag.
         var formationLeft = rowLeft + STATUS_W + PANEL_GAP_X;
-        this._formationPanel = DC.skin.createNineSlice(IMG_DIR, 'status_window', { fallbackKind: 'status', corner: NINE_CORNER_SIZE, width: FORMATION_W, height: FORMATION_H });
+        this._formationPanel = new Sprite();
         this._formationPanel._anchorX = formationLeft;
         this._formationPanel._anchorY = TOP_Y;
         this._formationPanel.x = formationLeft;
         this._formationPanel.y = TOP_Y;
-        this._formationPanel.setSize(FORMATION_W, FORMATION_H);
-        if (this._formationPanel._parts) {
-            for (var fp = 0; fp < this._formationPanel._parts.length; fp++) {
-                this._formationPanel._parts[fp].setColorTone(FORMATION_TINT.slice());
-            }
+        this._formationBannerSpr = new Sprite(
+            loadUiBitmap('formation_banner'));
+        this._formationPanel.addChild(this._formationBannerSpr);
+        this._formationSegmentSprs = [];
+        for (var fs = 0; fs < FORMATION_MAX; fs++) {
+            var seg = new Sprite(loadUiBitmap('formation_segment'));
+            seg.y = FORMATION_SEGMENT_Y + fs * FORMATION_SEGMENT_H;
+            this._formationSegmentSprs.push(seg);
+            this._formationPanel.addChild(seg);
         }
+        this._formationBottomSpr = new Sprite(
+            loadUiBitmap('formation_bottom'));
+        this._formationPanel.addChild(this._formationBottomSpr);
+        this._formationPanel._parts = [this._formationBannerSpr]
+            .concat(this._formationSegmentSprs)
+            .concat([this._formationBottomSpr]);
         this._contentRoot.addChild(this._formationPanel);
         this._createFormationContent(formationLeft);
 
@@ -1108,7 +1131,7 @@
     };
 
     // ================================================================
-    // Formation block: depth-staggered actor column, drag reorder.
+    // Formation block: segmented actor column, drag reorder.
     // Slot order top->bottom = I, II, III (I most targetable; enemy
     // formation targeting weights slot #1 highest). Commits through
     // $gameParty.setFormation (BattleEngine slot API), preserving
@@ -1145,63 +1168,48 @@
         this._formationContent.y = TOP_Y;
         this._contentRoot.addChild(this._formationContent);
 
-        this._formationLabelBmp = new Bitmap(FORMATION_W, FORMATION_LABEL_H + LABEL_TOP_Y);
+        this._formationLabelBmp = new Bitmap(FORMATION_W, FORMATION_BANNER_H);
         this._formationLabelSpr = new Sprite(this._formationLabelBmp);
         this._formationContent.addChild(this._formationLabelSpr);
 
-        // Insertion line shown while dragging/carrying.
-        this._formationInsertSpr = new Sprite(new Bitmap(FORMATION_ROW_W, 3));
-        this._formationInsertSpr.bitmap.fillRect(0, 0, FORMATION_ROW_W, 3,
-            '#f7b643');
-        this._formationInsertSpr.visible = false;
-        this._formationContent.addChild(this._formationInsertSpr);
+        // Neon highlight follows the hovered/carried frame+portrait.
+        this._formationNeon = DC.highlight.create({
+            color: 'yellow', thickness: 3.5
+        });
+        this._formationContent.addChild(this._formationNeon);
     };
 
     Scene_PartyMenu.prototype._formationRowPitch = function(count) {
-        var areaH = FORMATION_H - FORMATION_LABEL_H - 8;
-        return Math.floor(areaH / Math.max(1, count));
+        return FORMATION_SEGMENT_H;
     };
 
-    // Row height compresses at four members so rows never overlap
-    // each other or the label band (audit 3.2).
     Scene_PartyMenu.prototype._formationRowH = function(count) {
-        return Math.min(FORMATION_ROW_H,
-            this._formationRowPitch(count) - 4);
+        return FORMATION_SEGMENT_H;
     };
 
-    Scene_PartyMenu.prototype._formationStaggerX = function(count) {
-        return count >= 4 ? 14 : FORMATION_STAGGER_X;
+    Scene_PartyMenu.prototype._formationHeight = function(count) {
+        return FORMATION_SEGMENT_Y +
+            Math.min(FORMATION_MAX, Math.max(0, count)) *
+            FORMATION_SEGMENT_H + FORMATION_BOTTOM_H;
     };
 
-    // Target position (content-local) for a slot index: depth
-    // stagger offsets each lower row right; portrait/diamond shrink
-    // and plate darkens with depth in _refreshFormation.
+    // Slot position (content-local): no depth stagger; each row is
+    // one authored segment directly under the banner.
     Scene_PartyMenu.prototype._formationSlotPos = function(slot, count) {
-        var pitch = this._formationRowPitch(count);
         return {
-            x: 12 + slot * this._formationStaggerX(count),
-            y: FORMATION_LABEL_H + slot * pitch +
-                Math.floor((pitch - this._formationRowH(count)) * 0.5)
+            x: 0,
+            y: FORMATION_SEGMENT_Y + slot * FORMATION_SEGMENT_H
         };
     };
 
     Scene_PartyMenu.prototype._makeFormationRow = function(actor) {
         var row = new Sprite();
         row._actorId = actor.actorId();
-        row._plateBmp = new Bitmap(FORMATION_ROW_W, FORMATION_ROW_H);
-        row._plateSpr = new Sprite(row._plateBmp);
-        row.addChild(row._plateSpr);
-        // No shadow plate: OP removed the black background behind
-        // icon + frame in every state, including drag/carry lift
-        // (audit 4.2), and the yellow lines around icon/frame.
-        // Lift reads through scale and the insertion line instead.
-        // empty_icon_frame_mini (48x48, img/shared/) behind the actor icon.
+        // empty_icon_frame_mini (48x48, img/shared/) behind portrait.
         row._frameSpr = new Sprite(loadUiBitmap('empty_icon_frame_mini'));
         row.addChild(row._frameSpr);
         row._portraitSpr = new Sprite();
         row.addChild(row._portraitSpr);
-        row._miniGaugeSpr = DC.gauge.createMini(actor);
-        row.addChild(row._miniGaugeSpr);
         row._diamondSpr = new Sprite();
         row._diamondSpr.anchor.x = 0.5;
         row._diamondSpr.anchor.y = 0.5;
@@ -1209,13 +1217,13 @@
         row._targetX = 0;
         row._targetY = 0;
         row._slot = -1;
-        row._anim = null; // fall-into-place animation state
+        row._anim = null;
         return row;
     };
 
     Scene_PartyMenu.prototype._refreshFormation = function() {
         if (!this._formationContent) return;
-        var members = this._formationMembers();
+        var members = this._formationMembers().slice(0, FORMATION_MAX);
         if (!this._formationDrag && this._formationCarry == null) {
             this._formationOrder = members.map(function(a) {
                 return a.actorId();
@@ -1223,18 +1231,32 @@
             this._formationPreview = null;
         }
         var order = this._formationPreview || this._formationOrder;
-        var count = order.length;
+        var count = Math.min(FORMATION_MAX, order.length);
         this._formationCursor = Math.max(0, Math.min(
             this._formationCursor, Math.max(0, count - 1)));
 
-        // Label at top, normalized with status/relic labels.
+        // Dynamic body: one segment per member, bottom cap follows
+        // the final segment; bounds drive snake/hit-testing.
+        if (this._formationSegmentSprs) {
+            for (var si = 0; si < this._formationSegmentSprs.length; si++) {
+                this._formationSegmentSprs[si].visible = si < count;
+            }
+            this._formationBottomSpr.y = FORMATION_SEGMENT_Y +
+                count * FORMATION_SEGMENT_H;
+        }
+        if (this._panelBounds && this._panelBounds.formation) {
+            this._panelBounds.formation.h =
+                this._formationHeight(count);
+        }
+
+        // Label centered in the authored banner.
         var lb = this._formationLabelBmp;
         lb.clear();
         lb.fontSize = LABEL_FONT_SIZE;
-        lb.textColor = this._currentFocusKey() === 'formation' ?
-            '#f7b643' : '#e2f4e8';
-        lb.drawText('Formation', LABEL_INDENT_X, LABEL_TOP_Y,
-            FORMATION_W - LABEL_INDENT_X, LABEL_H, 'left');
+        lb.textColor = '#262b44';
+        lb.outlineColor = 'rgba(244,244,244,0.35)';
+        lb.outlineWidth = 2;
+        lb.drawText('Formation', 0, 9, FORMATION_W, LABEL_H, 'center');
         lb._setDirty();
 
         var byId = {};
@@ -1242,7 +1264,6 @@
         for (i = 0; i < members.length; i++) {
             byId[members[i].actorId()] = members[i];
         }
-        // Drop rows for departed members.
         for (var id in this._formationRowsById) {
             if (!byId[id]) {
                 this._formationContent.removeChild(
@@ -1250,8 +1271,7 @@
                 delete this._formationRowsById[id];
             }
         }
-        var active = this.currentActor();
-        var numerals = ['I', 'II', 'III', 'IV'];
+        var numerals = ['I', 'II', 'III'];
         for (i = 0; i < count; i++) {
             actor = byId[order[i]];
             if (!actor) continue;
@@ -1275,76 +1295,29 @@
             }
             row._targetX = pos.x;
             row._targetY = pos.y;
-            var isActive = active && actor.actorId() === active.actorId();
-            var depth = i; // 0 front .. deeper = smaller/darker
-            var rowH = this._formationRowH(count);
-            // No plate background and no yellow lines around
-            // icon/frame (cursor bars and drag/carry outline
-            // removed per OP): icon + frame render directly on
-            // the tinted block skin. Plate bitmap carries only
-            // the current-actor indicator bar.
-            var plate = row._plateBmp;
-            plate.clear();
-            if (isActive) {
-                plate.fillRect(0, 0, 3, rowH, '#f7b643');
-            }
-            plate._setDirty();
-            // Framed actor icon depth-staggers as one unit: frame
-            // and portrait share the slot x offset (row position),
-            // the +2px/depth y step (matching the diamond), the
-            // pSize shrink, and the row opacity darkening below.
-            var baseIcon = Math.min(48, rowH - 6);
-            var pSize = Math.max(30, baseIcon - depth * 3);
             row._portraitBmp = this._resolveFormationPortrait(actor);
-            // Portrait mini and frame mini are the same native
-            // size (48x48): portrait renders at frame size, no
-            // inset (OP order 2026-12-23).
-            row._portraitSize = pSize;
+            row._portraitSize = FORMATION_FRAME_SIZE;
             this._applyFormationPortrait(row);
-            var iconX = 40;
-            // Top-aligned icon leaves a clear band under the frame
-            // for the mini gauge (stars + HP); centered icon put the
-            // gauge under the frame/next row and it read as absent.
-            var iconY = depth * 2;
-            row._frameSpr.x = iconX;
-            row._frameSpr.y = iconY;
-            row._frameSpr.scale.x = pSize / 48;
-            row._frameSpr.scale.y = pSize / 48;
+            row._frameSpr.x = FORMATION_FRAME_X;
+            row._frameSpr.y = FORMATION_FRAME_Y;
+            row._frameSpr.scale.x = 1;
+            row._frameSpr.scale.y = 1;
             row._frameSpr.opacity = 255;
             row._portraitSpr.opacity = 255;
-            row._portraitSpr.x = iconX +
-                Math.floor((pSize - row._portraitSize) / 2);
-            row._portraitSpr.y = iconY +
-                Math.floor((pSize - row._portraitSize) / 2);
-            // Roman numeral diamond LEFT of the icon, depth-staggered
-            // with its row: smaller and lower as depth increases.
-            var dSize = Math.max(22, 30 - depth * 2 -
-                (count >= 4 ? 3 : 0));
-            row._diamondSpr.bitmap = DC.diamond.queueBitmap(dSize,
-                numerals[i] || String(i + 1));
-            row._diamondSpr.setFrame(0, 0, dSize, dSize);
-            row._diamondSpr.x = 20;
-            row._diamondSpr.y = Math.floor(rowH / 2) + depth * 2;
-            row._miniGaugeSpr._miniActor = actor;
-            row._miniGaugeSpr.x = 21;
-            row._miniGaugeSpr.y = iconY + pSize + 1;
-            row._miniGaugeSpr.visible = true;
-            row._miniGaugeSpr.opacity = 255;
-            row._miniGaugeSpr.refreshMini();
-            row.opacity = 255 - depth * 18;
+            row._portraitSpr.x = FORMATION_FRAME_X;
+            row._portraitSpr.y = FORMATION_FRAME_Y;
+            row._diamondSpr.bitmap = DC.diamond.queueBitmap(
+                FORMATION_NUMERAL_SIZE, numerals[i] || String(i + 1));
+            row._diamondSpr.setFrame(0, 0, FORMATION_NUMERAL_SIZE,
+                FORMATION_NUMERAL_SIZE);
+            row._diamondSpr.x = FORMATION_NUMERAL_X;
+            row._diamondSpr.y = Math.floor(FORMATION_SEGMENT_H / 2);
+            row.opacity = 255;
             this._applyFormationRowTone(row);
         }
-        // Insertion line follows preview slot of dragged/carried row.
-        var focusId = this._formationDrag ? this._formationDrag.actorId :
-            this._formationCarry;
-        if (focusId != null && this._formationPreview) {
-            var slot = this._formationPreview.indexOf(focusId);
-            var lp = this._formationSlotPos(Math.max(0, slot), count);
-            this._formationInsertSpr.x = lp.x;
-            this._formationInsertSpr.y = lp.y - 3;
-            this._formationInsertSpr.visible = true;
-        } else {
-            this._formationInsertSpr.visible = false;
+        if (this._formationNeon) {
+            this._formationContent.removeChild(this._formationNeon);
+            this._formationContent.addChild(this._formationNeon);
         }
     };
 
@@ -1392,7 +1365,7 @@
         var tone = this._formationHoverTone || 0;
         if (row._lastRowTone === tone) return;
         row._lastRowTone = tone;
-        var parts = [row._plateSpr, row._frameSpr, row._portraitSpr,
+        var parts = [row._frameSpr, row._portraitSpr,
             row._diamondSpr];
         for (var i = 0; i < parts.length; i++) {
             if (parts[i]) DC.state.setTone(parts[i], tone);
@@ -1401,13 +1374,6 @@
 
     Scene_PartyMenu.prototype._updateFormationRows = function() {
         if (!this._formationContent) return;
-        if (!this._miniGaugeAssetsReady && DC.gauge.miniAssetsReady()) {
-            this._miniGaugeAssetsReady = true;
-            for (var gid in this._formationRowsById) {
-                var grow = this._formationRowsById[gid];
-                if (grow._miniGaugeSpr) grow._miniGaugeSpr.refreshMini();
-            }
-        }
         for (var id in this._formationRowsById) {
             var row = this._formationRowsById[id];
             if (row._portraitBmp && !row._portraitSpr.visible) {
@@ -1444,6 +1410,41 @@
             row.scale.x += (targetScale - row.scale.x) * 0.35;
             row.scale.y = row.scale.x;
         }
+        this._updateFormationNeon();
+    };
+
+    // Neon around hovered / carried / dragged / keyboard-cursor
+    // frame+portrait. Geometry rendered once at origin; per-frame
+    // work is position only (S24).
+    Scene_PartyMenu.prototype._updateFormationNeon = function() {
+        var neon = this._formationNeon;
+        if (!neon) return;
+        if (this._activeSubPanel) { neon.hide(); return; }
+        var row = null;
+        var focusId = this._formationDrag ?
+            this._formationDrag.actorId : this._formationCarry;
+        if (focusId != null) {
+            row = this._formationRowsById[focusId];
+        } else {
+            var pos = this._getCursorXY();
+            var idx = this._formationRowAt(pos.x, pos.y);
+            var order = this._formationPreview || this._formationOrder;
+            if (idx >= 0) row = this._formationRowsById[order[idx]];
+            else if (this._currentFocusKey() === 'formation') {
+                row = this._formationRowsById[
+                    order[this._formationCursor]];
+            }
+        }
+        if (!row) { neon.hide(); return; }
+        neon.showTargets([{
+            x: 0, y: 0,
+            w: FORMATION_FRAME_SIZE, h: FORMATION_FRAME_SIZE
+        }], 'formation-frame');
+        var scale = row.scale.x || 1;
+        neon.scale.x = scale;
+        neon.scale.y = scale;
+        neon.x = row.x + FORMATION_FRAME_X * scale - 5 * scale;
+        neon.y = row.y + FORMATION_FRAME_Y * scale - 5 * scale;
     };
 
     Scene_PartyMenu.prototype._formationRowAt = function(px, py) {
@@ -1455,8 +1456,10 @@
             if (!row) continue;
             var rx = b.x + row.x;
             var ry = b.y + row.y;
-            if (px >= rx && px <= rx + FORMATION_ROW_W &&
-                    py >= ry && py <= ry + this._formationRowH(order.length)) {
+            if (px >= rx + FORMATION_FRAME_X &&
+                    px <= rx + FORMATION_FRAME_X + FORMATION_FRAME_SIZE &&
+                    py >= ry + FORMATION_FRAME_Y &&
+                    py <= ry + FORMATION_FRAME_Y + FORMATION_FRAME_SIZE) {
                 return i;
             }
         }
@@ -1483,7 +1486,7 @@
         row.scale.y = 1.05;
         this._formationContent.removeChild(row);
         this._formationContent.addChild(row); // lift above siblings
-        this._formationContent.addChild(this._formationInsertSpr);
+        if (this._formationNeon) this._formationContent.addChild(this._formationNeon);
         DC.audio.press();
         this._refreshFormation();
         return true;
@@ -1504,7 +1507,7 @@
         // Insertion slot from pointer Y over the column.
         var count = this._formationPreview.length;
         var pitch = this._formationRowPitch(count);
-        var relY = my - b.y - FORMATION_LABEL_H;
+        var relY = my - b.y - FORMATION_SEGMENT_Y;
         var slot = Math.max(0, Math.min(count - 1,
             Math.floor(relY / pitch)));
         var cur = this._formationPreview.indexOf(drag.actorId);
@@ -1524,34 +1527,18 @@
             var inside = mx >= b.x - 24 && mx <= b.x + b.w + 24 &&
                 my >= b.y - 24 && my <= b.y + b.h + 24;
             if (!drag.moved) {
-                // Plain click: select that actor tab, no reorder.
+                // Plain click: no tab swap, no reorder.
                 this._formationDrag = null;
                 this._formationPreview = null;
                 if (row) {
                     row.scale.x = 1;
                     row.scale.y = 1;
                 }
-                this._selectFormationActorTab(drag.actorId);
-                this._refreshAll();
+                this._refreshFormation();
             } else if (inside) {
                 this._commitFormationReorder();
             } else {
                 this._cancelFormationReorder();
-            }
-        }
-    };
-
-    Scene_PartyMenu.prototype._selectFormationActorTab = function(actorId) {
-        var members = this._partyMembers();
-        for (var i = 0; i < members.length; i++) {
-            if (members[i].actorId() === actorId) {
-                if (i !== this._tabIndex) {
-                    this._tabSlideDir = i > this._tabIndex ? 1 : -1;
-                    this._tabSlideFrames = TIME_STANDARD_FRAMES;
-                }
-                this._tabIndex = i;
-                DC.audio.hover();
-                return;
             }
         }
     };
