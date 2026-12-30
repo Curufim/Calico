@@ -27,12 +27,15 @@
  *                       (192x192); procedural glyphs cover a missing file.
  *                       Silent ambient preset; no hit frame or opt-out.
  *   Counter aura        Battlers in a $counter:full/partial state (or
- *                       with a live counter_stance mirror) carry a thin
- *                       red/orange elliptical ring, eight shards that
- *                       repeatedly draw inward toward the body, and a
- *                       soft ready pulse every 90f. Fades in/out over
- *                       18f when the stance begins/ends. Silent state
- *                       preset; $nocounteraura on the state opts out.
+ *                       with a live counter_stance mirror) carry a slow
+ *                       pulsing red/orange ground ring at their feet:
+ *                       a fake-isometric ellipse (rear arc behind the
+ *                       battler, front arc over the feet), a soft ground
+ *                       glow, and four small ticks travelling the ring.
+ *                       Size/position derive from visible body bounds
+ *                       (width and height) and pin to the home feet
+ *                       position through dash/shake/recoil. Fades in/out
+ *                       over 18f. Silent; $nocounteraura opts out.
  *   Battle cleanup      Manual ParticleBattle effects are cleared on
  *                       battle end/terminate.
  *
@@ -202,9 +205,9 @@
         slow:    { priority: 50, anchor: 'chest', images: ['droplet_b', 'mote_b', 'bubble_b'],
                    colors: ['#e5e5fb', '#a8a8f1', '#36399e'], blend: 'add',
                    interval: 16, lifeMin: 42, lifeMax: 64, gravityY: 0.028 },
-        counter: { priority: 100, anchor: 'chest', images: ['shard_a', 'ring_a'],
+        counter: { priority: 100, anchor: 'feet', images: ['ring_a'],
                    colors: ['#f4f4f4', '#ef7d57', '#b13e53'], blend: 'add',
-                   interval: 9, lifeMin: 54, lifeMax: 72, gravityY: 0, ring: true }
+                   interval: 999, lifeMin: 150, lifeMax: 150, gravityY: 0, ring: true }
     };
 
     var MAX_PROJECTILES = 8;
@@ -221,14 +224,14 @@
     var BOSS_RUNE_LOW_HP_RATE = 0.30;    // glitch threshold, matches HUD
     var BOSS_RUNE_GLITCH_TINTS = [0x73eff7, 0xb13e53, 0xf4f4f4];
     var MAX_COUNTER_AURAS = 6;
-    var COUNTER_AURA_SHARDS = 8;
     var COUNTER_AURA_FADE_FRAMES = 18;
-    var COUNTER_AURA_SHARD_PERIOD = 72;
-    var COUNTER_AURA_PULSE_PERIOD = 90;
-    var COUNTER_AURA_PULSE_FRAMES = 36;
+    var COUNTER_AURA_PULSE_PERIOD = 150;  // 2.5s slow breath
+    var COUNTER_AURA_TICKS = 4;
+    var COUNTER_AURA_TICK_PERIOD = 360;   // 6s per revolution
+    var COUNTER_AURA_ISO_RATIO = 0.32;    // low top-down ellipse
     var _counterRingBitmaps = {};
     var _counterRingBitmapCount = 0;
-    var _counterShardBitmap = null;
+    var _counterTickBitmap = null;
     var _bossRuneBitmaps = null;
     var _bossRuneSource = null;
     var _bossRuneExtracted = false;
@@ -744,22 +747,22 @@
             ]
         });
 
-        // Counter stance is likewise custom: a persistent thin ring,
-        // inward shards, and a periodic ready pulse must track the
-        // battler bounds and fade with the state. Registry entry keeps
-        // the preset name/preload/metadata truthful; reconcileCounterAuras
-        // and startAura(scene, battler, 'counter') own instantiation.
+        // Counter stance is likewise custom: a persistent ground ring
+        // must track the battler bounds/home feet and fade with the
+        // state. Registry entry keeps the preset name/preload/metadata
+        // truthful; reconcileCounterAuras and
+        // startAura(scene, battler, 'counter') own instantiation.
         pc.registerPreset('particlebattle_status_counter', {
-            images: ['shard_a', 'ring_a'], imageMode: 'random',
+            images: ['ring_a'], imageMode: 'random',
             layer: 'world', space: 'world', blend: 'add',
-            shape: 'ring', radius: 64, innerRadius: 64,
-            interval: 9, burstCount: 0, duration: -1,
-            maxParticles: COUNTER_AURA_SHARDS + 2,
-            lifeMin: COUNTER_AURA_SHARD_PERIOD,
-            lifeMax: COUNTER_AURA_SHARD_PERIOD,
+            shape: 'ring', radius: 56, innerRadius: 56,
+            interval: 999, burstCount: 0, duration: -1,
+            maxParticles: COUNTER_AURA_TICKS + 3,
+            lifeMin: COUNTER_AURA_PULSE_PERIOD,
+            lifeMax: COUNTER_AURA_PULSE_PERIOD,
             speedMin: 0, speedMax: 0, gravityY: 0,
             scaleStart: 1, scaleEnd: 1,
-            opacityStart: 190, opacityEnd: 190,
+            opacityStart: 175, opacityEnd: 175,
             colorStart: '#f4f4f4', colorMid: '#ef7d57',
             colorEnd: '#b13e53', colorMidPoint: 0.45
         });
@@ -1205,11 +1208,19 @@
 
     // ================================================================
     // Counter-state aura (particlebattle_status_counter)
-    // Secondary/state class: thin elliptical ring behind the battler,
-    // eight shards in front repeatedly drawing inward, and a soft
-    // ready pulse. Shape + inward motion carry the meaning; red/orange
-    // is reinforcement, never the sole signal. Silent: the stance
-    // application and counter execution own their audio cues.
+    // Secondary/state class: slow pulsing red/orange ground ring at
+    // the battler's feet. Fake-isometric low top-down ellipse: rear
+    // arc behind the battler, front arc over the feet, soft ground
+    // glow beneath, four small ticks travelling the ring (rear ticks
+    // dimmer/smaller, front ticks brighter/larger) so the stance
+    // reads by shape + position + motion, never color alone. Ring
+    // size/position derive from visible body bounds (width AND
+    // height) and pin to the home feet position, so dash, shake and
+    // recoil never drag or double-offset the ring. Geometry is
+    // smoothed so animation-row bounds changes cannot jitter it.
+    // Silent: stance application/counter execution own audio cues.
+    // This preset never writes battler sprite state, frame, bitmap
+    // or position; BattleSprite switching is untouched by it.
     // ================================================================
     function hasCounterStance(battler) {
         if (!battler) return false;
@@ -1240,37 +1251,66 @@
         return false;
     }
 
-    function counterRingBitmap(radiusX, radiusY) {
-        var rx = Math.max(24, Math.round(radiusX / 2) * 2);
-        var ry = Math.max(24, Math.round(radiusY / 2) * 2);
-        var key = rx + 'x' + ry;
+    // part: 'glow' | 'rear' | 'front'. Rear/front are the two halves
+    // of one authored ellipse, drawn as arcs so the battler feet sit
+    // inside the ring plane; no texture is cut or reassembled.
+    function counterRingBitmap(radiusX, radiusY, part) {
+        var rx = Math.max(30, Math.round(radiusX / 2) * 2);
+        var ry = Math.max(10, Math.round(radiusY));
+        var key = rx + 'x' + ry + ':' + part;
         if (_counterRingBitmaps[key]) return _counterRingBitmaps[key];
-        if (_counterRingBitmapCount >= 48) {
+        if (_counterRingBitmapCount >= 64) {
             _counterRingBitmaps = {};
             _counterRingBitmapCount = 0;
         }
-        var bmp = new Bitmap(rx * 2 + 10, ry * 2 + 10);
+        var bmp = new Bitmap(rx * 2 + 16, ry * 2 + 16);
         bmp.smooth = true;
         var ctx = bmp._context;
         if (ctx) {
-            var cx = rx + 5, cy = ry + 5;
-            var rings = [
-                {r: 0, color: '#b13e53', width: 3},
-                {r: -4, color: '#ef7d57', width: 1}
-            ];
-            for (var i = 0; i < rings.length; i++) {
-                ctx.strokeStyle = rings[i].color;
-                ctx.lineWidth = rings[i].width;
-                ctx.beginPath();
-                for (var step = 0; step <= 72; step++) {
-                    var a = step * Math.PI * 2 / 72;
-                    var px = cx + Math.cos(a) * (rx + rings[i].r);
-                    var py = cy + Math.sin(a) *
-                        Math.max(8, ry + rings[i].r);
-                    if (step === 0) ctx.moveTo(px, py);
-                    else ctx.lineTo(px, py);
+            var cx = rx + 8, cy = ry + 8;
+            var i, step, a;
+            if (part === 'glow') {
+                var fills = [
+                    {fx: 1.0, fy: 1.0, color: 'rgba(177,62,83,0.20)'},
+                    {fx: 0.74, fy: 0.72, color: 'rgba(239,125,87,0.14)'}
+                ];
+                for (i = 0; i < fills.length; i++) {
+                    ctx.fillStyle = fills[i].color;
+                    ctx.beginPath();
+                    for (step = 0; step <= 72; step++) {
+                        a = step * Math.PI * 2 / 72;
+                        var gx = cx + Math.cos(a) * rx * fills[i].fx;
+                        var gy = cy + Math.sin(a) * ry * fills[i].fy;
+                        if (step === 0) ctx.moveTo(gx, gy);
+                        else ctx.lineTo(gx, gy);
+                    }
+                    ctx.closePath();
+                    ctx.fill();
                 }
-                ctx.stroke();
+            } else {
+                var a0 = part === 'rear' ? Math.PI : 0;
+                var a1 = part === 'rear' ? Math.PI * 2 : Math.PI;
+                var rings = [
+                    {dx: 3, dy: 2, color: 'rgba(239,125,87,0.20)', width: 6},
+                    {dx: 0, dy: 0, color: '#b13e53', width: 3},
+                    {dx: -4, dy: -2, color: '#ef7d57', width: 1}
+                ];
+                ctx.lineCap = 'round';
+                for (i = 0; i < rings.length; i++) {
+                    ctx.strokeStyle = rings[i].color;
+                    ctx.lineWidth = rings[i].width;
+                    ctx.beginPath();
+                    for (step = 0; step <= 48; step++) {
+                        a = a0 + (a1 - a0) * step / 48;
+                        var px = cx + Math.cos(a) *
+                            Math.max(8, rx + rings[i].dx);
+                        var py = cy + Math.sin(a) *
+                            Math.max(5, ry + rings[i].dy);
+                        if (step === 0) ctx.moveTo(px, py);
+                        else ctx.lineTo(px, py);
+                    }
+                    ctx.stroke();
+                }
             }
         }
         if (bmp._setDirty) bmp._setDirty();
@@ -1279,30 +1319,30 @@
         return bmp;
     }
 
-    function counterShardBitmap() {
-        if (_counterShardBitmap) return _counterShardBitmap;
-        var bmp = new Bitmap(22, 12);
+    function counterTickBitmap() {
+        if (_counterTickBitmap) return _counterTickBitmap;
+        var bmp = new Bitmap(12, 8);
         bmp.smooth = true;
         var ctx = bmp._context;
         if (ctx) {
-            // Whole authored shard, tip at right; rotation aims the tip
-            // at the battler center. No texture is cut or reassembled.
+            // Whole authored tick, long axis horizontal; rotation
+            // aligns it to the ellipse tangent while travelling.
             ctx.fillStyle = '#ef7d57';
             ctx.beginPath();
-            ctx.moveTo(21, 6); ctx.lineTo(7, 1); ctx.lineTo(2, 6);
-            ctx.lineTo(7, 11); ctx.closePath(); ctx.fill();
+            ctx.moveTo(11, 4); ctx.lineTo(6, 1); ctx.lineTo(1, 4);
+            ctx.lineTo(6, 7); ctx.closePath(); ctx.fill();
             ctx.fillStyle = '#f4f4f4';
             ctx.beginPath();
-            ctx.moveTo(18, 6); ctx.lineTo(8, 3.5); ctx.lineTo(5, 6);
-            ctx.lineTo(8, 8.5); ctx.closePath(); ctx.fill();
+            ctx.moveTo(9, 4); ctx.lineTo(6, 2.5); ctx.lineTo(3, 4);
+            ctx.lineTo(6, 5.5); ctx.closePath(); ctx.fill();
             ctx.strokeStyle = '#b13e53';
             ctx.lineWidth = 1;
             ctx.beginPath();
-            ctx.moveTo(21, 6); ctx.lineTo(7, 1); ctx.lineTo(2, 6);
-            ctx.lineTo(7, 11); ctx.closePath(); ctx.stroke();
+            ctx.moveTo(11, 4); ctx.lineTo(6, 1); ctx.lineTo(1, 4);
+            ctx.lineTo(6, 7); ctx.closePath(); ctx.stroke();
         }
         if (bmp._setDirty) bmp._setDirty();
-        _counterShardBitmap = bmp;
+        _counterTickBitmap = bmp;
         return bmp;
     }
 
@@ -1316,30 +1356,32 @@
         front._counterAuraLayer = 'front';
         var blend = (typeof PIXI !== 'undefined' && PIXI.BLEND_MODES) ?
             PIXI.BLEND_MODES.ADD : 1;
-        var ring = new Sprite();
-        ring.anchor.set(0.5, 0.5);
-        ring.blendMode = blend;
-        ring.opacity = 0;
-        rear.addChild(ring);
-        var pulse = new Sprite();
-        pulse.anchor.set(0.5, 0.5);
-        pulse.blendMode = blend;
-        pulse.opacity = 0;
-        pulse.visible = false;
-        rear.addChild(pulse);
-        var shards = [];
-        var shardBitmap = counterShardBitmap();
-        for (var i = 0; i < COUNTER_AURA_SHARDS; i++) {
-            var shard = new Sprite(shardBitmap);
-            shard.anchor.set(0.5, 0.5);
-            shard.blendMode = blend;
-            shard.opacity = 0;
-            front.addChild(shard);
-            shards.push({
-                sprite: shard,
-                phase: i * Math.PI * 2 / COUNTER_AURA_SHARDS,
-                offset: i * COUNTER_AURA_SHARD_PERIOD /
-                    COUNTER_AURA_SHARDS
+        function groundSprite(layer, additive) {
+            var sp = new Sprite();
+            sp.anchor.set(0.5, 0.5);
+            // Rings/ticks use normal blend: additive red/orange
+            // washes to pale white over bright battlebacks and the
+            // stance stops reading. Only the glow is additive.
+            sp.blendMode = additive ? blend : 0;
+            sp.opacity = 0;
+            layer.addChild(sp);
+            return sp;
+        }
+        var glow = groundSprite(rear, true);
+        var rearRing = groundSprite(rear, false);
+        var frontRing = groundSprite(front, false);
+        var ticks = [];
+        var tickBitmap = counterTickBitmap();
+        for (var i = 0; i < COUNTER_AURA_TICKS; i++) {
+            var tick = new Sprite(tickBitmap);
+            tick.anchor.set(0.5, 0.5);
+            tick.blendMode = 0;
+            tick.opacity = 0;
+            front.addChild(tick);
+            ticks.push({
+                sprite: tick,
+                phase: i * Math.PI * 2 / COUNTER_AURA_TICKS,
+                layer: 'front'
             });
         }
         parent.addChild(rear);
@@ -1348,11 +1390,15 @@
             counterAura: true,
             battler: battler,
             manual: !!manual,
-            rear: rear, front: front, ring: ring, pulse: pulse,
-            shards: shards,
+            rear: rear, front: front,
+            glow: glow, rearRing: rearRing, frontRing: frontRing,
+            ticks: ticks,
             age: 0, fade: 0, dying: false, destroyed: false,
-            centerX: 0, centerY: 0, radiusX: 0, radiusY: 0,
-            pulseOpacity: 0, visibleShards: 0
+            geometryReady: false,
+            centerX: 0, centerY: 0, feetY: 0,
+            radiusX: 0, radiusY: 0,
+            bodyWidth: 0, bodyHeight: 0,
+            pulse: 0, pulseOpacity: 0, visibleTicks: 0
         };
     }
 
@@ -1368,7 +1414,7 @@
                 layer.removeChild(layer.children[0]);
             }
         }
-        handle.shards = [];
+        handle.ticks = [];
     }
 
     function ensureCounterAuraLayers(scene, handle) {
@@ -1411,81 +1457,130 @@
             try { bounds = DoctrineCore.anchor.battlerBounds(spr); }
             catch (e) { bounds = null; }
         }
-        var offX = spr ? ((spr._shakeOffsetX || 0) +
-            (spr._dashOffsetX || 0)) : 0;
-        var offY = spr ? ((spr._shakeOffsetY || 0) +
-            (spr._dashOffsetY || 0)) : 0;
-        var centerX, centerY, radiusX, radiusY;
-        if (bounds) {
-            centerX = bounds.centerX + offX;
-            centerY = bounds.top + bounds.height * 0.52 + offY;
-            radiusX = clamp(bounds.width * 0.68, 46, 92);
-            radiusY = clamp(bounds.height * 0.48, 42, 78);
+        // Dynamic feet geometry from visible bounds. Center/feet are
+        // rebased onto the sprite home position (_targetX/_targetY):
+        // bounds already include dash/shake/recoil through spr.x/y,
+        // so adding those offsets again would double-displace the
+        // ring, and a ground ring must stay planted while the
+        // battler dashes out to counter and returns.
+        var targetCenterX, targetFeetY, bodyW, bodyH;
+        if (bounds && spr) {
+            var homeX = spr._targetX != null ? spr._targetX :
+                spr.x - (spr._dashOffsetX || 0);
+            var homeY = spr._targetY != null ? spr._targetY :
+                spr.y - (spr._dashOffsetY || 0);
+            targetCenterX = homeX + (bounds.centerX - spr.x);
+            targetFeetY = homeY + (bounds.bottom - spr.y);
+            bodyW = bounds.width;
+            bodyH = bounds.height;
         } else {
-            var pos = anchorPos(scene, handle.battler, 'chest', false);
-            centerX = pos.x; centerY = pos.y + 8;
-            radiusX = 58; radiusY = 54;
+            var pos = anchorPos(scene, handle.battler, 'feet', false);
+            targetCenterX = pos.x;
+            targetFeetY = pos.y;
+            bodyW = 72;
+            bodyH = 96;
         }
-        handle.centerX = centerX; handle.centerY = centerY;
-        handle.radiusX = radiusX; handle.radiusY = radiusY;
-        var dimFactor = (spr && spr.opacity != null && spr.opacity < 255) ?
-            Math.max(0.35, spr.opacity / 255) : 1;
-        var ringBitmap = counterRingBitmap(radiusX, radiusY);
-        if (handle.ring.bitmap !== ringBitmap) {
-            handle.ring.bitmap = ringBitmap;
-            handle.pulse.bitmap = ringBitmap;
-        }
-        var breathe = 1 + Math.sin(handle.age * Math.PI * 2 / 96) * 0.015;
-        handle.ring.x = centerX; handle.ring.y = centerY;
-        handle.ring.scale.set(breathe, breathe);
-        handle.ring.opacity = Math.round((150 +
-            Math.sin(handle.age * Math.PI * 2 / 96) * 24) *
-            handle.fade * dimFactor);
-
-        // Ready pulse: one soft expansion, then a quiet hold. The
-        // 90f period reads as readiness without competing with actions.
-        var pulseAge = handle.age % COUNTER_AURA_PULSE_PERIOD;
-        if (pulseAge < COUNTER_AURA_PULSE_FRAMES) {
-            var pt = pulseAge / COUNTER_AURA_PULSE_FRAMES;
-            var pe = 1 - Math.pow(1 - pt, 3);
-            handle.pulse.visible = true;
-            handle.pulse.x = centerX; handle.pulse.y = centerY;
-            handle.pulse.scale.set(1 + pe * 0.18, 1 + pe * 0.18);
-            handle.pulseOpacity = Math.round(110 * (1 - pt) *
-                handle.fade * dimFactor);
-            handle.pulse.opacity = handle.pulseOpacity;
+        var targetRadiusX = clamp(
+            Math.max(bodyW * 0.78, bodyH * 0.44), 32, 84);
+        var targetRadiusY = Math.max(11,
+            targetRadiusX * COUNTER_AURA_ISO_RATIO);
+        var targetCenterY = targetFeetY - clamp(bodyH * 0.04, 2, 6);
+        if (!handle.geometryReady) {
+            handle.centerX = targetCenterX;
+            handle.centerY = targetCenterY;
+            handle.feetY = targetFeetY;
+            handle.radiusX = targetRadiusX;
+            handle.radiusY = targetRadiusY;
+            handle.geometryReady = true;
         } else {
-            handle.pulse.visible = false;
-            handle.pulse.opacity = 0;
-            handle.pulseOpacity = 0;
+            // Smoothed: row switches (idle/status/damage/casting)
+            // change alpha bounds; the planted ring eases to the new
+            // measure instead of jittering frame to frame.
+            handle.centerX += (targetCenterX - handle.centerX) * 0.16;
+            handle.centerY += (targetCenterY - handle.centerY) * 0.12;
+            handle.feetY += (targetFeetY - handle.feetY) * 0.12;
+            handle.radiusX += (targetRadiusX - handle.radiusX) * 0.08;
+            handle.radiusY += (targetRadiusY - handle.radiusY) * 0.08;
         }
+        handle.bodyWidth = bodyW;
+        handle.bodyHeight = bodyH;
+        var dimFactor = 1;
+        if (spr && spr.opacity != null && spr.opacity < 255 &&
+                !(spr._flashTimer > 0)) {
+            dimFactor = Math.max(0.35, spr.opacity / 255);
+        }
+        var glowBitmap = counterRingBitmap(
+            handle.radiusX, handle.radiusY, 'glow');
+        var rearBitmap = counterRingBitmap(
+            handle.radiusX, handle.radiusY, 'rear');
+        var frontBitmap = counterRingBitmap(
+            handle.radiusX, handle.radiusY, 'front');
+        if (handle.glow.bitmap !== glowBitmap) {
+            handle.glow.bitmap = glowBitmap;
+        }
+        if (handle.rearRing.bitmap !== rearBitmap) {
+            handle.rearRing.bitmap = rearBitmap;
+        }
+        if (handle.frontRing.bitmap !== frontBitmap) {
+            handle.frontRing.bitmap = frontBitmap;
+        }
+        // Slow breath: 150f period, small radius swell, opacity
+        // swell in phase. No separate expanding pulse ring.
+        var pulse = 0.5 + 0.5 * Math.sin(
+            handle.age * Math.PI * 2 / COUNTER_AURA_PULSE_PERIOD -
+            Math.PI / 2);
+        handle.pulse = pulse;
+        var scale = 0.975 + pulse * 0.045;
+        var parts = [handle.glow, handle.rearRing, handle.frontRing];
+        for (var pi = 0; pi < parts.length; pi++) {
+            parts[pi].x = handle.centerX;
+            parts[pi].y = handle.centerY;
+            parts[pi].scale.set(scale, scale);
+        }
+        handle.glow.opacity = Math.round(
+            (36 + pulse * 34) * handle.fade * dimFactor);
+        handle.rearRing.opacity = Math.round(
+            (112 + pulse * 58) * handle.fade * dimFactor);
+        handle.frontRing.opacity = Math.round(
+            (132 + pulse * 64) * handle.fade * dimFactor);
+        handle.pulseOpacity = handle.frontRing.opacity;
 
-        handle.visibleShards = 0;
-        for (var i = 0; i < handle.shards.length; i++) {
-            var shard = handle.shards[i];
-            var cycle = ((handle.age + shard.offset) %
-                COUNTER_AURA_SHARD_PERIOD) / COUNTER_AURA_SHARD_PERIOD;
-            // Ease inward, hold briefly near the body, then reset only
-            // while invisible. Tangential drift keeps the ring alive
-            // without turning the state into an orbit effect.
-            var inward = cycle < 0.72 ?
-                (1 - Math.pow(1 - cycle / 0.72, 2)) : 1;
-            var factor = 1.14 - inward * 0.30;
-            var angle = shard.phase + cycle * 0.10;
-            var px = centerX + Math.cos(angle) * radiusX * factor;
-            var py = centerY + Math.sin(angle) * radiusY * factor;
-            var envelope = Math.sin(Math.min(1, cycle / 0.86) * Math.PI);
-            envelope = Math.pow(Math.max(0, envelope), 0.65);
-            var opacity = Math.round(205 * envelope *
-                handle.fade * dimFactor);
-            shard.sprite.x = px;
-            shard.sprite.y = py;
-            shard.sprite.rotation = Math.atan2(centerY - py, centerX - px);
-            var scale = 0.82 + inward * 0.28;
-            shard.sprite.scale.set(scale, scale);
-            shard.sprite.opacity = opacity;
-            shard.sprite.visible = opacity > 0;
-            if (opacity > 0) handle.visibleShards++;
+        // Four ticks travel the ellipse slowly. Depth (sin) drives
+        // layer, size and opacity: rear ticks pass behind the feet,
+        // front ticks cross in front, selling the ground plane.
+        handle.visibleTicks = 0;
+        var tickAngle = handle.age * Math.PI * 2 /
+            COUNTER_AURA_TICK_PERIOD;
+        for (var i = 0; i < handle.ticks.length; i++) {
+            var tick = handle.ticks[i];
+            var angle = tickAngle + tick.phase;
+            var sin = Math.sin(angle);
+            var depth = (sin + 1) * 0.5;
+            var wantLayer = sin < 0 ? 'rear' : 'front';
+            if (tick.layer !== wantLayer) {
+                var from = wantLayer === 'rear' ?
+                    handle.front : handle.rear;
+                var to = wantLayer === 'rear' ?
+                    handle.rear : handle.front;
+                if (tick.sprite.parent === from) {
+                    from.removeChild(tick.sprite);
+                }
+                to.addChild(tick.sprite);
+                tick.layer = wantLayer;
+            }
+            tick.sprite.x = handle.centerX +
+                Math.cos(angle) * handle.radiusX * scale * 0.86;
+            tick.sprite.y = handle.centerY +
+                sin * handle.radiusY * scale * 0.86;
+            tick.sprite.rotation = Math.atan2(
+                Math.cos(angle) * handle.radiusY,
+                -Math.sin(angle) * handle.radiusX);
+            var tickScale = 0.55 + depth * 0.45;
+            tick.sprite.scale.set(tickScale, tickScale);
+            tick.sprite.opacity = Math.round(
+                (64 + depth * 118) * handle.fade * dimFactor);
+            tick.sprite.visible = tick.sprite.opacity > 0;
+            if (tick.sprite.visible) handle.visibleTicks++;
         }
         return true;
     }

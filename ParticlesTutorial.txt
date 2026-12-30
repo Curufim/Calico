@@ -1614,11 +1614,14 @@ Automatic:
     {space:'screen', bodyWidth:72, bodyHeight:96, audio:false});
 - $boss rune orbit (particlebattle_boss_ambience).
 - Counter stance aura (particlebattle_status_counter): battlers with a
-  $counter:full/partial state or live counter_stance mirror carry a thin
-  red/orange elliptical ring, eight shards repeatedly drawing inward,
-  and a soft ready pulse every 90f. Fades in/out over 18f with the
-  stance. Silent; $nocounteraura on the state opts out. Manual:
-  ParticleBattle.startAura(scene, battler, 'counter');
+  $counter:full/partial state or live counter_stance mirror carry a slow
+  pulsing (150f) red/orange ground ring at their feet: fake-isometric
+  ellipse (rear arc behind the battler, front arc over the feet), soft
+  ground glow, and four small ticks travelling the ring over 360f.
+  Ring size/position derive from visible body width/height and pin to
+  the home feet position through dash/shake/recoil. Fades in/out over
+  18f with the stance. Silent; $nocounteraura on the state opts out.
+  Manual: ParticleBattle.startAura(scene, battler, 'counter');
 - $magical skills: magical_cast on the caster.
 - $helix_rise skills/items: helix_rise at each target's feet.
 - $beam_sequence skills/items: beam_sequence caster to target.
