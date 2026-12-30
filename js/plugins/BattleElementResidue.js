@@ -15,8 +15,9 @@
  *   visible alpha silhouette, plus small smoke wisps outside it.
  *   Marks are embedded per animation frame (idle/graze/hit/crit
  *   and any other row encountered): each distinct frame gets a
- *   cached clipped bitmap with anchors remapped onto that
- *   frame's opaque pixels, swapped on frame change.
+ *   cached clipped bitmap with anchors tracked onto that frame
+ *   by visible-alpha centroid shift, bounds scale, and local
+ *   alpha-mass matching, swapped on frame change.
  *   Decay: 5 seconds full visibility, then 1 second fade-out.
  *   If a burnt enemy's turn starts, decay accelerates so the
  *   residue is gone by the end of its fake-thinking window.
@@ -149,14 +150,20 @@
     }
 
     // ---- Scorch marks embedded per animation frame ----
-    // Patch anchors/shapes are defined once (normalized frame
-    // coordinates + fixed jagged geometry). For every distinct
-    // battler frame encountered (idle, graze, hit, crit, any row)
-    // a clipped bitmap is rendered once and cached: anchors are
-    // remapped onto that frame's nearest opaque pixels and marks
-    // are clipped to that frame's silhouette, so burns move and
-    // deform with the animation instead of floating over it.
-    // Frame changes only swap the cached bitmap (no redraw).
+    // Patch anchors/shapes are defined once on the frame the hit
+    // landed on. For every distinct battler frame encountered
+    // (idle, graze, hit, crit, any row) a clipped bitmap is
+    // rendered once and cached. Anchors are TRACKED onto the new
+    // frame, not merely snapped to the nearest opaque pixel: a
+    // normalized anchor usually stays opaque while the body
+    // moves under it, which left marks floating in frame space.
+    // Tracking = visible-alpha centroid shift + bounds scale
+    // prediction, refined by matching the local alpha mass
+    // (opaque fraction + centroid in a window around the anchor)
+    // recorded on the source frame. Marks clip to the frame
+    // silhouette and scale with its bounds, so burns move and
+    // deform with the animation. Frame changes only swap the
+    // cached bitmap (no redraw).
     function frameAlpha(sprite, frame) {
         var src = sprite && sprite.bitmap;
         if (!src || !src.isReady || !src.isReady() || !src._context) {
@@ -188,6 +195,81 @@
                 top: fh * 0.15, bottom: fh * 0.95 };
         }
         return bounds;
+    }
+
+    // Integral images of the alpha mask (count, sumX, sumY) so
+    // any window's opaque fraction + centroid is O(1). Built
+    // once per distinct frame render, never per update.
+    function alphaIntegral(alpha, fw, fh) {
+        if (!alpha) return null;
+        var w = fw + 1;
+        var count = new Float64Array(w * (fh + 1));
+        var sumX = new Float64Array(w * (fh + 1));
+        var sumY = new Float64Array(w * (fh + 1));
+        for (var y = 0; y < fh; y++) {
+            var rowCount = 0, rowX = 0;
+            for (var x = 0; x < fw; x++) {
+                if (alpha[(y * fw + x) * 4 + 3] > 24) {
+                    rowCount++;
+                    rowX += x;
+                }
+                var i = (y + 1) * w + x + 1;
+                var above = y * w + x + 1;
+                count[i] = count[above] + rowCount;
+                sumX[i] = sumX[above] + rowX;
+                sumY[i] = sumY[above] + rowCount * y;
+            }
+        }
+        return { w: w, count: count, sumX: sumX, sumY: sumY };
+    }
+
+    function integralRect(integral, x0, y0, x1, y1) {
+        // Inclusive rect, already clamped to the frame.
+        var w = integral.w;
+        function at(arr, x, y) { return arr[y * w + x]; }
+        return {
+            count: at(integral.count, x1 + 1, y1 + 1) -
+                at(integral.count, x0, y1 + 1) -
+                at(integral.count, x1 + 1, y0) +
+                at(integral.count, x0, y0),
+            sumX: at(integral.sumX, x1 + 1, y1 + 1) -
+                at(integral.sumX, x0, y1 + 1) -
+                at(integral.sumX, x1 + 1, y0) +
+                at(integral.sumX, x0, y0),
+            sumY: at(integral.sumY, x1 + 1, y1 + 1) -
+                at(integral.sumY, x0, y1 + 1) -
+                at(integral.sumY, x1 + 1, y0) +
+                at(integral.sumY, x0, y0)
+        };
+    }
+
+    // Opaque fraction + centroid offset of the alpha mass in a
+    // square window around (cx, cy). This is the local signature
+    // an anchor is matched by on other frames.
+    function windowStats(integral, fw, fh, cx, cy, r) {
+        if (!integral) return { fraction: 0.5, dx: 0, dy: 0 };
+        var x0 = Math.max(0, cx - r), x1 = Math.min(fw - 1, cx + r);
+        var y0 = Math.max(0, cy - r), y1 = Math.min(fh - 1, cy + r);
+        var rect = integralRect(integral, x0, y0, x1, y1);
+        var area = Math.max(1, (x1 - x0 + 1) * (y1 - y0 + 1));
+        if (rect.count <= 0) return { fraction: 0, dx: 0, dy: 0 };
+        return {
+            fraction: rect.count / area,
+            dx: rect.sumX / rect.count - cx,
+            dy: rect.sumY / rect.count - cy
+        };
+    }
+
+    function frameCentroid(integral, fw, fh, bounds) {
+        if (integral) {
+            var rect = integralRect(integral, 0, 0, fw - 1, fh - 1);
+            if (rect.count > 0) {
+                return { x: rect.sumX / rect.count,
+                    y: rect.sumY / rect.count };
+            }
+        }
+        return { x: (bounds.left + bounds.right) / 2,
+            y: (bounds.top + bounds.bottom) / 2 };
     }
 
     function makePatchDef(u, v, r) {
@@ -222,11 +304,16 @@
     }
 
     // Sample patch anchors from opaque pixels of the frame the
-    // hit landed on, stored normalized so other frames can remap.
+    // hit landed on. Each anchor records its source pixel, its
+    // local alpha-mass signature, and the source frame's visible
+    // bounds + centroid, so other frames can track it.
     function definePatches(sprite) {
         var frame = currentFrame(sprite);
         var fw = frame.width, fh = frame.height;
         var alpha = frameAlpha(sprite, frame);
+        var bounds = alphaBounds(alpha, fw, fh);
+        var integral = alphaIntegral(alpha, fw, fh);
+        var centroid = frameCentroid(integral, fw, fh, bounds);
         function opaque(x, y) {
             if (!alpha) return x > fw * 0.25 && x < fw * 0.75 &&
                 y > fh * 0.2 && y < fh * 0.9;
@@ -253,10 +340,33 @@
             if (!separated) continue;
             var r = CONFIG.scorchPatchMinRadius + Math.random() *
                 (CONFIG.scorchPatchMaxRadius - CONFIG.scorchPatchMinRadius);
-            patches.push(makePatchDef(x / fw, y / fh, r));
+            var def = makePatchDef(x / fw, y / fh, r);
+            def.sx = x;
+            def.sy = y;
+            def.windowR = Math.max(16, Math.min(22, Math.round(r + 9)));
+            var stats = windowStats(integral, fw, fh, x, y, def.windowR);
+            def.srcFraction = stats.fraction;
+            def.srcDx = stats.dx;
+            def.srcDy = stats.dy;
+            patches.push(def);
         }
-        if (!patches.length) patches.push(makePatchDef(0.5, 0.5, 12));
-        return patches;
+        if (!patches.length) {
+            var fallback = makePatchDef(0.5, 0.5, 12);
+            fallback.sx = Math.round(fw / 2);
+            fallback.sy = Math.round(fh / 2);
+            fallback.windowR = 20;
+            var fstats = windowStats(integral, fw, fh,
+                fallback.sx, fallback.sy, fallback.windowR);
+            fallback.srcFraction = fstats.fraction;
+            fallback.srcDx = fstats.dx;
+            fallback.srcDy = fstats.dy;
+            patches.push(fallback);
+        }
+        return {
+            patches: patches,
+            source: { bounds: bounds, cx: centroid.x, cy: centroid.y,
+                fw: fw, fh: fh }
+        };
     }
 
     function currentFrame(sprite) {
@@ -274,8 +384,9 @@
             frame.width + 'x' + frame.height;
     }
 
-    // Nearest opaque pixel to (x,y) within search radius, so the
-    // anchor follows the body as the frame deforms.
+    // Nearest opaque pixel to (x,y) within search radius. Final
+    // fallback only: tracking below decides where the anchor
+    // belongs, this only keeps it on the silhouette.
     function snapOpaque(alpha, fw, fh, x, y) {
         if (!alpha) return { x: x, y: y };
         function opaque(px, py) {
@@ -299,20 +410,84 @@
         return null;
     }
 
-    function renderFrameMarks(sprite, frame, patches) {
+    function clampScale(v) {
+        v = Math.max(0.85, Math.min(1.15, v));
+        return 1 + (v - 1) * 0.65; // damp limb-extension swings
+    }
+
+    // Track one anchor from the source frame onto this frame.
+    // Prediction: source offset from the visible-alpha centroid,
+    // scaled by the bounds size ratio, re-based on this frame's
+    // centroid. Body translation/bob/recoil moves the centroid,
+    // so the mark moves with it even when the old anchor pixel
+    // is still opaque. Refinement: search +-10px for the opaque
+    // candidate whose local alpha-mass signature (fraction +
+    // centroid offset) best matches the source signature, with
+    // a small distance penalty toward the prediction. Solid
+    // interior windows match everywhere, so the prediction wins
+    // there; near silhouette edges the signature locks on.
+    function trackAnchor(def, source, alpha, integral, fw, fh,
+            bounds, centroid) {
+        var srcW = Math.max(1, source.bounds.right - source.bounds.left);
+        var srcH = Math.max(1, source.bounds.bottom - source.bounds.top);
+        var scaleX = clampScale(
+            (bounds.right - bounds.left) / srcW);
+        var scaleY = clampScale(
+            (bounds.bottom - bounds.top) / srcH);
+        var predX = centroid.x + (def.sx - source.cx) * scaleX;
+        var predY = centroid.y + (def.sy - source.cy) * scaleY;
+        var result = { x: Math.round(predX), y: Math.round(predY),
+            rx: def.r * scaleX, ry: def.r * scaleY };
+        if (!alpha || !integral) {
+            var snapped0 = snapOpaque(alpha, fw, fh, result.x, result.y);
+            if (snapped0) { result.x = snapped0.x; result.y = snapped0.y; }
+            return result;
+        }
+        var best = null, bestScore = 1e18;
+        var cx = Math.round(predX), cy = Math.round(predY);
+        for (var dy = -10; dy <= 10; dy++) {
+            for (var dx = -10; dx <= 10; dx++) {
+                var px = cx + dx, py = cy + dy;
+                if (px < 0 || py < 0 || px >= fw || py >= fh) continue;
+                if (alpha[(py * fw + px) * 4 + 3] <= 24) continue;
+                var stats = windowStats(integral, fw, fh, px, py,
+                    def.windowR);
+                var cdx = stats.dx - def.srcDx;
+                var cdy = stats.dy - def.srcDy;
+                var fdiff = (stats.fraction - def.srcFraction) * 24;
+                var score = cdx * cdx + cdy * cdy + fdiff * fdiff +
+                    (dx * dx + dy * dy) * 0.08;
+                if (score < bestScore) {
+                    bestScore = score;
+                    best = { x: px, y: py };
+                }
+            }
+        }
+        if (best) { result.x = best.x; result.y = best.y; return result; }
+        var snapped = snapOpaque(alpha, fw, fh, result.x, result.y);
+        if (!snapped) return null;
+        result.x = snapped.x;
+        result.y = snapped.y;
+        return result;
+    }
+
+    function renderFrameMarks(sprite, frame, patches, source) {
         var fw = frame.width, fh = frame.height;
         var bmp = new Bitmap(fw, fh);
         var ctx = bmp._context;
         var alpha = frameAlpha(sprite, frame);
         var bounds = alphaBounds(alpha, fw, fh);
+        var integral = alphaIntegral(alpha, fw, fh);
+        var centroid = frameCentroid(integral, fw, fh, bounds);
         var placed = [];
         if (!ctx) return { bitmap: bmp, bounds: bounds, placed: placed };
         for (var i = 0; i < patches.length; i++) {
             var def = patches[i];
-            var anchor = snapOpaque(alpha, fw, fh,
-                Math.round(def.u * fw), Math.round(def.v * fh));
+            var anchor = trackAnchor(def, source, alpha, integral,
+                fw, fh, bounds, centroid);
             if (!anchor) continue;
-            var p = { x: anchor.x, y: anchor.y, r: def.r };
+            var p = { x: anchor.x, y: anchor.y, r: def.r,
+                rx: anchor.rx, ry: anchor.ry };
             placed.push(p);
             ctx.strokeStyle = 'rgba(' + CONFIG.scorchColor + ',0.92)';
             ctx.lineWidth = 2;
@@ -320,9 +495,8 @@
             ctx.beginPath();
             for (var k = 0; k <= def.spikes * 2; k++) {
                 var ang = def.rot + (k / (def.spikes * 2)) * Math.PI * 2;
-                var rr = def.r * def.radii[k];
-                var px = p.x + Math.cos(ang) * rr;
-                var py = p.y + Math.sin(ang) * rr * 0.88;
+                var px = p.x + Math.cos(ang) * p.rx * def.radii[k];
+                var py = p.y + Math.sin(ang) * p.ry * def.radii[k] * 0.88;
                 if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
             }
             ctx.closePath();
@@ -331,9 +505,9 @@
             ctx.beginPath();
             for (var a = 0; a <= def.arcSegs; a++) {
                 var aang = def.arcStart + (a / def.arcSegs) * Math.PI * 1.15;
-                var arr = def.r * def.arcRadii[a];
-                var ax = p.x + Math.cos(aang) * arr;
-                var ay = p.y + Math.sin(aang) * arr * 0.88;
+                var ax = p.x + Math.cos(aang) * p.rx * def.arcRadii[a];
+                var ay = p.y + Math.sin(aang) * p.ry *
+                    def.arcRadii[a] * 0.88;
                 if (a === 0) ctx.moveTo(ax, ay); else ctx.lineTo(ax, ay);
             }
             ctx.stroke();
@@ -341,9 +515,9 @@
             for (var f = 0; f < def.flecks.length; f++) {
                 var fleck = def.flecks[f];
                 var fx = Math.round(p.x + Math.cos(fleck.ang) *
-                    def.r * fleck.dist);
+                    p.rx * fleck.dist);
                 var fy = Math.round(p.y + Math.sin(fleck.ang) *
-                    def.r * fleck.dist * 0.88);
+                    p.ry * fleck.dist * 0.88);
                 ctx.fillRect(fx, fy, fleck.size, fleck.size);
             }
         }
@@ -421,9 +595,11 @@
 
         var sprite = spriteFor(scene, battler);
         if (!sprite || typeof Sprite === 'undefined') return null;
-        var patches = definePatches(sprite);
+        var defined = definePatches(sprite);
+        var patches = defined.patches;
         var frame = currentFrame(sprite);
-        var rendered = renderFrameMarks(sprite, frame, patches);
+        var rendered = renderFrameMarks(sprite, frame, patches,
+            defined.source);
         var anchorX = sprite.anchor ? sprite.anchor.x : 0.5;
         var anchorY = sprite.anchor ? sprite.anchor.y : 1;
 
@@ -458,6 +634,7 @@
             scorch: scorch,
             smoke: smoke,
             patches: patches,
+            source: defined.source,
             placed: rendered.placed,
             bounds: rendered.bounds,
             frameCache: frameCache,
@@ -515,7 +692,8 @@
         record.lastFrameKey = key;
         var rendered = record.frameCache[key];
         if (!rendered) {
-            rendered = renderFrameMarks(sprite, frame, record.patches);
+            rendered = renderFrameMarks(sprite, frame, record.patches,
+                record.source);
             record.frameCache[key] = rendered;
             record.frameCacheOrder.push(key);
             while (record.frameCacheOrder.length > 64) {
@@ -674,6 +852,9 @@
                 remaining: record.remaining,
                 strength: strengthOf(record),
                 patches: record.patches.length,
+                placed: record.placed.map(function(p) {
+                    return { x: p.x, y: p.y, rx: p.rx, ry: p.ry };
+                }),
                 cachedFrames: record.frameCacheOrder.length,
                 frameKey: record.lastFrameKey,
                 accelerated: !!record.accelerated,
