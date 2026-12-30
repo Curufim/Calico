@@ -1,9 +1,9 @@
 /*:
- * @plugindesc v2.1.0 Battle particle presets and boss ambience; skill/status effects are manual-authoring only.
+ * @plugindesc v2.2.0 Battle particle presets and boss rune orbit; skill/status effects are manual-authoring only.
  * @author
  *
  * @help
- * ParticleBattle.js v2.1.0
+ * ParticleBattle.js v2.2.0
  * ===================================
  * Load order:
  *   ParticleCore.js -> ParticleBeams.js -> ParticleDecals.js ->
@@ -13,8 +13,14 @@
  * exist at load time and never changes damage, healing, or turn timing.
  *
  * Automatic behaviour:
- *   Boss ambience       $boss enemies only: ember/mote aura plus an
- *                       occasional expanding ring, following the boss.
+ *   Boss ambience       $boss enemies only: 12 ancient Semitic-inspired
+ *                       runes on a slow elliptical fake-3D orbit. Rear
+ *                       runes render below the battler at reduced scale
+ *                       and opacity; front runes render above it. Each
+ *                       rune swaps glyph at the occluded rear-center
+ *                       crossing. Asset: img/particles/boss_rune_ring.png
+ *                       (192x192); procedural glyphs cover a missing file.
+ *                       Silent ambient preset; no hit frame or opt-out.
  *   Battle cleanup      Manual ParticleBattle effects are cleared on
  *                       battle end/terminate.
  *
@@ -192,7 +198,13 @@
     var MAX_AURAS_PER_BATTLER = 2;
     var MAX_BOSS_AMBIENCE = 2;
     var RECONCILE_INTERVAL = 6;
-    var BOSS_RING_INTERVAL = 150;
+    var BOSS_RUNE_COUNT = 12;
+    var BOSS_RUNE_PERIOD = 720; // 12s per revolution at 60fps
+    var BOSS_RUNE_FADE_FRAMES = 36;
+    var BOSS_RUNE_TINT = 0xffcd75;
+    var _bossRuneBitmaps = null;
+    var _bossRuneSource = null;
+    var _bossRuneExtracted = false;
     var CAST_RING_INTERVAL = 36;
 
     var _presetsRegistered = false;
@@ -702,18 +714,27 @@
             ]
         });
 
+        // The boss preset is a custom depth-sorted orbit (see
+        // createBossRuneAura), not a ParticleCore emitter: rear/front
+        // halves must straddle the battler sprite itself. This registry
+        // entry keeps the preset name, texture preload, and preview
+        // metadata truthful; reconcileBossAmbience owns instantiation.
         pc.registerPreset('particlebattle_boss_ambience', {
-            images: ['ember_a', 'ember_b', 'mote_a', 'mote_b', 'smoke_c'], imageMode: 'random',
+            images: ['boss_rune_ring'], imageMode: 'random',
             layer: 'world', space: 'world', blend: 'add',
-            shape: 'ring', radius: 52, innerRadius: 30,
-            interval: 7, burstCount: 1, duration: -1, maxParticles: 12,
-            lifeMin: 44, lifeMax: 72, speedMin: 0.15, speedMax: 0.55,
-            angleMin: 0, angleMax: 360, gravityY: -0.035, swirl: 0.02,
-            waveAmp: 4, waveFreq: 0.06,
-            scaleStart: 0.5, scaleEnd: 0.1,
-            opacityStart: 175, opacityEnd: 0, easing: 'easeOut',
-            colorStart: '#fdf0da', colorMid: '#f77246', colorEnd: '#5a1d08', colorMidPoint: 0.4
+            shape: 'ring', radius: 72, innerRadius: 72,
+            interval: 999, burstCount: 0, duration: -1,
+            maxParticles: BOSS_RUNE_COUNT,
+            lifeMin: BOSS_RUNE_PERIOD, lifeMax: BOSS_RUNE_PERIOD,
+            speedMin: 0, speedMax: 0, gravityY: 0,
+            scaleStart: 1, scaleEnd: 1,
+            opacityStart: 178, opacityEnd: 178,
+            colorStart: '#ffcd75', colorMid: '#ffcd75',
+            colorEnd: '#ffcd75', colorMidPoint: 0.5
         });
+        if (typeof pc.loadBitmap === 'function') {
+            _bossRuneSource = pc.loadBitmap('boss_rune_ring');
+        }
 
         images = images.concat(['ring_a', 'ring_b', 'ring_flip', 'rune_flip',
             'halo_a', 'halo_b', 'diamond_a', 'diamond_b', 'slash_a', 'slash_b',
@@ -781,6 +802,11 @@
 
     function stopHandle(handle, killOwned) {
         var pc = core();
+        if (handle && handle.bossAura) {
+            if (killOwned) destroyBossRuneAura(handle);
+            else handle.dying = true;
+            return;
+        }
         if (handle && handle.emitter && pc && typeof pc.stopEmitter === 'function') {
             pc.stopEmitter(handle.emitter, !!killOwned);
         }
@@ -809,18 +835,6 @@
                 var ah = st.auras[uid][tag];
                 var ap = anchorPos(scene, ah.battler, ah.anchorName, false);
                 ah.anchor.x = ap.x; ah.anchor.y = ap.y;
-            }
-        }
-        for (uid in st.boss) {
-            if (!Object.prototype.hasOwnProperty.call(st.boss, uid)) continue;
-            var bh = st.boss[uid];
-            var bp = anchorPos(scene, bh.battler, 'chest', false);
-            bh.anchor.x = bp.x; bh.anchor.y = bp.y;
-            if (st.frame >= bh.nextRingFrame) {
-                bh.nextRingFrame = st.frame + BOSS_RING_INTERVAL;
-                var bfeet = anchorPos(scene, bh.battler, 'feet', false);
-                ringPulse(scene, bfeet.x, bfeet.y + 2, 'particlebattle:boss',
-                    ['#fdf0da', '#f77246', '#792509'], 2.0, 36, true);
             }
         }
     }
@@ -1337,6 +1351,319 @@
             /\$boss(?![\w:])/i.test(battlerNote(battler)));
     }
 
+    // ================================================================
+    // Boss rune orbit (particlebattle_boss_ambience)
+    // Ambient class: slow, low-opacity, silent. Twelve glyphs share one
+    // elliptical orbit; sin(angle) is depth. Rear half (sin < 0) lives
+    // in a container inserted immediately below the battler sprite,
+    // front half (sin >= 0) immediately above it, so crossing either
+    // side swaps depth against the battler itself. Scale and opacity
+    // interpolate with depth. At the rear-center crossing an occlusion
+    // notch fades the glyph to zero and its identity swaps there, so
+    // the exchange is never visible.
+    // ================================================================
+    function bossRuneFallbackBitmaps() {
+        // Clean stroke glyphs in an ancient Semitic idiom. Used only
+        // until boss_rune_ring.png loads, or if it is missing entirely.
+        var strokes = [
+            [[3,13],[8,3],[13,13],[5,9],[11,9]], [[8,3],[8,13],[8,8],[13,5]],
+            [[4,4],[12,4],[12,12],[4,12],[4,4]], [[8,3],[13,8],[8,13],[3,8],[8,3]],
+            [[4,13],[4,4],[12,8],[4,13]], [[12,4],[5,8],[12,12]],
+            [[8,3],[8,13],[4,7],[12,7]], [[4,4],[12,12],[12,4],[4,12]],
+            [[5,13],[5,5],[8,3],[11,5],[11,13]], [[4,8],[12,8],[8,4],[8,12]],
+            [[13,5],[6,5],[6,11],[13,11]], [[8,13],[8,6],[4,3],[12,3],[8,6]],
+            [[4,13],[8,4],[12,13],[8,9],[4,13]], [[5,4],[11,4],[8,9],[11,13],[5,13]],
+            [[12,3],[5,8],[12,13],[8,8],[12,3]], [[4,6],[8,3],[12,6],[12,11],[8,13],[4,11],[4,6]],
+            [[8,4],[12,12],[4,12],[8,4],[8,9]], [[5,13],[11,4],[5,4],[11,13]]
+        ];
+        var out = [];
+        for (var i = 0; i < strokes.length; i++) {
+            var bmp = new Bitmap(16, 16);
+            bmp.smooth = false;
+            var ctx = bmp._context;
+            if (ctx) {
+                ctx.strokeStyle = '#f4f4f4';
+                ctx.lineWidth = 2;
+                ctx.lineCap = 'square';
+                ctx.beginPath();
+                var pts = strokes[i];
+                ctx.moveTo(pts[0][0], pts[0][1]);
+                for (var j = 1; j < pts.length; j++) ctx.lineTo(pts[j][0], pts[j][1]);
+                ctx.stroke();
+            }
+            if (bmp._setDirty) bmp._setDirty();
+            out.push(bmp);
+        }
+        return out;
+    }
+
+    function bossRuneBitmaps() {
+        if (_bossRuneExtracted && _bossRuneBitmaps) return _bossRuneBitmaps;
+        var src = _bossRuneSource;
+        if (src && src.isReady && src.isReady() && src._context &&
+                src.width >= 32 && src.height >= 32) {
+            try {
+                var w = src.width, h = src.height;
+                var data = src._context.getImageData(0, 0, w, h).data;
+                var seen = new Uint8Array(w * h);
+                var comps = [];
+                var stack = [];
+                for (var y = 0; y < h; y++) {
+                    for (var x = 0; x < w; x++) {
+                        var idx = y * w + x;
+                        if (seen[idx] || data[idx * 4 + 3] <= 16) continue;
+                        var minX = x, maxX = x, minY = y, maxY = y;
+                        var sumX = 0, sumY = 0, count = 0;
+                        stack.length = 0;
+                        stack.push(idx);
+                        seen[idx] = 1;
+                        while (stack.length) {
+                            var cur = stack.pop();
+                            var cx = cur % w, cy = Math.floor(cur / w);
+                            count++; sumX += cx; sumY += cy;
+                            if (cx < minX) minX = cx;
+                            if (cx > maxX) maxX = cx;
+                            if (cy < minY) minY = cy;
+                            if (cy > maxY) maxY = cy;
+                            for (var dy = -1; dy <= 1; dy++) {
+                                for (var dx = -1; dx <= 1; dx++) {
+                                    var nx = cx + dx, ny = cy + dy;
+                                    if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+                                    var nIdx = ny * w + nx;
+                                    if (seen[nIdx] || data[nIdx * 4 + 3] <= 16) continue;
+                                    seen[nIdx] = 1;
+                                    stack.push(nIdx);
+                                }
+                            }
+                        }
+                        // Glyphs only; the ring's separator dots are
+                        // dropped so the orbit stays clean.
+                        if (count >= 12) {
+                            comps.push({minX:minX, minY:minY, maxX:maxX, maxY:maxY,
+                                cx:sumX / count, cy:sumY / count});
+                        }
+                    }
+                }
+                if (comps.length >= 6) {
+                    var ccx = w * 0.5, ccy = h * 0.5;
+                    comps.sort(function(a, b) {
+                        return Math.atan2(a.cy - ccy, a.cx - ccx) -
+                            Math.atan2(b.cy - ccy, b.cx - ccx);
+                    });
+                    var out = [];
+                    for (var i = 0; i < comps.length; i++) {
+                        var c = comps[i];
+                        var gw = c.maxX - c.minX + 1, gh = c.maxY - c.minY + 1;
+                        var bmp = new Bitmap(gw + 4, gh + 4);
+                        bmp.smooth = false;
+                        bmp.blt(src, c.minX, c.minY, gw, gh, 2, 2, gw, gh);
+                        out.push(bmp);
+                    }
+                    _bossRuneBitmaps = out;
+                    _bossRuneExtracted = true;
+                    return out;
+                }
+            } catch (e) { /* fall through to procedural glyphs */ }
+            _bossRuneExtracted = true; // unreadable sheet: stop retrying
+        }
+        if (!_bossRuneBitmaps) _bossRuneBitmaps = bossRuneFallbackBitmaps();
+        return _bossRuneBitmaps;
+    }
+
+    function createBossRuneAura(scene, battler) {
+        var spr = spriteFor(scene, battler);
+        var parent = (spr && spr.parent) || scene._battleField || scene;
+        if (!parent || typeof Sprite === 'undefined') return null;
+        var rear = new Sprite();
+        var front = new Sprite();
+        rear._bossRuneLayer = 'rear';
+        front._bossRuneLayer = 'front';
+        var bitmaps = bossRuneBitmaps();
+        var runes = [];
+        for (var i = 0; i < BOSS_RUNE_COUNT; i++) {
+            var glyph = new Sprite();
+            glyph.anchor.set(0.5, 0.5);
+            glyph.blendMode = (typeof PIXI !== 'undefined' && PIXI.BLEND_MODES) ?
+                PIXI.BLEND_MODES.ADD : 1;
+            glyph.tint = BOSS_RUNE_TINT;
+            glyph.opacity = 0;
+            var glyphIndex = Math.floor(i * bitmaps.length / BOSS_RUNE_COUNT) %
+                bitmaps.length;
+            glyph.bitmap = bitmaps[glyphIndex];
+            rear.addChild(glyph);
+            runes.push({
+                sprite: glyph,
+                phase: i * Math.PI * 2 / BOSS_RUNE_COUNT,
+                glyphIndex: glyphIndex,
+                front: false,
+                prevAngle: null,
+                swaps: 0
+            });
+        }
+        parent.addChild(rear);
+        parent.addChild(front);
+        return {
+            bossAura: true,
+            battler: battler,
+            rear: rear,
+            front: front,
+            runes: runes,
+            age: 0,
+            dying: false,
+            fade: 0,
+            swaps: 0,
+            centerX: 0, centerY: 0, radiusX: 0, radiusY: 0
+        };
+    }
+
+    function destroyBossRuneAura(handle) {
+        if (!handle || handle.destroyed) return;
+        handle.destroyed = true;
+        var layers = [handle.rear, handle.front];
+        for (var i = 0; i < layers.length; i++) {
+            var layer = layers[i];
+            if (!layer) continue;
+            if (layer.parent) layer.parent.removeChild(layer);
+            while (layer.children && layer.children.length) {
+                layer.removeChild(layer.children[0]);
+            }
+        }
+        handle.runes = [];
+    }
+
+    function ensureBossRuneLayers(scene, handle) {
+        var spr = spriteFor(scene, handle.battler);
+        var parent = (spr && spr.parent) || scene._battleField || scene;
+        if (!parent) return null;
+        if (handle.rear.parent !== parent) parent.addChild(handle.rear);
+        if (handle.front.parent !== parent) parent.addChild(handle.front);
+        if (spr && spr.parent === parent) {
+            var idx = parent.getChildIndex(spr);
+            // Rear immediately below the battler, front immediately
+            // above it (still below gauges/hearts added later).
+            if (parent.getChildIndex(handle.rear) !== idx - 1) {
+                parent.removeChild(handle.rear);
+                parent.addChildAt(handle.rear, parent.getChildIndex(spr));
+            }
+            idx = parent.getChildIndex(spr);
+            if (parent.getChildIndex(handle.front) !== idx + 1) {
+                parent.removeChild(handle.front);
+                parent.addChildAt(handle.front, parent.getChildIndex(spr) + 1);
+            }
+        }
+        return spr;
+    }
+
+    function swapBossRuneGlyph(handle, rune, bitmaps) {
+        if (bitmaps.length < 2) return;
+        var used = {};
+        for (var i = 0; i < handle.runes.length; i++) {
+            used[handle.runes[i].glyphIndex] = true;
+        }
+        var next = rune.glyphIndex;
+        for (var tries = 0; tries < 24; tries++) {
+            var candidate = Math.floor(Math.random() * bitmaps.length);
+            if (candidate !== rune.glyphIndex && !used[candidate]) {
+                next = candidate;
+                break;
+            }
+        }
+        if (next === rune.glyphIndex) {
+            next = (rune.glyphIndex + 1) % bitmaps.length;
+        }
+        rune.glyphIndex = next;
+        rune.sprite.bitmap = bitmaps[next];
+        rune.swaps++;
+        handle.swaps++;
+    }
+
+    function updateBossRuneAura(scene, handle) {
+        if (!handle || handle.destroyed) return false;
+        handle.age++;
+        var targetFade = handle.dying ? 0 : 1;
+        var step = 1 / BOSS_RUNE_FADE_FRAMES;
+        handle.fade = clamp(handle.fade +
+            (targetFade > handle.fade ? step : -step), 0, 1);
+        if (handle.dying && handle.fade <= 0) {
+            destroyBossRuneAura(handle);
+            return false;
+        }
+        var spr = ensureBossRuneLayers(scene, handle);
+        var bitmaps = bossRuneBitmaps();
+        var centerX, centerY, radiusX, radiusY;
+        var bounds = null;
+        if (spr && window.DoctrineCore && DoctrineCore.anchor &&
+                DoctrineCore.anchor.battlerBounds) {
+            try { bounds = DoctrineCore.anchor.battlerBounds(spr); } catch (e) { }
+        }
+        var offX = spr ? ((spr._shakeOffsetX || 0) + (spr._dashOffsetX || 0)) : 0;
+        var offY = spr ? ((spr._shakeOffsetY || 0) + (spr._dashOffsetY || 0)) : 0;
+        if (bounds) {
+            centerX = bounds.centerX + offX;
+            centerY = bounds.top + bounds.height * 0.55 + offY;
+            radiusX = clamp(bounds.width * 0.72, 58, 104);
+            radiusY = clamp(bounds.height * 0.30, 24, 48);
+        } else {
+            var pos = anchorPos(scene, handle.battler, 'chest', false);
+            centerX = pos.x; centerY = pos.y + 14;
+            radiusX = 72; radiusY = 30;
+        }
+        handle.centerX = centerX; handle.centerY = centerY;
+        handle.radiusX = radiusX; handle.radiusY = radiusY;
+        var baseAngle = handle.age * Math.PI * 2 / BOSS_RUNE_PERIOD;
+        var dimmed = spr && spr.opacity != null && spr.opacity < 255;
+        var dimFactor = dimmed ? Math.max(0.35, spr.opacity / 255) : 1;
+        for (var i = 0; i < handle.runes.length; i++) {
+            var rune = handle.runes[i];
+            var angle = baseAngle + rune.phase;
+            var sin = Math.sin(angle), cos = Math.cos(angle);
+            var depth = (sin + 1) * 0.5; // 0 rear center, 1 front center
+            var front = sin >= 0;
+            if (front !== rune.front) {
+                rune.front = front;
+                var from = front ? handle.rear : handle.front;
+                var to = front ? handle.front : handle.rear;
+                if (rune.sprite.parent === from) from.removeChild(rune.sprite);
+                to.addChild(rune.sprite);
+            }
+            // Glyph exchange at the rear-center crossing, inside the
+            // occlusion notch below: identity changes unseen.
+            var norm = angle % (Math.PI * 2);
+            if (norm < 0) norm += Math.PI * 2;
+            if (rune.prevAngle != null) {
+                var rearCenter = Math.PI * 1.5;
+                var crossed = rune.prevAngle < rearCenter && norm >= rearCenter;
+                if (!crossed && norm < rune.prevAngle) {
+                    crossed = rearCenter > rune.prevAngle || rearCenter <= norm;
+                }
+                if (crossed) swapBossRuneGlyph(handle, rune, bitmaps);
+            }
+            rune.prevAngle = norm;
+            var rearDist = Math.abs(norm - Math.PI * 1.5);
+            if (rearDist > Math.PI) rearDist = Math.PI * 2 - rearDist;
+            var notch = clamp(rearDist / 0.38, 0, 1);
+            notch = notch * notch * (3 - 2 * notch);
+            var scale = 0.68 + depth * 0.32;
+            rune.sprite.x = centerX + cos * radiusX;
+            rune.sprite.y = centerY + sin * radiusY;
+            rune.sprite.scale.set(scale, scale);
+            rune.sprite.rotation = cos * 0.08;
+            rune.sprite.opacity = Math.round(
+                (72 + depth * 106) * notch * handle.fade * dimFactor);
+            rune.depth = depth;
+        }
+        return true;
+    }
+
+    function updateBossAuras(scene) {
+        var st = sceneState(scene);
+        if (!st) return;
+        for (var uid in st.boss) {
+            if (!Object.prototype.hasOwnProperty.call(st.boss, uid)) continue;
+            if (!updateBossRuneAura(scene, st.boss[uid])) delete st.boss[uid];
+        }
+    }
+
     function reconcileBossAmbience(scene) {
         scene = resolveScene(scene);
         var pc = core();
@@ -1357,40 +1684,30 @@
         }
         for (var uid in st.boss) {
             if (Object.prototype.hasOwnProperty.call(st.boss, uid) && !desired[uid]) {
-                stopHandle(st.boss[uid], true);
-                delete st.boss[uid];
+                stopHandle(st.boss[uid], false); // fade out in update
             }
         }
         for (uid in desired) {
-            if (!Object.prototype.hasOwnProperty.call(desired, uid) || st.boss[uid]) continue;
-            var battler = desired[uid];
-            var pos = anchorPos(scene, battler, 'chest', false);
-            var anchor = { x: pos.x, y: pos.y };
-            var emitter = pc.createEmitter('particlebattle_boss_ambience', {
-                x: pos.x, y: pos.y, layer: 'world', space: 'world',
-                tag: registerTag(scene, 'particlebattle:boss'),
-                priority: 'critical',
-                follow: anchor
-            });
-            if (emitter) {
-                st.boss[uid] = {
-                    emitter: emitter, anchor: anchor, battler: battler,
-                    nextRingFrame: st.frame + 30
-                };
-            }
+            if (!Object.prototype.hasOwnProperty.call(desired, uid)) continue;
+            var existing = st.boss[uid];
+            if (existing && !existing.dying) continue;
+            if (existing) destroyBossRuneAura(existing);
+            var handle = createBossRuneAura(scene, desired[uid]);
+            if (handle) st.boss[uid] = handle;
         }
     }
 
-    function stopBossAmbience(scene) {
+    function stopBossAmbience(scene, immediate) {
         scene = resolveScene(scene);
         if (!scene) return;
         var st = sceneState(scene);
         for (var uid in st.boss) {
             if (Object.prototype.hasOwnProperty.call(st.boss, uid)) {
-                stopHandle(st.boss[uid], true);
+                stopHandle(st.boss[uid], !!immediate);
+                if (immediate) delete st.boss[uid];
             }
         }
-        st.boss = {};
+        if (immediate) st.boss = {};
     }
 
     // ================================================================
@@ -1407,7 +1724,7 @@
         }
         st.cast = {};
         stopAuras(scene, null);
-        stopBossAmbience(scene);
+        stopBossAmbience(scene, true);
         stopResidue(scene, null);
         if (pc && typeof pc.killByTag === 'function') {
             for (tag in st.tags) {
@@ -1418,6 +1735,25 @@
         st.deathSeen = {};
         st.activeProjectiles = 0;
         st.lastProjectileAction = null;
+    }
+
+    function bossRuneStats(scene) {
+        var st = scene ? sceneState(scene) : null;
+        var out = {auras:0, runes:0, front:0, rear:0, swaps:0,
+            glyphPool:bossRuneBitmaps().length,
+            authoredGlyphs:_bossRuneExtracted};
+        if (!st) return out;
+        for (var uid in st.boss) {
+            if (!Object.prototype.hasOwnProperty.call(st.boss, uid)) continue;
+            var handle = st.boss[uid];
+            out.auras++;
+            out.swaps += handle.swaps || 0;
+            for (var i = 0; i < handle.runes.length; i++) {
+                out.runes++;
+                if (handle.runes[i].front) out.front++; else out.rear++;
+            }
+        }
+        return out;
     }
 
     function getStats(scene) {
@@ -1444,6 +1780,7 @@
             castCharges: castCount,
             auras: auraCount,
             bossAmbience: bossCount,
+            bossRunes: bossRuneStats(scene),
             residue: residueCount,
             activeProjectiles: st ? st.activeProjectiles : 0,
             frame: st ? st.frame : 0,
@@ -1485,8 +1822,9 @@
                     reconcileBossAmbience(this);
                 }
                 var result = origUpdate.call(this);
+                updateBossAuras(this);
                 if (this._phase === 'end') {
-                    stopBossAmbience(this);
+                    stopBossAmbience(this, false);
                     stopAuras(this, null);
                     stopResidue(this, null);
                 }

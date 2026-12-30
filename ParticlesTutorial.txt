@@ -14,7 +14,9 @@ effects. That integration was detached so skill and status effects can be
 authored later.
 
 Automatic battle behavior currently retained:
-- $boss enemies receive boss ambience/aura.
+- $boss enemies receive the boss rune orbit: 12 Semitic-inspired runes
+  on a slow elliptical fake-3D orbit (rear below battler, front above;
+  glyphs swap unseen at the rear-center crossing). Silent, no opt-out.
 - $magical skills play magical_cast on the caster.
 - $helix_rise skills/items spawn helix_rise at each target's feet.
 - $beam_sequence skills/items spawn beam_sequence caster to target.
@@ -52,7 +54,7 @@ ParticlePreview.js
   pause, change background/anchor, and export a config.
 
 ParticleBattle.js
-  Battle presets and manual battle-effect APIs. Boss aura is automatic.
+  Battle presets and manual battle-effect APIs. Boss rune orbit is automatic.
   Skill/status effects are manual-authoring only.
 
 ParticleEffects.js
@@ -1597,7 +1599,7 @@ Footprint decals:
 ------------------------------------------
 
 Automatic:
-- $boss ambience/aura.
+- $boss rune orbit (particlebattle_boss_ambience).
 - $magical skills: magical_cast on the caster.
 - $helix_rise skills/items: helix_rise at each target's feet.
 - $beam_sequence skills/items: beam_sequence caster to target.
@@ -1635,6 +1637,12 @@ Retained presets:
   particlebattle_death_ally
   particlebattle_death_enemy
   particlebattle_boss_ambience
+    Custom depth-sorted preset, not a ParticleCore emitter: 12 runes,
+    720f/revolution, ellipse from visible battler bounds, rear scale
+    0.68/opacity 72 rising to front scale 1.0/opacity 178. Glyphs are
+    extracted from img/particles/boss_rune_ring.png (192x192) and swap
+    identity inside the rear-center occlusion notch. Procedural glyphs
+    cover a missing asset. No audio, no hit frame, no opt-out.
 
 Manual APIs for later authoring:
 

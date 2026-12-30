@@ -111,10 +111,10 @@
     // '+N' number appears only above 2 MP. Stars cap at the
     // seven-star / 14-MP HUD scale; larger gains keep the exact
     // number beside the capped row. The 12x12 authored cells
-    // render at integer 2x (24x24), never fractional (S23).
+    // render at base size (12x12), never stretched (S23).
     var MP_STAR_SHEET_NAME   = 'mana_star';
     var MP_STAR_CELL         = 12;
-    var MP_STAR_SCALE        = 2;
+    var MP_STAR_SCALE        = 1;
     var MP_STAR_RENDER       = MP_STAR_CELL * MP_STAR_SCALE;
     var MP_STAR_GAP          = 2;
     var MP_STAR_MAX          = 7;
