@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.0 Enemy stagger: elemental discovery, cracked action gauges, lock stun, boss vulnerability.
+ * @plugindesc v1.0 Enemy stagger: elemental discovery, cracked action gauges, stun status, boss vulnerability.
  * @author Ozma
  *
  * @help
@@ -149,6 +149,10 @@
             enemy._staggerBoss = /\$boss\b/i.test(noteOf(enemyData(enemy)));
         }
         return enemy._staggerBoss;
+    }
+    function isStunned(enemy) {
+        return !!(enemy && enemy.hasSvStatus &&
+            enemy.hasSvStatus('stun'));
     }
     function baseThreshold(enemy) {
         var note = noteOf(enemyData(enemy));
@@ -519,6 +523,7 @@
         st.buildup = 0;
         st.active = false;
         st.turnsLeft = 0;
+        if (enemy.removeSvStatus) enemy.removeSvStatus('stun');
         var gauge = gaugeFor(scene, enemy);
         if (gauge && gauge._staggerFx) {
             gauge._staggerFx.flash = 0;
@@ -603,13 +608,19 @@
         if (!enemy || enemy.hp <= 0 ||
                 (enemy.isDead && enemy.isDead())) return;
         var st = ensureState(enemy);
+        var boss = isBoss(enemy);
         st.buildup = 0;
-        st.active = true;
+        // Boss stagger remains a vulnerability window. Non-boss
+        // stagger is only the trigger: the skip itself is the
+        // negative BattleStatus 'stun' effect.
+        st.active = boss;
         st.breakTurnCount = enemy._battleTurnCount || 0;
-        st.turnsLeft = isBoss(enemy)
-            ? CONFIG.bossVulnerableTurns : CONFIG.normalStunTurns;
+        st.turnsLeft = boss ? CONFIG.bossVulnerableTurns : 0;
         st.thresholdValue = rollThreshold(enemy);
         enemy._charge = 0;
+        if (!boss && enemy.applySvStatus) {
+            enemy.applySvStatus('stun', CONFIG.normalStunTurns);
+        }
         playBreakSe();
         triggerBreakSlowMotion(scene);
         triggerScreenFlash(scene, enemy);
@@ -618,9 +629,9 @@
             gauge._staggerFx.flash = CONFIG.breakFlashFrames;
             gauge._staggerFx.shake = CONFIG.breakShakeFrames;
             gauge._staggerFx.spriteFlash = CONFIG.spriteFlashFrames;
-            gauge._staggerFx.lockFrame = isBoss(enemy) ? -1 : 5;
+            gauge._staggerFx.lockFrame = boss ? -1 : 5;
             gauge._staggerFx.lockTimer = 0;
-            gauge._staggerFx.lockMode = isBoss(enemy) ? '' : 'closing';
+            gauge._staggerFx.lockMode = boss ? '' : 'closing';
             gauge._staggerFx.ending = false;
             gauge._staggerFx.crackFade = 0;
         }
@@ -664,6 +675,7 @@
                     CONFIG.sigilStartNoiseFrames),
                 sigilFrame: 0, sigilPlaying: false,
                 lastBgKey: '', lastSigilKey: '', lastDesat: -1,
+                wasLocked: false,
                 lastCrackW: -1, lastDrainW: -1
             };
             this._staggerDrain = new Sprite(bmp('gauge_full',
@@ -731,7 +743,19 @@
                 fx.lastBgKey = bgKey;
                 this._bgSprite.bitmap = gaugeBitmap(enemy);
             }
-            var locked = st.active && !boss;
+            var locked = !boss && isStunned(enemy);
+            if (locked && !fx.wasLocked) {
+                fx.lockFrame = 5;
+                fx.lockTimer = 0;
+                fx.lockMode = 'closing';
+                fx.ending = false;
+            } else if (!locked && fx.wasLocked) {
+                fx.lockFrame = 0;
+                fx.lockTimer = 0;
+                fx.lockMode = 'opening';
+                fx.ending = true;
+            }
+            fx.wasLocked = locked;
             var desat = locked || fx.ending ? CONFIG.lockedDesaturation
                 : (element && !known ? CONFIG.incognitoDesaturation : 0);
             if (fx.lastDesat !== desat) {
@@ -1026,48 +1050,24 @@
                     spawnTextPopup(this, enemy, rel, totalHits, delay);
                 }
             }
-            if (st.active) return; // no accumulation while staggered
+            if (st.active || isStunned(enemy)) return; // no accumulation while staggered/stunned
             st.buildup += finalDamage * efficiency(enemy, element);
             if (st.buildup >= threshold(enemy)) startBreak(this, enemy);
         };
 
-        // Normal enemy: skip its next turn, then unlock presentation.
-        var _BS_turnStart = Scene_Battle.prototype._runTurnStartNegativeStatus;
-        Scene_Battle.prototype._runTurnStartNegativeStatus = function(step) {
-            var battler = step.battler || this._currentBattler;
-            if (battler && battler.isEnemy && battler.isEnemy() &&
-                    !isBoss(battler)) {
-                var st = ensureState(battler);
-                if (st.active &&
-                        (battler._battleTurnCount || 0) > st.breakTurnCount) {
-                    st.turnsLeft--;
-                    if (st.turnsLeft <= 0) endStagger(this, battler);
-                    battler._charge = 0;
-                    if (window.BattleManager && BattleManager.announce) {
-                        BattleManager.announce(
-                            battler.name ? battler.name() : '', 'Staggered');
-                    }
-                    this._turnQueue = [{ kind: 'turn_end_status',
-                        battler: battler }];
-                    this._activeStep = null;
-                    return;
-                }
-            }
-            _BS_turnStart.call(this, step);
-        };
-
-        // Break during the enemy's own pre-action window interrupts
-        // that turn immediately; break during execution skips next.
+        // Stun applied during the enemy's own pre-action window
+        // interrupts that turn immediately. Stun already present at
+        // turn start is handled by BattleStatus skipTurn. Turn-end
+        // ticks the status duration.
         var _BS_actionSelect = Scene_Battle.prototype._runActionSelectTarget;
         Scene_Battle.prototype._runActionSelectTarget = function(step) {
             var battler = step.battler || this._currentBattler;
             if (battler && battler.isEnemy && battler.isEnemy() &&
-                    !isBoss(battler) && ensureState(battler).active) {
-                endStagger(this, battler);
+                    isStunned(battler)) {
                 battler._charge = 0;
                 if (window.BattleManager && BattleManager.announce) {
                     BattleManager.announce(
-                        battler.name ? battler.name() : '', 'Staggered');
+                        battler.name ? battler.name() : '', 'Stunned');
                 }
                 this._turnQueue = [{ kind: 'turn_end_status',
                     battler: battler }];

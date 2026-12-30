@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.2 Custom battle status effect handler ($poison, $blind, $silence, $regen, $sleep, $fury, $immune, $haste, $slow, $counter).
+ * @plugindesc v1.2 Custom battle status effect handler ($poison, $blind, $silence, $regen, $sleep, $stun, $fury, $immune, $haste, $slow, $counter).
  * @author
  *
  * @help
@@ -21,6 +21,7 @@
  *     $regen    - Recover 10% max HP at turn start; heal_motes rise
  *                 when HP is actually restored
  *     $sleep    - Skips turn (turn-start effects & turn-count ticks still run)
+ *     $stun     - Negative status; skips turn (same turn-start/tick flow)
  *     $fury     - Battler only lands critical hits
  *     $immune   - Clears negative states immediately & blocks new negative states
  *     $haste    - Increases AGI by 30%
@@ -84,6 +85,7 @@
         'blind',
         'silence',
         'sleep',
+        'stun',
         'slow'
     ];
 
@@ -93,6 +95,7 @@
         'silence',
         'regen',
         'sleep',
+        'stun',
         'fury',
         'immune',
         'haste',
@@ -541,6 +544,7 @@
         battler._ensureSvStatusData();
 
         var wasAsleep = battler.hasSvStatus('sleep');
+        var wasStunned = battler.hasSvStatus('stun');
 
         if (battler.hasSvStatus('poison')) {
             var baseHp = POISON_USE_MAX_HP ? battler.mhp : battler.hp;
@@ -567,7 +571,8 @@
         }
 
         return {
-            skipTurn: wasAsleep && battler.isAlive(),
+            skipTurn: (wasAsleep || wasStunned) && battler.isAlive(),
+            stunned: wasStunned && battler.isAlive(),
             diedFromDot: battler.isDead()
         };
     }
@@ -606,6 +611,7 @@
         var posResult = processTurnStartPositive(battler, scene);
         return {
             skipTurn: !!negResult.skipTurn,
+            stunned: !!negResult.stunned,
             diedFromDot: false,
             healedAmount: posResult.healedAmount
         };

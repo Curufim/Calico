@@ -1617,11 +1617,16 @@ Automatic:
   $counter:full/partial state or live counter_stance mirror carry a slow
   pulsing (150f) red/orange ground ring at their feet: fake-isometric
   ellipse (rear arc behind the battler, front arc over the feet), soft
-  ground glow, and four small ticks travelling the ring over 360f.
+  ground glow, and border color and size pulsing in phase; no ticks.
   Ring size/position derive from visible body width/height and pin to
   the home feet position through dash/shake/recoil. Fades in/out over
   18f with the stance. Silent; $nocounteraura on the state opts out.
   Manual: ParticleBattle.startAura(scene, battler, 'counter');
+- Stun stars (particlebattle_status_stun): $stun battlers carry four
+  yellow stars orbiting the head on a fake-3D ellipse (180f/rev);
+  rear stars disappear behind the sprite. Head position/radii derive
+  from visible sprite width/height. Silent; $nostunstars opts out.
+  Manual: ParticleBattle.startAura(scene, battler, 'stun');
 - $magical skills: magical_cast on the caster.
 - $helix_rise skills/items: helix_rise at each target's feet.
 - $beam_sequence skills/items: beam_sequence caster to target.

@@ -5314,7 +5314,7 @@
                 return;
             }
             if (res && res.skipTurn) {
-                BattleManager.announce(battler.name ? battler.name() : '', 'Asleep');
+                BattleManager.announce(battler.name ? battler.name() : '', res && res.stunned ? 'Stunned' : 'Asleep');
                 this._turnQueue = [{ kind: 'turn_end_status', battler: battler }];
                 this._activeStep = null;
                 return;
@@ -5328,7 +5328,7 @@
                 return;
             }
             if (legacyRes && legacyRes.skipTurn) {
-                BattleManager.announce(battler.name ? battler.name() : '', 'Asleep');
+                BattleManager.announce(battler.name ? battler.name() : '', res && res.stunned ? 'Stunned' : 'Asleep');
                 this._turnQueue = [{ kind: 'turn_end_status', battler: battler }];
                 this._activeStep = null;
                 return;
