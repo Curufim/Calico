@@ -10,9 +10,12 @@
  * elemental hit overwrites it, death removes it.
  *
  * Implemented element: fire.
- *   Localized minor scorch patches clipped to the battler's visible
- *   alpha silhouette, plus small smoke wisps rising from the patches.
- *   Decay runs 6 seconds at a constant rate.
+ *   2-4 dark jagged starburst burn marks (unfilled outlines with
+ *   ash-gray edge flecks, no gradient) clipped to the battler's
+ *   visible alpha silhouette, plus small smoke wisps outside it.
+ *   Decay: 5 seconds full visibility, then 1 second fade-out.
+ *   If a burnt enemy's turn starts, decay accelerates so the
+ *   residue is gone by the end of its fake-thinking window.
  *
  * Element source matches BattleStagger: per-hit $multihit element,
  * then $element:<name> / $fire / $water / $earth skill/item note,
@@ -33,14 +36,16 @@
     // CONFIG: edit residue tuning here.
     // ============================================================
     var CONFIG = {
-        decayFrames: 360,          // 6 seconds at 60fps
+        fullFrames: 300,           // 5 seconds full visibility
+        fadeFrames: 60,            // then 1 second fade-out
         fadeInFrames: 12,
-        scorchPatchCount: 3,       // localized patches, never stacks
-        scorchPatchMinRadius: 5,
-        scorchPatchMaxRadius: 9,
-        scorchPeakOpacity: 118,    // minor tint, sprite stays readable
+        scorchPatchMinCount: 2,    // 2-4 marks, never stacks
+        scorchPatchMaxCount: 4,
+        scorchPatchMinRadius: 7,
+        scorchPatchMaxRadius: 12,
+        scorchPeakOpacity: 205,    // hard cartoon outline, unfilled
         scorchColor: '38,43,68',   // palette navy #262b44, never black
-        scorchEdgeColor: '93,39,93', // palette #5d275d warm edge
+        ashColor: '148,176,194',   // palette #94b0c2 ash-gray flecks
         smokePoolSize: 10,
         smokeSpawnInterval: 16,    // frames between wisps at full strength
         smokeLifeFrames: 64,
@@ -190,7 +195,9 @@
         }
 
         var tries = 0;
-        while (patches.length < CONFIG.scorchPatchCount && tries < 400) {
+        var patchTarget = CONFIG.scorchPatchMinCount + Math.floor(Math.random() *
+            (CONFIG.scorchPatchMaxCount - CONFIG.scorchPatchMinCount + 1));
+        while (patches.length < patchTarget && tries < 400) {
             tries++;
             var x = Math.floor(fw * (0.12 + Math.random() * 0.76));
             var y = Math.floor(fh * (0.10 + Math.random() * 0.82));
@@ -215,23 +222,52 @@
 
         for (var i = 0; i < patches.length; i++) {
             var p = patches[i];
-            // Irregular blob: overlapping offset circles, warm edge
-            // under a darker core, all soft alpha (minor tint).
-            var blobs = 3;
-            for (var b = 0; b < blobs; b++) {
-                var ang = Math.random() * Math.PI * 2;
-                var dist = Math.random() * p.r * 0.55;
-                var bx = p.x + Math.cos(ang) * dist;
-                var by = p.y + Math.sin(ang) * dist * 0.8;
-                var br = p.r * (0.45 + Math.random() * 0.5);
-                var g = ctx.createRadialGradient(bx, by, 0, bx, by, br);
-                g.addColorStop(0, 'rgba(' + CONFIG.scorchColor + ',0.62)');
-                g.addColorStop(0.7, 'rgba(' + CONFIG.scorchEdgeColor + ',0.30)');
-                g.addColorStop(1, 'rgba(' + CONFIG.scorchEdgeColor + ',0)');
-                ctx.fillStyle = g;
-                ctx.beginPath();
-                ctx.arc(bx, by, br, 0, Math.PI * 2);
-                ctx.fill();
+            // Cartoon burn mark: jagged starburst OUTLINE only,
+            // center left unfilled, no gradient. A broken inner
+            // jagged arc plus ash-gray flecks on the edge sell the
+            // scorch without dimming the sprite underneath.
+            var spikes = 9 + Math.floor(Math.random() * 5);
+            var rot = Math.random() * Math.PI * 2;
+            ctx.strokeStyle = 'rgba(' + CONFIG.scorchColor + ',0.92)';
+            ctx.lineWidth = 2;
+            ctx.lineJoin = 'miter';
+            ctx.beginPath();
+            for (var k = 0; k <= spikes * 2; k++) {
+                var ang = rot + (k / (spikes * 2)) * Math.PI * 2;
+                var outer = (k % 2 === 0);
+                var rr = outer
+                    ? p.r * (0.85 + Math.random() * 0.45)
+                    : p.r * (0.38 + Math.random() * 0.22);
+                var px = p.x + Math.cos(ang) * rr;
+                var py = p.y + Math.sin(ang) * rr * 0.88;
+                if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+            }
+            ctx.closePath();
+            ctx.stroke();
+            // Broken inner jagged arc (partial ring, unfilled).
+            ctx.lineWidth = 1.5;
+            var arcStart = Math.random() * Math.PI * 2;
+            var arcSegs = 5 + Math.floor(Math.random() * 3);
+            ctx.beginPath();
+            for (var a = 0; a <= arcSegs; a++) {
+                var aang = arcStart + (a / arcSegs) * Math.PI * 1.15;
+                var arr = p.r * (a % 2 === 0 ? 0.52 : 0.30) *
+                    (0.85 + Math.random() * 0.3);
+                var ax = p.x + Math.cos(aang) * arr;
+                var ay = p.y + Math.sin(aang) * arr * 0.88;
+                if (a === 0) ctx.moveTo(ax, ay); else ctx.lineTo(ax, ay);
+            }
+            ctx.stroke();
+            // Ash-gray edge flecks: tiny hard specks near spikes.
+            ctx.fillStyle = 'rgba(' + CONFIG.ashColor + ',0.95)';
+            var flecks = 6 + Math.floor(Math.random() * 5);
+            for (var f = 0; f < flecks; f++) {
+                var fang = Math.random() * Math.PI * 2;
+                var fr = p.r * (0.8 + Math.random() * 0.55);
+                var fx = Math.round(p.x + Math.cos(fang) * fr);
+                var fy = Math.round(p.y + Math.sin(fang) * fr * 0.88);
+                var fs = Math.random() < 0.35 ? 2 : 1;
+                ctx.fillRect(fx, fy, fs, fs);
             }
         }
 
@@ -298,7 +334,8 @@
         }
         if (existing) {
             // Same element refreshes only.
-            existing.remaining = CONFIG.decayFrames;
+            existing.remaining = CONFIG.fullFrames + CONFIG.fadeFrames;
+            existing.accelerated = false;
             existing.age = Math.max(existing.age, CONFIG.fadeInFrames);
             return existing;
         }
@@ -338,7 +375,8 @@
             smoke: smoke,
             patches: built.patches,
             bounds: built.bounds,
-            remaining: CONFIG.decayFrames,
+            remaining: CONFIG.fullFrames + CONFIG.fadeFrames,
+            accelerated: false,
             age: 0,
             spawnTimer: 0
         };
@@ -347,10 +385,34 @@
     }
 
     function strengthOf(record) {
+        // Full visibility through the hold phase; smoothstep
+        // fade across the final fadeFrames only.
+        if (record.remaining > CONFIG.fadeFrames) return 1;
         var t = Math.max(0, Math.min(1,
-            record.remaining / CONFIG.decayFrames));
-        // Hold readable early, ease out late.
+            record.remaining / CONFIG.fadeFrames));
         return t * t * (3 - 2 * t);
+    }
+
+    function thinkFrames() {
+        var base = (window.BattleEnemyAI &&
+            typeof BattleEnemyAI.thinkDelayFrames === 'number')
+            ? BattleEnemyAI.thinkDelayFrames : 80;
+        var cycle = (window.BattleTargetLines &&
+            BattleTargetLines.cycleFrames) || 80;
+        return Math.max(cycle, base);
+    }
+
+    // Burnt enemy turn start: accelerate so residue is gone by
+    // the end of the fake-thinking window. Remaining time is
+    // capped at the think window (hold remainder + 1s fade).
+    function accelerateForTurn(scene, battler) {
+        var record = scene && battler ? findRecord(scene, battler) : null;
+        if (!record) return false;
+        var cap = thinkFrames();
+        if (record.remaining > cap) record.remaining = cap;
+        record.accelerated = true;
+        record.age = Math.max(record.age, CONFIG.fadeInFrames);
+        return true;
     }
 
     function updateRecord(scene, record) {
@@ -450,6 +512,17 @@
             }
         };
 
+        var _BER_turnStart = Scene_Battle.prototype._runTurnStartNegativeStatus;
+        if (typeof _BER_turnStart === 'function') {
+            Scene_Battle.prototype._runTurnStartNegativeStatus = function(step) {
+                var battler = (step && step.battler) || this._currentBattler;
+                if (battler && battler.isEnemy && battler.isEnemy()) {
+                    accelerateForTurn(this, battler);
+                }
+                _BER_turnStart.call(this, step);
+            };
+        }
+
         var _BER_update = Scene_Battle.prototype.update;
         Scene_Battle.prototype.update = function() {
             _BER_update.call(this);
@@ -482,6 +555,7 @@
                 remaining: record.remaining,
                 strength: strengthOf(record),
                 patches: record.patches.length,
+                accelerated: !!record.accelerated,
                 smokeActive: record.smoke.filter(function(w) {
                     return w.life > 0;
                 }).length
