@@ -19,8 +19,9 @@
  *   Marks are embedded per animation frame (idle/graze/hit/crit
  *   and any other row encountered): each distinct frame gets a
  *   cached clipped bitmap with anchors tracked onto that frame
- *   by visible-alpha centroid shift, bounds scale, and local
- *   alpha-mass matching, swapped on frame change.
+ *   by visible-alpha centroid shift, bounds scale, local
+ *   alpha-mass matching, and color+alpha template matching,
+ *   swapped on frame change.
  *   Marks decay: 5 seconds full visibility, then 1 second
  *   fade-out. If the burnt battler's turn starts, marks and
  *   puffs jump straight to the 1 second fade-out.
@@ -65,7 +66,7 @@
         smokeRisePixels: 48,
         smokeStartScale: 0.35,
         smokeEndScale: 0.95,
-        smokePeakOpacity: 72,
+        smokePeakOpacity: 86,
         smokeTint: 0x94b0c2        // palette gray-blue
     };
     // ============================================================
@@ -355,6 +356,30 @@
         };
     }
 
+    // Sparse color+alpha template around an anchor. Alpha mass
+    // alone cannot distinguish a solid interior whose clothing
+    // pattern moved; these samples can. Radius/step keep the
+    // template bounded (169 samples) and matching first-frame-only.
+    function captureTemplate(alpha, fw, fh, cx, cy) {
+        if (!alpha) return null;
+        var samples = [];
+        for (var dy = -12; dy <= 12; dy += 2) {
+            for (var dx = -12; dx <= 12; dx += 2) {
+                var x = cx + dx, y = cy + dy;
+                if (x < 0 || y < 0 || x >= fw || y >= fh) {
+                    samples.push({ dx: dx, dy: dy,
+                        r: 0, g: 0, b: 0, a: 0 });
+                    continue;
+                }
+                var i = (y * fw + x) * 4;
+                samples.push({ dx: dx, dy: dy, r: alpha[i],
+                    g: alpha[i + 1], b: alpha[i + 2],
+                    a: alpha[i + 3] });
+            }
+        }
+        return samples;
+    }
+
     // Sample patch anchors from opaque pixels of the frame the
     // hit landed on. Each anchor records its source pixel, its
     // local alpha-mass signature, and the source frame's visible
@@ -400,6 +425,7 @@
             def.srcFraction = stats.fraction;
             def.srcDx = stats.dx;
             def.srcDy = stats.dy;
+            def.template = captureTemplate(alpha, fw, fh, x, y);
             patches.push(def);
         }
         if (!patches.length) {
@@ -412,6 +438,8 @@
             fallback.srcFraction = fstats.fraction;
             fallback.srcDx = fstats.dx;
             fallback.srcDy = fstats.dy;
+            fallback.template = captureTemplate(alpha, fw, fh,
+                fallback.sx, fallback.sy);
             patches.push(fallback);
         }
         return {
@@ -473,13 +501,15 @@
     // centroid. Body translation/bob/recoil moves the centroid,
     // so the mark moves with it even when the old anchor pixel
     // is still opaque. Refinement: search +-10px for the opaque
-    // candidate whose local alpha-mass signature (fraction +
-    // centroid offset) best matches the source signature, with
-    // a small distance penalty toward the prediction. Solid
-    // interior windows match everywhere, so the prediction wins
-    // there; near silhouette edges the signature locks on.
+    // candidate whose local alpha-mass signature and sparse
+    // color+alpha template best match the source, with a small
+    // distance penalty toward the prediction. Template samples
+    // follow clothing/feature motion inside a solid silhouette;
+    // alpha mass locks silhouette edges. Coarse-to-fine search
+    // plus parabolic subpixel refinement keeps placement exact
+    // without a dense full search.
     function trackAnchor(def, source, alpha, integral, fw, fh,
-            bounds, centroid) {
+            bounds, centroid, hint) {
         var srcW = Math.max(1, source.bounds.right - source.bounds.left);
         var srcH = Math.max(1, source.bounds.bottom - source.bounds.top);
         var scaleX = clampScale(
@@ -489,33 +519,90 @@
         var predX = centroid.x + (def.sx - source.cx) * scaleX;
         var predY = centroid.y + (def.sy - source.cy) * scaleY;
         var result = { x: Math.round(predX), y: Math.round(predY),
-            rx: def.r * scaleX, ry: def.r * scaleY };
+            rx: def.r * scaleX, ry: def.r * scaleY,
+            predX: predX, predY: predY };
         if (!alpha || !integral) {
             var snapped0 = snapOpaque(alpha, fw, fh, result.x, result.y);
             if (snapped0) { result.x = snapped0.x; result.y = snapped0.y; }
             return result;
         }
+        var cx = Math.round(predX + (hint ? hint.x : 0));
+        var cy = Math.round(predY + (hint ? hint.y : 0));
+        var template = def.template || null;
+        function candidateScore(px, py) {
+            if (px < 0 || py < 0 || px >= fw || py >= fh) return 1e18;
+            if (alpha[(py * fw + px) * 4 + 3] <= 24) return 1e18;
+            var stats = windowStats(integral, fw, fh, px, py,
+                def.windowR);
+            var cdx = stats.dx - def.srcDx;
+            var cdy = stats.dy - def.srcDy;
+            var fdiff = (stats.fraction - def.srcFraction) * 24;
+            var score = (cdx * cdx + cdy * cdy + fdiff * fdiff) *
+                (template ? 0.2 : 1);
+            if (template) {
+                var diff = 0, weight = 0;
+                for (var s = 0; s < template.length; s++) {
+                    var sample = template[s];
+                    var tx = px + Math.round(sample.dx * scaleX);
+                    var ty = py + Math.round(sample.dy * scaleY);
+                    var tr = 0, tg = 0, tb = 0, ta = 0;
+                    if (tx >= 0 && ty >= 0 && tx < fw && ty < fh) {
+                        var ti = (ty * fw + tx) * 4;
+                        tr = alpha[ti]; tg = alpha[ti + 1];
+                        tb = alpha[ti + 2]; ta = alpha[ti + 3];
+                    }
+                    var aWeight = Math.max(sample.a, ta) / 255;
+                    var dr = (tr - sample.r) / 255;
+                    var dg = (tg - sample.g) / 255;
+                    var db = (tb - sample.b) / 255;
+                    var da = (ta - sample.a) / 255;
+                    // Robust cap: one occluding limb/feature does
+                    // not outweigh the remaining template.
+                    var point = Math.min(1,
+                        (dr * dr + dg * dg + db * db) * aWeight +
+                        da * da * 1.5);
+                    var w = 0.35 + aWeight;
+                    diff += point * w;
+                    weight += w;
+                }
+                score += (diff / Math.max(1, weight)) * 1600;
+            }
+            var pdx = px - cx, pdy = py - cy;
+            return score + (pdx * pdx + pdy * pdy) * 0.08;
+        }
         var best = null, bestScore = 1e18;
-        var cx = Math.round(predX), cy = Math.round(predY);
-        for (var dy = -10; dy <= 10; dy++) {
-            for (var dx = -10; dx <= 10; dx++) {
-                var px = cx + dx, py = cy + dy;
-                if (px < 0 || py < 0 || px >= fw || py >= fh) continue;
-                if (alpha[(py * fw + px) * 4 + 3] <= 24) continue;
-                var stats = windowStats(integral, fw, fh, px, py,
-                    def.windowR);
-                var cdx = stats.dx - def.srcDx;
-                var cdy = stats.dy - def.srcDy;
-                var fdiff = (stats.fraction - def.srcFraction) * 24;
-                var score = cdx * cdx + cdy * cdy + fdiff * fdiff +
-                    (dx * dx + dy * dy) * 0.08;
-                if (score < bestScore) {
-                    bestScore = score;
-                    best = { x: px, y: py };
+        function search(centerX, centerY, radius, step) {
+            for (var dy = -radius; dy <= radius; dy += step) {
+                for (var dx = -radius; dx <= radius; dx += step) {
+                    var px = centerX + dx, py = centerY + dy;
+                    var score = candidateScore(px, py);
+                    if (score < bestScore) {
+                        bestScore = score;
+                        best = { x: px, y: py };
+                    }
                 }
             }
         }
-        if (best) { result.x = best.x; result.y = best.y; return result; }
+        search(cx, cy, hint ? 5 : 12, hint ? 1 : 2);
+        if (best) search(best.x, best.y, 2, 1);
+        if (best) {
+            // Parabolic subpixel peak from cardinal neighbors.
+            var left = candidateScore(best.x - 1, best.y);
+            var right = candidateScore(best.x + 1, best.y);
+            var up = candidateScore(best.x, best.y - 1);
+            var down = candidateScore(best.x, best.y + 1);
+            function subpixel(before, center, after) {
+                var denom = before - 2 * center + after;
+                if (!(denom > 0) || before >= 1e17 || after >= 1e17) {
+                    return 0;
+                }
+                var offset = 0.5 * (before - after) / denom;
+                return Math.max(-0.5, Math.min(0.5, offset));
+            }
+            result.x = best.x + subpixel(left, bestScore, right);
+            result.y = best.y + subpixel(up, bestScore, down);
+            return result;
+        }
         var snapped = snapOpaque(alpha, fw, fh, result.x, result.y);
         if (!snapped) return null;
         result.x = snapped.x;
@@ -533,10 +620,51 @@
         var centroid = frameCentroid(integral, fw, fh, bounds);
         var placed = [];
         if (!ctx) return { bitmap: bmp, bounds: bounds, placed: placed };
+        // Track every mark, then use the median displacement as
+        // body-motion consensus. A mark near a clipped/occluded
+        // edge can match the wrong feature alone; outliers are
+        // re-searched in a tight window around the consensus.
+        var anchors = [];
+        for (var a = 0; a < patches.length; a++) {
+            anchors.push(trackAnchor(patches[a], source, alpha,
+                integral, fw, fh, bounds, centroid));
+        }
+        var offsets = anchors.filter(function(anchor) {
+            return !!anchor;
+        }).map(function(anchor) {
+            return { x: anchor.x - anchor.predX,
+                y: anchor.y - anchor.predY };
+        });
+        if (offsets.length >= 3) {
+            function median(values) {
+                values.sort(function(u, v) { return u - v; });
+                var mid = Math.floor(values.length / 2);
+                return values.length % 2 ? values[mid]
+                    : (values[mid - 1] + values[mid]) / 2;
+            }
+            var consensus = {
+                x: median(offsets.map(function(o) { return o.x; })),
+                y: median(offsets.map(function(o) { return o.y; }))
+            };
+            for (var o = 0; o < anchors.length; o++) {
+                var current = anchors[o];
+                if (!current) continue;
+                var odx = current.x - current.predX - consensus.x;
+                var ody = current.y - current.predY - consensus.y;
+                if (odx * odx + ody * ody <= 12.25) continue;
+                var retry = trackAnchor(patches[o], source, alpha,
+                    integral, fw, fh, bounds, centroid, consensus);
+                if (!retry) continue;
+                var rdx = retry.x - retry.predX - consensus.x;
+                var rdy = retry.y - retry.predY - consensus.y;
+                if (rdx * rdx + rdy * rdy < odx * odx + ody * ody) {
+                    anchors[o] = retry;
+                }
+            }
+        }
         for (var i = 0; i < patches.length; i++) {
             var def = patches[i];
-            var anchor = trackAnchor(def, source, alpha, integral,
-                fw, fh, bounds, centroid);
+            var anchor = anchors[i];
             if (!anchor) continue;
             var p = { x: anchor.x, y: anchor.y, r: def.r,
                 rx: anchor.rx, ry: anchor.ry };

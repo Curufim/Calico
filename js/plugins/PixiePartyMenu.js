@@ -9,11 +9,11 @@
  * Scene_PartyMenu.js. PartyMenu_PixieSubMenu.js loads after
  * Scene_PartyMenu.js and owns allocation interaction.
  *
- * The Scene_PartyMenu block is one whole-surface button and a
- * immutable shadow of the allocation subview: elemental pie
- * slices plus the three-socket gemstone centerpiece with all
- * three gems always shown, regardless of allocation or lock
- * state, without point slots, buttons, pool, or interaction.
+ * The Scene_PartyMenu block is one whole-surface button showing
+ * only the native-size three-socket sprite and its three native
+ * gem sprites, always shown regardless of allocation or lock
+ * state. It has no pie, rings, point slots, buttons, pool, or
+ * interaction.
  *
  * In the allocation subview the center gems are tier 1. Point
  * slots then fill sequentially outward: tier 2 = 2 square
@@ -406,8 +406,9 @@
             !(bmp.isError && bmp.isError()));
     }
 
-    function PixieVisual(scale) {
+    function PixieVisual(scale, staticNative) {
         this.scale = scale || 1;
+        this.staticNative = !!staticNative;
         this.tick = 0;
         this.centerX = 0;
         this.centerY = 0;
@@ -590,8 +591,20 @@
             var tier = this._tiers[element];
             var active = tier > 0;
             entry.gem.visible = active;
-            entry.glow.visible = active;
-            entry.highlight.visible = active;
+            entry.glow.visible = active && !this.staticNative;
+            entry.highlight.visible = active && !this.staticNative;
+            if (this.staticNative) {
+                entry.gem.x = center.x;
+                entry.gem.y = center.y;
+                entry.gem.scale.x = 1;
+                entry.gem.scale.y = 1;
+                entry.gem.opacity = 255;
+                entry.placementGlow.visible = false;
+                for (var sp = 0; sp < entry.particles.length; sp++) {
+                    entry.particles[sp].visible = false;
+                }
+                continue;
+            }
             if (!active) {
                 entry.placementOffsetY = 0;
                 entry.placementVelY = 0;
@@ -709,7 +722,6 @@
         this.height = opts.height || 150;
         this.centerX = Math.floor(this.width / 2);
         this.centerY = 82;
-        this.circleRadius = 62;
         this.hovered = false;
         this.points = { water: 1, earth: 0, fire: 0 };
         this.lastAllocated = 'water';
@@ -720,7 +732,7 @@
         this.root.x = this.root._anchorX;
         this.root.y = this.root._anchorY;
 
-        this.visual = new PixieVisual(0.5);
+        this.visual = new PixieVisual(1, true);
         this.visual.setPosition(this.centerX, this.centerY);
         this.root.addChild(this.visual.root);
 
@@ -779,12 +791,6 @@
             bmp.drawText(PC.pointsAvailable() + '/' + PC.pointsEarned(),
                 this.width - 52, 5, 40, 20, 'right');
         }
-        // Immutable subview shadow: fixed pie proportions with
-        // the socket/gem centerpiece. Point slots and allocation
-        // detail belong to the subview.
-        drawCircle(ctx, this.centerX, this.centerY, this.circleRadius,
-            [47, 62], true, this.hovered, 32,
-            { water: 1, earth: 1, fire: 1 });
         ctx.restore();
         bmp._setDirty();
     };
@@ -803,7 +809,9 @@
 
     window.PixiePartyMenu = {
         createBlock: function(opts) { return new PixieBlock(opts); },
-        createVisual: function(scale) { return new PixieVisual(scale); },
+        createVisual: function(scale, staticNative) {
+            return new PixieVisual(scale, staticNative);
+        },
         PixieBlock: PixieBlock,
         PixieVisual: PixieVisual,
         ELEMENTS: ELEMENTS.slice(),
