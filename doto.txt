@@ -49,3 +49,5 @@
 [DONE] BattleDamage: Healing numbers don't follow element color code, they are always green.
 [DONE] BattleUI & BattleEnemyHealth: Desaturation never is applied to action_bar_full.png or enemy_action_full.png only to action frame.
 [DONE] CustomResolution: Fix the plugin to have the playtest window to be the same size as the custom resolution(rn the window is at the same rpg mv default resolution).
+Pixie_PartyMenu: when unequipping gems they get untinted and quickly perform a disolving animation.
+During battle when staggering a boss enemy check if the hit that staggers damage is being calculated with the multiplier with the multiplier, if it is fix it not not be. Multiplier only applies to hits that come after the stagger is in place.
