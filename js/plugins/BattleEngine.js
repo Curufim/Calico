@@ -5288,14 +5288,21 @@
 
         // Party MP refill lands at the actor's turn start (moved from
         // turn end, OP order 2026-12-22), before status processing so
-        // a skipped turn still refills. No numeric popup: mana gain
-        // numbers are hidden; the star refill animation carries it.
+        // a skipped turn still refills. The actual capped delta
+        // shows as a rising mana-star popup (OP order 2026-12-29);
+        // a full-MP ally gains 0 and shows nothing.
         if (battler && battler.isActor && battler.isActor() &&
                 battler.isActiveCombatant && battler.isActiveCombatant()) {
             var maxMp = battler.mmp || 0;
             if (maxMp > 0 && battler.gainMp) {
+                var mpBeforeRefill = battler.mp || 0;
                 battler.gainMp(Math.max(1,
                     Math.floor(maxMp * PARTY_TURN_START_MP_RATIO)));
+                var refillDelta = (battler.mp || 0) - mpBeforeRefill;
+                if (refillDelta > 0 && window.BattleDamage &&
+                        typeof BattleDamage.spawnMpPopup === 'function') {
+                    BattleDamage.spawnMpPopup(battler, refillDelta, 0);
+                }
             }
         }
         if (window.BattleStatus && typeof BattleStatus.processTurnStartNegative === 'function') {
@@ -7040,9 +7047,11 @@
         }
 
         if (isMpHeal) {
+            var mpBeforeHeal = target.mp || 0;
             target.gainMp(amount);
-            if (amount > 0 && window.BattleDamage && typeof BattleDamage.spawnMpPopup === 'function') {
-                BattleDamage.spawnMpPopup(target, amount, 0);
+            var mpHealDelta = (target.mp || 0) - mpBeforeHeal;
+            if (mpHealDelta > 0 && window.BattleDamage && typeof BattleDamage.spawnMpPopup === 'function') {
+                BattleDamage.spawnMpPopup(target, mpHealDelta, 0);
             }
         } else {
             target.gainHp(amount);
@@ -7831,9 +7840,14 @@
         }
         if (hit.kind === 'heal') {
             if (hit.isMpHeal) {
+                var mpBeforeHitHeal = hit.target.mp || 0;
                 hit.target.gainMp(hit.healAmount);
-                if (hit.healAmount > 0 && window.BattleDamage && typeof BattleDamage.spawnMpPopup === 'function') {
-                    BattleDamage.spawnMpPopup(hit.target, hit.healAmount, 0);
+                var mpHitHealDelta =
+                    (hit.target.mp || 0) - mpBeforeHitHeal;
+                if (mpHitHealDelta > 0 && window.BattleDamage && typeof BattleDamage.spawnMpPopup === 'function') {
+                    BattleDamage.spawnMpPopup(hit.target,
+                        mpHitHealDelta, 0, hit.hitIndex,
+                        hit.totalHits);
                 }
             } else {
                 hit.target.gainHp(hit.healAmount);
@@ -8060,7 +8074,16 @@
             target.gainMp(-damage);
             var drained = Math.max(0, mpBefore - (target.mp || 0));
             if (dmgType === 6 && attacker && attacker.gainMp && drained > 0) {
+                var attackerMpBefore = attacker.mp || 0;
                 attacker.gainMp(drained);
+                var attackerMpDelta =
+                    (attacker.mp || 0) - attackerMpBefore;
+                if (attackerMpDelta > 0 && window.BattleDamage &&
+                        typeof BattleDamage.spawnMpPopup ===
+                            'function') {
+                    BattleDamage.spawnMpPopup(attacker,
+                        attackerMpDelta, 0, hitIndex, totalHits);
+                }
             }
             this._applyDamageVisuals(target, hitIndex);
             spawnImpactSecondary(this, attacker, target, style,

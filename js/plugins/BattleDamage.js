@@ -105,6 +105,22 @@
     var GLYPH_W              = 24;
     var GLYPH_H              = 32;
 
+    // MP recovery presentation (OP order 2026-12-29): ally MP
+    // gains rise like damage/heal numbers, drawn as mana stars.
+    // 1 MP = one half star, 2 MP = one full star, and the exact
+    // '+N' number appears only above 2 MP. Stars cap at the
+    // seven-star / 14-MP HUD scale; larger gains keep the exact
+    // number beside the capped row. The 12x12 authored cells
+    // render at integer 2x (24x24), never fractional (S23).
+    var MP_STAR_SHEET_NAME   = 'mana_star';
+    var MP_STAR_CELL         = 12;
+    var MP_STAR_SCALE        = 2;
+    var MP_STAR_RENDER       = MP_STAR_CELL * MP_STAR_SCALE;
+    var MP_STAR_GAP          = 2;
+    var MP_STAR_MAX          = 7;
+    var MP_NUMBER_GAP        = 6;
+    var MP_COALESCE_FRAMES   = 48;
+
     // Timing ratios along [0..1] duration (slow & fluid)
     var JUMP_IN_END_RATIO    = 0.28; // Jump from bottom-left + fade in
     var HOLD_START_RATIO     = 0.28; // Hold nearly still in place
@@ -389,6 +405,76 @@
         return buildFallbackNumbersBitmap();
     }
 
+    var _mpStarBitmap = null;
+    var _fallbackMpStarBitmap = null;
+    var _mpGlowBitmap = null;
+
+    function buildFallbackMpStarBitmap() {
+        if (_fallbackMpStarBitmap) return _fallbackMpStarBitmap;
+        var bmp = new Bitmap(MP_STAR_CELL * 3, MP_STAR_CELL);
+        var ctx = bmp._context;
+        // Empty / half / full frames, matching mana_star.png order.
+        for (var frame = 0; frame < 3; frame++) {
+            var cx = frame * MP_STAR_CELL + MP_STAR_CELL * 0.5;
+            var cy = MP_STAR_CELL * 0.5;
+            ctx.save();
+            ctx.beginPath();
+            for (var i = 0; i < 10; i++) {
+                var radius = (i % 2 === 0) ? 5 : 2.2;
+                var angle = -Math.PI * 0.5 + i * Math.PI / 5;
+                var px = cx + Math.cos(angle) * radius;
+                var py = cy + Math.sin(angle) * radius;
+                if (i === 0) ctx.moveTo(px, py);
+                else ctx.lineTo(px, py);
+            }
+            ctx.closePath();
+            ctx.fillStyle = frame === 0 ? '#29366f' : '#41a6f6';
+            ctx.fill();
+            if (frame === 1) {
+                ctx.beginPath();
+                ctx.rect(cx, 0, MP_STAR_CELL * 0.5, MP_STAR_CELL);
+                ctx.clip();
+                ctx.fillStyle = '#29366f';
+                ctx.fillRect(cx, 0, MP_STAR_CELL * 0.5, MP_STAR_CELL);
+            }
+            ctx.restore();
+        }
+        bmp._setDirty();
+        if (bmp.smooth != null) bmp.smooth = false;
+        _fallbackMpStarBitmap = bmp;
+        return bmp;
+    }
+
+    function getMpStarBitmap() {
+        if (!_mpStarBitmap) {
+            // Nearest: half/full cells share a sheet boundary and
+            // must not bleed into each other while rising.
+            _mpStarBitmap = ImageManager.loadBitmap(
+                SHEET_DIR, MP_STAR_SHEET_NAME, 0, false);
+        }
+        if (_mpStarBitmap && _mpStarBitmap.isReady() &&
+                _mpStarBitmap.width >= MP_STAR_CELL * 3 &&
+                _mpStarBitmap.height >= MP_STAR_CELL) {
+            return _mpStarBitmap;
+        }
+        return buildFallbackMpStarBitmap();
+    }
+
+    function getMpGlowBitmap() {
+        if (_mpGlowBitmap) return _mpGlowBitmap;
+        var bmp = new Bitmap(48, 48);
+        var ctx = bmp._context;
+        var grad = ctx.createRadialGradient(24, 24, 1, 24, 24, 24);
+        grad.addColorStop(0, 'rgba(115,239,247,0.80)');
+        grad.addColorStop(0.45, 'rgba(65,166,246,0.34)');
+        grad.addColorStop(1, 'rgba(59,93,201,0)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, 48, 48);
+        bmp._setDirty();
+        _mpGlowBitmap = bmp;
+        return bmp;
+    }
+
     function getGlyphRect(char) {
         var idx = GLYPH_ORDER.indexOf(char);
         if (idx < 0) return null;
@@ -477,6 +563,10 @@
         this.visible = false;
         this.opacity = 0;
 
+        // Glow sprites are created lazily on first MP-recovery
+        // use of a pooled popup (S24: no 224 idle display nodes
+        // in battles that never show an MP gain).
+        this._glowSprites = [];
         this._glyphSprites = [];
         this._glyphParticles = [];
         this._active = false;
@@ -490,6 +580,9 @@
         this._totalWidth = 0;
         this._hitExitX = 0;
         this._hitExitUp = 0;
+        this._mpRecoverAmount = 0;
+        this._mpRecoverTargetKey = null;
+        this._mpRecoverLastGainFrame = -Infinity;
     };
 
     Sprite_DamagePopup.prototype.isActive = function() {
@@ -506,6 +599,20 @@
         }
         for (var i = 0; i < this._glyphSprites.length; i++) {
             this._glyphSprites[i].visible = i < needed;
+        }
+    };
+
+    Sprite_DamagePopup.prototype._ensureGlowSpriteCount = function(needed) {
+        while (this._glowSprites.length < needed) {
+            var glow = new Sprite();
+            glow.anchor.x = 0.5;
+            glow.anchor.y = 0.5;
+            glow.visible = false;
+            glow.blendMode = (window.PIXI && PIXI.BLEND_MODES)
+                ? PIXI.BLEND_MODES.ADD : 1;
+            this._glowSprites.push(glow);
+            // Behind the star/glyph sprites.
+            this.addChildAt(glow, 0);
         }
     };
 
@@ -539,6 +646,14 @@
             normalizedStyle = STYLE_CONFIGS[style] ? style : 'hit';
         }
         var cfg = STYLE_CONFIGS[normalizedStyle];
+        this._mpRecoverAmount = 0;
+        this._mpRecoverTargetKey = null;
+        this._mpRecoverLastGainFrame = -Infinity;
+        for (var glowIdx = 0; glowIdx < this._glowSprites.length;
+                glowIdx++) {
+            this._glowSprites[glowIdx].visible = false;
+            this._glowSprites[glowIdx].opacity = 0;
+        }
         var text = this._buildTextString(amount, normalizedStyle,
             !!isHeal || normalizedStyle === 'heal' ||
             normalizedStyle === 'revive');
@@ -592,6 +707,8 @@
         for (var j = 0; j < validChars.length; j++) {
             var gSpr = this._glyphSprites[j];
             var rect = getGlyphRect(validChars[j]);
+            gSpr.anchor.x = 0;
+            gSpr.anchor.y = 0.5;
             gSpr.bitmap = sheetBmp;
             gSpr.setFrame(rect.x, rect.y, rect.w, rect.h);
             gSpr.x = startX + j * stepX;
@@ -612,6 +729,7 @@
             }
             this._glyphParticles[j] = {
                 sprite: gSpr,
+                glowSprite: null,
                 startX: startX + j * stepX,
                 startY: 0,
                 delay: baseDelay + Math.round(j * 0.8 +
@@ -649,6 +767,146 @@
         this.visible = true;
     };
 
+    Sprite_DamagePopup.prototype.setupMpRecover = function(x, y, amount,
+            delayFrames, extraOffsetX, extraOffsetY, spreadBias,
+            hitIndex, totalHits, targetKey) {
+        var gain = Math.max(0, Math.floor(Number(amount) || 0));
+        if (gain <= 0) return false;
+        var cfg = STYLE_CONFIGS.mp;
+        var spread = spreadBias ||
+            { offsetX: 0, offsetY: 0, exitX: 0, exitUp: 0 };
+        var starUnits = Math.min(gain, MP_STAR_MAX * 2);
+        var starCount = Math.ceil(starUnits / 2);
+        var numberText = gain > 2 ? '+' + gain : '';
+        var starRowW = starCount * MP_STAR_RENDER +
+            Math.max(0, starCount - 1) * MP_STAR_GAP;
+        var glyphStep = GLYPH_W + GLYPH_SPACING;
+        var numberW = numberText.length > 0
+            ? GLYPH_W + (numberText.length - 1) * glyphStep : 0;
+        var totalW = starRowW +
+            (numberW > 0 ? MP_NUMBER_GAP + numberW : 0);
+        var cursorX = -totalW * 0.5;
+        var elementCount = starCount + numberText.length;
+        var starBmp = getMpStarBitmap();
+        var glowBmp = getMpGlowBitmap();
+        var sheetBmp = numberText.length > 0 ? getNumbersBitmap() : null;
+        var baseDelay = Math.max(0, Math.floor(delayFrames || 0));
+        var hIdx = Math.max(0, Number(hitIndex) || 0);
+        var hTotal = Math.max(1, Number(totalHits) || 1);
+        var compression = hTotal > 1
+            ? Math.max(0.55, 1 - (hTotal - 1) * 0.08) : 1;
+
+        this._ensureGlyphSpriteCount(elementCount);
+        this._ensureGlowSpriteCount(starCount);
+        for (var unused = elementCount;
+                unused < this._glyphParticles.length; unused++) {
+            var unusedParticle = this._glyphParticles[unused];
+            if (unusedParticle) {
+                unusedParticle.active = false;
+                unusedParticle.sprite.visible = false;
+                if (unusedParticle.glowSprite) {
+                    unusedParticle.glowSprite.visible = false;
+                }
+            }
+        }
+        for (var glowIdx = 0; glowIdx < this._glowSprites.length;
+                glowIdx++) {
+            this._glowSprites[glowIdx].visible = false;
+            this._glowSprites[glowIdx].opacity = 0;
+        }
+
+        for (var i = 0; i < elementCount; i++) {
+            var spr = this._glyphSprites[i];
+            var glowSprite = null;
+            var centerX;
+            spr.anchor.x = 0.5;
+            spr.anchor.y = 0.5;
+            spr.rotation = 0;
+            spr.opacity = 255;
+            spr.visible = false;
+            spr.blendMode = (window.PIXI && PIXI.BLEND_MODES)
+                ? PIXI.BLEND_MODES.NORMAL : 0;
+            if (spr.setColorTone) spr.setColorTone([0, 0, 0, 0]);
+
+            if (i < starCount) {
+                var unitsHere = Math.min(2, starUnits - i * 2);
+                var frame = unitsHere >= 2 ? 2 : 1;
+                centerX = cursorX + MP_STAR_RENDER * 0.5;
+                cursorX += MP_STAR_RENDER + MP_STAR_GAP;
+                spr.bitmap = starBmp;
+                spr.setFrame(frame * MP_STAR_CELL, 0,
+                    MP_STAR_CELL, MP_STAR_CELL);
+                spr.scale.x = MP_STAR_SCALE;
+                spr.scale.y = MP_STAR_SCALE;
+                if (spr.tint != null) spr.tint = 0xFFFFFF;
+                glowSprite = this._glowSprites[i];
+                glowSprite.bitmap = glowBmp;
+                glowSprite.setFrame(0, 0, 48, 48);
+                glowSprite.scale.x = 1;
+                glowSprite.scale.y = 1;
+                glowSprite.opacity = 0;
+                glowSprite.visible = false;
+                if (glowSprite.tint != null) {
+                    glowSprite.tint = 0xFFFFFF;
+                }
+            } else {
+                var glyphIndex = i - starCount;
+                if (glyphIndex === 0) {
+                    cursorX = -totalW * 0.5 + starRowW +
+                        MP_NUMBER_GAP + GLYPH_W * 0.5;
+                }
+                centerX = cursorX + glyphIndex * glyphStep;
+                var rect = getGlyphRect(numberText.charAt(glyphIndex));
+                spr.bitmap = sheetBmp;
+                spr.setFrame(rect.x, rect.y, rect.w, rect.h);
+                spr.scale.x = 1;
+                spr.scale.y = 1;
+                if (spr.tint != null) spr.tint = 0x41a6f6;
+            }
+
+            spr.x = centerX;
+            spr.y = 0;
+            this._glyphParticles[i] = {
+                sprite: spr,
+                glowSprite: glowSprite,
+                startX: centerX,
+                startY: 0,
+                delay: baseDelay + i * 2,
+                frame: 0,
+                active: true,
+                arcAmp: (0.76 + Math.random() * 0.10) *
+                    compression,
+                gravity: 0,
+                fadeOffset: Math.random() * 0.045,
+                driftX: (Math.random() - 0.5) * 0.8,
+                hitIndex: hIdx,
+                totalHits: hTotal
+            };
+        }
+
+        this._style = 'mp';
+        this._cfg = cfg;
+        this._baseX = x + (extraOffsetX || 0) + (spread.offsetX || 0);
+        this._baseY = y + (extraOffsetY || 0) + (spread.offsetY || 0);
+        this._hitExitX = spread.exitX || 0;
+        this._hitExitUp = spread.exitUp || 0;
+        this._totalWidth = totalW;
+        this._delay = baseDelay;
+        this._frame = 0;
+        this._duration = TOTAL_DURATION_FRAMES;
+        this._active = true;
+        this._mpRecoverAmount = gain;
+        this._mpRecoverTargetKey = targetKey || null;
+        this._mpRecoverLastGainFrame = Graphics.frameCount || 0;
+        this.x = this._baseX;
+        this.y = this._baseY;
+        this.scale.x = 1;
+        this.scale.y = 1;
+        this.opacity = 255;
+        this.visible = true;
+        return true;
+    };
+
     Sprite_DamagePopup.prototype.update = function() {
         Sprite.prototype.update.call(this);
         if (!this._active) return;
@@ -663,6 +921,9 @@
             if (particle.delay > 0) {
                 particle.delay--;
                 particle.sprite.visible = false;
+                if (particle.glowSprite) {
+                    particle.glowSprite.visible = false;
+                }
                 anyActive = true;
                 continue;
             }
@@ -673,6 +934,10 @@
                 particle.active = false;
                 particle.sprite.visible = false;
                 particle.sprite.opacity = 0;
+                if (particle.glowSprite) {
+                    particle.glowSprite.visible = false;
+                    particle.glowSprite.opacity = 0;
+                }
                 continue;
             }
             anyActive = true;
@@ -749,6 +1014,18 @@
             particle.sprite.opacity = Math.max(0,
                 Math.min(255, alpha));
             particle.sprite.visible = true;
+            if (particle.glowSprite) {
+                var glowPulse = 0.82 +
+                    Math.sin(particle.frame * 0.16) * 0.10;
+                particle.glowSprite.x = particle.sprite.x;
+                particle.glowSprite.y = particle.sprite.y;
+                particle.glowSprite.scale.x = glowPulse;
+                particle.glowSprite.scale.y = glowPulse;
+                particle.glowSprite.opacity = Math.round(
+                    particle.sprite.opacity * 0.72);
+                particle.glowSprite.visible =
+                    particle.glowSprite.opacity > 0;
+            }
         }
 
         if (!anyActive) {
@@ -905,6 +1182,49 @@
         );
     };
 
+    Scene_Battle.prototype.spawnMpRecoverPopup = function(target, amount,
+            extraDelay, hitIndex, totalHits) {
+        if (!target || !(target.isActor && target.isActor())) return;
+        var gain = Math.floor(Number(amount) || 0);
+        if (gain <= 0) return;
+        this._ensureDamagePopupPoolOnTop();
+
+        var targetKey = getTargetKey(target);
+        var nowFrame = Graphics.frameCount || 0;
+        var hIdx = Math.max(0, Number(hitIndex) || 0);
+        var hTotal = Math.max(1, Number(totalHits) || 1);
+        var anchor = this._getTargetPopupAnchor(target);
+        var spreadBias = computeMultiHitSpread(hIdx, hTotal);
+
+        // Multihit and other rapid MP gains for one ally coalesce
+        // into a single star popup instead of stacking numbers.
+        // The merged popup restarts its rise with the summed gain,
+        // so threshold crossings (half -> full -> numbered) read
+        // as one recovery event.
+        for (var i = 0; i < this._damagePopupPool.length; i++) {
+            var existing = this._damagePopupPool[i];
+            if (existing.isActive() &&
+                    existing._mpRecoverTargetKey === targetKey &&
+                    nowFrame - existing._mpRecoverLastGainFrame <=
+                        MP_COALESCE_FRAMES) {
+                existing.setupMpRecover(
+                    anchor.x, anchor.y,
+                    existing._mpRecoverAmount + gain,
+                    extraDelay || 0, 0, 0, spreadBias,
+                    hIdx, hTotal, targetKey);
+                return;
+            }
+        }
+
+        var cascade = this._computeCascadeOffsets(1, targetKey);
+        var popup = this._acquireDamagePopup();
+        popup.setupMpRecover(
+            anchor.x, anchor.y, gain,
+            cascade.delay + (extraDelay || 0),
+            cascade.dx, cascade.dy, spreadBias,
+            hIdx, hTotal, targetKey);
+    };
+
     var _BD_Scene_Battle_applyDamage = Scene_Battle.prototype.applyDamage;
     Scene_Battle.prototype.applyDamage = function(attacker, target, damage, style, hitIndex, totalHits, action, hitElement) {
         var resolvedStyle = style || (window.BattleEngine && BattleEngine.rollDamageStyle
@@ -921,8 +1241,17 @@
             var dmgType = actObj && actObj.damage
                 ? actObj.damage.type : 1;
             var popupIsHeal = false;
-            if (dmgType === 2 || dmgType === 4 || dmgType === 6) {
-                // MP damage/drain/recover: blue MP numbers.
+            if (dmgType === 4) {
+                // MP recover routed here: ally star popup. The
+                // heal-formula path in BattleEngine reports its
+                // actual capped delta through spawnMpPopup and
+                // does not funnel through applyDamage.
+                this.spawnMpRecoverPopup(target, damage, 0,
+                    hitIndex, totalHits);
+                return;
+            }
+            if (dmgType === 2 || dmgType === 6) {
+                // MP damage/drain loss: blue MP number.
                 popupStyle = 'mp';
             } else if (dmgType === 3 &&
                     !(target.isUndead && target.isUndead())) {
@@ -959,7 +1288,8 @@
                 var delta = (isHp ? target.hp : target.mp) - before;
                 if (delta > 0) {
                     if (isMp) {
-                        // Mana gain numbers hidden (OP order 2026-12-22).
+                        SceneManager._scene.spawnMpRecoverPopup(
+                            target, delta, 0, 0, 1);
                     } else {
                         SceneManager._scene.spawnDamagePopup(target, delta, 'hit', true, 0, 0, 1);
                     }
@@ -1005,15 +1335,27 @@
                 );
             }
         },
-        spawnMpPopup: function(target, amount, extraDelay) {
+        spawnMpPopup: function(target, amount, extraDelay,
+                hitIndex, totalHits) {
             if (!target || amount == null) return;
-            // Mana gain numbers hidden (OP order 2026-12-22): only MP
-            // loss (negative amount) still shows a numeric popup.
-            if (Number(amount) > 0) return;
-            var absVal = Math.abs(Number(amount) || 0);
+            if (!(SceneManager._scene instanceof Scene_Battle)) return;
+            var value = Number(amount) || 0;
+            if (value > 0) {
+                // Callers pass the actual capped MP delta, so a
+                // full-MP ally (delta 0) never reaches this call.
+                if (SceneManager._scene.spawnMpRecoverPopup) {
+                    SceneManager._scene.spawnMpRecoverPopup(
+                        target, value, extraDelay || 0,
+                        hitIndex || 0, totalHits || 1);
+                }
+                return;
+            }
+            var absVal = Math.abs(value);
             if (absVal <= 0) return;
-            if (SceneManager._scene instanceof Scene_Battle && SceneManager._scene.spawnDamagePopup) {
-                SceneManager._scene.spawnDamagePopup(target, absVal, 'mp', false, extraDelay || 0, 0, 1);
+            if (SceneManager._scene.spawnDamagePopup) {
+                SceneManager._scene.spawnDamagePopup(
+                    target, absVal, 'mp', false,
+                    extraDelay || 0, hitIndex || 0, totalHits || 1);
             }
         },
         spawnStatusPopup: function(target, amount, isHeal, statusTag) {
