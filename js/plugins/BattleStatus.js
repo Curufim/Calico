@@ -14,14 +14,16 @@
  *
  * Database State Notes (in Database -> States):
  *   Add the tag to the corresponding State's Note box:
- *     $poison   - Damage over time (10% current or max HP at turn start)
+ *     $poison   - Damage over time (10% current or max HP at turn start);
+ *                 red poison_motes descend on the damage tick
  *     $blind    - Battler can only deal graze hits
  *     $silence  - Battler cannot use Magic skills ($lb Special skills still usable)
- *     $regen    - Recover 10% max HP at turn start
+ *     $regen    - Recover 10% max HP at turn start; heal_motes rise
+ *                 when HP is actually restored
  *     $sleep    - Skips turn (turn-start effects & turn-count ticks still run)
  *     $fury     - Battler only lands critical hits
  *     $immune   - Clears negative states immediately & blocks new negative states
- *     $haste    - Increases AGI by 20%
+ *     $haste    - Increases AGI by 30%
  *     $slow     - Decreases AGI by 20%
  *     Haste and slow are mutually exclusive: only one can be
  *     active at a time, last applied wins (applying one removes
@@ -32,6 +34,8 @@
  * Skill / Item Notes (in Database -> Skills or Items):
  *   Add $tag:x where x is the duration in turns (e.g. $poison:2 $counter:2).
  *   Re-applying an active status overwrites its remaining turn duration.
+ *   State notes may carry $nohealmotes, $nopoisonmotes or
+ *   $nosecondaryfx to suppress the turn-start mote feedback.
  */
 (function() {
     'use strict';
@@ -499,6 +503,39 @@
         }
     }
 
+    function spawnStatusMotes(scene, battler, tag, preset, optOutTag) {
+        if (!scene || !battler || !window.ParticlePresets ||
+                typeof ParticlePresets.spawn !== 'function' ||
+                !scene._spriteFor) {
+            return;
+        }
+        var stateId = getStateIdForTag(tag);
+        var state = stateId && typeof $dataStates !== 'undefined' ?
+            $dataStates[stateId] : null;
+        var note = state && state.note ? String(state.note) : '';
+        if (new RegExp('\\$nosecondaryfx(?![\\w:])', 'i').test(note) ||
+                new RegExp('\\$' + optOutTag + '(?![\\w:])', 'i').test(note)) {
+            return;
+        }
+        var spr = scene._spriteFor(battler);
+        if (!spr) return;
+        var bounds = window.DoctrineCore && DoctrineCore.anchor &&
+                DoctrineCore.anchor.battlerBounds ?
+            DoctrineCore.anchor.battlerBounds(spr) : null;
+        var bodyW = bounds ? bounds.width : 72;
+        var bodyH = bounds ? bounds.height : 96;
+        var x = bounds ? bounds.centerX + (spr._recoilOffsetX || 0) : spr.x;
+        var feetY = bounds ? bounds.feetY + (spr._recoilOffsetY || 0) : spr.y;
+        ParticlePresets.spawn(preset, x, feetY - bodyH * 0.18, {
+            space: 'screen',
+            scale: bounds ? bounds.contentScale : 1,
+            intensity: 1,
+            bodyWidth: bodyW,
+            bodyHeight: bodyH,
+            audio: false
+        });
+    }
+
     function processTurnStartNegative(battler, scene) {
         if (!battler || !battler.isAlive()) return { skipTurn: false, diedFromDot: false };
         battler._ensureSvStatusData();
@@ -508,7 +545,12 @@
         if (battler.hasSvStatus('poison')) {
             var baseHp = POISON_USE_MAX_HP ? battler.mhp : battler.hp;
             var dotDmg = Math.max(POISON_MIN_DAMAGE, Math.floor(baseHp * POISON_PERCENT));
+            var hpBeforePoison = battler.hp;
             battler.gainHp(-dotDmg);
+            if (hpBeforePoison - battler.hp > 0) {
+                spawnStatusMotes(scene, battler, 'poison',
+                    'poison_motes', 'nopoisonmotes');
+            }
             var popupApi = window.BattleDamage || window.BattleDamageSV;
             if (popupApi && popupApi.spawnStatusPopup) {
                 popupApi.spawnStatusPopup(battler, dotDmg, false, 'poison');
@@ -537,8 +579,13 @@
         var healedAmount = 0;
         if (battler.hasSvStatus('regen')) {
             var healAmt = Math.max(REGEN_MIN_HEAL, Math.floor(battler.mhp * REGEN_PERCENT));
+            var hpBeforeRegen = battler.hp;
             battler.gainHp(healAmt);
-            healedAmount = healAmt;
+            healedAmount = Math.max(0, battler.hp - hpBeforeRegen);
+            if (healedAmount > 0) {
+                spawnStatusMotes(scene, battler, 'regen',
+                    'heal_motes', 'nohealmotes');
+            }
             var healPopupApi = window.BattleDamage || window.BattleDamageSV;
             if (healAmt > 0 && healPopupApi && healPopupApi.spawnStatusPopup) {
                 healPopupApi.spawnStatusPopup(battler, healAmt, true, 'regen');

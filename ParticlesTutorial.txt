@@ -101,7 +101,7 @@ General presets:
   snow, waterfall_mist, torch, chimney_smoke, pollen, fireflies,
   dust_shaft, dust_puff, magical_cast, leaf_drift, poison_bubbles,
   shadow_smoke, ground_splash, impact_sparks, impact_spark,
-  heal_motes, guard_spark, death_residue, residue_heal,
+  heal_motes, poison_motes, guard_spark, death_residue, residue_heal,
   soul_departure, beam_sequence, continuous_laser, teleport_out, teleport_in,
   teleport, helix_rise, tri_slash, holy_wings.
 
@@ -1599,7 +1599,26 @@ Footprint decals:
 ------------------------------------------
 
 Automatic:
+- heal_motes: green petals/motes, sparkle accents, opening ring and
+  soft glow rise over 96f on actual HP heal/revive and on a regen
+  turn-start tick that restores HP. Lower-center battler anchor;
+  multihit intensity damping; silent. Skill/item $nohealmotes or
+  $nosecondaryfx opts out; the regen state note accepts the same tags.
+  Manual: ParticlePresets.spawn('heal_motes', x, y,
+    {space:'screen', bodyWidth:72, bodyHeight:96, audio:false});
+- poison_motes: red counterpart. Bubbles/motes and droplets sink and
+  contract with a closing ring and soft red glow over 96f on the
+  poison turn-start damage tick. Lower-center battler anchor; silent.
+  The poison state note accepts $nopoisonmotes or $nosecondaryfx.
+  Manual: ParticlePresets.spawn('poison_motes', x, y,
+    {space:'screen', bodyWidth:72, bodyHeight:96, audio:false});
 - $boss rune orbit (particlebattle_boss_ambience).
+- Counter stance aura (particlebattle_status_counter): battlers with a
+  $counter:full/partial state or live counter_stance mirror carry a thin
+  red/orange elliptical ring, eight shards repeatedly drawing inward,
+  and a soft ready pulse every 90f. Fades in/out over 18f with the
+  stance. Silent; $nocounteraura on the state opts out. Manual:
+  ParticleBattle.startAura(scene, battler, 'counter');
 - $magical skills: magical_cast on the caster.
 - $helix_rise skills/items: helix_rise at each target's feet.
 - $beam_sequence skills/items: beam_sequence caster to target.
@@ -1608,8 +1627,8 @@ Automatic:
 
 Detached:
 - Other skill/item $tags do not spawn cast/projectile/impact/residue.
-- Status effects do not spawn auras.
-- Counter/death/heal/revive do not spawn automatically.
+- Other status effects do not spawn auras.
+- Counter flash/death presets do not spawn automatically.
 
 Retained presets:
   particlebattle_<element>_cast
@@ -1667,6 +1686,8 @@ Manual APIs for later authoring:
   ParticleBattle.deathDissolution(scene, battler);
   ParticleBattle.reconcileBossAmbience(scene);
   ParticleBattle.stopBossAmbience(scene);
+  ParticleBattle.reconcileCounterAuras(scene);
+  ParticleBattle.stopCounterAuras(scene, battler);
   ParticleBattle.clear(scene);
   ParticleBattle.getStats(scene);
 

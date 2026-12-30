@@ -1,9 +1,9 @@
 /*:
- * @plugindesc v2.2.0 Battle particle presets and boss rune orbit; skill/status effects are manual-authoring only.
+ * @plugindesc v2.3.0 Battle particle presets, boss rune orbit, and counter-state aura; other skill/status effects are manual-authoring only.
  * @author
  *
  * @help
- * ParticleBattle.js v2.2.0
+ * ParticleBattle.js v2.3.0
  * ===================================
  * Load order:
  *   ParticleCore.js -> ParticleBeams.js -> ParticleDecals.js ->
@@ -26,13 +26,20 @@
  *                       Asset: img/particles/boss_rune_ring.png
  *                       (192x192); procedural glyphs cover a missing file.
  *                       Silent ambient preset; no hit frame or opt-out.
+ *   Counter aura        Battlers in a $counter:full/partial state (or
+ *                       with a live counter_stance mirror) carry a thin
+ *                       red/orange elliptical ring, eight shards that
+ *                       repeatedly draw inward toward the body, and a
+ *                       soft ready pulse every 90f. Fades in/out over
+ *                       18f when the stance begins/ends. Silent state
+ *                       preset; $nocounteraura on the state opts out.
  *   Battle cleanup      Manual ParticleBattle effects are cleared on
  *                       battle end/terminate.
  *
  * Detached authoring model:
  *   Skill/item $tags and status effects do not automatically spawn cast,
- *   projectile, impact, heal/revive, status-aura, counter, death, or
- *   lingering-residue particles. Those effects will be authored later.
+ *   projectile, impact, heal/revive, status-aura (counter stance above
+ *   excepted), counter-flash, death, or lingering-residue particles. Those effects will be authored later.
  *   All presets and public manual APIs below remain available for that
  *   authoring and for Map005 manual stations.
  *
@@ -59,6 +66,7 @@
  *   residue(scene, target, element, kind, action)  stopResidue(scene,battler)
  *   deathDissolution(scene, battler)
  *   reconcileBossAmbience(scene)  stopBossAmbience(scene)
+   reconcileCounterAuras(scene)  stopCounterAuras(scene, battler)
  *   clear(scene)  getStats(scene)  elementForAction(action, attacker)
  * scene may be omitted from most calls; SceneManager._scene is used.
  *
@@ -194,9 +202,9 @@
         slow:    { priority: 50, anchor: 'chest', images: ['droplet_b', 'mote_b', 'bubble_b'],
                    colors: ['#e5e5fb', '#a8a8f1', '#36399e'], blend: 'add',
                    interval: 16, lifeMin: 42, lifeMax: 64, gravityY: 0.028 },
-        counter: { priority: 100, anchor: 'chest', images: ['diamond_a', 'diamond_b', 'slash_b'],
-                   colors: ['#f4f4f4', '#fad38f', '#e59811'], blend: 'add',
-                   interval: 15, lifeMin: 26, lifeMax: 40, gravityY: -0.012, ring: true }
+        counter: { priority: 100, anchor: 'chest', images: ['shard_a', 'ring_a'],
+                   colors: ['#f4f4f4', '#ef7d57', '#b13e53'], blend: 'add',
+                   interval: 9, lifeMin: 54, lifeMax: 72, gravityY: 0, ring: true }
     };
 
     var MAX_PROJECTILES = 8;
@@ -212,6 +220,15 @@
     var BOSS_RUNE_DECEL_FRAMES = 90;     // max -> 1x after casting
     var BOSS_RUNE_LOW_HP_RATE = 0.30;    // glitch threshold, matches HUD
     var BOSS_RUNE_GLITCH_TINTS = [0x73eff7, 0xb13e53, 0xf4f4f4];
+    var MAX_COUNTER_AURAS = 6;
+    var COUNTER_AURA_SHARDS = 8;
+    var COUNTER_AURA_FADE_FRAMES = 18;
+    var COUNTER_AURA_SHARD_PERIOD = 72;
+    var COUNTER_AURA_PULSE_PERIOD = 90;
+    var COUNTER_AURA_PULSE_FRAMES = 36;
+    var _counterRingBitmaps = {};
+    var _counterRingBitmapCount = 0;
+    var _counterShardBitmap = null;
     var _bossRuneBitmaps = null;
     var _bossRuneSource = null;
     var _bossRuneExtracted = false;
@@ -331,6 +348,7 @@
                 cast: {},          // uid -> handle
                 auras: {},         // uid -> { tag -> handle }
                 boss: {},          // uid -> handle
+                counter: {},       // uid -> counter aura handle
                 residue: {},       // uid -> [handles]
                 deathSeen: {},     // uid -> true
                 tags: {},          // tag -> true (cleanup registry)
@@ -340,6 +358,7 @@
             };
         }
         if (!scene._particleBattleState.residue) scene._particleBattleState.residue = {};
+        if (!scene._particleBattleState.counter) scene._particleBattleState.counter = {};
         return scene._particleBattleState;
     }
 
@@ -601,6 +620,7 @@
 
         for (var tag in STATUS_AURAS) {
             if (!Object.prototype.hasOwnProperty.call(STATUS_AURAS, tag)) continue;
+            if (tag === 'counter') continue; // custom preset below
             var sd = STATUS_AURAS[tag];
             images = images.concat(sd.images);
             pc.registerPreset('particlebattle_status_' + tag, {
@@ -724,6 +744,26 @@
             ]
         });
 
+        // Counter stance is likewise custom: a persistent thin ring,
+        // inward shards, and a periodic ready pulse must track the
+        // battler bounds and fade with the state. Registry entry keeps
+        // the preset name/preload/metadata truthful; reconcileCounterAuras
+        // and startAura(scene, battler, 'counter') own instantiation.
+        pc.registerPreset('particlebattle_status_counter', {
+            images: ['shard_a', 'ring_a'], imageMode: 'random',
+            layer: 'world', space: 'world', blend: 'add',
+            shape: 'ring', radius: 64, innerRadius: 64,
+            interval: 9, burstCount: 0, duration: -1,
+            maxParticles: COUNTER_AURA_SHARDS + 2,
+            lifeMin: COUNTER_AURA_SHARD_PERIOD,
+            lifeMax: COUNTER_AURA_SHARD_PERIOD,
+            speedMin: 0, speedMax: 0, gravityY: 0,
+            scaleStart: 1, scaleEnd: 1,
+            opacityStart: 190, opacityEnd: 190,
+            colorStart: '#f4f4f4', colorMid: '#ef7d57',
+            colorEnd: '#b13e53', colorMidPoint: 0.45
+        });
+
         // The boss preset is a custom depth-sorted orbit (see
         // createBossRuneAura), not a ParticleCore emitter: rear/front
         // halves must straddle the battler sprite itself. This registry
@@ -814,6 +854,11 @@
         var pc = core();
         if (handle && handle.bossAura) {
             if (killOwned) destroyBossRuneAura(handle);
+            else handle.dying = true;
+            return;
+        }
+        if (handle && handle.counterAura) {
+            if (killOwned) destroyCounterAura(handle);
             else handle.dying = true;
             return;
         }
@@ -1159,6 +1204,388 @@
     }
 
     // ================================================================
+    // Counter-state aura (particlebattle_status_counter)
+    // Secondary/state class: thin elliptical ring behind the battler,
+    // eight shards in front repeatedly drawing inward, and a soft
+    // ready pulse. Shape + inward motion carry the meaning; red/orange
+    // is reinforcement, never the sole signal. Silent: the stance
+    // application and counter execution own their audio cues.
+    // ================================================================
+    function hasCounterStance(battler) {
+        if (!battler) return false;
+        if (typeof battler.states === 'function') {
+            var optOutStates = battler.states() || [];
+            for (var oi = 0; oi < optOutStates.length; oi++) {
+                if (/\$nocounteraura(?![\w:])/i.test(
+                        noteOf(optOutStates[oi]))) return false;
+            }
+        }
+        if (battler._svStatusTurns) {
+            for (var key in battler._svStatusTurns) {
+                if (!Object.prototype.hasOwnProperty.call(
+                        battler._svStatusTurns, key)) continue;
+                if (key.indexOf('counter_stance_') === 0 &&
+                        (battler._svStatusTurns[key] || 0) > 0) return true;
+            }
+        }
+        if (typeof battler.states === 'function') {
+            var states = battler.states() || [];
+            for (var i = 0; i < states.length; i++) {
+                var note = noteOf(states[i]);
+                if (/\$counter:\s*(?:full|partial)(?![\w])/i.test(note)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    function counterRingBitmap(radiusX, radiusY) {
+        var rx = Math.max(24, Math.round(radiusX / 2) * 2);
+        var ry = Math.max(24, Math.round(radiusY / 2) * 2);
+        var key = rx + 'x' + ry;
+        if (_counterRingBitmaps[key]) return _counterRingBitmaps[key];
+        if (_counterRingBitmapCount >= 48) {
+            _counterRingBitmaps = {};
+            _counterRingBitmapCount = 0;
+        }
+        var bmp = new Bitmap(rx * 2 + 10, ry * 2 + 10);
+        bmp.smooth = true;
+        var ctx = bmp._context;
+        if (ctx) {
+            var cx = rx + 5, cy = ry + 5;
+            var rings = [
+                {r: 0, color: '#b13e53', width: 3},
+                {r: -4, color: '#ef7d57', width: 1}
+            ];
+            for (var i = 0; i < rings.length; i++) {
+                ctx.strokeStyle = rings[i].color;
+                ctx.lineWidth = rings[i].width;
+                ctx.beginPath();
+                for (var step = 0; step <= 72; step++) {
+                    var a = step * Math.PI * 2 / 72;
+                    var px = cx + Math.cos(a) * (rx + rings[i].r);
+                    var py = cy + Math.sin(a) *
+                        Math.max(8, ry + rings[i].r);
+                    if (step === 0) ctx.moveTo(px, py);
+                    else ctx.lineTo(px, py);
+                }
+                ctx.stroke();
+            }
+        }
+        if (bmp._setDirty) bmp._setDirty();
+        _counterRingBitmaps[key] = bmp;
+        _counterRingBitmapCount++;
+        return bmp;
+    }
+
+    function counterShardBitmap() {
+        if (_counterShardBitmap) return _counterShardBitmap;
+        var bmp = new Bitmap(22, 12);
+        bmp.smooth = true;
+        var ctx = bmp._context;
+        if (ctx) {
+            // Whole authored shard, tip at right; rotation aims the tip
+            // at the battler center. No texture is cut or reassembled.
+            ctx.fillStyle = '#ef7d57';
+            ctx.beginPath();
+            ctx.moveTo(21, 6); ctx.lineTo(7, 1); ctx.lineTo(2, 6);
+            ctx.lineTo(7, 11); ctx.closePath(); ctx.fill();
+            ctx.fillStyle = '#f4f4f4';
+            ctx.beginPath();
+            ctx.moveTo(18, 6); ctx.lineTo(8, 3.5); ctx.lineTo(5, 6);
+            ctx.lineTo(8, 8.5); ctx.closePath(); ctx.fill();
+            ctx.strokeStyle = '#b13e53';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(21, 6); ctx.lineTo(7, 1); ctx.lineTo(2, 6);
+            ctx.lineTo(7, 11); ctx.closePath(); ctx.stroke();
+        }
+        if (bmp._setDirty) bmp._setDirty();
+        _counterShardBitmap = bmp;
+        return bmp;
+    }
+
+    function createCounterAura(scene, battler, manual) {
+        var spr = spriteFor(scene, battler);
+        var parent = (spr && spr.parent) || scene._battleField || scene;
+        if (!parent || typeof Sprite === 'undefined') return null;
+        var rear = new Sprite();
+        var front = new Sprite();
+        rear._counterAuraLayer = 'rear';
+        front._counterAuraLayer = 'front';
+        var blend = (typeof PIXI !== 'undefined' && PIXI.BLEND_MODES) ?
+            PIXI.BLEND_MODES.ADD : 1;
+        var ring = new Sprite();
+        ring.anchor.set(0.5, 0.5);
+        ring.blendMode = blend;
+        ring.opacity = 0;
+        rear.addChild(ring);
+        var pulse = new Sprite();
+        pulse.anchor.set(0.5, 0.5);
+        pulse.blendMode = blend;
+        pulse.opacity = 0;
+        pulse.visible = false;
+        rear.addChild(pulse);
+        var shards = [];
+        var shardBitmap = counterShardBitmap();
+        for (var i = 0; i < COUNTER_AURA_SHARDS; i++) {
+            var shard = new Sprite(shardBitmap);
+            shard.anchor.set(0.5, 0.5);
+            shard.blendMode = blend;
+            shard.opacity = 0;
+            front.addChild(shard);
+            shards.push({
+                sprite: shard,
+                phase: i * Math.PI * 2 / COUNTER_AURA_SHARDS,
+                offset: i * COUNTER_AURA_SHARD_PERIOD /
+                    COUNTER_AURA_SHARDS
+            });
+        }
+        parent.addChild(rear);
+        parent.addChild(front);
+        return {
+            counterAura: true,
+            battler: battler,
+            manual: !!manual,
+            rear: rear, front: front, ring: ring, pulse: pulse,
+            shards: shards,
+            age: 0, fade: 0, dying: false, destroyed: false,
+            centerX: 0, centerY: 0, radiusX: 0, radiusY: 0,
+            pulseOpacity: 0, visibleShards: 0
+        };
+    }
+
+    function destroyCounterAura(handle) {
+        if (!handle || handle.destroyed) return;
+        handle.destroyed = true;
+        var layers = [handle.rear, handle.front];
+        for (var i = 0; i < layers.length; i++) {
+            var layer = layers[i];
+            if (!layer) continue;
+            if (layer.parent) layer.parent.removeChild(layer);
+            while (layer.children && layer.children.length) {
+                layer.removeChild(layer.children[0]);
+            }
+        }
+        handle.shards = [];
+    }
+
+    function ensureCounterAuraLayers(scene, handle) {
+        var spr = spriteFor(scene, handle.battler);
+        var parent = (spr && spr.parent) || scene._battleField || scene;
+        if (!parent) return null;
+        if (handle.rear.parent !== parent) parent.addChild(handle.rear);
+        if (handle.front.parent !== parent) parent.addChild(handle.front);
+        if (spr && spr.parent === parent) {
+            if (parent.getChildIndex(handle.rear) !==
+                    parent.getChildIndex(spr) - 1) {
+                parent.removeChild(handle.rear);
+                parent.addChildAt(handle.rear, parent.getChildIndex(spr));
+            }
+            if (parent.getChildIndex(handle.front) !==
+                    parent.getChildIndex(spr) + 1) {
+                parent.removeChild(handle.front);
+                parent.addChildAt(handle.front,
+                    parent.getChildIndex(spr) + 1);
+            }
+        }
+        return spr;
+    }
+
+    function updateCounterAura(scene, handle) {
+        if (!handle || handle.destroyed) return false;
+        handle.age++;
+        var targetFade = handle.dying ? 0 : 1;
+        var step = 1 / COUNTER_AURA_FADE_FRAMES;
+        handle.fade = clamp(handle.fade +
+            (targetFade > handle.fade ? step : -step), 0, 1);
+        if (handle.dying && handle.fade <= 0) {
+            destroyCounterAura(handle);
+            return false;
+        }
+        var spr = ensureCounterAuraLayers(scene, handle);
+        var bounds = null;
+        if (spr && window.DoctrineCore && DoctrineCore.anchor &&
+                DoctrineCore.anchor.battlerBounds) {
+            try { bounds = DoctrineCore.anchor.battlerBounds(spr); }
+            catch (e) { bounds = null; }
+        }
+        var offX = spr ? ((spr._shakeOffsetX || 0) +
+            (spr._dashOffsetX || 0)) : 0;
+        var offY = spr ? ((spr._shakeOffsetY || 0) +
+            (spr._dashOffsetY || 0)) : 0;
+        var centerX, centerY, radiusX, radiusY;
+        if (bounds) {
+            centerX = bounds.centerX + offX;
+            centerY = bounds.top + bounds.height * 0.52 + offY;
+            radiusX = clamp(bounds.width * 0.68, 46, 92);
+            radiusY = clamp(bounds.height * 0.48, 42, 78);
+        } else {
+            var pos = anchorPos(scene, handle.battler, 'chest', false);
+            centerX = pos.x; centerY = pos.y + 8;
+            radiusX = 58; radiusY = 54;
+        }
+        handle.centerX = centerX; handle.centerY = centerY;
+        handle.radiusX = radiusX; handle.radiusY = radiusY;
+        var dimFactor = (spr && spr.opacity != null && spr.opacity < 255) ?
+            Math.max(0.35, spr.opacity / 255) : 1;
+        var ringBitmap = counterRingBitmap(radiusX, radiusY);
+        if (handle.ring.bitmap !== ringBitmap) {
+            handle.ring.bitmap = ringBitmap;
+            handle.pulse.bitmap = ringBitmap;
+        }
+        var breathe = 1 + Math.sin(handle.age * Math.PI * 2 / 96) * 0.015;
+        handle.ring.x = centerX; handle.ring.y = centerY;
+        handle.ring.scale.set(breathe, breathe);
+        handle.ring.opacity = Math.round((150 +
+            Math.sin(handle.age * Math.PI * 2 / 96) * 24) *
+            handle.fade * dimFactor);
+
+        // Ready pulse: one soft expansion, then a quiet hold. The
+        // 90f period reads as readiness without competing with actions.
+        var pulseAge = handle.age % COUNTER_AURA_PULSE_PERIOD;
+        if (pulseAge < COUNTER_AURA_PULSE_FRAMES) {
+            var pt = pulseAge / COUNTER_AURA_PULSE_FRAMES;
+            var pe = 1 - Math.pow(1 - pt, 3);
+            handle.pulse.visible = true;
+            handle.pulse.x = centerX; handle.pulse.y = centerY;
+            handle.pulse.scale.set(1 + pe * 0.18, 1 + pe * 0.18);
+            handle.pulseOpacity = Math.round(110 * (1 - pt) *
+                handle.fade * dimFactor);
+            handle.pulse.opacity = handle.pulseOpacity;
+        } else {
+            handle.pulse.visible = false;
+            handle.pulse.opacity = 0;
+            handle.pulseOpacity = 0;
+        }
+
+        handle.visibleShards = 0;
+        for (var i = 0; i < handle.shards.length; i++) {
+            var shard = handle.shards[i];
+            var cycle = ((handle.age + shard.offset) %
+                COUNTER_AURA_SHARD_PERIOD) / COUNTER_AURA_SHARD_PERIOD;
+            // Ease inward, hold briefly near the body, then reset only
+            // while invisible. Tangential drift keeps the ring alive
+            // without turning the state into an orbit effect.
+            var inward = cycle < 0.72 ?
+                (1 - Math.pow(1 - cycle / 0.72, 2)) : 1;
+            var factor = 1.14 - inward * 0.30;
+            var angle = shard.phase + cycle * 0.10;
+            var px = centerX + Math.cos(angle) * radiusX * factor;
+            var py = centerY + Math.sin(angle) * radiusY * factor;
+            var envelope = Math.sin(Math.min(1, cycle / 0.86) * Math.PI);
+            envelope = Math.pow(Math.max(0, envelope), 0.65);
+            var opacity = Math.round(205 * envelope *
+                handle.fade * dimFactor);
+            shard.sprite.x = px;
+            shard.sprite.y = py;
+            shard.sprite.rotation = Math.atan2(centerY - py, centerX - px);
+            var scale = 0.82 + inward * 0.28;
+            shard.sprite.scale.set(scale, scale);
+            shard.sprite.opacity = opacity;
+            shard.sprite.visible = opacity > 0;
+            if (opacity > 0) handle.visibleShards++;
+        }
+        return true;
+    }
+
+    function updateCounterAuras(scene) {
+        var st = sceneState(scene);
+        if (!st) return;
+        for (var uid in st.counter) {
+            if (!Object.prototype.hasOwnProperty.call(st.counter, uid)) {
+                continue;
+            }
+            if (!updateCounterAura(scene, st.counter[uid])) {
+                delete st.counter[uid];
+            }
+        }
+    }
+
+    function startCounterAura(scene, battler, manual) {
+        scene = resolveScene(scene);
+        if (!scene || !battler || !core()) return null;
+        registerPresets();
+        var st = sceneState(scene);
+        var uid = battlerUid(scene, battler);
+        var existing = st.counter[uid];
+        if (existing && !existing.dying) {
+            if (!manual) existing.manual = false;
+            return existing;
+        }
+        if (existing) {
+            destroyCounterAura(existing);
+            delete st.counter[uid];
+        }
+        var count = 0;
+        for (var key in st.counter) {
+            if (Object.prototype.hasOwnProperty.call(st.counter, key)) {
+                count++;
+            }
+        }
+        if (count >= MAX_COUNTER_AURAS) return null;
+        var handle = createCounterAura(scene, battler, manual);
+        if (!handle) return null;
+        st.counter[uid] = handle;
+        return handle;
+    }
+
+    function stopCounterAuras(scene, battler, immediate) {
+        scene = resolveScene(scene);
+        if (!scene) return;
+        var st = sceneState(scene);
+        var uid = battler ? battlerUid(scene, battler) : null;
+        for (var key in st.counter) {
+            if (!Object.prototype.hasOwnProperty.call(st.counter, key)) {
+                continue;
+            }
+            if (uid && key !== uid) continue;
+            stopHandle(st.counter[key], !!immediate);
+            if (immediate) delete st.counter[key];
+        }
+        if (immediate && !uid) st.counter = {};
+    }
+
+    function reconcileCounterAuras(scene) {
+        scene = resolveScene(scene);
+        if (!scene || !core()) return;
+        registerPresets();
+        var st = sceneState(scene);
+        var battlers = allBattlers(scene);
+        var desired = {};
+        var i;
+        if (scene._phase !== 'end') {
+            for (i = 0; i < battlers.length; i++) {
+                if (isAlive(battlers[i]) &&
+                        hasCounterStance(battlers[i])) {
+                    desired[battlerUid(scene, battlers[i])] = battlers[i];
+                }
+            }
+        }
+        for (var uid in st.counter) {
+            if (!Object.prototype.hasOwnProperty.call(st.counter, uid)) {
+                continue;
+            }
+            var handle = st.counter[uid];
+            if (desired[uid]) {
+                handle.manual = false;
+                handle.dying = false;
+            } else if (!handle.manual) {
+                handle.dying = true;
+            }
+        }
+        for (uid in desired) {
+            if (!Object.prototype.hasOwnProperty.call(desired, uid)) {
+                continue;
+            }
+            if (!st.counter[uid]) {
+                startCounterAura(scene, desired[uid], false);
+            }
+        }
+    }
+
+    // ================================================================
     // Status auras
     // ================================================================
     function desiredAuraTags(battler) {
@@ -1198,6 +1625,10 @@
         scene = resolveScene(scene);
         var pc = core();
         if (!scene || !battler || !pc || !STATUS_AURAS[tag]) return null;
+        if (tag === 'counter') {
+            return startCounterAura(scene, battler,
+                !hasCounterStance(battler));
+        }
         registerPresets();
         var st = sceneState(scene);
         var uid = battlerUid(scene, battler);
@@ -1225,6 +1656,13 @@
     function stopAura(scene, battler, tag) {
         scene = resolveScene(scene);
         if (!scene || !battler) return false;
+        if (tag === 'counter') {
+            var counterState = sceneState(scene);
+            var counterUid = battlerUid(scene, battler);
+            if (!counterState.counter[counterUid]) return false;
+            stopCounterAuras(scene, battler, false);
+            return true;
+        }
         var st = sceneState(scene);
         var uid = battlerUid(scene, battler);
         if (!st.auras[uid] || !st.auras[uid][tag]) return false;
@@ -1248,6 +1686,7 @@
             }
             delete st.auras[u];
         }
+        stopCounterAuras(scene, battler, false);
     }
 
     function reconcileAuras(scene) {
@@ -1871,6 +2310,7 @@
         }
         st.cast = {};
         stopAuras(scene, null);
+        stopCounterAuras(scene, null, true);
         stopBossAmbience(scene, true);
         stopResidue(scene, null);
         if (pc && typeof pc.killByTag === 'function') {
@@ -1918,11 +2358,13 @@
         var auraCount = 0;
         var castCount = 0;
         var bossCount = 0;
+        var counterCount = 0;
         var residueCount = 0;
         var uid, tag;
         if (st) {
             for (uid in st.cast) if (Object.prototype.hasOwnProperty.call(st.cast, uid)) castCount++;
             for (uid in st.boss) if (Object.prototype.hasOwnProperty.call(st.boss, uid)) bossCount++;
+            for (uid in st.counter) if (Object.prototype.hasOwnProperty.call(st.counter, uid) && !st.counter[uid].dying) counterCount++;
             for (uid in st.residue) if (Object.prototype.hasOwnProperty.call(st.residue, uid)) residueCount += st.residue[uid].length;
             for (uid in st.auras) {
                 if (!Object.prototype.hasOwnProperty.call(st.auras, uid)) continue;
@@ -1936,6 +2378,7 @@
             castCharges: castCount,
             auras: auraCount,
             bossAmbience: bossCount,
+            counterAuras: counterCount,
             bossRunes: bossRuneStats(scene),
             residue: residueCount,
             activeProjectiles: st ? st.activeProjectiles : 0,
@@ -1965,8 +2408,9 @@
         proto._particleBattleHooksInstalled = true;
 
         // Automatic battle integration is intentionally limited to boss
-        // ambience and cleanup. Skill/item tags and status effects are
-        // detached; their presets/APIs remain for later manual authoring.
+        // ambience, counter-stance aura, and cleanup. Skill/item tags
+        // and other status effects are detached; their presets/APIs
+        // remain for later manual authoring.
         if (typeof proto.update === 'function') {
             var origUpdate = proto.update;
             proto.update = function() {
@@ -1976,9 +2420,11 @@
                 if (st.frame - st.lastReconcile >= RECONCILE_INTERVAL) {
                     st.lastReconcile = st.frame;
                     reconcileBossAmbience(this);
+                    reconcileCounterAuras(this);
                 }
                 var result = origUpdate.call(this);
                 updateBossAuras(this);
+                updateCounterAuras(this);
                 if (this._phase === 'end') {
                     stopBossAmbience(this, false);
                     stopAuras(this, null);
@@ -2020,6 +2466,9 @@
         stopResidue: stopResidue,
         reconcileBossAmbience: reconcileBossAmbience,
         stopBossAmbience: stopBossAmbience,
+        reconcileCounterAuras: reconcileCounterAuras,
+        stopCounterAuras: stopCounterAuras,
+        hasCounterStance: hasCounterStance,
         clear: clear,
         getStats: getStats,
         elementForAction: elementForAction,

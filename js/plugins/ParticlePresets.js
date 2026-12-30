@@ -104,7 +104,7 @@
  * Presets: snow, waterfall_mist, torch, chimney_smoke, pollen,
  * fireflies, dust_shaft, dust_puff, magical_cast, leaf_drift,
  * poison_bubbles, shadow_smoke, ground_splash, impact_sparks,
- * impact_spark, heal_motes, guard_spark, death_residue,
+ * impact_spark, heal_motes, poison_motes, guard_spark, death_residue,
  * residue_heal, soul_departure, pixie_beneficial_dash,
  * pixie_fire_dash, pixie_chain_heal, pixie_revive,
  * pixie_prismatic_barrage, pixie_prismatic_missile,
@@ -353,10 +353,19 @@
                 duration:32,maxParticles:14,life:32,scaleStart:0.4,scaleEnd:0.1,
                 opacityStart:220,opacityEnd:0,colorStart:0xffcd75,colorEnd:0xef7d57,
                 priority:'low',fieldResponse:0},
-            heal_motes: {images:['mote','mote_a','mote_b','star_b'],
+            heal_motes: {images:['mote','mote_a','mote_b','star_b','star_a',
+                    'petal_a','petal_b','ring_a','glow'],
                 layer:'overlay',space:'screen',blend:'add',interval:999,burstCount:1,
-                duration:84,maxParticles:12,life:84,scaleStart:0.3,scaleEnd:0.5,
-                opacityStart:190,opacityEnd:0,colorStart:0xa7f070,colorEnd:0x38b764,
+                duration:96,maxParticles:14,life:96,scaleStart:0.36,scaleEnd:0.58,
+                opacityStart:200,opacityEnd:0,colorStart:0xa7f070,colorEnd:0x38b764,
+                priority:'low',fieldResponse:0},
+            // Red descending counterpart to heal_motes. BattleStatus
+            // spawns it on the poison turn-start damage tick.
+            poison_motes: {images:['mote','mote_a','mote_b','bubble_a',
+                    'bubble_b','droplet_a','droplet_b','ring_a','glow'],
+                layer:'overlay',space:'screen',blend:'add',interval:999,burstCount:1,
+                duration:96,maxParticles:14,life:96,scaleStart:0.36,scaleEnd:0.58,
+                opacityStart:200,opacityEnd:0,colorStart:0xb13e53,colorEnd:0x5d275d,
                 priority:'low',fieldResponse:0},
             guard_spark: {images:['spark_a','spark_b','spark_c','shard_c'],
                 layer:'overlay',space:'screen',blend:'add',interval:999,burstCount:1,
@@ -3849,12 +3858,17 @@
         var space = opts.space || 'screen';
         var tint = (opts.tint != null) ? parseTint(opts.tint, 0xffcd75)
             : (kind === 'heal_motes' ? 0xa7f070
+            : kind === 'poison_motes' ? 0xb13e53
             : kind === 'guard_spark' ? 0x73eff7
             : kind === 'death_residue' ? 0x94b0c2 : 0xffcd75);
         var particles = [];
-        function add(image, ox, oy, life, peak, size, move, blend, layer) {
+        function add(image, ox, oy, life, peak, size, move, blend, layer,
+                localDelay) {
+            var particleDelay = Math.max(0,
+                Math.round(Number(localDelay) || 0));
             var p = pc.spawn({
-                image:image, x:x + ox, y:y + oy, life:delay + life,
+                image:image, x:x + ox, y:y + oy,
+                life:delay + particleDelay + life,
                 layer:layer || 'overlay', space:space,
                 blend:blend || 'add', tag:tag,
                 priority:kind === 'death_residue' ? 'residue' : 'low',
@@ -3863,7 +3877,7 @@
                 opacityStart:0, opacityEnd:0,
                 colorStart:tint, colorEnd:tint,
                 onUpdate:function(pp) {
-                    var age = pp.age - delay;
+                    var age = pp.age - delay - particleDelay;
                     if (age < 0) { pp.opacity = 0; return; }
                     var t = Math.min(1, age / life);
                     var e = 1 - Math.pow(1 - t, 3);
@@ -3873,8 +3887,16 @@
                     var fadeIn = Math.min(1, age / 4);
                     var fadeOut = Math.pow(1 - t, 1.6);
                     pp.opacity = Math.round(peak * fadeIn * fadeOut);
-                    var sc = size * pos.scale;
-                    pp.scaleX = sc; pp.scaleY = sc;
+                    pp.scaleX = size * (pos.scaleX != null ?
+                        pos.scaleX : pos.scale);
+                    pp.scaleY = size * (pos.scaleY != null ?
+                        pos.scaleY : pos.scale);
+                    // ParticleCore derives sprite scale from the
+                    // start/end pair after onUpdate; pin both to the
+                    // sequenced value so growth/ring deformation
+                    // actually renders.
+                    pp.startScaleX = pp.endScaleX = pp.scaleX;
+                    pp.startScaleY = pp.endScaleY = pp.scaleY;
                     if (pos.rotation != null) pp.rotation = pos.rotation;
                     pp.tint = pos.tint != null ? pos.tint : tint;
                 }
@@ -3958,30 +3980,97 @@
                     return {x:-dir * 5 * scale * e, y:0,
                         scale:0.65 + 0.55 * e};
                 });
-        } else if (kind === 'heal_motes') {
-            var count = Math.max(5, Math.round(9 * intensity));
+        } else if (kind === 'heal_motes' || kind === 'poison_motes') {
+            // Mirrored status feedback, anchored lower-center by the
+            // caller: green petals/motes rise and open for healing;
+            // red bubbles/motes sink and contract for poison. The
+            // full-strength set is capped at 14 particles: nine body
+            // motes, three accents, one ring and one soft glow.
+            var poison = kind === 'poison_motes';
+            var count = Math.max(5, Math.min(9,
+                Math.round(9 * intensity)));
+            var accents = Math.max(1, Math.min(3,
+                Math.round(3 * intensity)));
+            var bodyImages = poison ?
+                ['mote','bubble_a','mote_b','bubble_b','mote_a'] :
+                ['mote','petal_a','mote_b','star_b','petal_b','mote_a'];
+            var accentImages = poison ?
+                ['droplet_a','droplet_b','bubble_a'] :
+                ['star_a','star_b','star_a'];
+            var accentTints = poison ?
+                [0xef7d57, 0xb13e53, 0x5d275d] :
+                [0xf4f4f4, 0xa7f070, 0x38b764];
+            add('glow', 0, -bodyH * 0.22, 58, poison ? 62 : 72,
+                0.92 * scale, function(t, e) {
+                    return {x:0,
+                        y:(poison ? bodyH * 0.10 : -bodyH * 0.16) * e,
+                        scale:0.72 + 0.48 * e,
+                        tint:poison ? 0xb13e53 : 0x38b764};
+                });
+            add('ring_a', 0, bodyH * 0.06, 38, 92, 0.72 * scale,
+                function(t, e) {
+                    return {x:0,
+                        y:(poison ? bodyH * 0.05 :
+                            -bodyH * 0.08) * e,
+                        scaleX:poison ? 1.72 - 0.96 * e :
+                            0.68 + 1.08 * e,
+                        scaleY:poison ? 0.62 - 0.34 * e :
+                            0.27 + 0.40 * e,
+                        tint:poison ? 0xb13e53 : 0xa7f070};
+                });
             for (i = 0; i < count; i++) {
                 (function(i) {
-                    ox = (Math.random() - 0.5) * bodyW * 0.82;
-                    oy = (Math.random() - 0.5) * bodyH * 0.20;
-                    life = Math.round(48 + Math.random() * 26);
-                    var rise = bodyH * (0.48 + Math.random() * 0.30);
-                    var sway = (5 + Math.random() * 7) * scale;
+                    ox = (Math.random() - 0.5) * bodyW * 0.92;
+                    oy = poison ?
+                        -bodyH * (0.48 + Math.random() * 0.24) :
+                        (Math.random() - 0.5) * bodyH * 0.24;
+                    life = Math.round(52 + Math.random() * 24);
+                    var travel = bodyH *
+                        (0.56 + Math.random() * 0.32);
+                    var sway = (5 + Math.random() * 8) * scale;
                     var phase = Math.random() * Math.PI * 2;
-                    var stagger = i * 3;
-                    add(['mote','mote_a','mote_b','star_b'][i % 4],
-                        ox, oy, life + stagger, 185,
-                        (0.26 + Math.random() * 0.18) * scale,
+                    var stagger = i * 2;
+                    add(bodyImages[i % bodyImages.length],
+                        ox, oy, life, 198,
+                        (0.32 + Math.random() * 0.20) * scale,
                         function(t, e) {
-                            var local = Math.max(0,
-                                (t * (life + stagger) - stagger) / life);
-                            var le = 1 - Math.pow(1 - local, 2);
+                            var le = 1 - Math.pow(1 - t, 2);
+                            var pulse = 1 + Math.sin(phase +
+                                t * Math.PI * 2.2) * 0.08;
+                            return {x:-ox * (poison ? 0.34 : 0.08) * le +
+                                    Math.sin(phase +
+                                        t * Math.PI * 1.7) * sway * t,
+                                y:(poison ? travel : -travel) * le,
+                                scale:(0.74 + 0.58 * t) * pulse,
+                                rotation:Math.sin(phase +
+                                    t * Math.PI * 1.4) *
+                                    (poison ? 18 : 38),
+                                tint:accentTints[i % 3]};
+                        }, 'add', 'overlay', stagger);
+                })(i);
+            }
+            for (i = 0; i < accents; i++) {
+                (function(i) {
+                    ox = (i - (accents - 1) / 2) * bodyW * 0.28 +
+                        (Math.random() - 0.5) * bodyW * 0.12;
+                    oy = poison ? -bodyH * 0.62 :
+                        -bodyH * (0.08 + i * 0.10);
+                    life = Math.round(38 + Math.random() * 18);
+                    var travel = bodyH *
+                        (0.42 + Math.random() * 0.20);
+                    var phase = Math.random() * Math.PI * 2;
+                    add(accentImages[i % accentImages.length],
+                        ox, oy, life, 215,
+                        (0.34 + Math.random() * 0.14) * scale,
+                        function(t, e) {
                             return {x:Math.sin(phase +
-                                    local * Math.PI * 1.6) * sway * local,
-                                y:-rise * le,
-                                scale:0.75 + 0.55 * local,
-                                tint:i % 3 === 0 ? 0xf4f4f4 : tint};
-                        });
+                                    t * Math.PI * 1.3) * 6 * scale * t,
+                                y:(poison ? travel : -travel) * e,
+                                scale:0.62 + 0.72 *
+                                    Math.sin(Math.min(1, t) * Math.PI),
+                                rotation:(poison ? -24 : 32) * e,
+                                tint:accentTints[i % 3]};
+                        }, 'add', 'overlay', 8 + i * 9);
                 })(i);
             }
         } else if (kind === 'death_residue') {
@@ -4010,7 +4099,7 @@
         }
         return {name:kind, tag:tag, particles:particles,
             duration:delay + (kind === 'death_residue' ? 150 :
-                kind === 'heal_motes' ? 84 :
+                kind === 'heal_motes' || kind === 'poison_motes' ? 96 :
                 kind === 'impact_spark' ? 34 : 26),
             active:true};
     }
@@ -5975,7 +6064,8 @@
             return spawnHolyWings(x == null ? 0 : x, y == null ? 0 : y, opts || {});
         }
         if (key === 'impact_spark' || key === 'heal_motes' ||
-                key === 'guard_spark' || key === 'death_residue') {
+                key === 'poison_motes' || key === 'guard_spark' ||
+                key === 'death_residue') {
             return spawnSecondaryFx(key, Number(x || 0),
                 Number(y || 0), opts || {});
         }
