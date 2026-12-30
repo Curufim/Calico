@@ -18,10 +18,11 @@
  *                       runes render below the battler at reduced scale
  *                       and opacity; front runes render above it. Each
  *                       rune swaps glyph at the occluded rear-center
- *                       crossing. Orbit accelerates to 4x while the boss
+ *                       crossing. Orbit accelerates to 6x while the boss
  *                       plays its 'casting' row, then decelerates back.
- *                       At low HP (<=30%) runes glitch intermittently:
- *                       offsets, chromatic ghosts, flicker, dropouts.
+ *                       At low HP (<=30%) individual runes glitch on
+ *                       independent schedules: offsets, chromatic
+ *                       ghosts, flicker, instant disappear/reappear.
  *                       Asset: img/particles/boss_rune_ring.png
  *                       (192x192); procedural glyphs cover a missing file.
  *                       Silent ambient preset; no hit frame or opt-out.
@@ -206,8 +207,8 @@
     var BOSS_RUNE_PERIOD = 720; // 12s per revolution at 60fps
     var BOSS_RUNE_FADE_FRAMES = 36;
     var BOSS_RUNE_TINT = 0xffcd75;
-    var BOSS_RUNE_CAST_MAX_SPEED = 4;    // orbit speed multiplier cap
-    var BOSS_RUNE_ACCEL_FRAMES = 60;     // 1x -> max while casting
+    var BOSS_RUNE_CAST_MAX_SPEED = 6;    // orbit speed multiplier cap
+    var BOSS_RUNE_ACCEL_FRAMES = 36;     // 1x -> max while casting
     var BOSS_RUNE_DECEL_FRAMES = 90;     // max -> 1x after casting
     var BOSS_RUNE_LOW_HP_RATE = 0.30;    // glitch threshold, matches HUD
     var BOSS_RUNE_GLITCH_TINTS = [0x73eff7, 0xb13e53, 0xf4f4f4];
@@ -1516,7 +1517,13 @@
                 glyphIndex: glyphIndex,
                 front: false,
                 prevAngle: null,
-                swaps: 0
+                swaps: 0,
+                glitching: false,
+                droppedOut: false,
+                glitchNext: 60 + i * 45,
+                glitchUntil: 0,
+                dropoutStart: 0,
+                dropoutUntil: 0
             });
         }
         parent.addChild(rear);
@@ -1532,8 +1539,7 @@
             speed: 1,
             casting: false,
             lowHp: false,
-            glitchUntil: 0,
-            glitchNext: 0,
+            glitching: false,
             glitchBursts: 0,
             dying: false,
             fade: 0,
@@ -1651,24 +1657,26 @@
         }
         handle.angle += handle.speed * Math.PI * 2 / BOSS_RUNE_PERIOD;
         var baseAngle = handle.angle;
-        // Low-HP glitch bursts: intermittent, stronger as HP falls.
+        // Low-HP glitches are scheduled per rune, never as one
+        // synchronized aura-wide burst. Stronger as HP falls.
         var battler = handle.battler;
         var hpRate = (battler && battler.mhp > 0) ?
             battler.hp / battler.mhp : 1;
+        var wasLowHp = !!handle.lowHp;
         handle.lowHp = hpRate <= BOSS_RUNE_LOW_HP_RATE && hpRate > 0;
+        if (handle.lowHp && !wasLowHp) {
+            for (var gi = 0; gi < handle.runes.length; gi++) {
+                handle.runes[gi].glitchNext = handle.age + 45 +
+                    gi * 37 + Math.round(Math.random() * 90);
+                handle.runes[gi].glitchUntil = 0;
+                handle.runes[gi].dropoutUntil = 0;
+            }
+        }
         var glitchIntensity = handle.lowHp ?
             clamp(1 - hpRate / BOSS_RUNE_LOW_HP_RATE, 0.15, 1) : 0;
-        if (handle.lowHp && handle.age >= handle.glitchNext &&
-                handle.age >= handle.glitchUntil) {
-            handle.glitchUntil = handle.age +
-                Math.round(10 + Math.random() * 14 + glitchIntensity * 10);
-            handle.glitchNext = handle.glitchUntil +
-                Math.round(150 - glitchIntensity * 90 +
-                    Math.random() * 120);
-            handle.glitchBursts++;
-        }
-        var glitching = handle.lowHp && handle.age < handle.glitchUntil;
-        handle.glitching = glitching;
+        handle.glitching = false;
+        handle.glitchRunes = 0;
+        handle.dropoutRunes = 0;
         var dimmed = spr && spr.opacity != null && spr.opacity < 255;
         var dimFactor = dimmed ? Math.max(0.35, spr.opacity / 255) : 1;
         for (var i = 0; i < handle.runes.length; i++) {
@@ -1719,15 +1727,51 @@
             var hash2 = Math.sin((handle.age * 26.651) +
                 i * 14.317) * 28001.8384;
             hash2 = hash2 - Math.floor(hash2);
-            var glitchThis = glitching && hash2 < 0.55 + glitchIntensity * 0.4;
-            if (glitchThis) {
+            if (!handle.lowHp) {
+                rune.glitching = false;
+                rune.droppedOut = false;
+                rune.glitchUntil = 0;
+                rune.dropoutUntil = 0;
+                if (rune.glitchNext < handle.age + 60 + i * 31) {
+                    rune.glitchNext = handle.age + 60 + i * 31;
+                }
+            } else if (handle.age >= rune.glitchNext &&
+                    handle.age >= rune.glitchUntil) {
+                var glitchDuration = Math.round(16 +
+                    Math.random() * 16 + glitchIntensity * 12);
+                rune.glitchUntil = handle.age + glitchDuration;
+                rune.dropoutStart = handle.age + Math.max(3,
+                    Math.round(glitchDuration *
+                        (0.30 + Math.random() * 0.35)));
+                rune.dropoutUntil = Math.min(rune.glitchUntil - 3,
+                    rune.dropoutStart + Math.round(2 +
+                        Math.random() * 4 + glitchIntensity * 3));
+                rune.glitchNext = rune.glitchUntil + Math.round(
+                    360 - glitchIntensity * 150 + Math.random() * 360);
+                handle.glitchBursts++;
+            }
+            rune.glitching = handle.lowHp &&
+                handle.age < rune.glitchUntil;
+            rune.droppedOut = rune.glitching &&
+                handle.age >= rune.dropoutStart &&
+                handle.age < rune.dropoutUntil;
+            if (rune.glitching) {
+                handle.glitching = true;
+                handle.glitchRunes++;
+            }
+            if (rune.droppedOut) handle.dropoutRunes++;
+            var glitchThis = rune.glitching && !rune.droppedOut;
+            if (rune.droppedOut) {
+                // Instant disappearance; the same rune reappears in
+                // its glitched state when the dropout window ends.
+                opacity = 0;
+            } else if (glitchThis) {
                 var amp = 2 + glitchIntensity * 5;
                 px += Math.round((hash - 0.5) * 2 * amp);
                 py += Math.round((hash2 - 0.5) * amp);
                 scaleX = scale * (0.7 + hash * 0.7);
                 scaleY = scale * (hash2 < 0.3 ? 0.35 : 1);
-                if (hash < 0.18) opacity = 0; // dropout
-                else opacity *= 0.45 + hash2 * 0.9; // flicker
+                opacity *= 0.45 + hash2 * 0.9; // flicker
                 rune.sprite.tint = hash2 < 0.35 ?
                     BOSS_RUNE_GLITCH_TINTS[i % BOSS_RUNE_GLITCH_TINTS.length] :
                     BOSS_RUNE_TINT;
@@ -1738,6 +1782,7 @@
             rune.sprite.y = py;
             rune.sprite.scale.set(scaleX, scaleY);
             rune.sprite.rotation = cos * 0.08;
+            rune.sprite.visible = !rune.droppedOut;
             rune.sprite.opacity = Math.round(opacity);
             if (rune.ghost) {
                 var showGhost = glitchThis && opacity > 0;
@@ -1843,7 +1888,7 @@
         var st = scene ? sceneState(scene) : null;
         var out = {auras:0, runes:0, front:0, rear:0, swaps:0,
             speed:1, casting:false, lowHp:false, glitching:false,
-            glitchBursts:0,
+            glitchBursts:0, glitchRunes:0, dropoutRunes:0,
             glyphPool:bossRuneBitmaps().length,
             authoredGlyphs:_bossRuneExtracted};
         if (!st) return out;
@@ -1857,6 +1902,8 @@
             out.lowHp = !!handle.lowHp;
             out.glitching = !!handle.glitching;
             out.glitchBursts += handle.glitchBursts || 0;
+            out.glitchRunes += handle.glitchRunes || 0;
+            out.dropoutRunes += handle.dropoutRunes || 0;
             for (var i = 0; i < handle.runes.length; i++) {
                 out.runes++;
                 if (handle.runes[i].front) out.front++; else out.rear++;
