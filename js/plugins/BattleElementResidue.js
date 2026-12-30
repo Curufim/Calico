@@ -12,8 +12,7 @@
  * Implemented element: fire.
  *   Localized minor scorch patches clipped to the battler's visible
  *   alpha silhouette, plus small smoke wisps rising from the patches.
- *   Decay runs 6 seconds; once the battler's own turn starts the
- *   decay accelerates (x3) so the residue clears early in the turn.
+ *   Decay runs 6 seconds at a constant rate.
  *
  * Element source matches BattleStagger: per-hit $multihit element,
  * then $element:<name> / $fire / $water / $earth skill/item note,
@@ -35,12 +34,11 @@
     // ============================================================
     var CONFIG = {
         decayFrames: 360,          // 6 seconds at 60fps
-        turnDecayMultiplier: 3,    // decay rate once own turn starts
         fadeInFrames: 12,
-        scorchPatchCount: 6,       // localized patches, never stacks
-        scorchPatchMinRadius: 7,
-        scorchPatchMaxRadius: 15,
-        scorchPeakOpacity: 150,    // minor tint, sprite stays readable
+        scorchPatchCount: 3,       // localized patches, never stacks
+        scorchPatchMinRadius: 5,
+        scorchPatchMaxRadius: 9,
+        scorchPeakOpacity: 118,    // minor tint, sprite stays readable
         scorchColor: '38,43,68',   // palette navy #262b44, never black
         scorchEdgeColor: '93,39,93', // palette #5d275d warm edge
         smokePoolSize: 10,
@@ -49,7 +47,7 @@
         smokeRisePixels: 34,
         smokeStartScale: 0.35,
         smokeEndScale: 0.95,
-        smokePeakOpacity: 92,
+        smokePeakOpacity: 72,
         smokeTint: 0x94b0c2        // palette gray-blue
     };
     // ============================================================
@@ -155,7 +153,7 @@
         var bmp = new Bitmap(fw, fh);
         var ctx = bmp._context;
         var patches = [];
-        if (!ctx) return { bitmap: bmp, patches: patches, fw: fw, fh: fh };
+        if (!ctx) return { bitmap: bmp, patches: patches, bounds: bounds, fw: fw, fh: fh };
 
         var alpha = null;
         var src = sprite && sprite.bitmap;
@@ -172,6 +170,25 @@
             return alpha[(y * fw + x) * 4 + 3] > 24;
         }
 
+        var bounds = { left: fw * 0.25, right: fw * 0.75,
+            top: fh * 0.15, bottom: fh * 0.95 };
+        if (alpha) {
+            bounds = { left: fw, right: 0, top: fh, bottom: 0 };
+            for (var by = 0; by < fh; by++) {
+                for (var bx = 0; bx < fw; bx++) {
+                    if (alpha[(by * fw + bx) * 4 + 3] <= 24) continue;
+                    if (bx < bounds.left) bounds.left = bx;
+                    if (bx > bounds.right) bounds.right = bx;
+                    if (by < bounds.top) bounds.top = by;
+                    if (by > bounds.bottom) bounds.bottom = by;
+                }
+            }
+            if (bounds.right < bounds.left) {
+                bounds = { left: fw * 0.25, right: fw * 0.75,
+                    top: fh * 0.15, bottom: fh * 0.95 };
+            }
+        }
+
         var tries = 0;
         while (patches.length < CONFIG.scorchPatchCount && tries < 400) {
             tries++;
@@ -181,6 +198,13 @@
             // Keep patches off the silhouette edge: neighbors opaque.
             if (!opaque(x - 4, y) || !opaque(x + 4, y) ||
                     !opaque(x, y - 4) || !opaque(x, y + 4)) continue;
+            var separated = true;
+            for (var pi = 0; pi < patches.length; pi++) {
+                var dx = x - patches[pi].x;
+                var dy = y - patches[pi].y;
+                if (dx * dx + dy * dy < 28 * 28) separated = false;
+            }
+            if (!separated) continue;
             var r = CONFIG.scorchPatchMinRadius + Math.random() *
                 (CONFIG.scorchPatchMaxRadius - CONFIG.scorchPatchMinRadius);
             patches.push({ x: x, y: y, r: r });
@@ -193,7 +217,7 @@
             var p = patches[i];
             // Irregular blob: overlapping offset circles, warm edge
             // under a darker core, all soft alpha (minor tint).
-            var blobs = 5;
+            var blobs = 3;
             for (var b = 0; b < blobs; b++) {
                 var ang = Math.random() * Math.PI * 2;
                 var dist = Math.random() * p.r * 0.55;
@@ -222,7 +246,7 @@
             ctx.globalCompositeOperation = 'source-over';
         }
         if (bmp._setDirty) bmp._setDirty();
-        return { bitmap: bmp, patches: patches, fw: fw, fh: fh };
+        return { bitmap: bmp, patches: patches, bounds: bounds, fw: fw, fh: fh };
     }
 
     // ---- Residue record lifecycle ----
@@ -276,8 +300,6 @@
             // Same element refreshes only.
             existing.remaining = CONFIG.decayFrames;
             existing.age = Math.max(existing.age, CONFIG.fadeInFrames);
-            existing.accelerated =
-                scene._currentBattler === battler;
             return existing;
         }
 
@@ -315,10 +337,10 @@
             scorch: scorch,
             smoke: smoke,
             patches: built.patches,
+            bounds: built.bounds,
             remaining: CONFIG.decayFrames,
             age: 0,
-            spawnTimer: 0,
-            accelerated: scene._currentBattler === battler
+            spawnTimer: 0
         };
         records(scene).push(record);
         return record;
@@ -339,8 +361,7 @@
             return;
         }
         record.age++;
-        var rate = record.accelerated ? CONFIG.turnDecayMultiplier : 1;
-        record.remaining -= rate;
+        record.remaining -= 1;
         if (record.remaining <= 0) {
             destroyRecord(scene, record);
             return;
@@ -361,9 +382,13 @@
                 if (w.life > 0) continue;
                 var p = record.patches[
                     Math.floor(Math.random() * record.patches.length)];
-                w.x = p.x + (Math.random() - 0.5) * p.r;
+                var b = record.bounds;
+                var side = p.x < (b.left + b.right) / 2 ? -1 : 1;
+                // Smoke lives outside the visible silhouette: spawn
+                // beyond the nearest side bound and drift outward.
+                w.x = side < 0 ? b.left - 7 : b.right + 7;
                 w.y = p.y - p.r * 0.3;
-                w.drift = (Math.random() - 0.5) * 0.22;
+                w.drift = side * (0.12 + Math.random() * 0.12);
                 w.age = 0;
                 w.life = CONFIG.smokeLifeFrames *
                     (0.75 + Math.random() * 0.5);
@@ -425,20 +450,6 @@
             }
         };
 
-        var _BER_turnStart =
-            Scene_Battle.prototype._runTurnStartNegativeStatus;
-        if (typeof _BER_turnStart === 'function') {
-            Scene_Battle.prototype._runTurnStartNegativeStatus =
-                function(step) {
-                    var battler = (step && step.battler) ||
-                        this._currentBattler;
-                    var record = battler
-                        ? findRecord(this, battler) : null;
-                    if (record) record.accelerated = true;
-                    _BER_turnStart.call(this, step);
-                };
-        }
-
         var _BER_update = Scene_Battle.prototype.update;
         Scene_Battle.prototype.update = function() {
             _BER_update.call(this);
@@ -469,7 +480,6 @@
             return {
                 element: record.element,
                 remaining: record.remaining,
-                accelerated: record.accelerated,
                 strength: strengthOf(record),
                 patches: record.patches.length,
                 smokeActive: record.smoke.filter(function(w) {
