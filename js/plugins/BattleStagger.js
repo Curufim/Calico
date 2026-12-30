@@ -41,7 +41,7 @@
 
         normalThresholdRatio: 0.35,
         thresholdVariance: 0.10, // +/-10%, rolled spawn + after break
-        bossThresholdRatio: 0.85,
+        bossThresholdRatio: 0.45,
         weakEfficiency: 1.00,
         neutralEfficiency: 0.33,
         physicalEfficiency: 0.33,
