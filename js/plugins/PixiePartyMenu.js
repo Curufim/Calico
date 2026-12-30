@@ -783,7 +783,7 @@
         // the socket/gem centerpiece. Point slots and allocation
         // detail belong to the subview.
         drawCircle(ctx, this.centerX, this.centerY, this.circleRadius,
-            [45, 62], true, this.hovered, 28,
+            [47, 62], true, this.hovered, 32,
             { water: 1, earth: 1, fire: 1 });
         ctx.restore();
         bmp._setDirty();

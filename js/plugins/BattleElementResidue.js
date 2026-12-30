@@ -10,8 +10,9 @@
  * elemental hit overwrites it, death removes it.
  *
  * Implemented element: fire.
- *   2-4 dark jagged starburst burn marks (unfilled outlines with
- *   ash-gray edge flecks, no gradient) clipped to the battler's
+ *   2-4 filled ash-gray chalk scratch burn marks with short
+ *   jagged spikes, dark scratch streaks, and ash edge flecks,
+ *   no gradient, clipped to the battler's
  *   visible alpha silhouette, plus small smoke wisps outside it.
  *   Marks are embedded per animation frame (idle/graze/hit/crit
  *   and any other row encountered): each distinct frame gets a
@@ -46,9 +47,9 @@
         fadeInFrames: 12,
         scorchPatchMinCount: 2,    // 2-4 marks, never stacks
         scorchPatchMaxCount: 4,
-        scorchPatchMinRadius: 7,
-        scorchPatchMaxRadius: 12,
-        scorchPeakOpacity: 205,    // hard cartoon outline, unfilled
+        scorchPatchMinRadius: 6,
+        scorchPatchMaxRadius: 10,
+        scorchPeakOpacity: 190,    // filled ash chalk scratch texture
         scorchColor: '38,43,68',   // palette navy #262b44, never black
         ashColor: '148,176,194',   // palette #94b0c2 ash-gray flecks
         smokePoolSize: 10,
@@ -273,33 +274,46 @@
     }
 
     function makePatchDef(u, v, r) {
-        var spikes = 9 + Math.floor(Math.random() * 5);
+        // Short spikes only: outer/inner radii stay close, so the
+        // silhouette reads as a rough scratch blotch, not a star.
+        var spikes = 7 + Math.floor(Math.random() * 4);
         var radii = [];
         for (var k = 0; k <= spikes * 2; k++) {
             radii.push(k % 2 === 0
-                ? 0.85 + Math.random() * 0.45
-                : 0.38 + Math.random() * 0.22);
+                ? 0.82 + Math.random() * 0.18
+                : 0.62 + Math.random() * 0.16);
         }
-        var arcSegs = 5 + Math.floor(Math.random() * 3);
-        var arcRadii = [];
-        for (var a = 0; a <= arcSegs; a++) {
-            arcRadii.push((a % 2 === 0 ? 0.52 : 0.30) *
-                (0.85 + Math.random() * 0.3));
+        // Chalk scratch streaks filling the whole mark, roughly
+        // parallel with jitter, broken into short segments.
+        var scratchAng = Math.random() * Math.PI;
+        var scratches = [];
+        var scratchCount = 7 + Math.floor(Math.random() * 4);
+        for (var a = 0; a < scratchCount; a++) {
+            scratches.push({
+                off: -0.72 + (a / Math.max(1, scratchCount - 1)) * 1.44 +
+                    (Math.random() - 0.5) * 0.10,
+                start: -0.85 + Math.random() * 0.35,
+                end: 0.55 + Math.random() * 0.4,
+                wobble: (Math.random() - 0.5) * 0.22,
+                dark: Math.random() < 0.38,
+                alpha: 0.35 + Math.random() * 0.5,
+                width: Math.random() < 0.3 ? 2 : 1
+            });
         }
         var flecks = [];
-        var fleckCount = 6 + Math.floor(Math.random() * 5);
+        var fleckCount = 4 + Math.floor(Math.random() * 4);
         for (var f = 0; f < fleckCount; f++) {
             flecks.push({
                 ang: Math.random() * Math.PI * 2,
-                dist: 0.8 + Math.random() * 0.55,
-                size: Math.random() < 0.35 ? 2 : 1
+                dist: 0.85 + Math.random() * 0.4,
+                size: Math.random() < 0.3 ? 2 : 1
             });
         }
         return {
             u: u, v: v, r: r, spikes: spikes, radii: radii,
             rot: Math.random() * Math.PI * 2,
-            arcStart: Math.random() * Math.PI * 2,
-            arcSegs: arcSegs, arcRadii: arcRadii, flecks: flecks
+            scratchAng: scratchAng, scratches: scratches,
+            flecks: flecks
         };
     }
 
@@ -489,9 +503,6 @@
             var p = { x: anchor.x, y: anchor.y, r: def.r,
                 rx: anchor.rx, ry: anchor.ry };
             placed.push(p);
-            ctx.strokeStyle = 'rgba(' + CONFIG.scorchColor + ',0.92)';
-            ctx.lineWidth = 2;
-            ctx.lineJoin = 'miter';
             ctx.beginPath();
             for (var k = 0; k <= def.spikes * 2; k++) {
                 var ang = def.rot + (k / (def.spikes * 2)) * Math.PI * 2;
@@ -500,16 +511,49 @@
                 if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
             }
             ctx.closePath();
-            ctx.stroke();
-            ctx.lineWidth = 1.5;
-            ctx.beginPath();
-            for (var a = 0; a <= def.arcSegs; a++) {
-                var aang = def.arcStart + (a / def.arcSegs) * Math.PI * 1.15;
-                var ax = p.x + Math.cos(aang) * p.rx * def.arcRadii[a];
-                var ay = p.y + Math.sin(aang) * p.ry *
-                    def.arcRadii[a] * 0.88;
-                if (a === 0) ctx.moveTo(ax, ay); else ctx.lineTo(ax, ay);
+            // Filled center: ash-gray chalk base, no hole.
+            ctx.fillStyle = 'rgba(' + CONFIG.ashColor + ',0.72)';
+            ctx.fill();
+            // Scratch streaks clipped inside the mark.
+            ctx.save();
+            ctx.clip();
+            var sdx = Math.cos(def.scratchAng);
+            var sdy = Math.sin(def.scratchAng) * 0.88;
+            var snx = -Math.sin(def.scratchAng);
+            var sny = Math.cos(def.scratchAng) * 0.88;
+            ctx.lineCap = 'round';
+            for (var a = 0; a < def.scratches.length; a++) {
+                var sc = def.scratches[a];
+                ctx.strokeStyle = sc.dark
+                    ? 'rgba(' + CONFIG.scorchColor + ',' + sc.alpha + ')'
+                    : 'rgba(244,244,244,' + (sc.alpha * 0.75) + ')';
+                ctx.lineWidth = sc.width;
+                ctx.beginPath();
+                var steps = 3;
+                for (var st = 0; st <= steps; st++) {
+                    var t = sc.start + (sc.end - sc.start) * (st / steps);
+                    var wob = Math.sin(st * 1.7 + a) * sc.wobble;
+                    var sx = p.x + (sdx * t + snx * (sc.off + wob)) * p.rx;
+                    var sy = p.y + (sdy * t + sny * (sc.off + wob)) * p.ry;
+                    if (st === 0) ctx.moveTo(sx, sy);
+                    else ctx.lineTo(sx, sy);
+                }
+                ctx.stroke();
             }
+            ctx.restore();
+            ctx.strokeStyle = 'rgba(' + CONFIG.scorchColor + ',0.85)';
+            ctx.lineWidth = 1.5;
+            ctx.lineJoin = 'miter';
+            ctx.beginPath();
+            for (var k2 = 0; k2 <= def.spikes * 2; k2++) {
+                var ang2 = def.rot + (k2 / (def.spikes * 2)) * Math.PI * 2;
+                var px2 = p.x + Math.cos(ang2) * p.rx * def.radii[k2];
+                var py2 = p.y + Math.sin(ang2) * p.ry *
+                    def.radii[k2] * 0.88;
+                if (k2 === 0) ctx.moveTo(px2, py2);
+                else ctx.lineTo(px2, py2);
+            }
+            ctx.closePath();
             ctx.stroke();
             ctx.fillStyle = 'rgba(' + CONFIG.ashColor + ',0.95)';
             for (var f = 0; f < def.flecks.length; f++) {

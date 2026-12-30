@@ -59,9 +59,10 @@
     var PANEL_Y = Math.floor(((Graphics.height || 540) - PANEL_H) / 2);
     var CENTER_X = 380; // panel center = screen center
     var CENTER_Y = 250;
-    var CIRCLE_RADIUS = 236;
-    var RING_RADII = [172, CIRCLE_RADIUS];
-    var SOCKET_RADII = [0, 0, 140, 204];
+    var CENTER_RADIUS = 64;
+    var CIRCLE_RADIUS = 192;
+    var RING_RADII = [128, CIRCLE_RADIUS];
+    var SOCKET_RADII = [0, 0, 96, 160];
     var SOCKET_SIZES = [0, 21, 22, 22];
     var SIDE_X = 584;
     var SIDE_W = 160;
@@ -444,7 +445,8 @@
         ctx.save();
 
         PM.drawCircle(ctx, CENTER_X, CENTER_Y, CIRCLE_RADIUS,
-            RING_RADII, unlocked, false, 108, this.stagedPoints);
+            RING_RADII, unlocked, false, CENTER_RADIUS,
+            this.stagedPoints);
         if (unlocked) {
             var highlight = this.drag && this.drag.target &&
                     this.drag.target.kind === 'socket' ?
@@ -1076,6 +1078,7 @@
         PANEL_H: PANEL_H,
         CENTER_X: CENTER_X,
         CENTER_Y: CENTER_Y,
+        CENTER_RADIUS: CENTER_RADIUS,
         CIRCLE_RADIUS: CIRCLE_RADIUS,
         RING_RADII: RING_RADII,
         SOCKET_RADII: SOCKET_RADII,
