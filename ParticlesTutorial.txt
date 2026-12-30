@@ -1675,9 +1675,8 @@ Retained presets:
     Custom depth-sorted preset, not a ParticleCore emitter: 12 runes,
     720f/revolution, ellipse from visible battler bounds, rear scale
     0.68/opacity 72 rising to front scale 1.0/opacity 178. Glyphs are
-    extracted from img/particles/boss_rune_ring.png (192x192) and swap
-    identity inside the rear-center occlusion notch. Procedural glyphs
-    cover a missing asset. Orbit accelerates 1x->6x over 36f while the
+    fully procedural (stroke-rendered, cached once; no image asset)
+    and swap identity inside the rear-center occlusion notch. Orbit accelerates 1x->6x over 36f while the
     boss plays its 'casting' row and decelerates back over 90f after.
     At HP <= 30% individual runes glitch on independent schedules
     (offsets, chromatic ghosts, flicker, instant disappear/reappear),

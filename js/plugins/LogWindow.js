@@ -5,7 +5,7 @@
  * @help
  * Map only. Item gains slide in beside the 32x32 log button at the
  * bottom-right, hold for two seconds, then slide up and fade.
- * Press C or click img/menu/log_window.png to maximize. C, Esc,
+ * Press C or click img/menu/log_button.png to maximize. C, Esc,
  * right-click, or the button closes it. Map input pauses while open.
  * Maximized history keeps the last 20 item/dialogue entries combined
  * and persists in save data. Scroll with wheel, Up/Down, PageUp/Down.
@@ -62,7 +62,7 @@
         quantityColumnWidth: 48,
         buttonSize: 32,
         buttonGap: 8,
-        buttonFile: 'log_window',
+        buttonFile: 'log_button',
         slideFrames: 36,
         pushFrames: 24,
         readingFrames: 120,

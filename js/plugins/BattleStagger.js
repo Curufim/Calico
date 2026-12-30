@@ -37,6 +37,7 @@
         weakFile: 'text_weak',
         resistFile: 'text_resist',
         staggeredFile: 'text_staggered',
+        vulnerableFile: 'text_vulnerable',
         breakSe: { name: 'Break', volume: 90, pitch: 100, pan: 0 },
 
         normalThresholdRatio: 0.35,
@@ -96,6 +97,8 @@
         resistPopupHeight: 22,
         staggeredPopupWidth: 144,
         staggeredPopupHeight: 23,
+        vulnerablePopupWidth: 165,
+        vulnerablePopupHeight: 23,
         staggeredPopFrames: 18,
         staggeredExtraFrames: 36, // longer than weak/resist popups
         staggeredSlidePixels: 28, // short left slide during fade-out
@@ -275,16 +278,21 @@
         return null;
     }
 
-    // ---- Weak / resist popups (pooled sprites, particle-like motion) ----
+    // ---- Weak / resist / break popups (pooled sprites) ----
     var popupPool = [];
+    function isBreakPopupKind(kind) {
+        return kind === 'staggered' || kind === 'vulnerable';
+    }
     function acquirePopup(scene) {
         for (var i = 0; i < popupPool.length; i++) {
             if (!popupPool[i].active) return popupPool[i];
         }
         if (popupPool.length >= CONFIG.popupPoolSize) {
-            // Never steal the staggered text; it stays above all text.
+            // Never steal break text; it stays above all other text.
             for (var j = 0; j < popupPool.length; j++) {
-                if (popupPool[j].kind !== 'staggered') return popupPool[j];
+                if (!isBreakPopupKind(popupPool[j].kind)) {
+                    return popupPool[j];
+                }
             }
             return popupPool[0];
         }
@@ -303,13 +311,18 @@
         var p = acquirePopup(scene);
         var weak = kind === 'weak';
         var staggered = kind === 'staggered';
+        var vulnerable = kind === 'vulnerable';
+        var breakText = isBreakPopupKind(kind);
         p.sprite.bitmap = bmp(kind, CONFIG.assetDir,
-            staggered ? CONFIG.staggeredFile
+            vulnerable ? CONFIG.vulnerableFile
+                : staggered ? CONFIG.staggeredFile
                 : weak ? CONFIG.weakFile : CONFIG.resistFile);
         p.sprite.setFrame(0, 0,
-            staggered ? CONFIG.staggeredPopupWidth
+            vulnerable ? CONFIG.vulnerablePopupWidth
+                : staggered ? CONFIG.staggeredPopupWidth
                 : weak ? CONFIG.weakPopupWidth : CONFIG.resistPopupWidth,
-            staggered ? CONFIG.staggeredPopupHeight
+            vulnerable ? CONFIG.vulnerablePopupHeight
+                : staggered ? CONFIG.staggeredPopupHeight
                 : weak ? CONFIG.weakPopupHeight : CONFIG.resistPopupHeight);
         var bounds = null;
         if (window.DoctrineCore && DoctrineCore.anchor &&
@@ -330,7 +343,7 @@
             Math.max(0, (totalHits || 1) - 1) *
                 CONFIG.popupMultihitExtraPerHit);
         p.duration = base + extra +
-            (staggered ? CONFIG.staggeredExtraFrames : 0);
+            (breakText ? CONFIG.staggeredExtraFrames : 0);
         p.frame = 0;
         p.delay = Math.max(0, Math.floor(delayFrames || 0));
         p.kind = kind;
@@ -341,17 +354,17 @@
         p.sprite.scale.x = 1;
         p.sprite.scale.y = 1;
         if (p.sprite.parent) p.sprite.parent.removeChild(p.sprite);
-        if (staggered) {
+        if (breakText) {
             scene._battleField.addChild(p.sprite); // above all other text
         } else {
-            // Weak above resist; both below any staggered text.
+            // Weak above resist; both below any break text.
             var belowSprite = null;
             var belowIndex = Infinity;
             for (var wi = 0; wi < popupPool.length; wi++) {
                 var other = popupPool[wi];
                 if (other === p || !other.active ||
                         other.sprite.parent !== scene._battleField) continue;
-                if (other.kind !== 'staggered' &&
+                if (!isBreakPopupKind(other.kind) &&
                         !(kind === 'resist' && other.kind === 'weak' &&
                             other.enemy === enemy)) continue;
                 var idx = scene._battleField.getChildIndex(other.sprite);
@@ -387,7 +400,7 @@
             var fadeIn = Math.min(1, p.frame / 6);
             var fadeOut = t > 0.78 ? Math.max(0, (1 - t) / 0.22) : 1;
             p.sprite.opacity = Math.round(255 * fadeIn * fadeOut);
-            if (p.kind === 'staggered') {
+            if (isBreakPopupKind(p.kind)) {
                 var sPopFrames = Math.max(1, CONFIG.staggeredPopFrames);
                 var sPopT = Math.min(1, p.frame / sPopFrames);
                 var sPop = p.frame < 10
@@ -533,7 +546,7 @@
         }
         for (var i = 0; i < popupPool.length; i++) {
             if (popupPool[i].active &&
-                    popupPool[i].kind === 'staggered' &&
+                    isBreakPopupKind(popupPool[i].kind) &&
                     popupPool[i].enemy === enemy) {
                 popupPool[i].active = false;
                 popupPool[i].sprite.visible = false;
@@ -635,7 +648,8 @@
             gauge._staggerFx.ending = false;
             gauge._staggerFx.crackFade = 0;
         }
-        spawnTextPopup(scene, enemy, 'staggered', 1, 0);
+        spawnTextPopup(scene, enemy,
+            boss ? 'vulnerable' : 'staggered', 1, 0);
     }
     function endStagger(scene, enemy) {
         var st = ensureState(enemy);

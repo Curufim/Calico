@@ -23,8 +23,8 @@
  *                       At low HP (<=30%) individual runes glitch on
  *                       independent schedules: offsets, chromatic
  *                       ghosts, flicker, instant disappear/reappear.
- *                       Asset: img/particles/boss_rune_ring.png
- *                       (192x192); procedural glyphs cover a missing file.
+ *                       Glyphs are fully procedural (stroke-rendered,
+ *                       cached once); no image asset is required.
  *                       Silent ambient preset; no hit frame or opt-out.
  *   Counter aura        Battlers in a $counter:full/partial state (or
  *                       with a live counter_stance mirror) carry a slow
@@ -258,8 +258,6 @@
     var _counterRingBitmaps = {};
     var _counterRingBitmapCount = 0;
     var _bossRuneBitmaps = null;
-    var _bossRuneSource = null;
-    var _bossRuneExtracted = false;
     var CAST_RING_INTERVAL = 36;
 
     var _presetsRegistered = false;
@@ -811,10 +809,10 @@
         // The boss preset is a custom depth-sorted orbit (see
         // createBossRuneAura), not a ParticleCore emitter: rear/front
         // halves must straddle the battler sprite itself. This registry
-        // entry keeps the preset name, texture preload, and preview
+        // entry keeps the preset name and preview
         // metadata truthful; reconcileBossAmbience owns instantiation.
         pc.registerPreset('particlebattle_boss_ambience', {
-            images: ['boss_rune_ring'], imageMode: 'random',
+            images: ['rune_a'], imageMode: 'random',
             layer: 'world', space: 'world', blend: 'add',
             shape: 'ring', radius: 72, innerRadius: 72,
             interval: 999, burstCount: 0, duration: -1,
@@ -826,9 +824,6 @@
             colorStart: '#ffcd75', colorMid: '#ffcd75',
             colorEnd: '#ffcd75', colorMidPoint: 0.5
         });
-        if (typeof pc.loadBitmap === 'function') {
-            _bossRuneSource = pc.loadBitmap('boss_rune_ring');
-        }
 
         images = images.concat(['ring_a', 'ring_b', 'ring_flip', 'rune_flip',
             'halo_a', 'halo_b', 'diamond_a', 'diamond_b', 'slash_a', 'slash_b',
@@ -2328,9 +2323,9 @@
     // notch fades the glyph to zero and its identity swaps there, so
     // the exchange is never visible.
     // ================================================================
-    function bossRuneFallbackBitmaps() {
-        // Clean stroke glyphs in an ancient Semitic idiom. Used only
-        // until boss_rune_ring.png loads, or if it is missing entirely.
+    function bossRuneProceduralBitmaps() {
+        // Clean stroke glyphs in an ancient Semitic idiom. Fully
+        // procedural: rendered once, cached, no image asset.
         var strokes = [
             [[3,13],[8,3],[13,13],[5,9],[11,9]], [[8,3],[8,13],[8,8],[13,5]],
             [[4,4],[12,4],[12,12],[4,12],[4,4]], [[8,3],[13,8],[8,13],[3,8],[8,3]],
@@ -2364,75 +2359,7 @@
     }
 
     function bossRuneBitmaps() {
-        if (_bossRuneExtracted && _bossRuneBitmaps) return _bossRuneBitmaps;
-        var src = _bossRuneSource;
-        if (src && src.isReady && src.isReady() && src._context &&
-                src.width >= 32 && src.height >= 32) {
-            try {
-                var w = src.width, h = src.height;
-                var data = src._context.getImageData(0, 0, w, h).data;
-                var seen = new Uint8Array(w * h);
-                var comps = [];
-                var stack = [];
-                for (var y = 0; y < h; y++) {
-                    for (var x = 0; x < w; x++) {
-                        var idx = y * w + x;
-                        if (seen[idx] || data[idx * 4 + 3] <= 16) continue;
-                        var minX = x, maxX = x, minY = y, maxY = y;
-                        var sumX = 0, sumY = 0, count = 0;
-                        stack.length = 0;
-                        stack.push(idx);
-                        seen[idx] = 1;
-                        while (stack.length) {
-                            var cur = stack.pop();
-                            var cx = cur % w, cy = Math.floor(cur / w);
-                            count++; sumX += cx; sumY += cy;
-                            if (cx < minX) minX = cx;
-                            if (cx > maxX) maxX = cx;
-                            if (cy < minY) minY = cy;
-                            if (cy > maxY) maxY = cy;
-                            for (var dy = -1; dy <= 1; dy++) {
-                                for (var dx = -1; dx <= 1; dx++) {
-                                    var nx = cx + dx, ny = cy + dy;
-                                    if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
-                                    var nIdx = ny * w + nx;
-                                    if (seen[nIdx] || data[nIdx * 4 + 3] <= 16) continue;
-                                    seen[nIdx] = 1;
-                                    stack.push(nIdx);
-                                }
-                            }
-                        }
-                        // Glyphs only; the ring's separator dots are
-                        // dropped so the orbit stays clean.
-                        if (count >= 12) {
-                            comps.push({minX:minX, minY:minY, maxX:maxX, maxY:maxY,
-                                cx:sumX / count, cy:sumY / count});
-                        }
-                    }
-                }
-                if (comps.length >= 6) {
-                    var ccx = w * 0.5, ccy = h * 0.5;
-                    comps.sort(function(a, b) {
-                        return Math.atan2(a.cy - ccy, a.cx - ccx) -
-                            Math.atan2(b.cy - ccy, b.cx - ccx);
-                    });
-                    var out = [];
-                    for (var i = 0; i < comps.length; i++) {
-                        var c = comps[i];
-                        var gw = c.maxX - c.minX + 1, gh = c.maxY - c.minY + 1;
-                        var bmp = new Bitmap(gw + 4, gh + 4);
-                        bmp.smooth = false;
-                        bmp.blt(src, c.minX, c.minY, gw, gh, 2, 2, gw, gh);
-                        out.push(bmp);
-                    }
-                    _bossRuneBitmaps = out;
-                    _bossRuneExtracted = true;
-                    return out;
-                }
-            } catch (e) { /* fall through to procedural glyphs */ }
-            _bossRuneExtracted = true; // unreadable sheet: stop retrying
-        }
-        if (!_bossRuneBitmaps) _bossRuneBitmaps = bossRuneFallbackBitmaps();
+        if (!_bossRuneBitmaps) _bossRuneBitmaps = bossRuneProceduralBitmaps();
         return _bossRuneBitmaps;
     }
 
@@ -2848,7 +2775,7 @@
             speed:1, casting:false, lowHp:false, glitching:false,
             glitchBursts:0, glitchRunes:0, dropoutRunes:0,
             glyphPool:bossRuneBitmaps().length,
-            authoredGlyphs:_bossRuneExtracted};
+            authoredGlyphs:false};
         if (!st) return out;
         for (var uid in st.boss) {
             if (!Object.prototype.hasOwnProperty.call(st.boss, uid)) continue;
