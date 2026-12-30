@@ -1623,13 +1623,17 @@ Automatic:
   18f with the stance. Silent; $nocounteraura on the state opts out.
   Manual: ParticleBattle.startAura(scene, battler, 'counter');
 - Stun stars (particlebattle_status_stun): $stun battlers carry four
-  glowing yellow five-point stars and a dotted trail orbiting the
-  head slowly on a fake-3D ellipse (360f/rev). Stars spin clockwise
-  on their own axes (240f/rev), separate from the orbit. Like boss
-  runes, rear stars depth-stagger behind the sprite at reduced
-  scale/opacity and recover toward the front half instead of
-  disappearing. Head position/radii derive from visible sprite
-  width/height. Silent; $nostunstars opts out.
+  glowing egg-yellow five-point stars orbiting the head slowly on a
+  fake-3D ellipse (360f/rev). Each star leaves a short narrowing
+  trail sampled along a quadratic Bezier arc behind it. Stars spin
+  clockwise on their own axes (240f/rev), separate from the orbit.
+  Like boss runes, rear stars depth-stagger behind the sprite at
+  reduced scale/opacity and recover toward the front half instead
+  of disappearing. When the stun ends the stars pop inside the
+  same preset: staggered swell to 1.5x, twist, and collapse with
+  the trail sucked in (14f per star, 2f stagger). Head
+  position/radii derive from visible sprite width/height. Silent;
+  $nostunstars opts out.
   Manual: ParticleBattle.startAura(scene, battler, 'stun');
 - $magical skills: magical_cast on the caster.
 - $helix_rise skills/items: helix_rise at each target's feet.

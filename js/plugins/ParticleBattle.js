@@ -36,14 +36,19 @@
  *                       (width and height) and pin to the home feet
  *                       position through dash/shake/recoil. Fades in/out
  *                       over 18f. Silent; $nocounteraura opts out.
- *   Stun stars          $stun battlers carry four glowing yellow
- *                       stars and a dotted trail on a slow fake-3D
- *                       elliptical orbit around the head, positioned
- *                       from visible sprite height. Stars also spin
+ *   Stun stars          $stun battlers carry four glowing egg-yellow
+ *                       stars on a slow fake-3D elliptical orbit
+ *                       around the head, positioned from visible
+ *                       sprite height. Each star leaves a short
+ *                       narrowing trail sampled along a quadratic
+ *                       Bezier arc behind it. Stars also spin
  *                       clockwise on their own axes. Rear stars are
  *                       depth-staggered behind the sprite at reduced
  *                       scale/opacity, recovering toward the front
- *                       half. Silent; $nostunstars opts out.
+ *                       half. When the stun ends the stars pop:
+ *                       staggered swell, twist, and collapse inside
+ *                       this same preset. Silent; $nostunstars
+ *                       opts out.
  *   Battle cleanup      Manual ParticleBattle effects are cleared on
  *                       battle end/terminate.
  *
@@ -242,10 +247,13 @@
     var STUN_STAR_COUNT = 4;
     var STUN_STAR_PERIOD = 360;          // 6s per orbit revolution
     var STUN_STAR_SPIN_PERIOD = 240;     // 4s clockwise self-spin
-    var STUN_STAR_DOT_COUNT = 28;        // dotted reference trail
+    var STUN_STAR_TRAIL_SAMPLES = 9;     // Bezier samples per star
+    var STUN_STAR_TRAIL_ARC = 0.62;      // radians of orbit trailed
     var STUN_STAR_FADE_FRAMES = 18;
+    var STUN_STAR_POP_FRAMES = 14;       // per-star pop on disappear
+    var STUN_STAR_POP_STAGGER = 2;       // frames between star pops
     var _stunStarBitmap = null;
-    var _stunDotBitmap = null;
+    var _stunTrailBitmap = null;
     var COUNTER_AURA_ISO_RATIO = 0.32;    // low top-down ellipse
     var _counterRingBitmaps = {};
     var _counterRingBitmapCount = 0;
@@ -1643,11 +1651,14 @@
 
     // ================================================================
     // Stun stars (particlebattle_status_stun)
-    // Four whole glowing yellow stars and a dotted trail orbit the
-    // head slowly on a fake-3D ellipse. Like boss runes, rear/front
-    // halves straddle the battler sprite: rear stars remain visible
-    // at reduced scale/opacity, then recover toward the front half.
-    // Each star also spins clockwise on its own axis. Head
+    // Four whole glowing egg-yellow stars orbit the head slowly on
+    // a fake-3D ellipse, each trailing a short narrowing ribbon
+    // sampled along a quadratic Bezier arc behind it. Like boss
+    // runes, rear/front halves straddle the battler sprite: rear
+    // stars remain visible at reduced scale/opacity, then recover
+    // toward the front half. Each star also spins clockwise on its
+    // own axis. On disappear the stars pop inside this preset:
+    // staggered swell, twist, collapse, trail sucked in. Head
     // center/radii derive from visible alpha bounds (sprite height
     // positions the orbit dynamically).
     // ================================================================
@@ -1677,13 +1688,14 @@
         bmp.smooth = true;
         var ctx = bmp._context;
         if (ctx) {
-            // Reference form: a whole five-point yellow star with a
-            // soft orange glow and pale core. Never cut/reassembled.
+            // Reference form: a whole five-point egg-yellow star
+            // with a soft yolk glow and pale core. Never
+            // cut/reassembled.
             if (ctx.createRadialGradient) {
                 var glow = ctx.createRadialGradient(14, 14, 1, 14, 14, 14);
-                glow.addColorStop(0, 'rgba(255,205,117,0.55)');
-                glow.addColorStop(0.45, 'rgba(239,125,87,0.24)');
-                glow.addColorStop(1, 'rgba(239,125,87,0)');
+                glow.addColorStop(0, 'rgba(255,224,102,0.55)');
+                glow.addColorStop(0.45, 'rgba(255,201,60,0.26)');
+                glow.addColorStop(1, 'rgba(255,201,60,0)');
                 ctx.fillStyle = glow;
                 ctx.fillRect(0, 0, 28, 28);
             }
@@ -1700,36 +1712,38 @@
                 ctx.closePath();
                 ctx.fill();
             }
-            star(14, 14, 10.5, 4.6, '#ef7d57');
-            star(14, 14, 8.8, 3.8, '#ffcd75');
-            star(14, 14, 4.4, 1.9, '#f4f4f4');
+            star(14, 14, 10.5, 4.6, '#f2b705');
+            star(14, 14, 8.8, 3.8, '#ffd23f');
+            star(14, 14, 4.4, 1.9, '#fff3b0');
         }
         if (bmp._setDirty) bmp._setDirty();
         _stunStarBitmap = bmp;
         return bmp;
     }
 
-    function stunDotBitmap() {
-        if (_stunDotBitmap) return _stunDotBitmap;
-        var bmp = new Bitmap(6, 6);
+    function stunTrailBitmap() {
+        if (_stunTrailBitmap) return _stunTrailBitmap;
+        var bmp = new Bitmap(8, 8);
         bmp.smooth = true;
         var ctx = bmp._context;
         if (ctx) {
-            ctx.fillStyle = 'rgba(239,125,87,0.45)';
+            // Soft egg-yellow disc; per-sample scale narrows the
+            // Bezier trail from head to tail.
+            ctx.fillStyle = 'rgba(255,201,60,0.42)';
             ctx.beginPath();
-            ctx.arc(3, 3, 2.6, 0, Math.PI * 2);
+            ctx.arc(4, 4, 3.8, 0, Math.PI * 2);
             ctx.fill();
-            ctx.fillStyle = '#ffcd75';
+            ctx.fillStyle = '#ffd23f';
             ctx.beginPath();
-            ctx.arc(3, 3, 1.45, 0, Math.PI * 2);
+            ctx.arc(4, 4, 2.35, 0, Math.PI * 2);
             ctx.fill();
-            ctx.fillStyle = '#f4f4f4';
+            ctx.fillStyle = '#fff3b0';
             ctx.beginPath();
-            ctx.arc(3, 3, 0.65, 0, Math.PI * 2);
+            ctx.arc(4, 4, 1.05, 0, Math.PI * 2);
             ctx.fill();
         }
         if (bmp._setDirty) bmp._setDirty();
-        _stunDotBitmap = bmp;
+        _stunTrailBitmap = bmp;
         return bmp;
     }
 
@@ -1742,23 +1756,23 @@
         rear._stunAuraLayer = 'rear';
         front._stunAuraLayer = 'front';
         var stars = [];
-        var dots = [];
+        var trails = [];
         var bitmap = stunStarBitmap();
-        var dotBitmap = stunDotBitmap();
-        var i, sprite;
-        for (i = 0; i < STUN_STAR_DOT_COUNT; i++) {
-            sprite = new Sprite(dotBitmap);
-            sprite.anchor.set(0.5, 0.5);
-            sprite.opacity = 0;
-            sprite.visible = false;
-            rear.addChild(sprite);
-            dots.push({
-                sprite: sprite,
-                phase: i * Math.PI * 2 / STUN_STAR_DOT_COUNT,
-                depth: 0, front: false
-            });
-        }
+        var trailBitmap = stunTrailBitmap();
+        var i, j, sprite;
         for (i = 0; i < STUN_STAR_COUNT; i++) {
+            for (j = 0; j < STUN_STAR_TRAIL_SAMPLES; j++) {
+                sprite = new Sprite(trailBitmap);
+                sprite.anchor.set(0.5, 0.5);
+                sprite.opacity = 0;
+                sprite.visible = false;
+                rear.addChild(sprite);
+                trails.push({
+                    sprite: sprite, starIndex: i,
+                    t: j / (STUN_STAR_TRAIL_SAMPLES - 1),
+                    depth: 0, front: false
+                });
+            }
             sprite = new Sprite(bitmap);
             sprite.anchor.set(0.5, 0.5);
             sprite.opacity = 0;
@@ -1776,9 +1790,9 @@
         return {
             stunAura: true, battler: battler, manual: !!manual,
             rear: rear, front: front, layer: front,
-            stars: stars, dots: dots,
+            stars: stars, trails: trails,
             age: 0, angle: 0, spinAngle: 0,
-            fade: 0, dying: false, destroyed: false,
+            fade: 0, dying: false, popAge: 0, destroyed: false,
             geometryReady: false, centerX: 0, centerY: 0,
             radiusX: 0, radiusY: 0, bodyWidth: 0, bodyHeight: 0,
             visibleStars: 0, behindStars: 0, frontStars: 0
@@ -1798,7 +1812,7 @@
             }
         }
         handle.stars = [];
-        handle.dots = [];
+        handle.trails = [];
     }
 
     function ensureStunLayers(scene, handle) {
@@ -1838,13 +1852,18 @@
     function updateStunAura(scene, handle) {
         if (!handle || handle.destroyed) return false;
         handle.age++;
-        var targetFade = handle.dying ? 0 : 1;
-        var step = 1 / STUN_STAR_FADE_FRAMES;
-        handle.fade = clamp(handle.fade +
-            (targetFade > handle.fade ? step : -step), 0, 1);
-        if (handle.dying && handle.fade <= 0) {
-            destroyStunAura(handle);
-            return false;
+        if (handle.dying) {
+            // Disappear pop, inside this preset: stars swell,
+            // twist, and collapse staggered; no separate preset.
+            handle.popAge++;
+            if (handle.popAge > STUN_STAR_POP_FRAMES +
+                    STUN_STAR_POP_STAGGER * (STUN_STAR_COUNT - 1)) {
+                destroyStunAura(handle);
+                return false;
+            }
+        } else if (handle.fade < 1) {
+            handle.fade = clamp(handle.fade +
+                1 / STUN_STAR_FADE_FRAMES, 0, 1);
         }
         var spr = ensureStunLayers(scene, handle);
         var bounds = null;
@@ -1892,23 +1911,7 @@
         handle.behindStars = 0;
         handle.frontStars = 0;
         var i, item, angle, sin, depth, front, scale;
-        for (i = 0; i < handle.dots.length; i++) {
-            item = handle.dots[i];
-            angle = handle.angle + item.phase;
-            sin = Math.sin(angle);
-            depth = (sin + 1) * 0.5;
-            front = sin >= 0;
-            item.depth = depth;
-            placeStunOrbitSprite(handle, item, front);
-            item.sprite.x = handle.centerX +
-                Math.cos(angle) * handle.radiusX;
-            item.sprite.y = handle.centerY + sin * handle.radiusY;
-            scale = 0.55 + depth * 0.55;
-            item.sprite.scale.set(scale, scale);
-            item.sprite.opacity = Math.round(
-                (58 + depth * 112) * handle.fade);
-            item.sprite.visible = item.sprite.opacity > 0;
-        }
+        var pop, popScale, popOpacity, trailShrink;
         for (i = 0; i < handle.stars.length; i++) {
             item = handle.stars[i];
             angle = handle.angle + item.phase;
@@ -1917,6 +1920,28 @@
             front = sin >= 0;
             item.depth = depth;
             item.behind = !front;
+            // Per-star pop progress on disappear (0 while alive).
+            pop = handle.dying ? clamp((handle.popAge -
+                i * STUN_STAR_POP_STAGGER) / STUN_STAR_POP_FRAMES,
+                0, 1) : 0;
+            if (pop <= 0) {
+                popScale = 1; popOpacity = 1; trailShrink = 1;
+            } else if (pop < 0.35) {
+                // Swell to 1.5x.
+                popScale = 1 + 0.5 * Math.sin(
+                    pop / 0.35 * Math.PI * 0.5);
+                popOpacity = 1;
+                trailShrink = 1 - pop * 0.8;
+            } else {
+                // Collapse to nothing, opacity trailing the scale.
+                var collapse = (pop - 0.35) / 0.65;
+                popScale = 1.5 * (1 - collapse * collapse);
+                popOpacity = pop < 0.5 ? 1 :
+                    1 - Math.pow((pop - 0.5) / 0.5, 1.5);
+                trailShrink = Math.max(0, 0.72 - collapse * 0.72);
+            }
+            item.pop = pop;
+            item.trailShrink = trailShrink;
             placeStunOrbitSprite(handle, item, front);
             item.sprite.x = handle.centerX +
                 Math.cos(angle) * handle.radiusX;
@@ -1925,15 +1950,64 @@
             // center is smaller/dimmer, then scale and opacity
             // recover continuously through the side crossings into
             // the front half. Rear stars never vanish outright.
-            scale = 0.66 + depth * 0.44;
+            scale = (0.66 + depth * 0.44) * popScale;
             item.sprite.scale.set(scale, scale);
-            item.sprite.rotation = handle.spinAngle + item.spinPhase;
+            item.sprite.rotation = handle.spinAngle + item.spinPhase +
+                pop * pop * 1.2;
             item.sprite.opacity = Math.round(
-                (118 + depth * 137) * handle.fade);
-            item.sprite.visible = item.sprite.opacity > 0;
+                (118 + depth * 137) * handle.fade * popOpacity);
+            item.sprite.visible = item.sprite.opacity > 0 &&
+                scale > 0.01;
             if (item.behind) handle.behindStars++;
             else handle.frontStars++;
             if (item.sprite.visible) handle.visibleStars++;
+        }
+        // Short narrowing trails: samples along a quadratic Bezier
+        // from the star (P0) through a control point pushed out to
+        // hug the ellipse (P1) to the orbit point one trail-arc
+        // behind (P2). Sample scale/opacity narrow toward the tail;
+        // depth follows each sample's own orbit angle.
+        for (i = 0; i < handle.trails.length; i++) {
+            item = handle.trails[i];
+            var star = handle.stars[item.starIndex];
+            angle = handle.angle + star.phase;
+            var arc = STUN_STAR_TRAIL_ARC * star.trailShrink;
+            var ctrlPush = 2 - Math.cos(arc * 0.5);
+            var tailAngle = angle - arc;
+            var midAngle = angle - arc * 0.5;
+            var p0x = handle.centerX +
+                Math.cos(angle) * handle.radiusX;
+            var p0y = handle.centerY +
+                Math.sin(angle) * handle.radiusY;
+            var p1x = handle.centerX + Math.cos(midAngle) *
+                handle.radiusX * ctrlPush;
+            var p1y = handle.centerY + Math.sin(midAngle) *
+                handle.radiusY * ctrlPush;
+            var p2x = handle.centerX +
+                Math.cos(tailAngle) * handle.radiusX;
+            var p2y = handle.centerY +
+                Math.sin(tailAngle) * handle.radiusY;
+            var t = item.t;
+            var u = 1 - t;
+            var sampleAngle = angle - arc * t;
+            sin = Math.sin(sampleAngle);
+            depth = (sin + 1) * 0.5;
+            front = sin >= 0;
+            item.depth = depth;
+            placeStunOrbitSprite(handle, item, front);
+            item.sprite.x = u * u * p0x + 2 * u * t * p1x +
+                t * t * p2x;
+            item.sprite.y = u * u * p0y + 2 * u * t * p1y +
+                t * t * p2y;
+            scale = (0.85 + depth * 0.45) *
+                (Math.pow(u, 0.8) * 0.92 + 0.08) *
+                star.trailShrink;
+            item.sprite.scale.set(scale, scale);
+            item.sprite.opacity = Math.round(
+                (96 + depth * 104) * (1 - t * 0.85) *
+                handle.fade * star.trailShrink);
+            item.sprite.visible = item.sprite.opacity > 0 &&
+                scale > 0.02;
         }
         return true;
     }
