@@ -36,12 +36,14 @@
  *                       (width and height) and pin to the home feet
  *                       position through dash/shake/recoil. Fades in/out
  *                       over 18f. Silent; $nocounteraura opts out.
- *   Stun stars          $stun battlers carry four yellow stars on a
- *                       fake-3D elliptical orbit around the head,
- *                       positioned from visible sprite height. Rear
- *                       stars disappear behind the sprite; front
- *                       stars render above it. Silent; $nostunstars
- *                       opts out.
+ *   Stun stars          $stun battlers carry four glowing yellow
+ *                       stars and a dotted trail on a slow fake-3D
+ *                       elliptical orbit around the head, positioned
+ *                       from visible sprite height. Stars also spin
+ *                       clockwise on their own axes. Rear stars are
+ *                       depth-staggered behind the sprite at reduced
+ *                       scale/opacity, recovering toward the front
+ *                       half. Silent; $nostunstars opts out.
  *   Battle cleanup      Manual ParticleBattle effects are cleared on
  *                       battle end/terminate.
  *
@@ -214,7 +216,7 @@
                    interval: 16, lifeMin: 42, lifeMax: 64, gravityY: 0.028 },
         stun:    { priority: 95, anchor: 'head', images: ['star_b'],
                    colors: ['#f4f4f4', '#ffcd75', '#ef7d57'], blend: 'normal',
-                   interval: 999, lifeMin: 180, lifeMax: 180, gravityY: 0 },
+                   interval: 999, lifeMin: 360, lifeMax: 360, gravityY: 0 },
         counter: { priority: 100, anchor: 'feet', images: ['ring_a'],
                    colors: ['#f4f4f4', '#ef7d57', '#b13e53'], blend: 'add',
                    interval: 999, lifeMin: 150, lifeMax: 150, gravityY: 0, ring: true }
@@ -238,9 +240,12 @@
     var COUNTER_AURA_PULSE_PERIOD = 150;  // 2.5s slow breath
     var MAX_STUN_AURAS = 8;
     var STUN_STAR_COUNT = 4;
-    var STUN_STAR_PERIOD = 180;          // 3s per revolution
+    var STUN_STAR_PERIOD = 360;          // 6s per orbit revolution
+    var STUN_STAR_SPIN_PERIOD = 240;     // 4s clockwise self-spin
+    var STUN_STAR_DOT_COUNT = 28;        // dotted reference trail
     var STUN_STAR_FADE_FRAMES = 18;
     var _stunStarBitmap = null;
+    var _stunDotBitmap = null;
     var COUNTER_AURA_ISO_RATIO = 0.32;    // low top-down ellipse
     var _counterRingBitmaps = {};
     var _counterRingBitmapCount = 0;
@@ -1638,10 +1643,13 @@
 
     // ================================================================
     // Stun stars (particlebattle_status_stun)
-    // Four whole yellow stars orbit the head on a fake-3D ellipse.
-    // Rear half disappears behind the battler sprite; front half
-    // renders above it. Head center/radii derive from visible alpha
-    // bounds (sprite height positions the orbit dynamically).
+    // Four whole glowing yellow stars and a dotted trail orbit the
+    // head slowly on a fake-3D ellipse. Like boss runes, rear/front
+    // halves straddle the battler sprite: rear stars remain visible
+    // at reduced scale/opacity, then recover toward the front half.
+    // Each star also spins clockwise on its own axis. Head
+    // center/radii derive from visible alpha bounds (sprite height
+    // positions the orbit dynamically).
     // ================================================================
     function hasStunStatus(battler) {
         if (!battler) return false;
@@ -1665,17 +1673,25 @@
 
     function stunStarBitmap() {
         if (_stunStarBitmap) return _stunStarBitmap;
-        var bmp = new Bitmap(20, 20);
+        var bmp = new Bitmap(28, 28);
         bmp.smooth = true;
         var ctx = bmp._context;
         if (ctx) {
-            // Whole authored four-point star: orange outline,
-            // yellow body, white core. Never cut or reassembled.
+            // Reference form: a whole five-point yellow star with a
+            // soft orange glow and pale core. Never cut/reassembled.
+            if (ctx.createRadialGradient) {
+                var glow = ctx.createRadialGradient(14, 14, 1, 14, 14, 14);
+                glow.addColorStop(0, 'rgba(255,205,117,0.55)');
+                glow.addColorStop(0.45, 'rgba(239,125,87,0.24)');
+                glow.addColorStop(1, 'rgba(239,125,87,0)');
+                ctx.fillStyle = glow;
+                ctx.fillRect(0, 0, 28, 28);
+            }
             function star(cx, cy, outer, inner, color) {
                 ctx.fillStyle = color;
                 ctx.beginPath();
-                for (var i = 0; i < 8; i++) {
-                    var a = -Math.PI / 2 + i * Math.PI / 4;
+                for (var i = 0; i < 10; i++) {
+                    var a = -Math.PI / 2 + i * Math.PI / 5;
                     var r = i % 2 === 0 ? outer : inner;
                     var x = cx + Math.cos(a) * r;
                     var y = cy + Math.sin(a) * r;
@@ -1684,12 +1700,36 @@
                 ctx.closePath();
                 ctx.fill();
             }
-            star(10, 10, 9, 3.6, '#ef7d57');
-            star(10, 10, 7.4, 2.9, '#ffcd75');
-            star(10, 10, 3.8, 1.5, '#f4f4f4');
+            star(14, 14, 10.5, 4.6, '#ef7d57');
+            star(14, 14, 8.8, 3.8, '#ffcd75');
+            star(14, 14, 4.4, 1.9, '#f4f4f4');
         }
         if (bmp._setDirty) bmp._setDirty();
         _stunStarBitmap = bmp;
+        return bmp;
+    }
+
+    function stunDotBitmap() {
+        if (_stunDotBitmap) return _stunDotBitmap;
+        var bmp = new Bitmap(6, 6);
+        bmp.smooth = true;
+        var ctx = bmp._context;
+        if (ctx) {
+            ctx.fillStyle = 'rgba(239,125,87,0.45)';
+            ctx.beginPath();
+            ctx.arc(3, 3, 2.6, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#ffcd75';
+            ctx.beginPath();
+            ctx.arc(3, 3, 1.45, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#f4f4f4';
+            ctx.beginPath();
+            ctx.arc(3, 3, 0.65, 0, Math.PI * 2);
+            ctx.fill();
+        }
+        if (bmp._setDirty) bmp._setDirty();
+        _stunDotBitmap = bmp;
         return bmp;
     }
 
@@ -1697,43 +1737,102 @@
         var spr = spriteFor(scene, battler);
         var parent = (spr && spr.parent) || scene._battleField || scene;
         if (!parent || typeof Sprite === 'undefined') return null;
-        var layer = new Sprite();
-        layer._stunAuraLayer = 'front';
+        var rear = new Sprite();
+        var front = new Sprite();
+        rear._stunAuraLayer = 'rear';
+        front._stunAuraLayer = 'front';
         var stars = [];
+        var dots = [];
         var bitmap = stunStarBitmap();
-        for (var i = 0; i < STUN_STAR_COUNT; i++) {
-            var star = new Sprite(bitmap);
-            star.anchor.set(0.5, 0.5);
-            star.opacity = 0;
-            star.visible = false;
-            layer.addChild(star);
-            stars.push({
-                sprite: star,
-                phase: i * Math.PI * 2 / STUN_STAR_COUNT,
-                depth: 0, behind: true
+        var dotBitmap = stunDotBitmap();
+        var i, sprite;
+        for (i = 0; i < STUN_STAR_DOT_COUNT; i++) {
+            sprite = new Sprite(dotBitmap);
+            sprite.anchor.set(0.5, 0.5);
+            sprite.opacity = 0;
+            sprite.visible = false;
+            rear.addChild(sprite);
+            dots.push({
+                sprite: sprite,
+                phase: i * Math.PI * 2 / STUN_STAR_DOT_COUNT,
+                depth: 0, front: false
             });
         }
-        parent.addChild(layer);
+        for (i = 0; i < STUN_STAR_COUNT; i++) {
+            sprite = new Sprite(bitmap);
+            sprite.anchor.set(0.5, 0.5);
+            sprite.opacity = 0;
+            sprite.visible = false;
+            rear.addChild(sprite);
+            stars.push({
+                sprite: sprite,
+                phase: i * Math.PI * 2 / STUN_STAR_COUNT,
+                spinPhase: i * Math.PI / 2,
+                depth: 0, behind: true, front: false
+            });
+        }
+        parent.addChild(rear);
+        parent.addChild(front);
         return {
             stunAura: true, battler: battler, manual: !!manual,
-            layer: layer, stars: stars,
-            age: 0, angle: 0, fade: 0, dying: false, destroyed: false,
+            rear: rear, front: front, layer: front,
+            stars: stars, dots: dots,
+            age: 0, angle: 0, spinAngle: 0,
+            fade: 0, dying: false, destroyed: false,
             geometryReady: false, centerX: 0, centerY: 0,
             radiusX: 0, radiusY: 0, bodyWidth: 0, bodyHeight: 0,
-            visibleStars: 0, behindStars: 0
+            visibleStars: 0, behindStars: 0, frontStars: 0
         };
     }
 
     function destroyStunAura(handle) {
         if (!handle || handle.destroyed) return;
         handle.destroyed = true;
-        if (handle.layer.parent) {
-            handle.layer.parent.removeChild(handle.layer);
-        }
-        while (handle.layer.children && handle.layer.children.length) {
-            handle.layer.removeChild(handle.layer.children[0]);
+        var layers = [handle.rear, handle.front];
+        for (var i = 0; i < layers.length; i++) {
+            var layer = layers[i];
+            if (!layer) continue;
+            if (layer.parent) layer.parent.removeChild(layer);
+            while (layer.children && layer.children.length) {
+                layer.removeChild(layer.children[0]);
+            }
         }
         handle.stars = [];
+        handle.dots = [];
+    }
+
+    function ensureStunLayers(scene, handle) {
+        var spr = spriteFor(scene, handle.battler);
+        var parent = (spr && spr.parent) || scene._battleField || scene;
+        if (!parent) return null;
+        if (handle.rear.parent !== parent) parent.addChild(handle.rear);
+        if (handle.front.parent !== parent) parent.addChild(handle.front);
+        if (spr && spr.parent === parent) {
+            // Boss-rune depth setup: rear immediately below the
+            // battler, front immediately above it.
+            if (parent.getChildIndex(handle.rear) !==
+                    parent.getChildIndex(spr) - 1) {
+                parent.removeChild(handle.rear);
+                parent.addChildAt(handle.rear,
+                    parent.getChildIndex(spr));
+            }
+            if (parent.getChildIndex(handle.front) !==
+                    parent.getChildIndex(spr) + 1) {
+                parent.removeChild(handle.front);
+                parent.addChildAt(handle.front,
+                    parent.getChildIndex(spr) + 1);
+            }
+        }
+        return spr;
+    }
+
+    function placeStunOrbitSprite(handle, item, front) {
+        if (front === item.front) return;
+        item.front = front;
+        var from = front ? handle.rear : handle.front;
+        var to = front ? handle.front : handle.rear;
+        if (item.sprite.parent === from) from.removeChild(item.sprite);
+        to.addChild(item.sprite);
     }
 
     function updateStunAura(scene, handle) {
@@ -1747,18 +1846,7 @@
             destroyStunAura(handle);
             return false;
         }
-        var spr = spriteFor(scene, handle.battler);
-        var parent = (spr && spr.parent) || scene._battleField || scene;
-        if (parent && handle.layer.parent !== parent) {
-            parent.addChild(handle.layer);
-        }
-        if (spr && spr.parent === parent &&
-                parent.getChildIndex(handle.layer) !==
-                    parent.getChildIndex(spr) + 1) {
-            parent.removeChild(handle.layer);
-            parent.addChildAt(handle.layer,
-                parent.getChildIndex(spr) + 1);
-        }
+        var spr = ensureStunLayers(scene, handle);
         var bounds = null;
         if (spr && window.DoctrineCore && DoctrineCore.anchor &&
                 DoctrineCore.anchor.battlerBounds) {
@@ -1796,31 +1884,56 @@
         handle.bodyWidth = bodyW;
         handle.bodyHeight = bodyH;
         handle.angle += Math.PI * 2 / STUN_STAR_PERIOD;
+        // Separate clockwise self-spin. Positive screen-space
+        // rotation is clockwise; phase offsets keep stars distinct.
+        handle.spinAngle = (handle.spinAngle +
+            Math.PI * 2 / STUN_STAR_SPIN_PERIOD) % (Math.PI * 2);
         handle.visibleStars = 0;
         handle.behindStars = 0;
-        for (var i = 0; i < handle.stars.length; i++) {
-            var star = handle.stars[i];
-            var angle = handle.angle + star.phase;
-            var sin = Math.sin(angle);
-            star.depth = (sin + 1) * 0.5;
-            star.behind = sin < 0;
-            if (star.behind) {
-                // Disappears behind the sprite: no rear layer.
-                star.sprite.visible = false;
-                star.sprite.opacity = 0;
-                handle.behindStars++;
-                continue;
-            }
-            star.sprite.x = handle.centerX +
+        handle.frontStars = 0;
+        var i, item, angle, sin, depth, front, scale;
+        for (i = 0; i < handle.dots.length; i++) {
+            item = handle.dots[i];
+            angle = handle.angle + item.phase;
+            sin = Math.sin(angle);
+            depth = (sin + 1) * 0.5;
+            front = sin >= 0;
+            item.depth = depth;
+            placeStunOrbitSprite(handle, item, front);
+            item.sprite.x = handle.centerX +
                 Math.cos(angle) * handle.radiusX;
-            star.sprite.y = handle.centerY + sin * handle.radiusY;
-            var scale = 0.68 + star.depth * 0.42;
-            star.sprite.scale.set(scale, scale);
-            star.sprite.rotation = Math.sin(angle * 2) * 0.22;
-            star.sprite.opacity = Math.round(
-                (150 + star.depth * 105) * handle.fade);
-            star.sprite.visible = star.sprite.opacity > 0;
-            if (star.sprite.visible) handle.visibleStars++;
+            item.sprite.y = handle.centerY + sin * handle.radiusY;
+            scale = 0.55 + depth * 0.55;
+            item.sprite.scale.set(scale, scale);
+            item.sprite.opacity = Math.round(
+                (58 + depth * 112) * handle.fade);
+            item.sprite.visible = item.sprite.opacity > 0;
+        }
+        for (i = 0; i < handle.stars.length; i++) {
+            item = handle.stars[i];
+            angle = handle.angle + item.phase;
+            sin = Math.sin(angle);
+            depth = (sin + 1) * 0.5;
+            front = sin >= 0;
+            item.depth = depth;
+            item.behind = !front;
+            placeStunOrbitSprite(handle, item, front);
+            item.sprite.x = handle.centerX +
+                Math.cos(angle) * handle.radiusX;
+            item.sprite.y = handle.centerY + sin * handle.radiusY;
+            // Boss-rune depth language, gentler for stars: rear
+            // center is smaller/dimmer, then scale and opacity
+            // recover continuously through the side crossings into
+            // the front half. Rear stars never vanish outright.
+            scale = 0.66 + depth * 0.44;
+            item.sprite.scale.set(scale, scale);
+            item.sprite.rotation = handle.spinAngle + item.spinPhase;
+            item.sprite.opacity = Math.round(
+                (118 + depth * 137) * handle.fade);
+            item.sprite.visible = item.sprite.opacity > 0;
+            if (item.behind) handle.behindStars++;
+            else handle.frontStars++;
+            if (item.sprite.visible) handle.visibleStars++;
         }
         return true;
     }
