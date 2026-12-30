@@ -29,8 +29,12 @@
  * Element source matches BattleStagger: per-hit $multihit element,
  * then $element:<name> / $fire / $water / $earth skill/item note,
  * then Pixie element. Physical hits leave residue untouched.
- * Water/earth hits currently only clear an existing residue
- * (their own residue visuals are not implemented yet).
+ * Skills/items with more than one element are ignored entirely:
+ * they neither apply, refresh, overwrite, nor clear residue
+ * (death still removes it). This includes multiple base element
+ * tags, distinct per-hit $multihit elements, and Pixie prismatic
+ * barrage. Water/earth hits currently only clear an existing
+ * residue (their own residue visuals are not implemented yet).
  *
  * Script API:
  *   BattleElementResidue.apply(scene, battler, 'fire')
@@ -99,6 +103,152 @@
             return $dataItems[action.itemId] || null;
         }
         return null;
+    }
+
+    var KNOWN_ELEMENTS = {
+        fire: true, water: true, earth: true,
+        air: true, physical: true
+    };
+
+    function addKnownElement(set, element) {
+        if (KNOWN_ELEMENTS[element]) set[element] = true;
+    }
+
+    function knownElementCount(set) {
+        var count = 0;
+        for (var element in set) {
+            if (Object.prototype.hasOwnProperty.call(set, element)) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    // Mirrors BattleEngine.parseBaseElements: every $element tag
+    // counts; shorthand flags count only when no $element tag is
+    // present; an unknown $element name normalizes to physical.
+    function parseBaseElements(note) {
+        note = String(note || '').replace(/\r\n/g, '\n');
+        var out = [];
+        var re = /\$element:\s*([a-z]+)/gi;
+        var m;
+        while ((m = re.exec(note)) !== null) {
+            var e = m[1].toLowerCase();
+            if (!KNOWN_ELEMENTS[e]) e = 'physical';
+            if (out.indexOf(e) < 0) out.push(e);
+        }
+        if (!out.length) {
+            var names = ['fire', 'water', 'earth', 'air', 'physical'];
+            for (var i = 0; i < names.length; i++) {
+                if (new RegExp('\\$' + names[i] + '(?![\\w:])', 'i')
+                        .test(note)) {
+                    out.push(names[i]);
+                }
+            }
+        }
+        return out.length ? out : ['physical'];
+    }
+
+    // A skill/item has more than one element when its authored
+    // base tags name distinct elements, its valid $multihit hits
+    // resolve to distinct elements (unspecified hits inherit the
+    // base tags in hit order, as in BattleEngine), or it is the
+    // three-element Pixie prismatic barrage. An invalid $multihit
+    // tag is ignored whole, matching BattleEngine. The result is
+    // stamped on the action so multihit actions parse once.
+    function actionHasMultipleElements(action) {
+        if (!action) return false;
+        var note = noteOf(actionObject(action));
+        var barrage = Array.isArray(action._pixieBarrageElements)
+            ? action._pixieBarrageElements.join(',') : '';
+        var signature = [action.type || '', action.skillId || '',
+            action.itemId || '', note, barrage].join('|');
+        if (action._elementResidueMultiSignature === signature) {
+            return !!action._elementResidueMultiElement;
+        }
+
+        var set = {};
+        var base = parseBaseElements(note);
+        for (var i = 0; i < base.length; i++) {
+            addKnownElement(set, base[i]);
+        }
+
+        var mh = note.replace(/\r\n/g, '\n')
+            .match(/\$multihit:\s*\[([\s\S]*?)\]/i);
+        if (mh) {
+            var parts = mh[1].split(',');
+            var entries = [];
+            var valid = true;
+            for (var p = 0; p < parts.length; p++) {
+                var token = parts[p].trim();
+                if (!token) continue;
+                var segs = token.split(':');
+                var frameText = segs[0].trim();
+                var animFrame = Number(frameText);
+                if (segs.length > 3 || frameText === '' ||
+                        !isFinite(animFrame) || animFrame < 0) {
+                    valid = false;
+                    break;
+                }
+                if (segs.length > 1 && segs[1].trim() !== '') {
+                    var mult = Number(segs[1].trim());
+                    if (!isFinite(mult) || mult < 0) {
+                        valid = false;
+                        break;
+                    }
+                }
+                var hitElement = '';
+                if (segs.length > 2 && segs[2].trim() !== '') {
+                    hitElement = segs[2].trim().toLowerCase();
+                    if (!KNOWN_ELEMENTS[hitElement]) {
+                        valid = false;
+                        break;
+                    }
+                }
+                entries.push(hitElement);
+            }
+            if (valid && entries.length) {
+                var hitCount = Math.min(entries.length, 20);
+                for (var h = 0; h < hitCount; h++) {
+                    addKnownElement(set, entries[h] ||
+                        base[h % base.length]);
+                }
+                // The default physical base is only inheritance
+                // for unspecified hits, not an authored element
+                // beside explicit non-physical hits.
+                var authoredBase =
+                    /\$element:|\$(?:fire|water|earth|air|physical)(?![\w:])/i
+                        .test(note);
+                var allExplicitNonPhysical = true;
+                for (var e = 0; e < hitCount; e++) {
+                    if (!entries[e] || entries[e] === 'physical') {
+                        allExplicitNonPhysical = false;
+                        break;
+                    }
+                }
+                if (!authoredBase && allExplicitNonPhysical) {
+                    delete set.physical;
+                }
+            }
+        }
+
+        if (/\$pixie_prismatic_barrage(?![\w:])/i.test(note)) {
+            addKnownElement(set, 'fire');
+            addKnownElement(set, 'water');
+            addKnownElement(set, 'earth');
+        }
+        if (Array.isArray(action._pixieBarrageElements)) {
+            for (var b = 0;
+                    b < action._pixieBarrageElements.length; b++) {
+                addKnownElement(set, String(
+                    action._pixieBarrageElements[b]).toLowerCase());
+            }
+        }
+
+        var multi = knownElementCount(set) > 1;
+        action._elementResidueMultiSignature = signature;
+        action._elementResidueMultiElement = multi;
+        return multi;
     }
 
     function hitElementOf(action, hitElement) {
@@ -1070,6 +1220,9 @@
                 clearResidue(this, target);
                 return;
             }
+            // Multi-element skills are ignored: no apply, refresh,
+            // overwrite, or clear from any of their hits.
+            if (actionHasMultipleElements(act)) return;
             var element = hitElementOf(act, hitElement);
             if (ELEMENTS[element]) {
                 applyResidue(this, target, element);
@@ -1109,6 +1262,7 @@
         CONFIG: CONFIG,
         apply: applyResidue,
         clear: clearResidue,
+        isMultiElement: actionHasMultipleElements,
         update: updateResidues,
         accelerate: accelerateForTurn,
         state: function(scene, battler) {

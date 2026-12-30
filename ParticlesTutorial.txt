@@ -1642,7 +1642,11 @@ Retained presets:
     0.68/opacity 72 rising to front scale 1.0/opacity 178. Glyphs are
     extracted from img/particles/boss_rune_ring.png (192x192) and swap
     identity inside the rear-center occlusion notch. Procedural glyphs
-    cover a missing asset. No audio, no hit frame, no opt-out.
+    cover a missing asset. Orbit accelerates 1x->4x over 60f while the
+    boss plays its 'casting' row and decelerates back over 90f after.
+    At HP <= 30% runes glitch in intermittent bursts (offsets, chromatic
+    ghosts, flicker, dropouts), stronger as HP falls.
+    No audio, no hit frame, no opt-out.
 
 Manual APIs for later authoring:
 

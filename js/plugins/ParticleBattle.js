@@ -18,7 +18,11 @@
  *                       runes render below the battler at reduced scale
  *                       and opacity; front runes render above it. Each
  *                       rune swaps glyph at the occluded rear-center
- *                       crossing. Asset: img/particles/boss_rune_ring.png
+ *                       crossing. Orbit accelerates to 4x while the boss
+ *                       plays its 'casting' row, then decelerates back.
+ *                       At low HP (<=30%) runes glitch intermittently:
+ *                       offsets, chromatic ghosts, flicker, dropouts.
+ *                       Asset: img/particles/boss_rune_ring.png
  *                       (192x192); procedural glyphs cover a missing file.
  *                       Silent ambient preset; no hit frame or opt-out.
  *   Battle cleanup      Manual ParticleBattle effects are cleared on
@@ -202,6 +206,11 @@
     var BOSS_RUNE_PERIOD = 720; // 12s per revolution at 60fps
     var BOSS_RUNE_FADE_FRAMES = 36;
     var BOSS_RUNE_TINT = 0xffcd75;
+    var BOSS_RUNE_CAST_MAX_SPEED = 4;    // orbit speed multiplier cap
+    var BOSS_RUNE_ACCEL_FRAMES = 60;     // 1x -> max while casting
+    var BOSS_RUNE_DECEL_FRAMES = 90;     // max -> 1x after casting
+    var BOSS_RUNE_LOW_HP_RATE = 0.30;    // glitch threshold, matches HUD
+    var BOSS_RUNE_GLITCH_TINTS = [0x73eff7, 0xb13e53, 0xf4f4f4];
     var _bossRuneBitmaps = null;
     var _bossRuneSource = null;
     var _bossRuneExtracted = false;
@@ -1491,8 +1500,18 @@
                 bitmaps.length;
             glyph.bitmap = bitmaps[glyphIndex];
             rear.addChild(glyph);
+            // Chromatic ghost: pooled, visible only during low-HP
+            // glitch bursts, offset opposite the main glyph.
+            var ghost = new Sprite();
+            ghost.anchor.set(0.5, 0.5);
+            ghost.blendMode = glyph.blendMode;
+            ghost.bitmap = bitmaps[glyphIndex];
+            ghost.opacity = 0;
+            ghost.visible = false;
+            rear.addChild(ghost);
             runes.push({
                 sprite: glyph,
+                ghost: ghost,
                 phase: i * Math.PI * 2 / BOSS_RUNE_COUNT,
                 glyphIndex: glyphIndex,
                 front: false,
@@ -1509,6 +1528,13 @@
             front: front,
             runes: runes,
             age: 0,
+            angle: 0,
+            speed: 1,
+            casting: false,
+            lowHp: false,
+            glitchUntil: 0,
+            glitchNext: 0,
+            glitchBursts: 0,
             dying: false,
             fade: 0,
             swaps: 0,
@@ -1573,6 +1599,7 @@
         }
         rune.glyphIndex = next;
         rune.sprite.bitmap = bitmaps[next];
+        if (rune.ghost) rune.ghost.bitmap = bitmaps[next];
         rune.swaps++;
         handle.swaps++;
     }
@@ -1610,7 +1637,38 @@
         }
         handle.centerX = centerX; handle.centerY = centerY;
         handle.radiusX = radiusX; handle.radiusY = radiusY;
-        var baseAngle = handle.age * Math.PI * 2 / BOSS_RUNE_PERIOD;
+        // Casting acceleration: speed ramps linearly to the cap while
+        // the boss sprite plays its 'casting' row, then decelerates
+        // back to normal. Angle integrates speed, so phase never jumps.
+        handle.casting = !!(spr && spr._currentState === 'casting');
+        var targetSpeed = handle.casting ? BOSS_RUNE_CAST_MAX_SPEED : 1;
+        if (handle.speed < targetSpeed) {
+            handle.speed = Math.min(targetSpeed, handle.speed +
+                (BOSS_RUNE_CAST_MAX_SPEED - 1) / BOSS_RUNE_ACCEL_FRAMES);
+        } else if (handle.speed > targetSpeed) {
+            handle.speed = Math.max(targetSpeed, handle.speed -
+                (BOSS_RUNE_CAST_MAX_SPEED - 1) / BOSS_RUNE_DECEL_FRAMES);
+        }
+        handle.angle += handle.speed * Math.PI * 2 / BOSS_RUNE_PERIOD;
+        var baseAngle = handle.angle;
+        // Low-HP glitch bursts: intermittent, stronger as HP falls.
+        var battler = handle.battler;
+        var hpRate = (battler && battler.mhp > 0) ?
+            battler.hp / battler.mhp : 1;
+        handle.lowHp = hpRate <= BOSS_RUNE_LOW_HP_RATE && hpRate > 0;
+        var glitchIntensity = handle.lowHp ?
+            clamp(1 - hpRate / BOSS_RUNE_LOW_HP_RATE, 0.15, 1) : 0;
+        if (handle.lowHp && handle.age >= handle.glitchNext &&
+                handle.age >= handle.glitchUntil) {
+            handle.glitchUntil = handle.age +
+                Math.round(10 + Math.random() * 14 + glitchIntensity * 10);
+            handle.glitchNext = handle.glitchUntil +
+                Math.round(150 - glitchIntensity * 90 +
+                    Math.random() * 120);
+            handle.glitchBursts++;
+        }
+        var glitching = handle.lowHp && handle.age < handle.glitchUntil;
+        handle.glitching = glitching;
         var dimmed = spr && spr.opacity != null && spr.opacity < 255;
         var dimFactor = dimmed ? Math.max(0.35, spr.opacity / 255) : 1;
         for (var i = 0; i < handle.runes.length; i++) {
@@ -1625,6 +1683,10 @@
                 var to = front ? handle.front : handle.rear;
                 if (rune.sprite.parent === from) from.removeChild(rune.sprite);
                 to.addChild(rune.sprite);
+                if (rune.ghost) {
+                    if (rune.ghost.parent === from) from.removeChild(rune.ghost);
+                    to.addChild(rune.ghost);
+                }
             }
             // Glyph exchange at the rear-center crossing, inside the
             // occlusion notch below: identity changes unseen.
@@ -1644,12 +1706,52 @@
             var notch = clamp(rearDist / 0.38, 0, 1);
             notch = notch * notch * (3 - 2 * notch);
             var scale = 0.68 + depth * 0.32;
-            rune.sprite.x = centerX + cos * radiusX;
-            rune.sprite.y = centerY + sin * radiusY;
-            rune.sprite.scale.set(scale, scale);
+            var px = centerX + cos * radiusX;
+            var py = centerY + sin * radiusY;
+            var opacity = (72 + depth * 106) * notch *
+                handle.fade * dimFactor;
+            var scaleX = scale, scaleY = scale;
+            // Deterministic per-rune/per-frame hash: glitch offsets
+            // step digitally instead of drifting smoothly.
+            var hash = Math.sin((handle.age * 12.9898) +
+                i * 78.233) * 43758.5453;
+            hash = hash - Math.floor(hash);
+            var hash2 = Math.sin((handle.age * 26.651) +
+                i * 14.317) * 28001.8384;
+            hash2 = hash2 - Math.floor(hash2);
+            var glitchThis = glitching && hash2 < 0.55 + glitchIntensity * 0.4;
+            if (glitchThis) {
+                var amp = 2 + glitchIntensity * 5;
+                px += Math.round((hash - 0.5) * 2 * amp);
+                py += Math.round((hash2 - 0.5) * amp);
+                scaleX = scale * (0.7 + hash * 0.7);
+                scaleY = scale * (hash2 < 0.3 ? 0.35 : 1);
+                if (hash < 0.18) opacity = 0; // dropout
+                else opacity *= 0.45 + hash2 * 0.9; // flicker
+                rune.sprite.tint = hash2 < 0.35 ?
+                    BOSS_RUNE_GLITCH_TINTS[i % BOSS_RUNE_GLITCH_TINTS.length] :
+                    BOSS_RUNE_TINT;
+            } else if (rune.sprite.tint !== BOSS_RUNE_TINT) {
+                rune.sprite.tint = BOSS_RUNE_TINT;
+            }
+            rune.sprite.x = px;
+            rune.sprite.y = py;
+            rune.sprite.scale.set(scaleX, scaleY);
             rune.sprite.rotation = cos * 0.08;
-            rune.sprite.opacity = Math.round(
-                (72 + depth * 106) * notch * handle.fade * dimFactor);
+            rune.sprite.opacity = Math.round(opacity);
+            if (rune.ghost) {
+                var showGhost = glitchThis && opacity > 0;
+                rune.ghost.visible = !!showGhost;
+                if (showGhost) {
+                    rune.ghost.x = px - Math.round((hash - 0.5) * 10) - 3;
+                    rune.ghost.y = py + Math.round((hash2 - 0.5) * 4);
+                    rune.ghost.scale.set(scaleX, scaleY);
+                    rune.ghost.rotation = rune.sprite.rotation;
+                    rune.ghost.tint = BOSS_RUNE_GLITCH_TINTS[
+                        (i + 1) % BOSS_RUNE_GLITCH_TINTS.length];
+                    rune.ghost.opacity = Math.round(opacity * 0.55);
+                }
+            }
             rune.depth = depth;
         }
         return true;
@@ -1740,6 +1842,8 @@
     function bossRuneStats(scene) {
         var st = scene ? sceneState(scene) : null;
         var out = {auras:0, runes:0, front:0, rear:0, swaps:0,
+            speed:1, casting:false, lowHp:false, glitching:false,
+            glitchBursts:0,
             glyphPool:bossRuneBitmaps().length,
             authoredGlyphs:_bossRuneExtracted};
         if (!st) return out;
@@ -1748,6 +1852,11 @@
             var handle = st.boss[uid];
             out.auras++;
             out.swaps += handle.swaps || 0;
+            out.speed = handle.speed || 1;
+            out.casting = !!handle.casting;
+            out.lowHp = !!handle.lowHp;
+            out.glitching = !!handle.glitching;
+            out.glitchBursts += handle.glitchBursts || 0;
             for (var i = 0; i < handle.runes.length; i++) {
                 out.runes++;
                 if (handle.runes[i].front) out.front++; else out.rear++;

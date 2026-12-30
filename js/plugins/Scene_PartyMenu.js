@@ -193,14 +193,16 @@
     var OPEN_TOTAL_FRAMES    = TIME_STANDARD_FRAMES + STAGGER_FRAMES * 5;
     var PAGE_TRANS_SPEED  = 1 / OPEN_TOTAL_FRAMES;
     var OPEN_SLIDE_Y      = 14;
-    // Subview return: main groups rise/fade back in a fast
-    // staggered cascade (S2/S19 fast), returning target travels
-    // POPOUT_OFFSET_Y. Interruptible: reopening retargets at once.
-    var RETURN_SLIDE_Y    = 8;
+    // Subview return: every main group stays anchored and only
+    // fades back in a fast staggered cascade (S2/S19 fast).
+    // POPOUT_OFFSET_Y applies while opening only; closing snaps
+    // the target home so no block drifts down and back.
+    // Interruptible: reopening retargets at once.
+    var RETURN_SLIDE_Y    = 0;
     var RETURN_TOTAL_FRAMES = TIME_FAST_FRAMES + STAGGER_FRAMES * 5;
     var TAB_SLIDE_X       = 14;
     var POPOUT_SPEED      = 1 / TIME_STANDARD_FRAMES;
-    var POPOUT_OFFSET_Y   = 36; // return travel, not off-screen
+    var POPOUT_OFFSET_Y   = 36; // opening travel, not off-screen
     var COLOR_LERP_SPD    = 0.26;
     // Single-layer paper parallax: 2px/s is the diagonal vector
     // magnitude, so each axis advances sqrt(2)px/s. Fractional
@@ -415,7 +417,7 @@
                         self._popoutKeyForPanel(closed);
                     if (self._popoutProgress &&
                             self._popoutProgress[returnKey] != null) {
-                        self._popoutProgress[returnKey] = 1;
+                        self._popoutProgress[returnKey] = 0;
                     }
                     if (!next) {
                         self._returnFrame = 0;
@@ -898,8 +900,8 @@
         };
     };
 
-    // Return cascade after a subview closes: fast staggered rise
-    // + fade, settled (zero offset, full opacity) once
+    // Return cascade after a subview closes: fast staggered fade
+    // at the home anchor, settled (zero offset, full opacity) once
     // _returnFrame reaches RETURN_TOTAL_FRAMES. Triggered by the
     // popout state machine, advanced in update (S2/S19/S24: pure
     // arithmetic, no allocation beyond the state object the open
@@ -1095,9 +1097,8 @@
         // and on return the block rendered one frame about 132px
         // below home at partial opacity, then snapped home (the
         // pixie/skills flicker). Detect the close here instead:
-        // start the returning target fully away (36px down,
-        // transparent) and let it rise/fade home over the
-        // standard 12 frames, with the group return cascade.
+        // snap the returning target home at once and let only
+        // the anchored group return fade play.
         // Snapping _openProgress home prevents a half-finished
         // entrance from replaying behind the return. The
         // _activeSubPanel watcher in initialize normally performs
@@ -1110,7 +1111,7 @@
             if (closedPanel) {
                 var returnKey = this._popoutKeyForPanel(closedPanel);
                 if (this._popoutProgress[returnKey] != null) {
-                    this._popoutProgress[returnKey] = 1;
+                    this._popoutProgress[returnKey] = 0;
                 }
                 if (!activePanel) {
                     this._returnFrame = 0;
@@ -1132,11 +1133,10 @@
                 this._popoutProgress[k] = cur;
             }
             // Away-ness a = cur^3: opening eases in (slow start,
-            // S1 exit), closing reverses it as an ease-out
-            // entrance (fast first step, gentle settle) with the
-            // same curve, so interrupting either direction never
-            // jumps. Travel is POPOUT_OFFSET_Y only; the subview
-            // page covers the rest of the exchange.
+            // S1 exit) over POPOUT_OFFSET_Y. Closing resets cur
+            // to zero in the watcher/poll above, so the return
+            // has no downward drift; the subview page covers
+            // the rest of the exchange.
             var easedPop = DC.motion.easeInCubic(cur);
             // Item window fades in place; downward travel read as a bug
             // because it crossed the button row while disappearing.
