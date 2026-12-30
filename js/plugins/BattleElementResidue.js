@@ -10,18 +10,20 @@
  * elemental hit overwrites it, death removes it.
  *
  * Implemented element: fire.
- *   2-4 filled ash-gray chalk scratch burn marks with short
- *   jagged spikes, dark scratch streaks, and ash edge flecks,
- *   no gradient, clipped to the battler's
- *   visible alpha silhouette, plus small smoke wisps outside it.
+ *   2-4 burn marks drawn from the authored scorch pool sheet
+ *   (img/particles/scorch_pool.png, 4x3 cells of 32x32; the
+ *   procedural chalk scratch mark is the fallback when the
+ *   sheet is absent), clipped to the battler's visible alpha
+ *   silhouette, plus smoke puffs outside it. Each puff stays
+ *   visible 4 seconds, then fades out over 1 second.
  *   Marks are embedded per animation frame (idle/graze/hit/crit
  *   and any other row encountered): each distinct frame gets a
  *   cached clipped bitmap with anchors tracked onto that frame
  *   by visible-alpha centroid shift, bounds scale, and local
  *   alpha-mass matching, swapped on frame change.
- *   Decay: 5 seconds full visibility, then 1 second fade-out.
- *   If a burnt enemy's turn starts, decay accelerates so the
- *   residue is gone by the end of its fake-thinking window.
+ *   Marks decay: 5 seconds full visibility, then 1 second
+ *   fade-out. If the burnt battler's turn starts, marks and
+ *   puffs jump straight to the 1 second fade-out.
  *
  * Element source matches BattleStagger: per-hit $multihit element,
  * then $element:<name> / $fire / $water / $earth skill/item note,
@@ -52,10 +54,15 @@
         scorchPeakOpacity: 190,    // filled ash chalk scratch texture
         scorchColor: '38,43,68',   // palette navy #262b44, never black
         ashColor: '148,176,194',   // palette #94b0c2 ash-gray flecks
-        smokePoolSize: 10,
-        smokeSpawnInterval: 16,    // frames between wisps at full strength
-        smokeLifeFrames: 64,
-        smokeRisePixels: 34,
+        scorchPoolFile: 'scorch_pool', // img/particles/, 4x3 x 32px
+        scorchPoolCols: 4,
+        scorchPoolRows: 3,
+        scorchPoolCell: 32,
+        smokePoolSize: 24,         // 300f life / 16f interval ~ 19 live
+        smokeSpawnInterval: 16,    // frames between puffs
+        smokeVisibleFrames: 240,   // 4 seconds visible
+        smokeFadeFrames: 60,       // then 1 second fade-out
+        smokeRisePixels: 48,
         smokeStartScale: 0.35,
         smokeEndScale: 0.95,
         smokePeakOpacity: 72,
@@ -148,6 +155,33 @@
         if (bmp._setDirty) bmp._setDirty();
         _smokeBitmap = bmp;
         return bmp;
+    }
+
+    // ---- Authored scorch pool sheet (loaded once) ----
+    var _poolBitmap = null;
+    var _poolReady = false;
+    function poolBitmap() {
+        if (_poolBitmap) return _poolBitmap;
+        if (typeof ImageManager === 'undefined') return null;
+        try {
+            _poolBitmap = ImageManager.loadBitmap(
+                'img/particles/', CONFIG.scorchPoolFile);
+        } catch (e) { return null; }
+        if (_poolBitmap && _poolBitmap.addLoadListener) {
+            _poolBitmap.addLoadListener(function() {
+                _poolReady = !!(_poolBitmap && _poolBitmap.isReady &&
+                    _poolBitmap.isReady() && _poolBitmap._canvas);
+            });
+        }
+        return _poolBitmap;
+    }
+    function poolCanvas() {
+        var bmp = poolBitmap();
+        if (bmp && bmp.isReady && bmp.isReady() && bmp._canvas) {
+            _poolReady = true;
+            return bmp._canvas;
+        }
+        return null;
     }
 
     // ---- Scorch marks embedded per animation frame ----
@@ -311,6 +345,10 @@
         }
         return {
             u: u, v: v, r: r, spikes: spikes, radii: radii,
+            poolIndex: Math.floor(Math.random() *
+                CONFIG.scorchPoolCols * CONFIG.scorchPoolRows),
+            poolRot: (Math.random() - 0.5) * 1.2,
+            poolFlip: Math.random() < 0.5,
             rot: Math.random() * Math.PI * 2,
             scratchAng: scratchAng, scratches: scratches,
             flecks: flecks
@@ -503,6 +541,26 @@
             var p = { x: anchor.x, y: anchor.y, r: def.r,
                 rx: anchor.rx, ry: anchor.ry };
             placed.push(p);
+            var pool = poolCanvas();
+            if (pool) {
+                // Authored pool sprite, drawn from the sheet cell.
+                var cell = CONFIG.scorchPoolCell;
+                var sx = (def.poolIndex % CONFIG.scorchPoolCols) * cell;
+                var sy = Math.floor(def.poolIndex /
+                    CONFIG.scorchPoolCols) * cell;
+                var mw = p.rx * 2.8;
+                var mh = p.ry * 2.8;
+                ctx.save();
+                ctx.translate(p.x, p.y);
+                ctx.rotate(def.poolRot);
+                if (def.poolFlip) ctx.scale(-1, 1);
+                try {
+                    ctx.drawImage(pool, sx, sy, cell, cell,
+                        -mw / 2, -mh / 2, mw, mh);
+                } catch (e) { /* clipped fallback below stays */ }
+                ctx.restore();
+                continue;
+            }
             ctx.beginPath();
             for (var k = 0; k <= def.spikes * 2; k++) {
                 var ang = def.rot + (k / (def.spikes * 2)) * Math.PI * 2;
@@ -633,6 +691,8 @@
             // Same element refreshes only.
             existing.remaining = CONFIG.fullFrames + CONFIG.fadeFrames;
             existing.accelerated = false;
+            existing.noSpawn = false;
+            existing.expired = false;
             existing.age = Math.max(existing.age, CONFIG.fadeInFrames);
             return existing;
         }
@@ -686,6 +746,9 @@
             lastFrameKey: frameKey(sprite, frame),
             remaining: CONFIG.fullFrames + CONFIG.fadeFrames,
             accelerated: false,
+            noSpawn: false,
+            expired: false,
+            poolDrawn: _poolReady,
             age: 0,
             spawnTimer: 0
         };
@@ -702,25 +765,24 @@
         return t * t * (3 - 2 * t);
     }
 
-    function thinkFrames() {
-        var base = (window.BattleEnemyAI &&
-            typeof BattleEnemyAI.thinkDelayFrames === 'number')
-            ? BattleEnemyAI.thinkDelayFrames : 80;
-        var cycle = (window.BattleTargetLines &&
-            BattleTargetLines.cycleFrames) || 80;
-        return Math.max(cycle, base);
-    }
-
-    // Burnt enemy turn start: accelerate so residue is gone by
-    // the end of the fake-thinking window. Remaining time is
-    // capped at the think window (hold remainder + 1s fade).
+    // Burnt battler turn start: jump straight to the 1 second
+    // fade-out. Marks cap at fadeFrames remaining, every live
+    // puff jumps to its fade phase, and no new puffs spawn.
     function accelerateForTurn(scene, battler) {
         var record = scene && battler ? findRecord(scene, battler) : null;
         if (!record) return false;
-        var cap = thinkFrames();
-        if (record.remaining > cap) record.remaining = cap;
+        if (record.remaining > CONFIG.fadeFrames) {
+            record.remaining = CONFIG.fadeFrames;
+        }
         record.accelerated = true;
+        record.noSpawn = true;
         record.age = Math.max(record.age, CONFIG.fadeInFrames);
+        for (var i = 0; i < record.smoke.length; i++) {
+            var w = record.smoke[i];
+            if (w.life > 0 && w.age < CONFIG.smokeVisibleFrames) {
+                w.age = CONFIG.smokeVisibleFrames;
+            }
+        }
         return true;
     }
 
@@ -761,23 +823,39 @@
             return;
         }
         record.age++;
-        record.remaining -= 1;
-        if (record.remaining <= 0) {
-            destroyRecord(scene, record);
-            return;
+        if (!record.expired) {
+            record.remaining -= 1;
+            if (record.remaining <= 0) {
+                // Marks done; record lives on until puffs finish
+                // their own 4s visible + 1s fade.
+                record.expired = true;
+                record.noSpawn = true;
+                record.scorch.opacity = 0;
+            }
+        }
+        if (_poolReady && !record.poolDrawn) {
+            // Sheet arrived after a procedural-fallback render:
+            // drop cached frames so marks redraw from the pool.
+            record.poolDrawn = true;
+            record.frameCache = {};
+            record.frameCacheOrder = [];
+            record.lastFrameKey = null;
         }
         syncFrameMarks(record);
-        var strength = strengthOf(record);
+        var strength = record.expired ? 0 : strengthOf(record);
         var fadeIn = Math.min(1, record.age / CONFIG.fadeInFrames);
-        record.scorch.opacity = Math.round(
-            CONFIG.scorchPeakOpacity * strength * fadeIn);
+        if (!record.expired) {
+            record.scorch.opacity = Math.round(
+                CONFIG.scorchPeakOpacity * strength * fadeIn);
+        }
 
-        // Smoke wisps: pooled, spawn rate scales with strength.
+        // Smoke puffs: pooled, spawn only during the marks'
+        // full-visibility phase; each puff then runs its own
+        // 4s visible + 1s fade regardless of mark decay.
         record.spawnTimer--;
-        var interval = Math.max(4, Math.round(
-            CONFIG.smokeSpawnInterval / Math.max(0.15, strength)));
-        if (record.spawnTimer <= 0 && strength > 0.08) {
-            record.spawnTimer = interval;
+        if (record.spawnTimer <= 0 && !record.noSpawn &&
+                record.remaining > CONFIG.fadeFrames) {
+            record.spawnTimer = CONFIG.smokeSpawnInterval;
             for (var i = 0; i < record.smoke.length; i++) {
                 var w = record.smoke[i];
                 if (w.life > 0) continue;
@@ -793,8 +871,8 @@
                 w.y = p.y - p.r * 0.3;
                 w.drift = side * (0.12 + Math.random() * 0.12);
                 w.age = 0;
-                w.life = CONFIG.smokeLifeFrames *
-                    (0.75 + Math.random() * 0.5);
+                w.life = CONFIG.smokeVisibleFrames +
+                    CONFIG.smokeFadeFrames;
                 w.sprite.visible = true;
                 break;
             }
@@ -811,6 +889,17 @@
             }
             var t = wisp.age / wisp.life;
             var ease = 1 - Math.pow(1 - t, 2);
+            // Visible phase holds peak opacity (after a short
+            // fade-in); fade phase smoothsteps to zero.
+            var envelope;
+            if (wisp.age <= CONFIG.smokeVisibleFrames) {
+                envelope = Math.min(1, wisp.age / CONFIG.fadeInFrames);
+            } else {
+                var ft = 1 - (wisp.age - CONFIG.smokeVisibleFrames) /
+                    CONFIG.smokeFadeFrames;
+                ft = Math.max(0, Math.min(1, ft));
+                envelope = ft * ft * (3 - 2 * ft);
+            }
             wisp.sprite.x = wisp.x + wisp.drift * wisp.age +
                 Math.sin(wisp.age * 0.11 + j) * 2.2;
             wisp.sprite.y = wisp.y - CONFIG.smokeRisePixels * ease;
@@ -818,9 +907,15 @@
                 (CONFIG.smokeEndScale - CONFIG.smokeStartScale) * ease;
             wisp.sprite.scale.x = scale;
             wisp.sprite.scale.y = scale;
-            var envelope = Math.sin(Math.PI * Math.min(1, t * 1.08));
             wisp.sprite.opacity = Math.round(
-                CONFIG.smokePeakOpacity * envelope * strength * fadeIn);
+                CONFIG.smokePeakOpacity * envelope);
+        }
+        if (record.expired) {
+            var live = false;
+            for (var k = 0; k < record.smoke.length; k++) {
+                if (record.smoke[k].life > 0) { live = true; break; }
+            }
+            if (!live) destroyRecord(scene, record);
         }
     }
 
@@ -857,9 +952,7 @@
         if (typeof _BER_turnStart === 'function') {
             Scene_Battle.prototype._runTurnStartNegativeStatus = function(step) {
                 var battler = (step && step.battler) || this._currentBattler;
-                if (battler && battler.isEnemy && battler.isEnemy()) {
-                    accelerateForTurn(this, battler);
-                }
+                if (battler) accelerateForTurn(this, battler);
                 _BER_turnStart.call(this, step);
             };
         }
@@ -882,11 +975,14 @@
         }
     }
 
+    poolBitmap(); // preload sheet so first residue draws from it
+
     window.BattleElementResidue = {
         CONFIG: CONFIG,
         apply: applyResidue,
         clear: clearResidue,
         update: updateResidues,
+        accelerate: accelerateForTurn,
         state: function(scene, battler) {
             var record = scene && battler
                 ? findRecord(scene, battler) : null;
@@ -902,6 +998,14 @@
                 cachedFrames: record.frameCacheOrder.length,
                 frameKey: record.lastFrameKey,
                 accelerated: !!record.accelerated,
+                expired: !!record.expired,
+                poolDrawn: !!record.poolDrawn,
+                poolIndices: record.patches.map(function(p) {
+                    return p.poolIndex;
+                }),
+                smokeAges: record.smoke.filter(function(w) {
+                    return w.life > 0;
+                }).map(function(w) { return w.age; }),
                 smokeActive: record.smoke.filter(function(w) {
                     return w.life > 0;
                 }).length
