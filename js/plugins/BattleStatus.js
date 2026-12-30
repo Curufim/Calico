@@ -21,7 +21,7 @@
  *     $sleep    - Skips turn (turn-start effects & turn-count ticks still run)
  *     $fury     - Battler only lands critical hits
  *     $immune   - Clears negative states immediately & blocks new negative states
- *     $haste    - Increases AGI by 30%
+ *     $haste    - Increases AGI by 20%
  *     $slow     - Decreases AGI by 20%
  *     Haste and slow are mutually exclusive: only one can be
  *     active at a time, last applied wins (applying one removes
