@@ -13,6 +13,10 @@
  *   2-4 dark jagged starburst burn marks (unfilled outlines with
  *   ash-gray edge flecks, no gradient) clipped to the battler's
  *   visible alpha silhouette, plus small smoke wisps outside it.
+ *   Marks are embedded per animation frame (idle/graze/hit/crit
+ *   and any other row encountered): each distinct frame gets a
+ *   cached clipped bitmap with anchors remapped onto that
+ *   frame's opaque pixels, swapped on frame change.
  *   Decay: 5 seconds full visibility, then 1 second fade-out.
  *   If a burnt enemy's turn starts, decay accelerates so the
  *   residue is gone by the end of its fake-thinking window.
@@ -144,135 +148,207 @@
         return bmp;
     }
 
-    // ---- Scorch bitmap: patches clipped to visible alpha ----
-    // Patch centers are sampled from opaque pixels of the battler's
-    // current frame (weighted away from the silhouette edge), drawn
-    // as irregular soft blobs, then clipped with destination-in
-    // against the frame alpha so scorch never floats off-body.
-    function buildScorch(sprite) {
-        var frame = (sprite && sprite._frame && sprite._frame.width > 0)
-            ? sprite._frame
-            : { x: 0, y: 0, width: 128, height: 128 };
-        var fw = Math.max(8, Math.floor(frame.width));
-        var fh = Math.max(8, Math.floor(frame.height));
-        var bmp = new Bitmap(fw, fh);
-        var ctx = bmp._context;
-        var patches = [];
-        if (!ctx) return { bitmap: bmp, patches: patches, bounds: bounds, fw: fw, fh: fh };
-
-        var alpha = null;
+    // ---- Scorch marks embedded per animation frame ----
+    // Patch anchors/shapes are defined once (normalized frame
+    // coordinates + fixed jagged geometry). For every distinct
+    // battler frame encountered (idle, graze, hit, crit, any row)
+    // a clipped bitmap is rendered once and cached: anchors are
+    // remapped onto that frame's nearest opaque pixels and marks
+    // are clipped to that frame's silhouette, so burns move and
+    // deform with the animation instead of floating over it.
+    // Frame changes only swap the cached bitmap (no redraw).
+    function frameAlpha(sprite, frame) {
         var src = sprite && sprite.bitmap;
-        if (src && src.isReady && src.isReady() && src._context) {
-            try {
-                alpha = src._context.getImageData(
-                    Math.floor(frame.x), Math.floor(frame.y), fw, fh).data;
-            } catch (e) { alpha = null; }
+        if (!src || !src.isReady || !src.isReady() || !src._context) {
+            return null;
         }
+        try {
+            return src._context.getImageData(
+                Math.floor(frame.x), Math.floor(frame.y),
+                Math.floor(frame.width), Math.floor(frame.height)).data;
+        } catch (e) { return null; }
+    }
+
+    function alphaBounds(alpha, fw, fh) {
+        var bounds = { left: fw * 0.25, right: fw * 0.75,
+            top: fh * 0.15, bottom: fh * 0.95 };
+        if (!alpha) return bounds;
+        bounds = { left: fw, right: 0, top: fh, bottom: 0 };
+        for (var y = 0; y < fh; y++) {
+            for (var x = 0; x < fw; x++) {
+                if (alpha[(y * fw + x) * 4 + 3] <= 24) continue;
+                if (x < bounds.left) bounds.left = x;
+                if (x > bounds.right) bounds.right = x;
+                if (y < bounds.top) bounds.top = y;
+                if (y > bounds.bottom) bounds.bottom = y;
+            }
+        }
+        if (bounds.right < bounds.left) {
+            return { left: fw * 0.25, right: fw * 0.75,
+                top: fh * 0.15, bottom: fh * 0.95 };
+        }
+        return bounds;
+    }
+
+    function makePatchDef(u, v, r) {
+        var spikes = 9 + Math.floor(Math.random() * 5);
+        var radii = [];
+        for (var k = 0; k <= spikes * 2; k++) {
+            radii.push(k % 2 === 0
+                ? 0.85 + Math.random() * 0.45
+                : 0.38 + Math.random() * 0.22);
+        }
+        var arcSegs = 5 + Math.floor(Math.random() * 3);
+        var arcRadii = [];
+        for (var a = 0; a <= arcSegs; a++) {
+            arcRadii.push((a % 2 === 0 ? 0.52 : 0.30) *
+                (0.85 + Math.random() * 0.3));
+        }
+        var flecks = [];
+        var fleckCount = 6 + Math.floor(Math.random() * 5);
+        for (var f = 0; f < fleckCount; f++) {
+            flecks.push({
+                ang: Math.random() * Math.PI * 2,
+                dist: 0.8 + Math.random() * 0.55,
+                size: Math.random() < 0.35 ? 2 : 1
+            });
+        }
+        return {
+            u: u, v: v, r: r, spikes: spikes, radii: radii,
+            rot: Math.random() * Math.PI * 2,
+            arcStart: Math.random() * Math.PI * 2,
+            arcSegs: arcSegs, arcRadii: arcRadii, flecks: flecks
+        };
+    }
+
+    // Sample patch anchors from opaque pixels of the frame the
+    // hit landed on, stored normalized so other frames can remap.
+    function definePatches(sprite) {
+        var frame = currentFrame(sprite);
+        var fw = frame.width, fh = frame.height;
+        var alpha = frameAlpha(sprite, frame);
         function opaque(x, y) {
             if (!alpha) return x > fw * 0.25 && x < fw * 0.75 &&
                 y > fh * 0.2 && y < fh * 0.9;
             if (x < 0 || y < 0 || x >= fw || y >= fh) return false;
             return alpha[(y * fw + x) * 4 + 3] > 24;
         }
-
-        var bounds = { left: fw * 0.25, right: fw * 0.75,
-            top: fh * 0.15, bottom: fh * 0.95 };
-        if (alpha) {
-            bounds = { left: fw, right: 0, top: fh, bottom: 0 };
-            for (var by = 0; by < fh; by++) {
-                for (var bx = 0; bx < fw; bx++) {
-                    if (alpha[(by * fw + bx) * 4 + 3] <= 24) continue;
-                    if (bx < bounds.left) bounds.left = bx;
-                    if (bx > bounds.right) bounds.right = bx;
-                    if (by < bounds.top) bounds.top = by;
-                    if (by > bounds.bottom) bounds.bottom = by;
-                }
-            }
-            if (bounds.right < bounds.left) {
-                bounds = { left: fw * 0.25, right: fw * 0.75,
-                    top: fh * 0.15, bottom: fh * 0.95 };
-            }
-        }
-
-        var tries = 0;
-        var patchTarget = CONFIG.scorchPatchMinCount + Math.floor(Math.random() *
+        var patches = [];
+        var target = CONFIG.scorchPatchMinCount + Math.floor(Math.random() *
             (CONFIG.scorchPatchMaxCount - CONFIG.scorchPatchMinCount + 1));
-        while (patches.length < patchTarget && tries < 400) {
+        var tries = 0;
+        while (patches.length < target && tries < 400) {
             tries++;
             var x = Math.floor(fw * (0.12 + Math.random() * 0.76));
             var y = Math.floor(fh * (0.10 + Math.random() * 0.82));
             if (!opaque(x, y)) continue;
-            // Keep patches off the silhouette edge: neighbors opaque.
             if (!opaque(x - 4, y) || !opaque(x + 4, y) ||
                     !opaque(x, y - 4) || !opaque(x, y + 4)) continue;
             var separated = true;
-            for (var pi = 0; pi < patches.length; pi++) {
-                var dx = x - patches[pi].x;
-                var dy = y - patches[pi].y;
+            for (var i = 0; i < patches.length; i++) {
+                var dx = x - patches[i].u * fw;
+                var dy = y - patches[i].v * fh;
                 if (dx * dx + dy * dy < 28 * 28) separated = false;
             }
             if (!separated) continue;
             var r = CONFIG.scorchPatchMinRadius + Math.random() *
                 (CONFIG.scorchPatchMaxRadius - CONFIG.scorchPatchMinRadius);
-            patches.push({ x: x, y: y, r: r });
+            patches.push(makePatchDef(x / fw, y / fh, r));
         }
-        if (!patches.length) {
-            patches.push({ x: fw / 2, y: fh * 0.5, r: 12 });
-        }
+        if (!patches.length) patches.push(makePatchDef(0.5, 0.5, 12));
+        return patches;
+    }
 
+    function currentFrame(sprite) {
+        var f = sprite && sprite._frame;
+        if (f && f.width > 0 && f.height > 0) {
+            return { x: f.x || 0, y: f.y || 0,
+                width: Math.floor(f.width), height: Math.floor(f.height) };
+        }
+        return { x: 0, y: 0, width: 128, height: 128 };
+    }
+
+    function frameKey(sprite, frame) {
+        var url = sprite && sprite.bitmap && sprite.bitmap._url;
+        return (url || 'bmp') + '|' + frame.x + ',' + frame.y + ',' +
+            frame.width + 'x' + frame.height;
+    }
+
+    // Nearest opaque pixel to (x,y) within search radius, so the
+    // anchor follows the body as the frame deforms.
+    function snapOpaque(alpha, fw, fh, x, y) {
+        if (!alpha) return { x: x, y: y };
+        function opaque(px, py) {
+            return px >= 0 && py >= 0 && px < fw && py < fh &&
+                alpha[(py * fw + px) * 4 + 3] > 24;
+        }
+        if (opaque(x, y)) return { x: x, y: y };
+        for (var ring = 1; ring <= 24; ring++) {
+            var best = null, bestDist = 1e9;
+            for (var dy = -ring; dy <= ring; dy++) {
+                for (var dx = -ring; dx <= ring; dx++) {
+                    if (Math.max(Math.abs(dx), Math.abs(dy)) !== ring) continue;
+                    var px = x + dx, py = y + dy;
+                    if (!opaque(px, py)) continue;
+                    var d = dx * dx + dy * dy;
+                    if (d < bestDist) { bestDist = d; best = { x: px, y: py }; }
+                }
+            }
+            if (best) return best;
+        }
+        return null;
+    }
+
+    function renderFrameMarks(sprite, frame, patches) {
+        var fw = frame.width, fh = frame.height;
+        var bmp = new Bitmap(fw, fh);
+        var ctx = bmp._context;
+        var alpha = frameAlpha(sprite, frame);
+        var bounds = alphaBounds(alpha, fw, fh);
+        var placed = [];
+        if (!ctx) return { bitmap: bmp, bounds: bounds, placed: placed };
         for (var i = 0; i < patches.length; i++) {
-            var p = patches[i];
-            // Cartoon burn mark: jagged starburst OUTLINE only,
-            // center left unfilled, no gradient. A broken inner
-            // jagged arc plus ash-gray flecks on the edge sell the
-            // scorch without dimming the sprite underneath.
-            var spikes = 9 + Math.floor(Math.random() * 5);
-            var rot = Math.random() * Math.PI * 2;
+            var def = patches[i];
+            var anchor = snapOpaque(alpha, fw, fh,
+                Math.round(def.u * fw), Math.round(def.v * fh));
+            if (!anchor) continue;
+            var p = { x: anchor.x, y: anchor.y, r: def.r };
+            placed.push(p);
             ctx.strokeStyle = 'rgba(' + CONFIG.scorchColor + ',0.92)';
             ctx.lineWidth = 2;
             ctx.lineJoin = 'miter';
             ctx.beginPath();
-            for (var k = 0; k <= spikes * 2; k++) {
-                var ang = rot + (k / (spikes * 2)) * Math.PI * 2;
-                var outer = (k % 2 === 0);
-                var rr = outer
-                    ? p.r * (0.85 + Math.random() * 0.45)
-                    : p.r * (0.38 + Math.random() * 0.22);
+            for (var k = 0; k <= def.spikes * 2; k++) {
+                var ang = def.rot + (k / (def.spikes * 2)) * Math.PI * 2;
+                var rr = def.r * def.radii[k];
                 var px = p.x + Math.cos(ang) * rr;
                 var py = p.y + Math.sin(ang) * rr * 0.88;
                 if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
             }
             ctx.closePath();
             ctx.stroke();
-            // Broken inner jagged arc (partial ring, unfilled).
             ctx.lineWidth = 1.5;
-            var arcStart = Math.random() * Math.PI * 2;
-            var arcSegs = 5 + Math.floor(Math.random() * 3);
             ctx.beginPath();
-            for (var a = 0; a <= arcSegs; a++) {
-                var aang = arcStart + (a / arcSegs) * Math.PI * 1.15;
-                var arr = p.r * (a % 2 === 0 ? 0.52 : 0.30) *
-                    (0.85 + Math.random() * 0.3);
+            for (var a = 0; a <= def.arcSegs; a++) {
+                var aang = def.arcStart + (a / def.arcSegs) * Math.PI * 1.15;
+                var arr = def.r * def.arcRadii[a];
                 var ax = p.x + Math.cos(aang) * arr;
                 var ay = p.y + Math.sin(aang) * arr * 0.88;
                 if (a === 0) ctx.moveTo(ax, ay); else ctx.lineTo(ax, ay);
             }
             ctx.stroke();
-            // Ash-gray edge flecks: tiny hard specks near spikes.
             ctx.fillStyle = 'rgba(' + CONFIG.ashColor + ',0.95)';
-            var flecks = 6 + Math.floor(Math.random() * 5);
-            for (var f = 0; f < flecks; f++) {
-                var fang = Math.random() * Math.PI * 2;
-                var fr = p.r * (0.8 + Math.random() * 0.55);
-                var fx = Math.round(p.x + Math.cos(fang) * fr);
-                var fy = Math.round(p.y + Math.sin(fang) * fr * 0.88);
-                var fs = Math.random() < 0.35 ? 2 : 1;
-                ctx.fillRect(fx, fy, fs, fs);
+            for (var f = 0; f < def.flecks.length; f++) {
+                var fleck = def.flecks[f];
+                var fx = Math.round(p.x + Math.cos(fleck.ang) *
+                    def.r * fleck.dist);
+                var fy = Math.round(p.y + Math.sin(fleck.ang) *
+                    def.r * fleck.dist * 0.88);
+                ctx.fillRect(fx, fy, fleck.size, fleck.size);
             }
         }
-
+        var src = sprite && sprite.bitmap;
         if (alpha && src && src._canvas) {
-            // Clip to the battler silhouette.
             ctx.globalCompositeOperation = 'destination-in';
             try {
                 ctx.drawImage(src._canvas,
@@ -282,7 +358,7 @@
             ctx.globalCompositeOperation = 'source-over';
         }
         if (bmp._setDirty) bmp._setDirty();
-        return { bitmap: bmp, patches: patches, bounds: bounds, fw: fw, fh: fh };
+        return { bitmap: bmp, bounds: bounds, placed: placed };
     }
 
     // ---- Residue record lifecycle ----
@@ -308,6 +384,9 @@
         }
         record.container = null;
         record.scorch = null;
+        record.sprite = null;
+        record.frameCache = {};
+        record.frameCacheOrder = [];
         record.smoke = [];
     }
 
@@ -342,15 +421,17 @@
 
         var sprite = spriteFor(scene, battler);
         if (!sprite || typeof Sprite === 'undefined') return null;
-        var built = buildScorch(sprite);
+        var patches = definePatches(sprite);
+        var frame = currentFrame(sprite);
+        var rendered = renderFrameMarks(sprite, frame, patches);
         var anchorX = sprite.anchor ? sprite.anchor.x : 0.5;
         var anchorY = sprite.anchor ? sprite.anchor.y : 1;
 
         var container = new Sprite();
-        container.x = -anchorX * built.fw;
-        container.y = -anchorY * built.fh;
+        container.x = -anchorX * frame.width;
+        container.y = -anchorY * frame.height;
 
-        var scorch = new Sprite(built.bitmap);
+        var scorch = new Sprite(rendered.bitmap);
         scorch.opacity = 0;
         container.addChild(scorch);
 
@@ -367,14 +448,21 @@
         }
         sprite.addChild(container);
 
+        var frameCache = {};
+        frameCache[frameKey(sprite, frame)] = rendered;
         var record = {
             battler: battler,
             element: element,
+            sprite: sprite,
             container: container,
             scorch: scorch,
             smoke: smoke,
-            patches: built.patches,
-            bounds: built.bounds,
+            patches: patches,
+            placed: rendered.placed,
+            bounds: rendered.bounds,
+            frameCache: frameCache,
+            frameCacheOrder: [frameKey(sprite, frame)],
+            lastFrameKey: frameKey(sprite, frame),
             remaining: CONFIG.fullFrames + CONFIG.fadeFrames,
             accelerated: false,
             age: 0,
@@ -415,6 +503,34 @@
         return true;
     }
 
+    // Swap to the cached mark bitmap for the battler's current
+    // animation frame; render+cache on first sight of a frame.
+    // Cache is bounded (idle/graze/hit/crit = 32 frames typical).
+    function syncFrameMarks(record) {
+        var sprite = record.sprite;
+        if (!sprite) return;
+        var frame = currentFrame(sprite);
+        var key = frameKey(sprite, frame);
+        if (key === record.lastFrameKey) return;
+        record.lastFrameKey = key;
+        var rendered = record.frameCache[key];
+        if (!rendered) {
+            rendered = renderFrameMarks(sprite, frame, record.patches);
+            record.frameCache[key] = rendered;
+            record.frameCacheOrder.push(key);
+            while (record.frameCacheOrder.length > 64) {
+                delete record.frameCache[record.frameCacheOrder.shift()];
+            }
+        }
+        record.scorch.bitmap = rendered.bitmap;
+        record.bounds = rendered.bounds;
+        record.placed = rendered.placed;
+        var anchorX = sprite.anchor ? sprite.anchor.x : 0.5;
+        var anchorY = sprite.anchor ? sprite.anchor.y : 1;
+        record.container.x = -anchorX * frame.width;
+        record.container.y = -anchorY * frame.height;
+    }
+
     function updateRecord(scene, record) {
         var battler = record.battler;
         if (isDead(battler) || !record.container ||
@@ -428,6 +544,7 @@
             destroyRecord(scene, record);
             return;
         }
+        syncFrameMarks(record);
         var strength = strengthOf(record);
         var fadeIn = Math.min(1, record.age / CONFIG.fadeInFrames);
         record.scorch.opacity = Math.round(
@@ -442,8 +559,10 @@
             for (var i = 0; i < record.smoke.length; i++) {
                 var w = record.smoke[i];
                 if (w.life > 0) continue;
-                var p = record.patches[
-                    Math.floor(Math.random() * record.patches.length)];
+                var placed = record.placed.length ? record.placed :
+                    [{ x: record.bounds.left, y: record.bounds.top, r: 8 }];
+                var p = placed[
+                    Math.floor(Math.random() * placed.length)];
                 var b = record.bounds;
                 var side = p.x < (b.left + b.right) / 2 ? -1 : 1;
                 // Smoke lives outside the visible silhouette: spawn
@@ -555,6 +674,8 @@
                 remaining: record.remaining,
                 strength: strengthOf(record),
                 patches: record.patches.length,
+                cachedFrames: record.frameCacheOrder.length,
+                frameKey: record.lastFrameKey,
                 accelerated: !!record.accelerated,
                 smokeActive: record.smoke.filter(function(w) {
                     return w.life > 0;
