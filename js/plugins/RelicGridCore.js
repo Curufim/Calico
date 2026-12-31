@@ -29,9 +29,12 @@
  * <RelicParam: atk+5, def+10%, mhp-2.5%>
  * <RelicSprite: filename> draws one authored sprite over the whole
  * shape instead of repeating <RelicIcon> per cell. Author it at the
- * unrotated shape box: cols*21-1 by rows*21-1 px (20px cells, 1px
- * gaps); rotation turns the sprite in 90-degree steps. A missing or
- * wrong-sized sprite falls back to the per-cell icon/color.
+ * trimmed unrotated shape size in exact cell multiples: cols*20 by
+ * rows*20 px, with no gap pixels. The renderer slices it into 20x20
+ * cells and inserts the 1px grid gaps between them, so the sprite
+ * never overlaps neighbouring cells. Rotation turns the sprite in
+ * 90-degree steps. A missing or wrong-sized sprite falls back to
+ * the per-cell icon/color.
  * Percent values are additive percentage points across active relics
  * and apply through paramRate to the stock (base + plus) value.
  */

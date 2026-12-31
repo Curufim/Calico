@@ -1119,8 +1119,28 @@
         var singularName = relic && relic.singularSprite;
         var sBmp = singularName ? loadGridBitmap(singularName) : null;
         var baseData = singularName ? getRotatedRelicOffsets(relic, 0) : null;
-        var singularW = baseData ? baseData.spanCols * pitch - GRID_CELL_GAP : 0;
-        var singularH = baseData ? baseData.spanRows * pitch - GRID_CELL_GAP : 0;
+        // Authored singular sprites are exact cell multiples
+        // (trimmed shape cols*20 by rows*20). The 1px grid gaps are
+        // inserted by the renderer when it slices the sprite into
+        // cells; they are not part of the authored image.
+        var singularCols = 0;
+        var singularRows = 0;
+        if (baseData && baseData.offsets.length) {
+            var minBaseR = baseData.offsets[0].dr;
+            var maxBaseR = baseData.offsets[0].dr;
+            var minBaseC = baseData.offsets[0].dc;
+            var maxBaseC = baseData.offsets[0].dc;
+            for (var bi = 1; bi < baseData.offsets.length; bi++) {
+                minBaseR = Math.min(minBaseR, baseData.offsets[bi].dr);
+                maxBaseR = Math.max(maxBaseR, baseData.offsets[bi].dr);
+                minBaseC = Math.min(minBaseC, baseData.offsets[bi].dc);
+                maxBaseC = Math.max(maxBaseC, baseData.offsets[bi].dc);
+            }
+            singularCols = maxBaseC - minBaseC + 1;
+            singularRows = maxBaseR - minBaseR + 1;
+        }
+        var singularW = singularCols * CELL_SPRITE_SIZE;
+        var singularH = singularRows * CELL_SPRITE_SIZE;
         var hasSingular = !!(sBmp && sBmp.isReady() &&
             sBmp.width === singularW && sBmp.height === singularH);
         if (singularName && sBmp && sBmp.isReady() && !hasSingular &&
@@ -1179,16 +1199,41 @@
         var offsets = shapeData.offsets;
 
         if (singularBmp) {
-            // One authored sprite over the whole shape. The bitmap is
-            // authored at the unrotated box; rotating about the box
-            // center maps it exactly onto the rotated box (width and
-            // height swap on odd steps, parity included).
-            ctx.save();
-            ctx.translate(boxW / 2, boxH / 2);
-            ctx.rotate((((Number(rotStep) || 0) % 4) + 4) % 4 * Math.PI / 2);
-            ctx.drawImage(singularBmp._canvas || singularBmp._image,
+            // One authored sprite over the whole shape, authored at
+            // exact 20px cell multiples with no gap pixels. Rotate
+            // in cell space first, then slice into 20x20 cells and
+            // place each cell on the 21px grid pitch. This keeps
+            // every authored pixel native, leaves the 1px gaps
+            // transparent, and prevents overlap into neighbour
+            // cells. Rotation swaps the cell counts on odd steps.
+            var rot = (((Number(rotStep) || 0) % 4) + 4) % 4;
+            var rotW = (rot % 2) ? singularBmp.height : singularBmp.width;
+            var rotH = (rot % 2) ? singularBmp.width : singularBmp.height;
+            var rotCanvas = document.createElement('canvas');
+            rotCanvas.width = rotW;
+            rotCanvas.height = rotH;
+            var rotCtx = rotCanvas.getContext('2d');
+            rotCtx.translate(rotW / 2, rotH / 2);
+            rotCtx.rotate(rot * Math.PI / 2);
+            rotCtx.drawImage(singularBmp._canvas || singularBmp._image,
                 -singularBmp.width / 2, -singularBmp.height / 2);
-            ctx.restore();
+            var minR = offsets.length ? offsets[0].dr : 0;
+            var minC = offsets.length ? offsets[0].dc : 0;
+            for (var oi = 1; oi < offsets.length; oi++) {
+                minR = Math.min(minR, offsets[oi].dr);
+                minC = Math.min(minC, offsets[oi].dc);
+            }
+            var tileCols = Math.floor(rotW / CELL_SPRITE_SIZE);
+            var tileRows = Math.floor(rotH / CELL_SPRITE_SIZE);
+            for (var tr = 0; tr < tileRows; tr++) {
+                for (var tc = 0; tc < tileCols; tc++) {
+                    ctx.drawImage(rotCanvas,
+                        tc * CELL_SPRITE_SIZE, tr * CELL_SPRITE_SIZE,
+                        CELL_SPRITE_SIZE, CELL_SPRITE_SIZE,
+                        (minC + tc) * pitch, (minR + tr) * pitch,
+                        CELL_SPRITE_SIZE, CELL_SPRITE_SIZE);
+                }
+            }
         } else if (hasIcon) {
             for (var j = 0; j < offsets.length; j++) {
                 var ix = offsets[j].dc * pitch;
