@@ -233,6 +233,13 @@
     // and stronger while casting; leading-edge glow pulses.
     // Full-charge falling particles removed (OP order).
     var ACTION_FLOW_TILE_W    = 64;
+    // action_bar_full.png visible alpha bounds inside its
+    // 128x15 canvas. Flow/glow stay inside this exact rect,
+    // intersected with the fill sprite's current clip width.
+    var ACTION_FILL_X = 7;
+    var ACTION_FILL_Y = 5;
+    var ACTION_FILL_W = 113;
+    var ACTION_FILL_H = 4;
     var ACTION_FLOW_BASE_SPEED = 0.35; // px/frame
     var ACTION_FLOW_NEAR_FULL  = 1.10; // added at ratio 1 (cubed)
     var ACTION_FLOW_CAST_MULT  = 2.2;
@@ -248,8 +255,7 @@
                 Math.PI * 2 + phase) + 1) * 0.5;
             var band = Math.pow(wave, 2.2);
             for (var y = 0; y < height; y++) {
-                var vMask = Math.sin(Math.PI *
-                    Math.max(0, Math.min(1, (y - 2) / (height - 5))));
+                var vMask = Math.sin(Math.PI * (y + 0.5) / height);
                 var i = (y * ACTION_FLOW_TILE_W + x) * 4;
                 img.data[i] = 255; img.data[i + 1] = 255;
                 img.data[i + 2] = 255;
@@ -1880,9 +1886,13 @@
             this.addChild(this._trailSprite);
             this.addChild(this._fillSprite);
             this._flowSpriteA = new TilingSprite(
-                actionFlowTile(this._barH, 0));
+                actionFlowTile(ACTION_FILL_H, 0));
             this._flowSpriteB = new TilingSprite(
-                actionFlowTile(this._barH, Math.PI));
+                actionFlowTile(ACTION_FILL_H, Math.PI));
+            this._flowSpriteA.x = ACTION_FILL_X;
+            this._flowSpriteA.y = ACTION_FILL_Y;
+            this._flowSpriteB.x = ACTION_FILL_X;
+            this._flowSpriteB.y = ACTION_FILL_Y;
             this._flowSpriteA.blendMode =
                 (window.PIXI && PIXI.BLEND_MODES) ?
                 PIXI.BLEND_MODES.ADD : 0;
@@ -1891,10 +1901,8 @@
             this._flowSpriteB.visible = false;
             this.addChild(this._flowSpriteA);
             this.addChild(this._flowSpriteB);
-            this._flowGlow = new Sprite(actionGlowBitmap(this._barH));
-            this._flowGlow.anchor.x = 0.5;
-            this._flowGlow.anchor.y = 0.5;
-            this._flowGlow.y = this._barH / 2;
+            this._flowGlow = new Sprite(actionGlowBitmap(ACTION_FILL_H));
+            this._flowGlow.y = ACTION_FILL_Y;
             this._flowGlow.blendMode = this._flowSpriteA.blendMode;
             this._flowGlow.visible = false;
             this.addChild(this._flowGlow);
@@ -2153,14 +2161,17 @@
             this._flowPhase += flowSpeed;
             var flowTint = hexToTint(
                 ACTION_SPEED_PALETTES[this._speedState][0]);
-            var flowOn = fillW > 4;
+            var visibleFillRight = Math.max(ACTION_FILL_X,
+                Math.min(fillW, ACTION_FILL_X + ACTION_FILL_W));
+            var visibleFillW = visibleFillRight - ACTION_FILL_X;
+            var flowOn = visibleFillW > 0;
             this._flowSpriteA.visible = flowOn;
             this._flowSpriteB.visible = flowOn;
             if (flowOn) {
-                this._flowSpriteA.width = fillW;
-                this._flowSpriteA.height = this._barH;
-                this._flowSpriteB.width = fillW;
-                this._flowSpriteB.height = this._barH;
+                this._flowSpriteA.width = visibleFillW;
+                this._flowSpriteA.height = ACTION_FILL_H;
+                this._flowSpriteB.width = visibleFillW;
+                this._flowSpriteB.height = ACTION_FILL_H;
                 this._flowSpriteA.origin.x = -this._flowPhase;
                 this._flowSpriteB.origin.x =
                     -this._flowPhase * 0.55 - 21;
@@ -2171,16 +2182,24 @@
             }
             this._flowGlow.visible = flowOn;
             if (flowOn) {
-                this._flowGlow.x = fillW;
+                // Glow bitmap is 18px wide with its peak at x9.
+                // Frame only the intersection with visible fill,
+                // so neither halo side spills past the fill area.
+                var glowLeft = Math.max(ACTION_FILL_X,
+                    visibleFillRight - 9);
+                this._flowGlow.setFrame(
+                    glowLeft - (visibleFillRight - 9), 0,
+                    visibleFillRight - glowLeft, ACTION_FILL_H);
+                this._flowGlow.x = glowLeft;
+                this._flowGlow.y = ACTION_FILL_Y;
                 this._flowGlow.tint = flowTint;
                 var glowPulse = 0.72 + 0.28 *
                     Math.sin(Graphics.frameCount * 0.16);
                 this._flowGlow.opacity = Math.round(
                     (casting ? 215 : 150) * glowPulse *
                     (0.45 + 0.55 * ratio));
-                var glowScale = casting ? 1.25 : 1;
-                this._flowGlow.scale.x = glowScale;
-                this._flowGlow.scale.y = glowScale;
+                this._flowGlow.scale.x = 1;
+                this._flowGlow.scale.y = 1;
             }
         }
     };

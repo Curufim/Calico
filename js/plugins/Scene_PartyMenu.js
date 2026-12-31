@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.4.1 DoctrineCore Phase 2 Scene_PartyMenu: Dedicated sprite-driven party scene with seamless drifting starfield background, 9-slice windows, tiled 3-slice buttons, breathing arrow.png tabs, 2px chasing snake focus, gold inventory cells, and full mouse support.
+ * @plugindesc v1.4.3 DoctrineCore Phase 2 Scene_PartyMenu: Dedicated sprite-driven party scene with seamless drifting starfield background, 9-slice windows, tiled 3-slice buttons, breathing arrow.png tabs, 2px chasing snake focus, gold inventory cells, and full mouse support.
  * @author
  *
  * @param Image Directory
@@ -45,6 +45,14 @@
  * FORMATION PORTRAIT: $portrait:<name> -> img/faces/<name>_mini.png;
  *   no tag -> img/faces/actor<id>_mini.png; missing mini = frame only
  *   (no fallback to the full portrait or to actor1).
+ * STATUS PORTRAITS: join order (independent of formation), fixed
+ *   slots, $portrait:<name> -> img/faces/<name>_full.png (248x248,
+ *   center 185px strip shown). Selected tab actor is full color and
+ *   in front; unselected actors are desaturated, dropped 6px and
+ *   bottom-cropped to the selected portrait's bottom edge. Glass
+ *   strip uses panel_border_001.png (img/menu/, nine-slice). HP
+ *   label left of gauge_mini_empty/hp_mini_full (90x10); MP shown
+ *   as mana_star_mini stars (no label/bar); EXP gauge 192x12.
  *
  * OPENING THE SCENE (from Event Script or JS):
  *   Scene_PartyMenu.open();
@@ -135,6 +143,33 @@
     // status widened to fill the freed gap (342 -> 400).
     var STATUS_W        = 400;
     var STATUS_H        = 248;
+    // Status portraits: 248x248 source, center 185px strip at
+    // native scale (S23). Interior crop y8..239; three fixed
+    // join-order slots overlap inside the 400px block. Selected
+    // actor renders in front/full color, others desaturate and
+    // sit 6px lower (S4/S10), cropped so every portrait ends at
+    // the selected portrait's bottom edge. Glass strip below.
+    var STATUS_PORTRAIT_SRC = 248;
+    var STATUS_PORTRAIT_W = 185;
+    var STATUS_PORTRAIT_H = 232;
+    var STATUS_PORTRAIT_CROP_X = 31;
+    var STATUS_PORTRAIT_CROP_Y = 8;
+    var STATUS_PORTRAIT_X = [8, 107, 207];
+    var STATUS_PORTRAIT_Y = 8;
+    var STATUS_PORTRAIT_BOTTOM = STATUS_PORTRAIT_Y +
+        STATUS_PORTRAIT_H; // 240, common to selected/unselected
+    var STATUS_UNSELECTED_DESAT = 0.78;
+    var STATUS_UNSELECTED_OPACITY = 178;
+    var STATUS_UNSELECTED_DROP_Y = 6;
+    var STATUS_STRIP_X = 16;
+    var STATUS_STRIP_Y = 156;
+    var STATUS_STRIP_W = 368;
+    var STATUS_STRIP_H = 80;
+    var STATUS_GAUGE_W = 90;
+    var STATUS_GAUGE_H = 10;
+    var STATUS_GAUGE_GAP = 12;
+    var STATUS_EXP_W = STATUS_GAUGE_W * 2 + STATUS_GAUGE_GAP; // 192
+    var STATUS_EXP_H = 12;
     var GRID_W          = 248;
     var GRID_H          = 248;
     var FORMATION_W     = 176;
@@ -580,13 +615,61 @@
         this._statusPanel.setSize(STATUS_W, STATUS_H);
         this._contentRoot.addChild(this._statusPanel);
 
-        this._statusContentBmp = new Bitmap(STATUS_W - 24, STATUS_H - 16);
-        this._statusContentSpr = new Sprite(this._statusContentBmp);
-        this._statusContentSpr._anchorX = rowLeft + 12;
-        this._statusContentSpr._anchorY = TOP_Y + 8;
-        this._statusContentSpr.x = rowLeft + 12;
-        this._statusContentSpr.y = TOP_Y + 8;
+        // Status content root keeps the panel-group anchor contract
+        // (open/return/popout/tab-slide move this one container).
+        this._statusContentSpr = new Sprite();
+        this._statusContentSpr._anchorX = rowLeft;
+        this._statusContentSpr._anchorY = TOP_Y;
+        this._statusContentSpr.x = rowLeft;
+        this._statusContentSpr.y = TOP_Y;
         this._contentRoot.addChild(this._statusContentSpr);
+        this._statusPortraitLayer = new Sprite();
+        this._statusContentSpr.addChild(this._statusPortraitLayer);
+        this._statusPortraitSlots = [];
+        for (var sp = 0; sp < 3; sp++) {
+            var slotSpr = new Sprite(new Bitmap(
+                STATUS_PORTRAIT_W, STATUS_PORTRAIT_H));
+            slotSpr.x = STATUS_PORTRAIT_X[sp];
+            slotSpr.y = STATUS_PORTRAIT_Y;
+            slotSpr._slotIndex = sp;
+            slotSpr._actorId = null;
+            slotSpr._sourceKey = '';
+            slotSpr._desat = 0;
+            slotSpr._targetDesat = 0;
+            slotSpr._targetOpacity = 255;
+            slotSpr._targetY = STATUS_PORTRAIT_Y;
+            this._statusPortraitSlots.push(slotSpr);
+            this._statusPortraitLayer.addChild(slotSpr);
+        }
+        this._statusInfoBmp = new Bitmap(
+            STATUS_STRIP_W, STATUS_STRIP_H);
+        this._statusInfoSpr = new Sprite(this._statusInfoBmp);
+        this._statusInfoSpr.x = STATUS_STRIP_X;
+        this._statusInfoSpr.y = STATUS_STRIP_Y;
+        this._statusContentSpr.addChild(this._statusInfoSpr);
+        this._statusSelectedId = null;
+        this._statusInfoKey = '';
+        this._statusInfoFade = 1;
+        this._statusAssets = {
+            border: loadUiBitmap('panel_border_001'),
+            gaugeEmpty: DC.skin.load(SHARED_DIR, 'gauge_mini_empty'),
+            hpFull: DC.skin.load(SHARED_DIR, 'hp_mini_full'),
+            manaStars: DC.skin.load(SHARED_DIR, 'mana_star_mini'),
+            expEmpty: DC.skin.load(SHARED_DIR, 'exp_mini_empty'),
+            expFull: DC.skin.load(SHARED_DIR, 'exp_mini_full')
+        };
+        var statusSelf = this;
+        for (var assetKey in this._statusAssets) {
+            var assetBmp = this._statusAssets[assetKey];
+            if (assetBmp && assetBmp.addLoadListener &&
+                    !assetBmp._statusRefreshListener) {
+                assetBmp._statusRefreshListener = true;
+                assetBmp.addLoadListener(function() {
+                    statusSelf._statusInfoKey = '';
+                    statusSelf._refreshStatusWindow();
+                });
+            }
+        }
 
         // Formation Window (top-middle): authored banner + one
         // repeatable well segment per member (max 3) + bottom cap.
@@ -984,7 +1067,8 @@
             }
             if (def.panel._lastDoctrineTone !== tone) {
                 def.panel._lastDoctrineTone = tone;
-                DC.state.setTone(def.content, tone);
+                DC.state.setTone(def.key === 'status' ?
+                    this._statusInfoSpr : def.content, tone);
                 if (def.key === 'item') {
                     this._setItemPreviewCoinTone(tone);
                 }
@@ -1297,18 +1381,39 @@
         return this._partyMembers();
     };
 
+    // Join order is $gameParty.allMembers() order (the _actors
+    // array), deliberately independent of formation slots.
+    Scene_PartyMenu.prototype._joinOrderMembers = function() {
+        var list = [];
+        if ($gameParty && $gameParty.allMembers) {
+            list = $gameParty.allMembers();
+        } else {
+            list = this._partyMembers();
+        }
+        return list.filter(function(a) { return !!a; }).slice(0, 3);
+    };
+
+    Scene_PartyMenu.prototype._portraitBaseName = function(actor) {
+        var name = 'actor' + (actor && actor.actorId ?
+            actor.actorId() : 1);
+        var dataActor = actor && actor.actor ? actor.actor() : null;
+        var note = dataActor && dataActor.note ?
+            String(dataActor.note) : '';
+        var match = note.match(/\$portrait\s*:\s*([^\s\r\n<>,]+)/i);
+        if (match && match[1]) {
+            name = match[1].replace(/\.png$/i, '').trim();
+        }
+        return name;
+    };
+
     // Mini portrait only: $portrait:<name> -> img/faces/<name>_mini.png;
     // no tag -> img/faces/actor<id>_mini.png. Missing mini returns a
     // zero-width bitmap and _applyFormationPortrait hides the sprite;
     // the frame still renders. No full-portrait/actor1 fallback.
     Scene_PartyMenu.prototype._resolveFormationPortrait = function(actor) {
         if (!actor) return null;
-        var name = 'actor' + (actor.actorId ? actor.actorId() : 1);
-        var dataActor = actor.actor ? actor.actor() : null;
-        var note = dataActor && dataActor.note ? String(dataActor.note) : '';
-        var match = note.match(/\$portrait\s*:\s*([^\s\r\n<>,]+)/i);
-        if (match && match[1]) name = match[1].replace(/\.png$/i, '').trim();
-        return DC.skin.load(FACE_DIR, name + '_mini');
+        return DC.skin.load(FACE_DIR,
+            this._portraitBaseName(actor) + '_mini');
     };
 
     Scene_PartyMenu.prototype._createFormationContent = function(left) {
@@ -1797,45 +1902,368 @@
             { x: row._targetX, y: row._targetY }, Math.max(0, row._slot));
     };
 
-    Scene_PartyMenu.prototype._refreshStatusWindow = function() {
-        var bmp = this._statusContentBmp;
+    Scene_PartyMenu.prototype._drawStatusPortraitSlot =
+            function(slot, actor) {
+        var bmp = slot.bitmap;
+        if (!actor) {
+            bmp.clear();
+            slot.visible = false;
+            slot._sourceKey = '';
+            return;
+        }
+        var file = this._portraitBaseName(actor) + '_full';
+        var src = DC.skin.load(FACE_DIR, file);
+        var ready = !!(src && src.isReady && src.isReady() &&
+            src.width > 0 && src.height > 0);
+        var errored = !!(src && src.isError && src.isError());
+        var key = actor.actorId() + '|' + file + '|' +
+            (ready ? src.width + 'x' + src.height :
+                (errored ? 'error' : 'loading'));
+        slot.visible = true;
+        if (slot._sourceKey === key) return;
+        slot._sourceKey = key;
         bmp.clear();
-
-        var members = this._partyMembers();
-        var activeActor = this.currentActor();
-        var focusKey = this._currentFocusKey();
-
-        bmp.fontSize = LABEL_FONT_SIZE;
-        bmp.textColor = focusKey === 'status' ? '#f7b643' : '#dde3f6';
-        bmp.drawText(activeActor ? ('Tab: ' + activeActor.name()) : 'No Party',
-            LABEL_INDENT_X - 12, LABEL_TOP_Y - 8, bmp.width - 8, LABEL_H, 'left');
-
-        var rowCount = Math.max(1, members.length);
-        var areaTop = 30;
-        var rowH = Math.floor((bmp.height - areaTop) / rowCount);
-
-        for (var i = 0; i < members.length; i++) {
-            var act = members[i];
-            var isSelected = activeActor && act.actorId() === activeActor.actorId();
-            var ry = areaTop + i * rowH;
-
-            bmp.fillRect(2, ry + 2, bmp.width - 4, Math.max(20, rowH - 4),
-                         isSelected ? 'rgba(247,182,67,0.14)' : 'rgba(38,44,73,0.45)');
-            if (isSelected) {
-                bmp.fillRect(2, ry + 2, 3, Math.max(20, rowH - 4), '#f7b643');
+        if (src && src.addLoadListener &&
+                !src._statusRefreshListener) {
+            src._statusRefreshListener = true;
+            var self = this;
+            src.addLoadListener(function() {
+                self._refreshStatusWindow();
+            });
+        }
+        if (ready) {
+            // Center strip only, native scale. Source is authored
+            // 248x248; smaller/larger sources crop from the same
+            // center without stretching (S23).
+            var cropX = Math.max(0, Math.floor(
+                (src.width - STATUS_PORTRAIT_W) * 0.5));
+            if (src.width === STATUS_PORTRAIT_SRC) {
+                cropX = STATUS_PORTRAIT_CROP_X;
             }
-
-            bmp.fontSize = 14;
-            bmp.textColor = isSelected ? '#f4f4f4' : '#7f99ad';
-            bmp.drawText(act.name(), 10, ry + 4, 180, 20, 'left');
-
-            bmp.fontSize = 13;
-            bmp.textColor = isSelected ? '#f7b643' : '#718aa0';
-            bmp.drawText('Lv.' + act.level, 196, ry + 4, 56, 20, 'left');
-
-            DC.gauge.drawMini(bmp, 11, ry + 26, act);
+            var cropW = Math.min(STATUS_PORTRAIT_W,
+                src.width - cropX);
+            var cropH = Math.min(STATUS_PORTRAIT_H,
+                src.height - STATUS_PORTRAIT_CROP_Y);
+            if (cropW > 0 && cropH > 0) {
+                bmp.blt(src, cropX, STATUS_PORTRAIT_CROP_Y,
+                    cropW, cropH,
+                    Math.floor((STATUS_PORTRAIT_W - cropW) * 0.5),
+                    0, cropW, cropH);
+            }
+        } else {
+            // Missing/loading full portrait: neutral bust
+            // silhouette, never another actor's portrait.
+            var ctx = bmp._context;
+            ctx.save();
+            ctx.fillStyle = 'rgba(51,60,87,0.55)';
+            ctx.beginPath();
+            ctx.arc(92, 82, 42, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.moveTo(28, STATUS_PORTRAIT_H);
+            ctx.quadraticCurveTo(92, 118, 157,
+                STATUS_PORTRAIT_H);
+            ctx.closePath();
+            ctx.fill();
+            ctx.restore();
         }
         bmp._setDirty();
+        // Canvas-renderer gray tone caches a toned copy of the
+        // bitmap; force it to recapture after a portrait redraw
+        // (loading placeholder -> loaded portrait) or unselected
+        // slots keep rendering the stale blank/placeholder copy.
+        if (slot._desat > 0.001) {
+            DC.state.setDesaturation(slot, 0);
+            DC.state.setDesaturation(slot, slot._desat);
+        }
+    };
+
+    Scene_PartyMenu.prototype._statusExpRatio = function(actor) {
+        if (!actor || !actor.expForLevel) return 0;
+        var level = Math.max(1, actor.level || 1);
+        var cur = actor.expForLevel(level);
+        var next = actor.expForLevel(level + 1);
+        if (!(next > cur)) return 1;
+        var exp = actor.currentExp ? actor.currentExp() :
+            (actor._exp || cur);
+        return Math.max(0, Math.min(1, (exp - cur) / (next - cur)));
+    };
+
+    // HP uses the authored mini-gauge pair at native 90x10:
+    // gauge_mini_empty plate + hp_mini_full clipped by ratio.
+    Scene_PartyMenu.prototype._drawStatusHpGauge =
+            function(bmp, x, y, ratio) {
+        var assets = this._statusAssets || {};
+        var empty = assets.gaugeEmpty;
+        ratio = Math.max(0, Math.min(1, ratio || 0));
+        if (empty && empty.isReady && empty.isReady() &&
+                empty.width > 0) {
+            bmp.blt(empty, 0, 0, STATUS_GAUGE_W, STATUS_GAUGE_H,
+                x, y, STATUS_GAUGE_W, STATUS_GAUGE_H);
+        } else {
+            bmp.fillRect(x, y, STATUS_GAUGE_W, STATUS_GAUGE_H,
+                '#29366f');
+        }
+        var fillW = Math.round(STATUS_GAUGE_W * ratio);
+        if (fillW <= 0) return;
+        var full = assets.hpFull;
+        if (full && full.isReady && full.isReady() &&
+                full.width > 0) {
+            bmp.blt(full, 0, 0, fillW, STATUS_GAUGE_H,
+                x, y, fillW, STATUS_GAUGE_H);
+        } else {
+            bmp.fillRect(x + 2, y + 2,
+                Math.max(0, fillW - 4), 6, '#38b764');
+        }
+    };
+
+    // MP has no label or bar: authored mana_star_mini cells
+    // (24x8 sheet, empty/half/full 8x8), one star per 2 MP,
+    // right-aligned inside the former MP gauge column. Pitch
+    // compresses only when more than 11 stars must fit 90px,
+    // matching DoctrineCore.drawMini.
+    Scene_PartyMenu.prototype._drawStatusManaStars =
+            function(bmp, x, y, actor) {
+        var slots = Math.max(0, Math.ceil((actor.mmp || 0) / 2));
+        if (slots <= 0) return;
+        var pitch = slots <= 11 ? 8 :
+            Math.max(4, Math.floor((STATUS_GAUGE_W - 8) /
+                (slots - 1)));
+        var startX = x + STATUS_GAUGE_W - 8 -
+            (slots - 1) * pitch;
+        var sheet = (this._statusAssets || {}).manaStars;
+        var ready = !!(sheet && sheet.isReady &&
+            sheet.isReady() && sheet.width >= 24);
+        for (var i = 0; i < slots; i++) {
+            var have = actor.mp - i * 2;
+            var state = have >= 2 ? 2 : (have >= 1 ? 1 : 0);
+            if (ready) {
+                bmp.blt(sheet, state * 8, 0, 8, 8,
+                    startX + i * pitch, y, 8, 8);
+            } else {
+                bmp.fillRect(startX + i * pitch + 2, y + 2, 4, 4,
+                    state === 2 ? '#41a6f6' :
+                    (state === 1 ? '#3b5dc9' : '#29366f'));
+            }
+        }
+    };
+
+    Scene_PartyMenu.prototype._drawStatusInfo = function(actor) {
+        var bmp = this._statusInfoBmp;
+        var assets = this._statusAssets || {};
+        bmp.clear();
+        // Glass strip: translucent navy fill under the authored
+        // panel_border_001 nine-slice (48x48, 16px slices).
+        bmp.fillRect(2, 2, STATUS_STRIP_W - 4,
+            STATUS_STRIP_H - 4, 'rgba(38,43,68,0.80)');
+        var border = assets.border;
+        if (border && border.isReady && border.isReady() &&
+                border.width > 0) {
+            DC.skin.drawNineSlice(bmp, border, 0, 0,
+                STATUS_STRIP_W, STATUS_STRIP_H, 16);
+        } else {
+            var bctx = bmp._context;
+            bctx.save();
+            bctx.strokeStyle = 'rgba(244,244,244,0.35)';
+            bctx.lineWidth = 1;
+            bctx.strokeRect(0.5, 0.5, STATUS_STRIP_W - 1,
+                STATUS_STRIP_H - 1);
+            bctx.restore();
+        }
+        if (!actor) {
+            bmp.fontSize = 15;
+            bmp.textColor = '#f4f4f4';
+            bmp.drawText('No Party', 0, 26, STATUS_STRIP_W, 22,
+                'center');
+            bmp._setDirty();
+            return;
+        }
+        var focused = this._currentFocusKey() === 'status';
+        bmp.outlineColor = 'rgba(38,43,68,0.92)';
+        bmp.outlineWidth = 2;
+        bmp.fontSize = 20;
+        bmp.textColor = focused ? '#ffcd75' : '#f4f4f4';
+        bmp.drawText(actor.name(), 24, 5, 220, 24, 'left');
+        bmp.fontSize = 15;
+        bmp.textColor = '#ffcd75';
+        bmp.drawText('LV ' + actor.level, STATUS_STRIP_W - 104,
+            8, 80, 22, 'right');
+
+        var gaugeX = Math.floor(
+            (STATUS_STRIP_W - STATUS_EXP_W) * 0.5); // 88
+        var hpX = gaugeX;
+        var mpX = gaugeX + STATUS_GAUGE_W + STATUS_GAUGE_GAP;
+        var labelY = 30;
+        var gaugeY = 42;
+        bmp.fontSize = 11;
+        bmp.textColor = '#f4f4f4';
+        bmp.drawText(Math.max(0, Math.floor(actor.hp)) + '/' +
+            Math.floor(actor.mhp), hpX + 30, labelY, 60, 12,
+            'right');
+        bmp.drawText(Math.max(0, Math.floor(actor.mp)) + '/' +
+            Math.floor(actor.mmp), mpX + 30, labelY, 60, 12,
+            'right');
+        // HP label sits left of its gauge, like EXP below.
+        bmp.textColor = '#a7f070';
+        bmp.drawText('HP', gaugeX - 36, gaugeY - 1, 32, 12,
+            'right');
+        this._drawStatusHpGauge(bmp, hpX, gaugeY,
+            actor.mhp > 0 ? actor.hp / actor.mhp : 0);
+        // No MP label/bar; mana stars occupy the MP column,
+        // vertically centered on the HP gauge row.
+        this._drawStatusManaStars(bmp, mpX, gaugeY + 1, actor);
+
+        // EXP: authored 192x12 mini gauge, exactly HP + gap + MP.
+        var expY = 58;
+        bmp.fontSize = 11;
+        bmp.textColor = '#ffcd75';
+        bmp.drawText('EXP', gaugeX - 36, expY, 32, 12, 'right');
+        var expRatio = this._statusExpRatio(actor);
+        var expEmpty = assets.expEmpty;
+        var expFull = assets.expFull;
+        if (expEmpty && expEmpty.isReady && expEmpty.isReady() &&
+                expEmpty.width > 0) {
+            bmp.blt(expEmpty, 0, 0, STATUS_EXP_W, STATUS_EXP_H,
+                gaugeX, expY, STATUS_EXP_W, STATUS_EXP_H);
+            var expFillW = Math.round(STATUS_EXP_W * expRatio);
+            if (expFillW > 0 && expFull && expFull.isReady &&
+                    expFull.isReady() && expFull.width > 0) {
+                bmp.blt(expFull, 0, 0, expFillW, STATUS_EXP_H,
+                    gaugeX, expY, expFillW, STATUS_EXP_H);
+            }
+        } else {
+            bmp.fillRect(gaugeX, expY, STATUS_EXP_W,
+                STATUS_EXP_H, '#262b44');
+            bmp.fillRect(gaugeX + 2, expY + 2,
+                Math.round((STATUS_EXP_W - 4) * expRatio),
+                STATUS_EXP_H - 4, '#94b0c2');
+        }
+        bmp._setDirty();
+    };
+
+    // Unselected portraits drop 6px for hierarchy but are
+    // frame-cropped by the same amount, so all three end at
+    // STATUS_PORTRAIT_BOTTOM exactly like the selected one,
+    // including mid-transition.
+    Scene_PartyMenu.prototype._syncStatusPortraitBottom =
+            function(slot) {
+        var h = Math.max(0, Math.min(STATUS_PORTRAIT_H,
+            STATUS_PORTRAIT_BOTTOM - slot.y));
+        if (slot._statusFrameH !== h) {
+            slot._statusFrameH = h;
+            slot.setFrame(0, 0, STATUS_PORTRAIT_W, h);
+        }
+    };
+
+    Scene_PartyMenu.prototype._refreshStatusWindow = function() {
+        if (!this._statusPortraitSlots) return;
+        var members = this._joinOrderMembers();
+        var activeActor = this.currentActor();
+        var activeId = activeActor ? activeActor.actorId() : null;
+        var positions = members.length <= 1 ? [107] :
+            (members.length === 2 ? [57, 157] :
+                STATUS_PORTRAIT_X);
+        var selectedSlot = null;
+        for (var i = 0; i < this._statusPortraitSlots.length; i++) {
+            var slot = this._statusPortraitSlots[i];
+            var actor = members[i] || null;
+            var actorId = actor ? actor.actorId() : null;
+            var selected = actorId != null && actorId === activeId;
+            if (selected) selectedSlot = slot;
+            slot.x = positions[i] != null ? positions[i] :
+                STATUS_PORTRAIT_X[i];
+            slot._targetDesat = selected ? 0 :
+                STATUS_UNSELECTED_DESAT;
+            slot._targetOpacity = selected ? 255 :
+                STATUS_UNSELECTED_OPACITY;
+            slot._targetY = STATUS_PORTRAIT_Y +
+                (selected ? 0 : STATUS_UNSELECTED_DROP_Y);
+            if (slot._actorId !== actorId) {
+                slot._actorId = actorId;
+                slot._sourceKey = '';
+                slot._desat = slot._targetDesat;
+                slot.opacity = slot._targetOpacity;
+                slot.y = slot._targetY;
+                DC.state.setDesaturation(slot, slot._desat);
+            }
+            this._drawStatusPortraitSlot(slot, actor);
+            this._syncStatusPortraitBottom(slot);
+        }
+        if (this._statusSelectedId !== activeId) {
+            this._statusSelectedId = activeId;
+            this._statusInfoFade = 0;
+            // Selected portrait in front; unselected retain join
+            // order beneath it. Reorder only on tab change (S24).
+            for (var j = 0; j < this._statusPortraitSlots.length; j++) {
+                var layerSlot = this._statusPortraitSlots[j];
+                if (layerSlot !== selectedSlot) {
+                    this._statusPortraitLayer.addChild(layerSlot);
+                }
+            }
+            if (selectedSlot) {
+                this._statusPortraitLayer.addChild(selectedSlot);
+            }
+        }
+        var assets = this._statusAssets || {};
+        var readyKey = '';
+        for (var key in assets) {
+            var asset = assets[key];
+            readyKey += (asset && asset.isReady &&
+                asset.isReady() && asset.width > 0) ? '1' : '0';
+        }
+        var infoKey = activeActor ? [
+            activeId, activeActor.name(), activeActor.level,
+            activeActor.hp, activeActor.mhp, activeActor.mp,
+            activeActor.mmp,
+            Math.round(this._statusExpRatio(activeActor) * 1000),
+            this._currentFocusKey(), readyKey
+        ].join('|') : 'none|' + readyKey;
+        if (infoKey !== this._statusInfoKey) {
+            this._statusInfoKey = infoKey;
+            this._drawStatusInfo(activeActor);
+        }
+    };
+
+    // Tab transition: desaturation/opacity/drop lerp over the
+    // standard timing family; settled state does no filter work.
+    Scene_PartyMenu.prototype._updateStatusPortraits = function() {
+        if (!this._statusPortraitSlots) return;
+        for (var i = 0; i < this._statusPortraitSlots.length; i++) {
+            var slot = this._statusPortraitSlots[i];
+            if (!slot.visible) continue;
+            var dDesat = slot._targetDesat - slot._desat;
+            if (Math.abs(dDesat) > 0.002) {
+                slot._desat += dDesat * 0.28;
+                DC.state.setDesaturation(slot, slot._desat);
+            } else if (slot._desat !== slot._targetDesat) {
+                slot._desat = slot._targetDesat;
+                DC.state.setDesaturation(slot, slot._desat);
+            }
+            slot.opacity += Math.round(
+                (slot._targetOpacity - slot.opacity) * 0.28);
+            if (Math.abs(slot._targetOpacity - slot.opacity) <= 1) {
+                slot.opacity = slot._targetOpacity;
+            }
+            slot.y += (slot._targetY - slot.y) * 0.28;
+            if (Math.abs(slot._targetY - slot.y) < 0.05) {
+                slot.y = slot._targetY;
+            }
+            this._syncStatusPortraitBottom(slot);
+        }
+        if (this._statusInfoFade < 1) {
+            this._statusInfoFade = Math.min(1,
+                this._statusInfoFade + 1 / TIME_STANDARD_FRAMES);
+            var eased = DC.motion.easeOutCubic(
+                this._statusInfoFade);
+            this._statusInfoSpr.opacity = Math.round(
+                120 + 135 * eased);
+            this._statusInfoSpr.y = STATUS_STRIP_Y +
+                Math.round((1 - eased) * 4);
+        } else if (this._statusInfoSpr.opacity !== 255 ||
+                this._statusInfoSpr.y !== STATUS_STRIP_Y) {
+            this._statusInfoSpr.opacity = 255;
+            this._statusInfoSpr.y = STATUS_STRIP_Y;
+        }
     };
 
     Scene_PartyMenu.prototype._refreshGridPreview = function() {
@@ -2859,6 +3287,7 @@
 
         if (this._pixieBlock) this._pixieBlock.update();
         this._updateWindowPopoutsAndDimming();
+        this._updateStatusPortraits();
         this._updateFormationRows();
         this._updateArrowsAndButtons();
         this._updateSnakeCursor();
