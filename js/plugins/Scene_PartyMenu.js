@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.4.6 DoctrineCore Phase 2 Scene_PartyMenu: Dedicated sprite-driven party scene with seamless drifting starfield background, 9-slice windows, tiled 3-slice buttons, breathing arrow.png tabs, 2px chasing snake focus, gold inventory cells, and full mouse support.
+ * @plugindesc v1.4.7 DoctrineCore Phase 2 Scene_PartyMenu: Dedicated sprite-driven party scene with seamless drifting starfield background, 9-slice windows, tiled 3-slice buttons, breathing arrow.png tabs, 2px chasing snake focus, gold inventory cells, and full mouse support.
  * @author
  *
  * @param Image Directory
@@ -49,7 +49,11 @@
  *   slots, $portrait:<name> -> img/faces/<name>_full.png (248x248,
  *   center 185px strip shown). Selected tab actor is full color and
  *   in front; unselected actors are desaturated, dropped 6px and
- *   bottom-cropped to the selected portrait's bottom edge. Glass
+ *   bottom-cropped to the selected portrait's bottom edge.
+ *   Selected portrait carries an element rim light behind it
+ *   ($element:fire|water|earth or $fire/$water/$earth in actor
+ *   or class notes; gold fallback). HP <= 30% desaturates and
+ *   red-pulses; dead actors render full grayscale. Glass
  *   strip uses panel_border_001.png (img/menu/, nine-slice). HP
  *   label left of gauge_mini_empty/hp_mini_full (90x10); MP shown
  *   as mana_star_mini stars (no label/bar); EXP gauge 192x12.
@@ -160,6 +164,14 @@
     var STATUS_PORTRAIT_BOTTOM = STATUS_PORTRAIT_Y +
         STATUS_PORTRAIT_H; // 240, common to selected/unselected
     var STATUS_UNSELECTED_DESAT = 0.78;
+    var STATUS_LOW_HP_RATIO = 0.30;
+    var STATUS_LOW_HP_DESAT = 0.45;
+    var STATUS_RIM_PAD = 6;
+    var STATUS_RIM_OPACITY = 175;
+    var STATUS_ELEMENT_COLORS = {
+        fire: '#ef7d57', water: '#41a6f6', earth: '#38b764'
+    };
+    var STATUS_RIM_FALLBACK = '#ffcd75';
     var STATUS_UNSELECTED_OPACITY = 178;
     var STATUS_UNSELECTED_DROP_Y = 6;
     var STATUS_STRIP_X = 16;
@@ -662,8 +674,33 @@
             slotSpr._targetDesat = 0;
             slotSpr._targetOpacity = 255;
             slotSpr._targetY = STATUS_PORTRAIT_Y;
+            slotSpr._selected = false;
+            slotSpr._hpState = 'normal';
+            slotSpr._rimColor = STATUS_RIM_FALLBACK;
+            // Rim light: cached alpha-silhouette glow rendered
+            // behind the selected portrait (sibling, synced in
+            // _updateStatusPortraits).
+            var rimSpr = new Sprite(new Bitmap(
+                STATUS_PORTRAIT_W + STATUS_RIM_PAD * 2,
+                STATUS_PORTRAIT_H + STATUS_RIM_PAD * 2));
+            rimSpr.opacity = 0;
+            rimSpr.visible = false;
+            rimSpr.blendMode = (window.PIXI &&
+                PIXI.BLEND_MODES) ? PIXI.BLEND_MODES.ADD : 0;
+            slotSpr._rimSpr = rimSpr;
+            // Low-HP red pulse: additive copy of the portrait
+            // bitmap, tinted red, opacity pulsed per frame.
+            var pulseSpr = new Sprite(slotSpr.bitmap);
+            pulseSpr.tint = 0xb13e53;
+            pulseSpr.opacity = 0;
+            pulseSpr.visible = false;
+            pulseSpr.blendMode = (window.PIXI &&
+                PIXI.BLEND_MODES) ? PIXI.BLEND_MODES.ADD : 0;
+            slotSpr._pulseSpr = pulseSpr;
             this._statusPortraitSlots.push(slotSpr);
+            this._statusPortraitLayer.addChild(rimSpr);
             this._statusPortraitLayer.addChild(slotSpr);
+            this._statusPortraitLayer.addChild(pulseSpr);
         }
         this._statusInfoBmp = new Bitmap(
             STATUS_STRIP_W, STATUS_STRIP_H);
@@ -1915,12 +1952,70 @@
             { x: row._targetX, y: row._targetY }, Math.max(0, row._slot));
     };
 
+    // Element for the selected portrait rim light: actor note
+    // first, then class note; $element:<name> or shorthand
+    // $fire/$water/$earth. No tag = gold fallback.
+    Scene_PartyMenu.prototype._statusElementColor =
+            function(actor) {
+        var notes = [];
+        if (actor) {
+            var data = actor.actor ? actor.actor() : null;
+            if (data && data.note) notes.push(data.note);
+            var cls = actor.currentClass ?
+                actor.currentClass() : null;
+            if (cls && cls.note) notes.push(cls.note);
+        }
+        for (var i = 0; i < notes.length; i++) {
+            var m = notes[i].match(
+                /\$element\s*:\s*(fire|water|earth)/i) ||
+                notes[i].match(/\$(fire|water|earth)\b/i);
+            if (m) {
+                return STATUS_ELEMENT_COLORS[
+                    m[1].toLowerCase()];
+            }
+        }
+        return STATUS_RIM_FALLBACK;
+    };
+
+    // Rim bitmap: portrait alpha silhouette dilated by ring
+    // offsets, filled with the element color, interior punched
+    // out so only the edge halo remains. Built once per source
+    // redraw (S24), never per frame.
+    Scene_PartyMenu.prototype._drawStatusRim = function(slot) {
+        var rimBmp = slot._rimSpr.bitmap;
+        var src = slot.bitmap;
+        rimBmp.clear();
+        var ctx = rimBmp._context;
+        ctx.save();
+        var radii = [3, 2, 1];
+        for (var r = 0; r < radii.length; r++) {
+            for (var a = 0; a < 16; a++) {
+                var ang = a * Math.PI / 8;
+                ctx.drawImage(src._canvas,
+                    STATUS_RIM_PAD +
+                        Math.round(Math.cos(ang) * radii[r]),
+                    STATUS_RIM_PAD +
+                        Math.round(Math.sin(ang) * radii[r]));
+            }
+        }
+        ctx.globalCompositeOperation = 'source-in';
+        ctx.fillStyle = slot._rimColor;
+        ctx.fillRect(0, 0, rimBmp.width, rimBmp.height);
+        ctx.globalCompositeOperation = 'destination-out';
+        ctx.drawImage(src._canvas,
+            STATUS_RIM_PAD, STATUS_RIM_PAD);
+        ctx.restore();
+        rimBmp._setDirty();
+    };
+
     Scene_PartyMenu.prototype._drawStatusPortraitSlot =
             function(slot, actor) {
         var bmp = slot.bitmap;
         if (!actor) {
             bmp.clear();
             slot.visible = false;
+            slot._rimSpr.visible = false;
+            slot._pulseSpr.visible = false;
             slot._sourceKey = '';
             return;
         }
@@ -1929,7 +2024,9 @@
         var ready = !!(src && src.isReady && src.isReady() &&
             src.width > 0 && src.height > 0);
         var errored = !!(src && src.isError && src.isError());
+        slot._rimColor = this._statusElementColor(actor);
         var key = actor.actorId() + '|' + file + '|' +
+            slot._rimColor + '|' +
             (ready ? src.width + 'x' + src.height :
                 (errored ? 'error' : 'loading'));
         slot.visible = true;
@@ -1981,6 +2078,7 @@
             ctx.restore();
         }
         bmp._setDirty();
+        this._drawStatusRim(slot);
         // Canvas-renderer gray tone caches a toned copy of the
         // bitmap; force it to recapture after a portrait redraw
         // (loading placeholder -> loaded portrait) or unselected
@@ -2165,6 +2263,11 @@
         if (slot._statusFrameH !== h) {
             slot._statusFrameH = h;
             slot.setFrame(0, 0, STATUS_PORTRAIT_W, h);
+            slot._pulseSpr.setFrame(0, 0,
+                STATUS_PORTRAIT_W, h);
+            slot._rimSpr.setFrame(0, 0,
+                STATUS_PORTRAIT_W + STATUS_RIM_PAD * 2,
+                h + STATUS_RIM_PAD * 2);
         }
     };
 
@@ -2183,10 +2286,21 @@
             var actorId = actor ? actor.actorId() : null;
             var selected = actorId != null && actorId === activeId;
             if (selected) selectedSlot = slot;
+            slot._selected = selected;
+            var hpRatio = actor && actor.mhp > 0 ?
+                actor.hp / actor.mhp : 1;
+            slot._hpState = !actor ? 'normal' :
+                ((actor.isDead && actor.isDead()) ||
+                    actor.hp <= 0) ? 'dead' :
+                (hpRatio <= STATUS_LOW_HP_RATIO ? 'low' :
+                    'normal');
             slot.x = positions[i] != null ? positions[i] :
                 STATUS_PORTRAIT_X[i];
-            slot._targetDesat = selected ? 0 :
-                STATUS_UNSELECTED_DESAT;
+            slot._targetDesat = slot._hpState === 'dead' ? 1 :
+                Math.max(selected ? 0 :
+                    STATUS_UNSELECTED_DESAT,
+                    slot._hpState === 'low' ?
+                        STATUS_LOW_HP_DESAT : 0);
             slot._targetOpacity = selected ? 255 :
                 STATUS_UNSELECTED_OPACITY;
             slot._targetY = STATUS_PORTRAIT_Y +
@@ -2205,8 +2319,18 @@
         if (this._statusSelectedId !== activeId) {
             this._statusSelectedId = activeId;
             this._statusInfoFade = 0;
-            // Selected portrait in front; unselected retain join
-            // order beneath it. Reorder only on tab change (S24).
+        }
+        // Layer order: unselected portraits (join order), rim
+        // glow, selected portrait, low-HP pulse overlays.
+        // Reorder only when selection/HP-state signature changes
+        // (S24), never per frame.
+        var layerKey = String(activeId);
+        for (var k = 0; k < this._statusPortraitSlots.length; k++) {
+            layerKey += '|' +
+                this._statusPortraitSlots[k]._hpState;
+        }
+        if (layerKey !== this._statusLayerKey) {
+            this._statusLayerKey = layerKey;
             for (var j = 0; j < this._statusPortraitSlots.length; j++) {
                 var layerSlot = this._statusPortraitSlots[j];
                 if (layerSlot !== selectedSlot) {
@@ -2214,7 +2338,13 @@
                 }
             }
             if (selectedSlot) {
+                this._statusPortraitLayer.addChild(
+                    selectedSlot._rimSpr);
                 this._statusPortraitLayer.addChild(selectedSlot);
+            }
+            for (var p = 0; p < this._statusPortraitSlots.length; p++) {
+                this._statusPortraitLayer.addChild(
+                    this._statusPortraitSlots[p]._pulseSpr);
             }
         }
         var assets = this._statusAssets || {};
@@ -2271,6 +2401,35 @@
                 slot.y = slot._targetY;
             }
             this._syncStatusPortraitBottom(slot);
+            // Rim glow follows the selected portrait; opacity
+            // lerps in/out on tab change with a slow breathe.
+            var rim = slot._rimSpr;
+            rim.x = slot.x - STATUS_RIM_PAD;
+            rim.y = slot.y - STATUS_RIM_PAD;
+            var rimTarget = slot._selected ?
+                (slot._hpState === 'dead' ?
+                    STATUS_RIM_OPACITY * 0.35 :
+                    STATUS_RIM_OPACITY) : 0;
+            rim.opacity += Math.round(
+                (rimTarget - rim.opacity) * 0.22);
+            if (Math.abs(rimTarget - rim.opacity) <= 1) {
+                rim.opacity = rimTarget;
+            }
+            rim.visible = rim.opacity > 1;
+            // Low-HP red pulse; dead/normal stay dark.
+            var pulse = slot._pulseSpr;
+            pulse.x = slot.x;
+            pulse.y = slot.y;
+            if (slot._hpState === 'low') {
+                var wave = 0.5 + 0.5 * Math.sin(
+                    Graphics.frameCount * 0.11 +
+                    slot._slotIndex * 1.7);
+                pulse.opacity = Math.round(24 + 44 * wave);
+                pulse.visible = true;
+            } else {
+                pulse.opacity = 0;
+                pulse.visible = false;
+            }
         }
         if (this._statusInfoFade < 1) {
             this._statusInfoFade = Math.min(1,
