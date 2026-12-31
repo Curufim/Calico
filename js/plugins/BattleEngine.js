@@ -881,8 +881,12 @@
             if (target.hasFled && target.hasFled()) continue;
             var spr = scene._spriteFor ? scene._spriteFor(target) : null;
             if (!spr) continue;
+            var bounds = window.DoctrineCore && DoctrineCore.anchor ?
+                DoctrineCore.anchor.battlerBounds(spr) : null;
             window.ParticlePresets.spawn('helix_rise', spr.x, spr.y, {
-                space: 'screen'
+                space: 'screen',
+                absorbX: bounds ? bounds.centerX : spr.x,
+                absorbY: bounds ? bounds.centerY : spr.y - 64
             });
         }
     }

@@ -55,19 +55,19 @@
  * helix_rise is a sequenced preset (manual, plus BattleEngine
  * skill hookup via the $helix_rise skill note tag): two
  * green lines (#38b764 / #a7f070) draw upward from opposite sides
- * of a 128px-wide base as a narrowing double helix, touch at the
- * top 168px above the spawn point after 120f, and burst into 24
- * motes that fall ~84px (+-14px jitter) at varying per-mote
- * speeds (fall duration 0.62..1.00 of the 64f fall phase) at
- * full opacity, then fade out over the remaining burst frames
- * (216f total). The
+ * of a 128px-wide base as a narrowing double helix built from
+ * quadratic Bezier spans, touch at the top 144px above the spawn
+ * point after 120f, and burst into 24 motes. The motes flare
+ * outward, curve back along quadratic Bezier paths into the
+ * battler center, shrink, and are absorbed there (216f total).
+ * The
  * bottom end of each line trails off snake-style, fading through
  * white (#f4f4f4) to transparent as the lines lengthen; the
  * touch explosion fades both lines out completely. Rendered
  * line core tapers ~4.5px at the base to ~1.5px at the touch
  * point (preferred thinner read; see helix_segment note in
  * spawnHelixRise). x/y is the base center; the touch point is
- * x, y-168. A soft Ice5 chime marks the touch (maxConcurrent
+ * x, y-144. A soft Ice5 chime marks the touch (maxConcurrent
  * 2); audio:false silences it.
  * See ParticlesTutorial.txt helix_rise section for options.
  *
@@ -454,7 +454,7 @@
                 audio:{spawn:'Absorb1',volume:60,pitch:112,cooldown:0,maxConcurrent:2}},
             // Sequenced in spawnHelixRise; registers name/list and
             // base config for validation. 216f total (120f rise +
-            // 96f mote explosion), 168px tall, 128px base diameter.
+            // 96f mote explosion), 144px tall, 128px base diameter.
             helix_rise: {images:['helix_segment','mote','mote_a','mote_b','glow'],
                 layer:'overlay',space:'world',blend:'add',interval:999,
                 burstCount:1,duration:216,maxParticles:180,life:216,
@@ -2555,17 +2555,17 @@
     // helix_rise (manual preset; BattleEngine also spawns it on
     // each target of a $helix_rise-tagged skill). Timeline at the
     // default 216f: 0-120 two lines draw upward as a narrowing
-    // double helix (128px base diameter -> 0 at the top, 168px
+    // double helix (128px base diameter -> 0 at the top, 144px
     // tall, rendered core ~4.5px at the base tapering to ~1.5px
     // at the touch; nominal thick calibration 9 -> 3 below), the bottom
     // end trailing off through white to transparent snake-style;
-    // at 120 the lines touch at (x, y-168), a soft chime sounds,
+    // at 120 the lines touch at (x, y-144), a soft chime sounds,
     // 24 motes burst radially, and both lines fade out completely
-    // over the first 16f of the explosion. Motes then fall ~84px
-    // (+-14px) at varying per-mote speeds (fall duration
-    // 0.62..1.00 of the 64f fall phase) at full opacity before
-    // fading out over their remaining burst frames (still
-    // sinking slowly), every mote reaching zero by 216.
+    // over the first 16f of the explosion. Each line is sampled
+    // from chained quadratic Bezier spans. Motes flare outward,
+    // then follow quadratic Bezier paths into the battler center
+    // (opts.absorbX/absorbY; default x, y-64), shrinking and
+    // fading only as they are absorbed, all by 216.
     // opts.duration scales the whole timeline keeping the
     // 120/96 rise/explosion split.
     var _helixSeq = 0;
@@ -2628,13 +2628,13 @@
         var duration = Math.round(laserClamp(opts.duration, 30, 600, 216));
         var rise = Math.max(10, Math.round(duration * 120 / 216));
         var burst = Math.max(10, duration - rise);
-        // Nominal mote fall/fade split inside the burst phase:
-        // fall ~84px at full opacity over up to moteFall frames
-        // (64f of the default 96f burst; per-mote duration varies
-        // 0.62..1.00 of it), then fade over the remaining frames.
-        var moteFall = Math.max(1, Math.round(burst * 2 / 3));
-        var moteFade = Math.max(1, burst - moteFall);
-        var height = laserClamp(opts.height, 48, 480, 168);
+        // Mote burst/absorb split inside the burst phase: a short
+        // outward flare, then quadratic Bezier travel into the
+        // battler center. Per-mote arrival varies inside the
+        // absorb phase; no mote outlives the burst.
+        var moteFlare = Math.max(1, Math.round(burst * 0.30));
+        var moteAbsorb = Math.max(1, burst - moteFlare);
+        var height = laserClamp(opts.height, 48, 480, 144);
         var width = laserClamp(opts.width, 24, 384, 128);
         var turns = laserClamp(opts.turns, 0.5, 6, 2);
         var space = opts.space;
@@ -2659,6 +2659,10 @@
         var tag = 'particlepreset:helix_rise:' + (++_helixSeq) +
             ':' + Math.floor(Math.random() * 1000000000);
         var touchX = x, touchY = y - height;
+        var absorbX = laserFinite(opts.absorbX) ?
+            Number(opts.absorbX) : x;
+        var absorbY = laserFinite(opts.absorbY) ?
+            Number(opts.absorbY) : y - 64;
         // N76: no blanket +14f tail. Each particle class carries
         // only its visible life (lines/flash below, motes and the
         // conductor end exactly at duration; the core conductor
@@ -2688,13 +2692,64 @@
         // exactly at (touchX, touchY); the sin term squashes the
         // orbit vertically for a shallow 3D read. At s=0 the two
         // phases sit at x-width/2 and x+width/2 (128px diameter).
-        function helixPoint(s, phase) {
+        function helixControl(s, phase) {
             var r = (width / 2) * (1 - s);
             var ang = phase + turns * Math.PI * 2 * s;
             return {
                 x: x + Math.cos(ang) * r,
                 y: y - height * s + Math.sin(ang) * r * 0.16
             };
+        }
+        // Quadratic Bezier line construction (doctrine A26):
+        // helix samples are control points; spans join consecutive
+        // control-point midpoints, so the drawn line is a chain of
+        // quadratic Bezier curves with continuous tangents.
+        function quadraticPoint(a, c, b, t) {
+            var u = 1 - t;
+            return {
+                x: u * u * a.x + 2 * u * t * c.x + t * t * b.x,
+                y: u * u * a.y + 2 * u * t * c.y + t * t * b.y
+            };
+        }
+        function quadraticTangent(a, c, b, t) {
+            return {
+                x: 2 * (1 - t) * (c.x - a.x) + 2 * t * (b.x - c.x),
+                y: 2 * (1 - t) * (c.y - a.y) + 2 * t * (b.y - c.y)
+            };
+        }
+        function helixPoint(s, phase) {
+            if (s >= 1) {
+                var end = helixControl(1, phase);
+                var near = helixControl(0.99, phase);
+                end.tangent = {x:end.x - near.x, y:end.y - near.y};
+                return end;
+            }
+            if (s <= 0) {
+                var start = helixControl(0, phase);
+                var next = helixControl(0.01, phase);
+                start.tangent = {x:next.x - start.x,
+                    y:next.y - start.y};
+                return start;
+            }
+            var span = 1 / Math.max(8, Math.round(turns * 12));
+            var k = Math.max(0, Math.min(
+                Math.ceil(1 / span) - 1, Math.floor(s / span)));
+            var s0 = k * span, s1 = Math.min(1, s0 + span);
+            var c = helixControl((s0 + s1) / 2, phase);
+            var a = (s0 <= 0) ? helixControl(0, phase) : (function() {
+                var p0 = helixControl(Math.max(0, s0 - span / 2), phase);
+                var p1 = helixControl(Math.min(1, s0 + span / 2), phase);
+                return {x:(p0.x + p1.x) / 2, y:(p0.y + p1.y) / 2};
+            })();
+            var b = (s1 >= 1) ? helixControl(1, phase) : (function() {
+                var p0 = helixControl(Math.max(0, s1 - span / 2), phase);
+                var p1 = helixControl(Math.min(1, s1 + span / 2), phase);
+                return {x:(p0.x + p1.x) / 2, y:(p0.y + p1.y) / 2};
+            })();
+            var t = s1 > s0 ? (s - s0) / (s1 - s0) : 0;
+            var pt = quadraticPoint(a, c, b, t);
+            pt.tangent = quadraticTangent(a, c, b, t);
+            return pt;
         }
         // Head height fraction over the rise: mild acceleration
         // into the touch so the meeting reads as an impact.
@@ -2712,11 +2767,10 @@
                 (function(i) {
                     var s = segCount === 1 ? 0 : i / (segCount - 1);
                     var pt = helixPoint(s, phase);
-                    var pa = helixPoint(Math.max(0, s - 0.01), phase);
-                    var pb = helixPoint(Math.min(1, s + 0.01), phase);
-                    var rot = Math.atan2(pb.y - pa.y, pb.x - pa.x);
-                    var segLen = Math.sqrt(Math.pow(pb.x - pa.x, 2) +
-                        Math.pow(pb.y - pa.y, 2)) / 0.02 / segCount;
+                    var rot = Math.atan2(pt.tangent.y, pt.tangent.x);
+                    var segLen = Math.sqrt(
+                        pt.tangent.x * pt.tangent.x +
+                        pt.tangent.y * pt.tangent.y) / segCount;
                     // Nominal calibration only: rendered core
                     // reads ~thick/2 (4.5px base -> 1.5px touch).
                     var thick = 9 + (3 - 9) * s;
@@ -2783,36 +2837,41 @@
             }
         });
         // Explosion: 24 motes burst radially from the touch point,
-        // fall ~84px at full opacity, then fade out while still
-        // sinking slowly. Analytic path from age, frame-rate
-        // independent. The radial y-offset decays to zero as the
-        // fall completes. Per-mote fall distance jitters +-14px
-        // around 84px AND per-mote fall duration varies over
-        // 0.62..1.00 of the fall phase (OP doto order), so motes
-        // fall at genuinely varying speeds and start fading at
-        // varied times and heights, not one line. Total duration,
-        // handle and onComplete timing are unchanged: every mote
-        // finishes fading by the burst end (N76; the spawn delay
-        // no longer pushes the last motes past completion).
+        // flare outward briefly, then curve along quadratic Bezier
+        // paths into the battler center and are absorbed: each
+        // mote shrinks and fades only in its final approach, at a
+        // per-mote arrival time, instead of fading in place.
         var moteCount = Math.round(laserClamp(opts.motes, 4, 64, 24));
-        var moteFallDistances = [];
-        var moteFallDurations = [];
+        var moteAbsorbDurations = [];
         for (var m = 0; m < moteCount; m++) {
             (function(m) {
                 var ang = (m / moteCount) * Math.PI * 2 + rnd() * 0.5;
-                var speed = 1.1 + rnd() * 1.7;
-                var vx = Math.cos(ang) * speed;
-                var vy = Math.sin(ang) * speed * 0.8 - 0.35;
+                var flareDist = 34 + rnd() * 30;
                 var size = 0.42 + rnd() * 0.26;
                 var color = (m % 4 === 0) ? white :
                     ((m % 2) ? primary : secondary);
                 var delay = Math.floor(rnd() * 4);
-                var fallDist = 84 + (rnd() * 28 - 14);
-                var fallDur = Math.max(1,
-                    moteFall * (0.62 + rnd() * 0.38));
-                var fadeDur = Math.max(1, burst - delay - fallDur);
-                moteFallDistances.push(fallDist);
-                moteFallDurations.push(fallDur);
+                var flareDur = Math.max(1,
+                    moteFlare * (0.72 + rnd() * 0.28));
+                var absorbDur = Math.max(1, Math.min(
+                    burst - delay - flareDur,
+                    moteAbsorb * (0.68 + rnd() * 0.32)));
+                moteAbsorbDurations.push(absorbDur);
+                var start = {x:touchX, y:touchY};
+                var flare = {
+                    x: touchX + Math.cos(ang) * flareDist,
+                    y: touchY + Math.sin(ang) * flareDist * 0.72 - 8
+                };
+                // Control point continues the outward flare past its
+                // endpoint, bowed sideways, so absorption curves in
+                // instead of reversing along a straight line.
+                var control = {
+                    x: flare.x + Math.cos(ang) * 22 -
+                        Math.sin(ang) * (10 + rnd() * 14),
+                    y: flare.y + Math.sin(ang) * 16 +
+                        Math.cos(ang) * (10 + rnd() * 14)
+                };
+                var center = {x:absorbX, y:absorbY};
                 add({
                     image: (m % 3 === 0) ? 'mote' :
                         ((m % 3 === 1) ? 'mote_a' : 'mote_b'),
@@ -2820,30 +2879,40 @@
                     scaleStart: size, scaleEnd: size,
                     onUpdate: function(p) {
                         var age = p.age - rise - delay;
-                        if (age < 0 || age > burst - delay) {
+                        var total = flareDur + absorbDur;
+                        if (age < 0 || age > total) {
                             p.opacity = 0; return;
                         }
-                        var fallT = clamp01(age / fallDur);
-                        var fadeT = clamp01((age - fallDur) / fadeDur);
-                        // Damped radial travel; radial y decays out
-                        // as the jittered ~84px fall (gravity-eased)
-                        // completes.
-                        var damp = (1 - Math.pow(0.94, age)) / 0.06;
-                        p.x = touchX + vx * damp;
-                        p.y = touchY + vy * damp * (1 - fallT) +
-                            fallDist * Math.pow(fallT, 1.35) +
-                            14 * fadeT * fadeT;
+                        var pt, absorbT = 0;
+                        if (age <= flareDur) {
+                            var ft = clamp01(age / flareDur);
+                            var fe = 1 - Math.pow(1 - ft, 2);
+                            pt = {
+                                x: start.x + (flare.x - start.x) * fe,
+                                y: start.y + (flare.y - start.y) * fe
+                            };
+                        } else {
+                            absorbT = clamp01(
+                                (age - flareDur) / absorbDur);
+                            // Ease-in travel: motes accelerate into
+                            // the center as they are absorbed.
+                            var at = absorbT * absorbT *
+                                (3 - 2 * absorbT);
+                            pt = quadraticPoint(
+                                flare, control, center, at);
+                        }
+                        p.x = pt.x; p.y = pt.y;
                         p.rotation = ang;
-                        var t = Math.min(1, (age + delay) / burst);
-                        var sc = size * (1.25 - 0.55 * t);
+                        var shrink = 1 - 0.78 *
+                            Math.pow(absorbT, 2.2);
+                        var sc = size * 1.18 * shrink;
                         p.startScaleX = p.endScaleX = sc;
                         p.startScaleY = p.endScaleY = sc;
                         p.tint = color;
-                        // Full opacity through the fall; fade
-                        // only after it completes.
+                        var absorbFade = absorbT <= 0.72 ? 1 :
+                            Math.pow(1 - (absorbT - 0.72) / 0.28, 0.8);
                         p.opacity = Math.round(240 *
-                            Math.min(1, age / 3 + 0.25) *
-                            Math.pow(1 - fadeT, 0.8));
+                            Math.min(1, age / 3 + 0.25) * absorbFade);
                     }
                 });
             })(m);
@@ -2887,9 +2956,10 @@
             name: 'helix_rise', tag: tag, userTag: userTag,
             particles: particles,
             conductor: conductor, duration: duration, rise: rise,
-            burst: burst, moteFall: moteFall, moteFade: moteFade,
-            moteFallDistances: moteFallDistances,
-            moteFallDurations: moteFallDurations,
+            burst: burst, moteFlare: moteFlare,
+            moteAbsorb: moteAbsorb,
+            moteAbsorbDurations: moteAbsorbDurations,
+            absorb: {x:absorbX, y:absorbY},
             height: height, width: width,
             touch: {x: touchX, y: touchY},
             getParticles: function() { return particles.slice(); },
