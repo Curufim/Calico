@@ -27,6 +27,11 @@
  *
  * Relic stat tags accept flat and percent values, for example:
  * <RelicParam: atk+5, def+10%, mhp-2.5%>
+ * <RelicSprite: filename> draws one authored sprite over the whole
+ * shape instead of repeating <RelicIcon> per cell. Author it at the
+ * unrotated shape box: cols*21-1 by rows*21-1 px (20px cells, 1px
+ * gaps); rotation turns the sprite in 90-degree steps. A missing or
+ * wrong-sized sprite falls back to the per-cell icon/color.
  * Percent values are additive percentage points across active relics
  * and apply through paramRate to the stock (base + plus) value.
  */
@@ -387,6 +392,7 @@
             itemId: itemId,
             rotatable: true,
             icon: '',
+            singularSprite: '',
             color: '#f7b643',
             params: { mhp: 0, mmp: 0, atk: 0, def: 0, mat: 0, mdf: 0, agi: 0, luk: 0 },
             paramPercents: { mhp: 0, mmp: 0, atk: 0, def: 0, mat: 0, mdf: 0, agi: 0, luk: 0 },
@@ -409,6 +415,11 @@
         var iconMatch = note.match(/<RelicIcon:\s*([^>\r\n]+)>/i) || note.match(/<relicIcon:\s*([^>\r\n]+)>/i);
         if (iconMatch) {
             meta.icon = iconMatch[1].replace(/\.png$/i, '').trim();
+        }
+
+        var spriteMatch = note.match(/<RelicSprite:\s*([^>\r\n]+)>/i);
+        if (spriteMatch) {
+            meta.singularSprite = spriteMatch[1].replace(/\.png$/i, '').trim();
         }
 
         var colorMatch = note.match(/<RelicColor:\s*([^>\r\n]+)>/i) || note.match(/<relicColor:\s*([^>\r\n]+)>/i);
@@ -970,6 +981,7 @@
                 gridRow: inst.row,
                 gridCol: inst.col,
                 icon: eqMeta.icon,
+                singularSprite: eqMeta.singularSprite,
                 color: eqMeta.color,
                 equipped: true
             });
@@ -995,6 +1007,7 @@
                         shape: baseShape,
                         rotation: 0,
                         icon: meta.icon,
+                    singularSprite: meta.singularSprite,
                         color: meta.color,
                         equipped: false
                     });

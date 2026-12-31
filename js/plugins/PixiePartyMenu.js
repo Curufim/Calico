@@ -24,7 +24,9 @@
  * Allocation-driven tier unlocks flash white, pop, and reveal
  * color from desaturation; relocks quickly dim/desaturate.
  * Fully socketing tier 3 pulses the whole element segment
- * from the pie center outward, with a delayed echo.
+ * from the pie center outward, with a delayed echo. While it
+ * remains full, a softer, slower ambient version repeats
+ * occasionally; removing any point stops it immediately.
  * Element glyphs overlay their authored outer-annulus marks;
  * pixie_glyph_glow strength follows element tier 1/2/3.
  *
@@ -71,6 +73,12 @@
         fire: { x: 26.75, y: 14.25 }
     };
     var GEM_PARTICLE_COUNTS = [0, 3, 3, 3];
+    var COMPLETION_PULSE_DURATION = 48;
+    var COMPLETION_PULSE_ECHO_DELAY = 12;
+    var AMBIENT_PULSE_DURATION = 180;
+    var AMBIENT_PULSE_PEAK_OPACITY = 72;
+    var AMBIENT_PULSE_MIN_DELAY = 300;
+    var AMBIENT_PULSE_MAX_DELAY = 600;
     // Baked glyph terminals in the authored tier-3 sprites,
     // relative to the shared 416x416 pie center.
     var GLYPH_POSITIONS = {
@@ -691,12 +699,23 @@
                 pulse.blendMode = 1;
                 pulse.visible = false;
                 pulse.opacity = 0;
-                pulse._delay = pulseIndex * 12;
+                pulse._delay = pulseIndex *
+                    COMPLETION_PULSE_ECHO_DELAY;
                 pulses.push(pulse);
                 this.root.addChild(pulse);
             }
+            var ambient = new Sprite(
+                completionPulseBitmap(element));
+            ambient.anchor.x = 0.5;
+            ambient.anchor.y = 0.5;
+            ambient.blendMode = 1;
+            ambient.visible = false;
+            ambient.opacity = 0;
+            this.root.addChild(ambient);
             this._completionPulses[element] = {
-                frame: -1, duration: 48, sprites: pulses
+                frame: -1, duration: COMPLETION_PULSE_DURATION,
+                sprites: pulses, ambientSprite: ambient,
+                ambientFrame: -1, ambientDelay: -1
             };
         }
         this.glyphSprites = {};
@@ -838,7 +857,48 @@
         var pulse = this._completionPulses[element];
         if (!pulse || !this._unlocked) return;
         pulse.frame = 0;
+        this._stopAmbientPulse(pulse, true);
         this._applyCompletionPulse(pulse);
+    };
+
+    PixiePie.prototype._scheduleAmbientPulse = function(pulse) {
+        var span = AMBIENT_PULSE_MAX_DELAY -
+            AMBIENT_PULSE_MIN_DELAY;
+        pulse.ambientFrame = -1;
+        pulse.ambientDelay = AMBIENT_PULSE_MIN_DELAY +
+            Math.floor(Math.random() * (span + 1));
+    };
+
+    PixiePie.prototype._stopAmbientPulse = function(pulse,
+            reschedule) {
+        pulse.ambientFrame = -1;
+        pulse.ambientDelay = -1;
+        pulse.ambientSprite.visible = false;
+        pulse.ambientSprite.opacity = 0;
+        pulse.ambientSprite.scale.x = 1;
+        pulse.ambientSprite.scale.y = 1;
+        if (reschedule) this._scheduleAmbientPulse(pulse);
+    };
+
+    PixiePie.prototype._applyAmbientPulse = function(pulse) {
+        var sprite = pulse.ambientSprite;
+        if (pulse.ambientFrame < 0 ||
+                pulse.ambientFrame >= AMBIENT_PULSE_DURATION) {
+            sprite.visible = false;
+            sprite.opacity = 0;
+            return;
+        }
+        var progress = pulse.ambientFrame /
+            AMBIENT_PULSE_DURATION;
+        // Slow ease across the whole segment; the sine
+        // envelope keeps both ends fully soft.
+        var eased = progress * progress * (3 - 2 * progress);
+        var scale = 0.52 + eased * 0.50;
+        sprite.visible = true;
+        sprite.scale.x = scale;
+        sprite.scale.y = scale;
+        sprite.opacity = Math.round(AMBIENT_PULSE_PEAK_OPACITY *
+            Math.sin(progress * Math.PI));
     };
 
     PixiePie.prototype._applyCompletionPulse = function(pulse) {
@@ -863,20 +923,54 @@
 
     PixiePie.prototype._updateCompletionPulses = function() {
         for (var i = 0; i < ELEMENTS.length; i++) {
-            var pulse = this._completionPulses[ELEMENTS[i]];
-            if (!pulse || pulse.frame < 0) continue;
-            pulse.frame++;
-            if (pulse.frame >= pulse.duration + 12) {
-                pulse.frame = -1;
-                for (var j = 0; j < pulse.sprites.length; j++) {
-                    pulse.sprites[j].visible = false;
-                    pulse.sprites[j].opacity = 0;
-                    pulse.sprites[j].scale.x = 1;
-                    pulse.sprites[j].scale.y = 1;
+            var element = ELEMENTS[i];
+            var pulse = this._completionPulses[element];
+            if (!pulse) continue;
+            if (pulse.frame >= 0) {
+                pulse.frame++;
+                if (pulse.frame >= pulse.duration +
+                        COMPLETION_PULSE_ECHO_DELAY) {
+                    pulse.frame = -1;
+                    for (var j = 0; j < pulse.sprites.length;
+                            j++) {
+                        pulse.sprites[j].visible = false;
+                        pulse.sprites[j].opacity = 0;
+                        pulse.sprites[j].scale.x = 1;
+                        pulse.sprites[j].scale.y = 1;
+                    }
+                } else {
+                    this._applyCompletionPulse(pulse);
+                }
+            }
+            var complete = this._unlocked &&
+                this._points[element] >= 6;
+            if (!complete) {
+                if (pulse.ambientFrame >= 0 ||
+                        pulse.ambientDelay >= 0) {
+                    this._stopAmbientPulse(pulse, false);
                 }
                 continue;
             }
-            this._applyCompletionPulse(pulse);
+            // The allocation pulse owns the segment first;
+            // ambient timing starts only after it settles.
+            if (pulse.frame >= 0) continue;
+            if (pulse.ambientFrame >= 0) {
+                pulse.ambientFrame++;
+                if (pulse.ambientFrame >=
+                        AMBIENT_PULSE_DURATION) {
+                    this._stopAmbientPulse(pulse, true);
+                } else {
+                    this._applyAmbientPulse(pulse);
+                }
+            } else if (pulse.ambientDelay > 0) {
+                pulse.ambientDelay--;
+            } else if (pulse.ambientDelay === 0) {
+                pulse.ambientDelay = -1;
+                pulse.ambientFrame = 0;
+                this._applyAmbientPulse(pulse);
+            } else {
+                this._scheduleAmbientPulse(pulse);
+            }
         }
     };
 
@@ -1017,9 +1111,16 @@
         this._unlocked = !!unlocked;
         for (var p = 0; p < ELEMENTS.length; p++) {
             var pulseElement = ELEMENTS[p];
-            if (unlocked && points[pulseElement] >= 6) continue;
             var pulse = this._completionPulses[pulseElement];
+            if (unlocked && points[pulseElement] >= 6) {
+                if (pulse.frame < 0 && pulse.ambientFrame < 0 &&
+                        pulse.ambientDelay < 0) {
+                    this._scheduleAmbientPulse(pulse);
+                }
+                continue;
+            }
             pulse.frame = -1;
+            this._stopAmbientPulse(pulse, false);
             for (var s = 0; s < pulse.sprites.length; s++) {
                 pulse.sprites[s].visible = false;
                 pulse.sprites[s].opacity = 0;

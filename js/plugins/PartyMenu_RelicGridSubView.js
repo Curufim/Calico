@@ -1053,6 +1053,7 @@
     // Sprite_RelicBlockPiece – Icon-or-Color, Fixed Grey State & Pivot
     // ================================================================
     function Sprite_RelicBlockPiece() { this.initialize.apply(this, arguments); }
+    Sprite_RelicBlockPiece._singularWarned = {};
     Sprite_RelicBlockPiece.prototype = Object.create(Sprite.prototype);
     Sprite_RelicBlockPiece.prototype.constructor = Sprite_RelicBlockPiece;
 
@@ -1115,6 +1116,20 @@
         var iconName = relic && (relic.icon || relic.sprite);
         var iBmp = iconName ? loadGridBitmap(iconName) : null;
         var hasIcon = !!(iBmp && iBmp.isReady() && iBmp.width > 0 && iBmp.height > 0);
+        var singularName = relic && relic.singularSprite;
+        var sBmp = singularName ? loadGridBitmap(singularName) : null;
+        var baseData = singularName ? getRotatedRelicOffsets(relic, 0) : null;
+        var singularW = baseData ? baseData.spanCols * pitch - GRID_CELL_GAP : 0;
+        var singularH = baseData ? baseData.spanRows * pitch - GRID_CELL_GAP : 0;
+        var hasSingular = !!(sBmp && sBmp.isReady() &&
+            sBmp.width === singularW && sBmp.height === singularH);
+        if (singularName && sBmp && sBmp.isReady() && !hasSingular &&
+                !Sprite_RelicBlockPiece._singularWarned[singularName]) {
+            Sprite_RelicBlockPiece._singularWarned[singularName] = true;
+            console.warn('[RelicGrid] RelicSprite "' + singularName + '" is ' +
+                sBmp.width + 'x' + sBmp.height + ', expected ' +
+                singularW + 'x' + singularH + '; using per-cell fallback.');
+        }
 
         var sig = [
             relic && (relic.id || relic.instanceId || relic.itemId) ? (relic.id || relic.instanceId || relic.itemId) : 'rel',
@@ -1124,12 +1139,12 @@
             this._isGhost ? 1 : 0,
             isValidPlacement === false ? 0 : 1,
             drawDot ? 1 : 0,
-            hasIcon ? ('icon:' + String(iconName)) : ('color:' + String(relic && relic.color ? relic.color : '#f7b643'))
+            hasSingular ? ('singular:' + String(singularName)) : hasIcon ? ('icon:' + String(iconName)) : ('color:' + String(relic && relic.color ? relic.color : '#f7b643'))
         ].join('|');
 
         if (sig !== this._sig) {
             this._sig = sig;
-            this._rebuildBitmap(relic, shapeData, boxW, boxH, this._isGhost, isValidPlacement, drawDot, hasIcon, iBmp);
+            this._rebuildBitmap(relic, shapeData, boxW, boxH, this._isGhost, isValidPlacement, drawDot, hasIcon, iBmp, rotStep || 0, hasSingular ? sBmp : null);
         }
 
         // N13: fixed_locked piece uses the exact cell tone target:
@@ -1157,13 +1172,24 @@
         }
     };
 
-    Sprite_RelicBlockPiece.prototype._rebuildBitmap = function(relic, shapeData, boxW, boxH, isGhost, isValidPlacement, drawDot, hasIcon, iBmp) {
+    Sprite_RelicBlockPiece.prototype._rebuildBitmap = function(relic, shapeData, boxW, boxH, isGhost, isValidPlacement, drawDot, hasIcon, iBmp, rotStep, singularBmp) {
         var bmp = new Bitmap(boxW, boxH);
         var ctx = bmp._context;
         var pitch = CELL_SPRITE_SIZE + GRID_CELL_GAP;
         var offsets = shapeData.offsets;
 
-        if (hasIcon) {
+        if (singularBmp) {
+            // One authored sprite over the whole shape. The bitmap is
+            // authored at the unrotated box; rotating about the box
+            // center maps it exactly onto the rotated box (width and
+            // height swap on odd steps, parity included).
+            ctx.save();
+            ctx.translate(boxW / 2, boxH / 2);
+            ctx.rotate((((Number(rotStep) || 0) % 4) + 4) % 4 * Math.PI / 2);
+            ctx.drawImage(singularBmp._canvas || singularBmp._image,
+                -singularBmp.width / 2, -singularBmp.height / 2);
+            ctx.restore();
+        } else if (hasIcon) {
             for (var j = 0; j < offsets.length; j++) {
                 var ix = offsets[j].dc * pitch;
                 var iy = offsets[j].dr * pitch;
@@ -1754,6 +1780,7 @@
                 shape: baseShape,
                 rotation: fDef.rotStep || 0,
                 icon: meta.icon || '',
+                singularSprite: meta.singularSprite || '',
                 color: meta.color || '#f7b643',
                 minR: minR,
                 minC: minC,
@@ -2423,6 +2450,7 @@
                 shape: relObj.shape,
                 rotation: relObj.rotation || 0,
                 icon: relObj.icon,
+                singularSprite: relObj.singularSprite,
                 color: relObj.color,
                 minR: b.minR,
                 minC: b.minC,
