@@ -25,9 +25,10 @@
  * Elements, point slots, and tiers:
  *   water = healing, earth = utility, fire = offensive.
  *   Every point occupies one slot. Tier 1 has 1 slot, tier 2 has
- *   2 slots, and tier 3 has 3 slots. Slots fill sequentially from
- *   the center outward: tier 2 opens only after tier 1 is full,
- *   and tier 3 opens only after tier 2 is full. A tier is reached
+ *   2 slots, and tier 3 has 3 slots. Tier 2 opens only after
+ *   tier 1 is full, and tier 3 opens only after tier 2 is full;
+ *   inside an unlocked tier sockets fill freely in any order.
+ *   Exact socket layout persists in state.sockets. A tier is reached
  *   when its ring is full, at cumulative points 1 / 3 / 6; partial
  *   points in the next ring still count as allocated points.
  *   Earned points start at 1, cap at 10, and cannot fill every
@@ -87,7 +88,7 @@
  *   PixieCore.canAllocate(element) / allocate(element) (one point)
  *   PixieCore.canDeallocate(element) / deallocate(element) (one point)
  *   PixieCore.resetAllocation()
- *   PixieCore.applyPointAllocation(points, lastElement)
+ *   PixieCore.applyPointAllocation(points, lastElement, sockets)
  *   PixieCore.applyAllocation(tiers, lastElement) (legacy tiers)
  *   PixieCore.dominantElement() / spriteVariant() / spriteName()
  *   PixieCore.lastAllocatedElement()
@@ -137,6 +138,11 @@
             unlocked: false,
             pointsEarned: 1,
             points: { water: 1, earth: 0, fire: 0 },
+            sockets: {
+                water: [true, false, false, false, false, false],
+                earth: [false, false, false, false, false, false],
+                fire: [false, false, false, false, false, false]
+            },
             charges: { water: 0, earth: 0, fire: 0 },
             cooldowns: { water: 0, earth: 0, fire: 0 },
             cooldownFresh: { water: false, earth: false, fire: false },
@@ -169,6 +175,54 @@
             earth: tierForPoints(points.earth),
             fire: tierForPoints(points.fire)
         };
+    }
+
+    function socketsForPoints(points) {
+        var result = {};
+        for (var i = 0; i < ELEMENTS.length; i++) {
+            var element = ELEMENTS[i];
+            var count = clampInt(points && points[element], 0,
+                MAX_ELEMENT_POINTS, 0);
+            result[element] = [];
+            for (var j = 0; j < MAX_ELEMENT_POINTS; j++) {
+                result[element].push(j < count);
+            }
+        }
+        return result;
+    }
+
+    function normalizeSockets(raw, points) {
+        var fallback = socketsForPoints(points);
+        if (!raw || typeof raw !== 'object') return fallback;
+        var result = {};
+        for (var i = 0; i < ELEMENTS.length; i++) {
+            var element = ELEMENTS[i];
+            var source = raw[element];
+            if (!Array.isArray(source)) return fallback;
+            var sockets = [];
+            var count = 0;
+            for (var j = 0; j < MAX_ELEMENT_POINTS; j++) {
+                sockets.push(!!source[j]);
+                if (sockets[j]) count++;
+            }
+            // Free order is valid only inside an unlocked tier:
+            // tier 2 requires tier 1, tier 3 requires both tier-2
+            // sockets. Invalid/corrupt layouts degrade to the
+            // sequential layout for the same point count.
+            if (count !== clampInt(points[element], 0,
+                    MAX_ELEMENT_POINTS, 0) ||
+                    ((sockets[1] || sockets[2]) && !sockets[0]) ||
+                    ((sockets[3] || sockets[4] || sockets[5]) &&
+                        !(sockets[1] && sockets[2]))) {
+                return fallback;
+            }
+            result[element] = sockets;
+        }
+        return result;
+    }
+
+    function cloneSockets(sockets, points) {
+        return normalizeSockets(sockets, points);
     }
 
     function sanitizeState(raw) {
@@ -229,6 +283,7 @@
                 }
             }
         }
+        state.sockets = normalizeSockets(raw.sockets, state.points);
         state.lastAllocatedElement =
             normalizeElement(raw.lastAllocatedElement) || 'water';
         state.lastAction = normalizeElement(raw.lastAction) ||
@@ -430,6 +485,19 @@
             var key = normalizeElement(element);
             if (!this.canAllocate(key)) return false;
             _state.points[key]++;
+            _state.sockets = normalizeSockets(_state.sockets,
+                { water: key === 'water' ? _state.points.water - 1 :
+                    _state.points.water,
+                  earth: key === 'earth' ? _state.points.earth - 1 :
+                    _state.points.earth,
+                  fire: key === 'fire' ? _state.points.fire - 1 :
+                    _state.points.fire });
+            for (var i = 0; i < MAX_ELEMENT_POINTS; i++) {
+                if (!_state.sockets[key][i]) {
+                    _state.sockets[key][i] = true;
+                    break;
+                }
+            }
             _state.lastAllocatedElement = key;
             return true;
         },
@@ -443,6 +511,12 @@
         deallocate: function(element) {
             var key = normalizeElement(element);
             if (!this.canDeallocate(key)) return false;
+            for (var i = MAX_ELEMENT_POINTS - 1; i >= 0; i--) {
+                if (_state.sockets[key][i]) {
+                    _state.sockets[key][i] = false;
+                    break;
+                }
+            }
             _state.points[key]--;
             if (_state.points[key] <= 0) {
                 _state.charges[key] = 0;
@@ -454,10 +528,11 @@
         resetAllocation: function() {
             if (inBattle()) return false;
             _state.points = { water: 0, earth: 0, fire: 0 };
+            _state.sockets = socketsForPoints(_state.points);
             this.resetBattleState();
             return true;
         },
-        applyPointAllocation: function(points, lastAllocatedElement) {
+        applyPointAllocation: function(points, lastAllocatedElement, sockets) {
             if (inBattle() || !points || typeof points !== 'object') {
                 return false;
             }
@@ -478,6 +553,7 @@
                 }
             }
             _state.points = next;
+            _state.sockets = normalizeSockets(sockets, next);
             _state.lastAllocatedElement =
                 normalizeElement(lastAllocatedElement) ||
                 _state.lastAllocatedElement || 'water';
@@ -490,6 +566,9 @@
                 earth: TIER_COSTS[clampInt(tiers.earth, 0, 3, 0)],
                 fire: TIER_COSTS[clampInt(tiers.fire, 0, 3, 0)]
             }, lastAllocatedElement);
+        },
+        sockets: function() {
+            return cloneSockets(_state.sockets, _state.points);
         },
         lastAllocatedElement: function() {
             return _state.lastAllocatedElement || 'water';

@@ -17,10 +17,10 @@
  * value is the yellow available-point count at the exact center.
  *
  * In the allocation subview the center gems are tier 1. Point
- * slots then fill sequentially outward: tier 2 = 2 square
- * slots, tier 3 = 3 five-point-diamond slots. All allocated
- * tiers use the element-tinted pixie_gemstone.png. The next
- * sequential socket is available; later sockets are locked.
+ * tier 2 has 2 square slots and tier 3 has 3 five-point-
+ * diamond slots. All allocated tiers use the element-tinted
+ * pixie_gemstone.png. Once unlocked, a tier's empty sockets
+ * can be filled freely in any order by clicking them.
  * Allocation-driven tier unlocks flash white, pop, and reveal
  * color from desaturation; relocks quickly dim/desaturate.
  * Element glyphs overlay their authored outer-annulus marks;
@@ -38,8 +38,8 @@
  * Locked tier sprites are dimmed/desaturated by transform.
  * Water/earth/fire gems occupy the top/lower-left/lower-right
  * sockets as the tier-1 point in the subview.
- * The grayscale gem is tinted by element. Glow, inner highlight,
- * and particle speed/intensity scale with the element tier.
+ * The grayscale gem is tinted by element. Placed-gem glow, highlight, and motes stay at fixed
+ * level-1 strength at every tier.
  * Missing art uses procedural socket/gem fallbacks.
  */
 
@@ -68,7 +68,7 @@
         earth: { x: -27, y: 14.25 },
         fire: { x: 26.75, y: 14.25 }
     };
-    var GEM_PARTICLE_COUNTS = [0, 3, 5, 8];
+    var GEM_PARTICLE_COUNTS = [0, 3, 3, 3];
     // Baked glyph terminals in the authored tier-3 sprites,
     // relative to the shared 416x416 pie center.
     var GLYPH_POSITIONS = {
@@ -162,6 +162,52 @@
         return 'water';
     }
 
+    function socketIndex(tier, slotIndex) {
+        return TIER_COSTS[tier - 1] + slotIndex;
+    }
+
+    function socketsForPoints(points) {
+        points = clonePoints(points);
+        var result = {};
+        for (var i = 0; i < ELEMENTS.length; i++) {
+            var element = ELEMENTS[i];
+            result[element] = [];
+            for (var j = 0; j < 6; j++) {
+                result[element].push(j < points[element]);
+            }
+        }
+        return result;
+    }
+
+    function cloneSockets(sockets, points) {
+        points = clonePoints(points);
+        var fallback = socketsForPoints(points);
+        if (!sockets || typeof sockets !== 'object') return fallback;
+        var result = {};
+        for (var i = 0; i < ELEMENTS.length; i++) {
+            var element = ELEMENTS[i];
+            var source = sockets[element];
+            if (!Array.isArray(source)) return fallback;
+            var copy = [];
+            var count = 0;
+            for (var j = 0; j < 6; j++) {
+                copy.push(!!source[j]);
+                if (copy[j]) count++;
+            }
+            if (count !== points[element] ||
+                    ((copy[1] || copy[2]) && !copy[0]) ||
+                    ((copy[3] || copy[4] || copy[5]) &&
+                        !(copy[1] && copy[2]))) return fallback;
+            result[element] = copy;
+        }
+        return result;
+    }
+
+    function tierUnlocked(points, element, tier) {
+        return tier <= 1 ||
+            clonePoints(points)[element] >= TIER_COSTS[tier - 1];
+    }
+
     function shapePath(ctx, tier, cx, cy, radius) {
         var i, angle, x, y;
         ctx.beginPath();
@@ -198,14 +244,14 @@
     }
 
     function slotState(points, pointsAvailable, element, tier, slotIndex,
-            unlocked) {
+            unlocked, sockets) {
         if (!unlocked) return 'locked';
-        var allocated = clonePoints(points)[element];
-        var slotPoint = TIER_COSTS[tier - 1] + slotIndex + 1;
-        if (slotPoint <= allocated) return 'allocated';
-        if (slotPoint === allocated + 1 && pointsAvailable > 0) {
-            return 'available';
+        var layout = cloneSockets(sockets, points);
+        if (layout[element][socketIndex(tier, slotIndex)]) {
+            return 'allocated';
         }
+        if (tierUnlocked(points, element, tier) &&
+                pointsAvailable > 0) return 'available';
         return 'locked';
     }
 
@@ -356,7 +402,7 @@
     }
 
     function drawSockets(ctx, cx, cy, radii, sizes, points,
-            pointsAvailable, unlocked, highlight, hidden) {
+            pointsAvailable, unlocked, highlight, hidden, sockets) {
         if (!unlocked) return;
         for (var e = 0; e < ELEMENTS.length; e++) {
             var element = ELEMENTS[e];
@@ -366,7 +412,7 @@
                     var pos = slotPosition(cx, cy, element, tier, slot,
                         radii);
                     var state = slotState(points, pointsAvailable,
-                        element, tier, slot, unlocked);
+                        element, tier, slot, unlocked, sockets);
                     if (hidden && hidden.element === element &&
                             hidden.tier === tier &&
                             hidden.slot === slot) continue;
@@ -383,7 +429,7 @@
     }
 
     function drawAuthoredSockets(ctx, cx, cy, radii, points,
-            pointsAvailable, unlocked, highlight, hidden) {
+            pointsAvailable, unlocked, highlight, hidden, sockets) {
         if (!unlocked) return;
         for (var e = 0; e < ELEMENTS.length; e++) {
             var element = ELEMENTS[e];
@@ -394,7 +440,7 @@
                     var pos = slotPosition(cx, cy, element, tier,
                         slot, radii);
                     var state = slotState(points, pointsAvailable,
-                        element, tier, slot, unlocked);
+                        element, tier, slot, unlocked, sockets);
                     if (hidden && hidden.element === element &&
                             hidden.tier === tier &&
                             hidden.slot === slot) continue;
@@ -535,6 +581,29 @@
         return bitmapReady(pointBitmap());
     }
 
+    function pointCanvas(desaturated) {
+        if (!pointReady()) return null;
+        if (!desaturated) return pointBitmap()._canvas;
+        if (_assetCache.pointGray) return _assetCache.pointGray;
+        var canvas = document.createElement('canvas');
+        canvas.width = 32;
+        canvas.height = 32;
+        var ctx = canvas.getContext('2d');
+        ctx.drawImage(pointBitmap()._canvas, 0, 0, 32, 32);
+        var image = ctx.getImageData(0, 0, 32, 32);
+        var data = image.data;
+        for (var i = 0; i < data.length; i += 4) {
+            var gray = Math.round(data[i] * 0.299 +
+                data[i + 1] * 0.587 + data[i + 2] * 0.114);
+            data[i] = gray;
+            data[i + 1] = gray;
+            data[i + 2] = gray;
+        }
+        ctx.putImageData(image, 0, 0);
+        _assetCache.pointGray = canvas;
+        return canvas;
+    }
+
     function glyphBitmap(element) {
         return pieBitmap('glyph:' + element,
             'img/menu/pixie_glyph_' + element + '.png');
@@ -572,7 +641,44 @@
         this._glowActive = false;
         this._glowOffsetY = 0;
         this._points = { water: 0, earth: 0, fire: 0 };
+        this._sockets = socketsForPoints(this._points);
         this._unlocked = false;
+        this._moteTick = 0;
+        this._gemMotes = [];
+        if (!_assetCache.particle) {
+            _assetCache.particle = radialBitmap(8, [
+                [0, 'rgba(244,244,244,1)'],
+                [0.45, 'rgba(244,244,244,0.55)'],
+                [1, 'rgba(244,244,244,0)']
+            ]);
+        }
+        for (tier = 2; tier <= 3; tier++) {
+            for (i = 0; i < ELEMENTS.length; i++) {
+                element = ELEMENTS[i];
+                for (var slot = 0; slot < TIER_SLOT_COUNTS[tier];
+                        slot++) {
+                    var motePos = slotPosition(0, 0, element, tier,
+                        slot, [0, 0, 96, 160]);
+                    var moteEntry = {
+                        element: element, tier: tier, slot: slot,
+                        x: motePos.x, y: motePos.y, particles: []
+                    };
+                    for (var p = 0; p < GEM_PARTICLE_COUNTS[1]; p++) {
+                        var mote = new Sprite(_assetCache.particle);
+                        mote.anchor.x = 0.5;
+                        mote.anchor.y = 0.5;
+                        mote.tint = ELEMENT_INFO[element].lightTint;
+                        mote.blendMode = 1;
+                        mote.visible = false;
+                        mote._seed = p * 2.39996 +
+                            ELEMENT_INFO[element].phase + slot;
+                        moteEntry.particles.push(mote);
+                        this.root.addChild(mote);
+                    }
+                    this._gemMotes.push(moteEntry);
+                }
+            }
+        }
         for (i = 0; i < ELEMENTS.length; i++) {
             element = ELEMENTS[i];
             sprite = new Sprite(glyphBitmap(element));
@@ -619,6 +725,8 @@
                 this._applyBaseTransform(sprite);
             }
         }
+        this._moteTick++;
+        this._updateGemMotes();
         if (this._glowActive) this._positionGlyphGlow();
         return changed;
     };
@@ -687,6 +795,35 @@
         sprite.scale.y = scale;
         if (sprite.setColorTone) {
             sprite.setColorTone([tone, tone, tone, gray]);
+        }
+    };
+
+    PixiePie.prototype._updateGemMotes = function() {
+        for (var i = 0; i < this._gemMotes.length; i++) {
+            var entry = this._gemMotes[i];
+            var active = this._unlocked &&
+                this._sockets[entry.element][
+                    socketIndex(entry.tier, entry.slot)];
+            for (var j = 0; j < entry.particles.length; j++) {
+                var particle = entry.particles[j];
+                particle.visible = !!active;
+                if (!active) continue;
+                var angle = particle._seed + this._moteTick * 0.030 *
+                    (j % 2 ? -1 : 1);
+                var radiusX = 6 + (j % 4) * 2.5;
+                var radiusY = 4 + (j % 3) * 2.5;
+                particle.x = entry.x + Math.cos(angle) * radiusX;
+                particle.y = entry.y + Math.sin(angle) * radiusY -
+                    ((this._moteTick * 0.11 + j * 3.5) % 9) + 4.5;
+                var scale = 0.55 +
+                    Math.sin(this._moteTick * 0.08 +
+                    particle._seed) * 0.08;
+                particle.scale.x = scale;
+                particle.scale.y = scale;
+                particle.opacity = Math.round(130 +
+                    Math.sin(this._moteTick * 0.075 +
+                    particle._seed) * 26);
+            }
         }
     };
 
@@ -762,9 +899,10 @@
         if (this._glowActive) this._positionGlyphGlow();
     };
 
-    PixiePie.prototype.refresh = function(points, unlocked) {
+    PixiePie.prototype.refresh = function(points, unlocked, sockets) {
         points = clonePoints(points);
         this._points = points;
+        this._sockets = cloneSockets(sockets, points);
         this._unlocked = !!unlocked;
         this._setTransform(this.sprites['1'], true, unlocked);
         for (var tier = 2; tier <= 3; tier++) {
@@ -799,6 +937,7 @@
             }
         }
         this._syncGlyphGlow();
+        this._updateGemMotes();
         this.ready();
     };
 
@@ -1058,58 +1197,51 @@
                 entry.placementGlow.visible = false;
             }
 
-            var pulse = Math.sin(this.tick *
-                (0.025 + tier * 0.018) + info.phase);
-            var gemPulse = 1 + pulse * 0.008 * tier;
+            var pulse = Math.sin(this.tick * 0.043 + info.phase);
+            var gemPulse = 1 + pulse * 0.008;
             var squash = entry.placementGlowFrames > 14 ?
                 (entry.placementGlowFrames - 14) / 4 : 0;
             entry.gem.y = center.y + entry.placementOffsetY;
             entry.gem.scale.x = gemPulse * (1 + squash * 0.12);
             entry.gem.scale.y = gemPulse * (1 - squash * 0.10);
-            entry.gem.opacity = 225 + tier * 10;
+            entry.gem.opacity = 235;
 
-            var glowScale = 0.96 + tier * 0.10 +
-                pulse * 0.035 * tier;
+            var glowScale = 1.06 + pulse * 0.035;
             entry.glow.scale.x = glowScale;
             entry.glow.scale.y = glowScale;
-            entry.glow.opacity = Math.round(42 + tier * 34 +
-                pulse * (6 + tier * 5));
+            entry.glow.opacity = Math.round(76 + pulse * 11);
 
-            var highlightAngle = this.tick *
-                (0.012 + tier * 0.011) + info.phase;
+            var highlightAngle = this.tick * 0.023 + info.phase;
             entry.highlight.x = center.x +
                 Math.cos(highlightAngle) * 6.5;
             entry.highlight.y = center.y - 2 +
                 Math.sin(highlightAngle) * 4.5;
-            var highlightScale = 0.52 + tier * 0.13 +
-                pulse * 0.035 * tier;
+            var highlightScale = 0.65 + pulse * 0.035;
             entry.highlight.scale.x = highlightScale;
             entry.highlight.scale.y = highlightScale;
-            entry.highlight.opacity = Math.round(74 + tier * 42 +
-                pulse * (8 + tier * 6));
+            entry.highlight.opacity = Math.round(116 + pulse * 14);
 
-            var count = GEM_PARTICLE_COUNTS[tier];
+            var count = GEM_PARTICLE_COUNTS[1];
             for (var j = 0; j < entry.particles.length; j++) {
                 var particle = entry.particles[j];
                 particle.visible = j < count;
                 if (!particle.visible) continue;
-                var angle = particle._seed + this.tick *
-                    (0.016 + tier * 0.014) *
+                var angle = particle._seed + this.tick * 0.030 *
                     (j % 2 ? -1 : 1);
                 var radiusX = 6 + (j % 4) * 2.5;
                 var radiusY = 4 + (j % 3) * 2.5;
                 particle.x = center.x + Math.cos(angle) * radiusX;
                 particle.y = center.y + Math.sin(angle) * radiusY -
-                    ((this.tick * (0.06 + tier * 0.05) +
+                    ((this.tick * 0.11 +
                     j * 3.5) % 9) + 4.5;
-                var particleScale = 0.42 + tier * 0.13 +
+                var particleScale = 0.55 +
                     Math.sin(this.tick * 0.08 + particle._seed) *
                     0.08;
                 particle.scale.x = particleScale;
                 particle.scale.y = particleScale;
-                particle.opacity = Math.round(92 + tier * 38 +
-                    Math.sin(this.tick * (0.05 + tier * 0.025) +
-                    particle._seed) * (18 + tier * 8));
+                particle.opacity = Math.round(130 +
+                    Math.sin(this.tick * 0.075 +
+                    particle._seed) * 26);
             }
         }
     };
@@ -1266,6 +1398,7 @@
         createPie: function() { return new PixiePie(); },
         PixiePie: PixiePie,
         pointBitmap: pointBitmap,
+        pointCanvas: pointCanvas,
         pointReady: pointReady,
         gemReady: gemReady,
         tintedGemCanvas: tintedGemCanvas,
@@ -1277,6 +1410,10 @@
         TIER_SLOT_COUNTS: TIER_SLOT_COUNTS.slice(),
         SOCKET_CENTERS: SOCKET_CENTERS,
         clonePoints: clonePoints,
+        cloneSockets: cloneSockets,
+        socketsForPoints: socketsForPoints,
+        socketIndex: socketIndex,
+        tierUnlocked: tierUnlocked,
         spentFor: spentFor,
         tierForPoints: tierForPoints,
         dominantFor: dominantFor,

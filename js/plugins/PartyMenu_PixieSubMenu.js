@@ -12,22 +12,20 @@
  *
  * Layout: authored 416x416 tier sprites form the pie directly
  * over the PartyMenu paper, with
- * Points: available + pixie_point.png, point pool, Reset, and
- * Exit/Save beside it. The center gemstones are tier 1; tier 2
+ * Points: available + one pixie_point.png icon, Reset, and
+ * Exit/Save beside it. The icon is fully desaturated at zero. The center gemstones are tier 1; tier 2
  * has 2 slots and tier 3 has 3 slots. Every allocated tier uses
- * the element-tinted pixie_gemstone.png. Slots fill sequentially
- * outward, so a later ring stays locked until the previous tier
- * is full. Placing a point drops the gemstone into its socket
+ * the element-tinted pixie_gemstone.png. A later ring stays
+ * locked until the previous tier is full; inside an unlocked
+ * tier, sockets fill freely in any order. Placing a point drops the gemstone into its socket
  * with a bounce, squash, and element-colored socket glow.
  * Allocation-driven tier unlocks flash white and reveal color;
  * removing the gating point quickly relocks the tier. Element
  * glyphs overlay the pie with escalating pixie_glyph_glow.
  *
- * Interaction is staged until Save: click an available socket,
- * drag a pool point into it, drag the outermost allocated gem out
- * to remove one point, drag it to another element's next socket
- * to move one point, or fast double-click an allocated removable
- * socket to remove one point. Reset stages zero allocated points, leaving Pixie with no elemental skills until points are reassigned and saved.
+ * Interaction is staged until Save: click an empty socket in
+ * an unlocked tier to place a point; click a placed gem in the
+ * highest occupied tier to remove it and return the point. Reset stages zero allocated points, leaving Pixie with no elemental skills until points are reassigned and saved.
  * Exit becomes Save after any staged change. Cancel/Esc discards
  * staged changes and returns to Scene_PartyMenu. Like the relic
  * grid subview, opening hides the main PartyMenu content, snake,
@@ -70,7 +68,6 @@
     var SOCKET_SIZES = [0, 21, 22, 22];
     var SIDE_X = 584;
     var SIDE_W = 160;
-    var DOUBLE_CLICK_FRAMES = 18;
     var OPEN_FRAMES = DC.motion.STANDARD || 12;
     var CLOSE_FRAMES = DC.motion.FAST || 6;
 
@@ -93,12 +90,12 @@
         this._openFrame = -1;
         this.hoverTarget = null;
         this.pressTarget = null;
-        this.drag = null;
-        this._lastAllocatedClick = null;
         this._placement = null;
         this.committedPoints = { water: 1, earth: 0, fire: 0 };
+        this.committedSockets = PM.socketsForPoints(this.committedPoints);
         this.committedLast = 'water';
         this.stagedPoints = { water: 1, earth: 0, fire: 0 };
+        this.stagedSockets = PM.socketsForPoints(this.stagedPoints);
         this.stagedLast = 'water';
         this._createLayers();
     }
@@ -143,11 +140,6 @@
         this._placementSprite.visible = false;
         this._rootLayer.addChild(this._placementSprite);
 
-        this.dragSprite = new Sprite(new Bitmap(64, 64));
-        this.dragSprite.anchor.x = 0.5;
-        this.dragSprite.anchor.y = 0.5;
-        this.dragSprite.visible = false;
-        this._rootLayer.addChild(this.dragSprite);
 
         this.resetButton = this._makeButton('Reset');
         this.resetButton.setBasePos(PANEL_X + SIDE_X,
@@ -183,19 +175,9 @@
         return bmp;
     };
 
-    PixieSubMenuController.prototype._socketForPoint = function(
-            element, point) {
-        if (point <= 1) return { element: element, tier: 1, slot: 0 };
-        if (point <= 3) {
-            return { element: element, tier: 2, slot: point - 2 };
-        }
-        return { element: element, tier: 3, slot: point - 4 };
-    };
-
     PixieSubMenuController.prototype._triggerPlacement = function(
-            element) {
-        var target = this._socketForPoint(element,
-            this.stagedPoints[element]);
+            element, tier, slot) {
+        var target = { element: element, tier: tier, slot: slot };
         this._placement = null;
         this._placementSprite.visible = false;
         this._placementGlow.visible = false;
@@ -343,13 +325,15 @@
     PixieSubMenuController.prototype.open = function() {
         var state = PC.state();
         this.committedPoints = PM.clonePoints(state.points);
+        this.committedSockets = PM.cloneSockets(state.sockets,
+            state.points);
         this.committedLast = state.lastAllocatedElement || 'water';
         this.stagedPoints = PM.clonePoints(state.points);
+        this.stagedSockets = PM.cloneSockets(state.sockets,
+            state.points);
         this.stagedLast = this.committedLast;
         this.hoverTarget = null;
         this.pressTarget = null;
-        this.drag = null;
-        this._lastAllocatedClick = null;
         this._placement = null;
         this._placementSprite.visible = false;
         this._placementGlow.visible = false;
@@ -370,8 +354,6 @@
         this._closing = true;
         this._closeProgress = 0;
         this.pressTarget = null;
-        this.drag = null;
-        this.dragSprite.visible = false;
         this.pie.setGlyphGlowActive(false, this._rootLayer.y);
         this._resetTooltip();
         return true;
@@ -397,6 +379,14 @@
             if (this.stagedPoints[element] !==
                     this.committedPoints[element]) return true;
         }
+        for (var j = 0; j < ELEMENTS.length; j++) {
+            for (var k = 0; k < 6; k++) {
+                if (this.stagedSockets[ELEMENTS[j]][k] !==
+                        this.committedSockets[ELEMENTS[j]][k]) {
+                    return true;
+                }
+            }
+        }
         return this.stagedLast !== this.committedLast;
     };
 
@@ -408,25 +398,33 @@
     PixieSubMenuController.prototype.socketState = function(element,
             tier, slot) {
         return PM.slotState(this.stagedPoints, this.pointsAvailable(),
-            element, tier, slot, PC.isUnlocked());
+            element, tier, slot, PC.isUnlocked(), this.stagedSockets);
     };
 
-    PixieSubMenuController.prototype._isNextSocket = function(element,
-            tier, slot) {
-        var slotPoint = PM.TIER_COSTS[tier - 1] + slot + 1;
-        return slotPoint === this.stagedPoints[element] + 1;
+    PixieSubMenuController.prototype._isOpenSocket = function(element,
+            tier) {
+        return PM.tierUnlocked(this.stagedPoints, element, tier);
     };
 
     PixieSubMenuController.prototype._isRemovableSocket = function(
             element, tier, slot) {
-        var slotPoint = PM.TIER_COSTS[tier - 1] + slot + 1;
-        return PC.isUnlocked() &&
-            slotPoint === this.stagedPoints[element] &&
-            this.stagedPoints[element] > 0;
+        if (!PC.isUnlocked() ||
+                !this.stagedSockets[element][
+                    PM.socketIndex(tier, slot)]) return false;
+        // A lower tier cannot be emptied beneath placed higher
+        // gems; any gem in the highest occupied tier is removable.
+        for (var higher = tier + 1; higher <= 3; higher++) {
+            for (var i = 0; i < TIER_SLOT_COUNTS[higher]; i++) {
+                if (this.stagedSockets[element][
+                        PM.socketIndex(higher, i)]) return false;
+            }
+        }
+        return true;
     };
 
     PixieSubMenuController.prototype.refresh = function() {
-        this.pie.refresh(this.stagedPoints, PC.isUnlocked());
+        this.pie.refresh(this.stagedPoints, PC.isUnlocked(),
+            this.stagedSockets);
         this._draw();
         this._refreshButtons();
         this.visual.refresh(this.stagedPoints, this.stagedLast,
@@ -459,9 +457,9 @@
                 this.stagedPoints);
         }
         if (unlocked) {
-            var highlight = this.drag && this.drag.target &&
-                    this.drag.target.kind === 'socket' ?
-                this.drag.target : this.hoverTarget;
+            var highlight = this.hoverTarget &&
+                    this.hoverTarget.kind === 'socket' ?
+                this.hoverTarget : null;
             var hidden = this._placement &&
                     this._placement.falling ?
                 this._placement : null;
@@ -469,12 +467,12 @@
                 PM.drawAuthoredSockets(ctx, CENTER_X, CENTER_Y,
                     SOCKET_RADII, this.stagedPoints,
                     this.pointsAvailable(), true, highlight,
-                    hidden);
+                    hidden, this.stagedSockets);
             } else {
                 PM.drawSockets(ctx, CENTER_X, CENTER_Y,
                     SOCKET_RADII, SOCKET_SIZES, this.stagedPoints,
                     this.pointsAvailable(), true, highlight,
-                    hidden);
+                    hidden, this.stagedSockets);
             }
         } else if (!authored) {
             // Read-only teaser: socket silhouettes only, no points.
@@ -497,20 +495,11 @@
         bmp._setDirty();
     };
 
-    PixieSubMenuController.prototype._poolPosition = function(index) {
-        var col = index % 5;
-        var row = Math.floor(index / 5);
-        return {
-            x: SIDE_X + 14 + col * 32,
-            y: 76 + row * 34
-        };
-    };
-
     PixieSubMenuController.prototype._drawSidePanel = function(bmp, ctx,
             unlocked) {
         // Only available Points beside the centered circle;
         // element/tier labels and instructions are removed.
-        // Buttons are separate sprites below the point pool.
+        // Buttons are separate sprites below the label.
         bmp.fontSize = 16;
         bmp.textColor = unlocked ? '#ffcd75' : '#94b0c2';
         bmp.outlineColor = 'rgba(38,43,68,0.92)';
@@ -522,8 +511,10 @@
             var groupX = SIDE_X + SIDE_W - groupWidth;
             bmp.drawText(pointsLabel, groupX, 24,
                 labelWidth, 24, 'left');
-            if (PM.pointReady()) {
-                ctx.drawImage(PM.pointBitmap()._canvas,
+            var pointCanvas = PM.pointCanvas(
+                this.pointsAvailable() <= 0);
+            if (pointCanvas) {
+                ctx.drawImage(pointCanvas,
                     groupX + labelWidth + 4, 20, 32, 32);
             } else {
                 PM.shapePath(ctx, 3,
@@ -536,38 +527,6 @@
             }
         } else {
             bmp.drawText('???', SIDE_X, 24, SIDE_W, 24, 'right');
-        }
-        if (!unlocked) return;
-        var earned = PC.pointsEarned();
-        var available = this.pointsAvailable();
-        for (var i = 0; i < earned; i++) {
-            var pos = this._poolPosition(i);
-            var isAvailable = i < available;
-            var hovered = this.hoverTarget &&
-                this.hoverTarget.kind === 'pool';
-            ctx.save();
-            if (hovered && isAvailable) {
-                ctx.beginPath();
-                ctx.arc(pos.x, pos.y, 17, 0, Math.PI * 2);
-                ctx.globalAlpha = 0.28;
-                ctx.fillStyle = '#ffcd75';
-                ctx.fill();
-            }
-            ctx.globalAlpha = isAvailable ? 1 : 0.28;
-            if (PM.pointReady()) {
-                var pointBmp = PM.pointBitmap();
-                ctx.drawImage(pointBmp._canvas, pos.x - 16,
-                    pos.y - 16, 32, 32);
-            } else {
-                PM.shapePath(ctx, 3, pos.x, pos.y,
-                    hovered && isAvailable ? 13 : 11);
-                ctx.fillStyle = isAvailable ? '#ffcd75' : '#566c86';
-                ctx.fill();
-                ctx.lineWidth = 1;
-                ctx.strokeStyle = '#262b44';
-                ctx.stroke();
-            }
-            ctx.restore();
         }
     };
 
@@ -652,18 +611,6 @@
             }
         }
         if (nearest) return nearest;
-        if (PC.isUnlocked() && local.x >= SIDE_X - 8 &&
-                local.y >= 54 && local.y <= 126) {
-            for (var i = 0; i < PC.pointsEarned(); i++) {
-                var pool = this._poolPosition(i);
-                if (Math.abs(local.x - pool.x) <= 16 &&
-                        Math.abs(local.y - pool.y) <= 16) {
-                    return { kind: 'pool', index: i,
-                        x: local.x, y: local.y };
-                }
-            }
-            return { kind: 'pool', index: -1, x: local.x, y: local.y };
-        }
         return { kind: 'panel', x: local.x, y: local.y };
     };
 
@@ -677,8 +624,7 @@
         this.resetButton.setHovered(!!target && target.kind === 'reset');
         this.exitButton.setHovered(!!target && target.kind === 'exit');
         if (changed) {
-            if (target && (target.kind === 'socket' ||
-                    target.kind === 'pool')) {
+            if (target && (target.kind === 'socket')) {
                 DC.audio.hover();
             }
             this._draw();
@@ -695,10 +641,6 @@
         if (target.kind === 'exit') {
             return this.isDirty() ? 'Save Pixie allocation' : 'Return';
         }
-        if (target.kind === 'pool') {
-            return 'Pixie points · ' + this.pointsAvailable() +
-                ' available · Drag to the next socket';
-        }
         if (target.kind === 'socket') {
             var info = ELEMENT_INFO[target.element];
             var state = this.socketState(target.element, target.tier,
@@ -711,17 +653,17 @@
             if (target.element === 'water' && target.tier === 1) {
                 text += ' · Default point, freely reallocatable';
             } else if (state === 'available') {
-                text += ' · Click or drop a point';
+                text += ' · Click to place a point';
             } else if (state === 'allocated') {
                 text += this._isRemovableSocket(target.element,
                     target.tier, target.slot) ?
-                    ' · Double-click or drag out to remove' :
-                    ' · Remove outer points first';
-            } else if (this._isNextSocket(target.element, target.tier,
-                    target.slot)) {
+                    ' · Click to remove' :
+                    ' · Remove higher-tier gems first';
+            } else if (this._isOpenSocket(target.element,
+                    target.tier)) {
                 text += ' · No points available';
             } else {
-                text += ' · Locked · Fill inner slots first';
+                text += ' · Locked · Fill previous tier first';
             }
             return text;
         }
@@ -738,7 +680,7 @@
     };
 
     PixieSubMenuController.prototype._updateTooltip = function(px, py) {
-        if (this.drag || this._closing) {
+        if (this._closing) {
             this._resetTooltip();
             return;
         }
@@ -787,24 +729,28 @@
     };
 
     PixieSubMenuController.prototype._allocateStaged = function(element,
-            beforeOverride) {
-        if (!PC.isUnlocked() || this.stagedPoints[element] >= 6 ||
-                this.pointsAvailable() < 1) return false;
-        var before = beforeOverride || PM.clonePoints(
-            this.stagedPoints);
+            tier, slot) {
+        if (!PC.isUnlocked() || this.pointsAvailable() < 1 ||
+                this.socketState(element, tier, slot) !==
+                    'available') return false;
+        var before = PM.clonePoints(this.stagedPoints);
+        this.stagedSockets[element][PM.socketIndex(tier, slot)] = true;
         this.stagedPoints[element]++;
         this.stagedLast = element;
         this.refresh();
         this._triggerTierTransitions(before, this.stagedPoints);
-        this._triggerPlacement(element);
+        this._triggerPlacement(element, tier, slot);
         DC.audio.confirm();
         return true;
     };
 
-    PixieSubMenuController.prototype._deallocateStaged = function(element) {
-        if (!PC.isUnlocked() ||
-                this.stagedPoints[element] <= 0) return false;
+    PixieSubMenuController.prototype._deallocateStaged = function(element,
+            tier, slot) {
+        if (!this._isRemovableSocket(element, tier, slot)) {
+            return false;
+        }
         var before = PM.clonePoints(this.stagedPoints);
+        this.stagedSockets[element][PM.socketIndex(tier, slot)] = false;
         this.stagedPoints[element]--;
         this.refresh();
         this._triggerTierTransitions(before, this.stagedPoints);
@@ -816,6 +762,7 @@
         if (!PC.isUnlocked()) return false;
         var before = PM.clonePoints(this.stagedPoints);
         this.stagedPoints = { water: 0, earth: 0, fire: 0 };
+        this.stagedSockets = PM.socketsForPoints(this.stagedPoints);
         this._placement = null;
         this._placementSprite.visible = false;
         this._placementGlow.visible = false;
@@ -825,134 +772,26 @@
         return true;
     };
 
-    PixieSubMenuController.prototype._drawDragSprite = function() {
-        var bmp = this.dragSprite.bitmap;
-        var ctx = bmp._context;
-        bmp.clear();
-        if (!this.drag) {
-            this.dragSprite.visible = false;
-            return;
-        }
-        var info = this.drag.element ?
-            ELEMENT_INFO[this.drag.element] : null;
-        ctx.save();
-        if (info) {
-            ctx.beginPath();
-            ctx.arc(32, 32, 19, 0, Math.PI * 2);
-            ctx.globalAlpha = 0.30;
-            ctx.fillStyle = info.light;
-            ctx.fill();
-        }
-        ctx.globalAlpha = 0.98;
-        var dragGem = this.drag.source === 'socket' && info ?
-            PM.tintedGemCanvas(this.drag.element) : null;
-        if (dragGem) {
-            ctx.drawImage(dragGem, 14, 14, 36, 36);
-        } else if (PM.pointReady()) {
-            ctx.drawImage(PM.pointBitmap()._canvas, 16, 16,
-                32, 32);
-        } else {
-            PM.shapePath(ctx, this.drag.tier || 3, 32, 32, 16);
-            ctx.fillStyle = info ? info.color : '#ffcd75';
-            ctx.fill();
-            ctx.lineWidth = 2;
-            ctx.strokeStyle = info ? info.light : '#f4f4f4';
-            ctx.stroke();
-        }
-        ctx.restore();
-        bmp._setDirty();
-        this.dragSprite.visible = true;
-    };
-
     PixieSubMenuController.prototype._beginPointer = function(px, py) {
         var target = this.hitAt(px, py);
         this.pressTarget = target;
         this._setHoverTarget(target);
-        if (!PC.isUnlocked()) return;
-        if (target.kind === 'pool' && this.pointsAvailable() > 0) {
-            this.drag = {
-                source: 'pool', element: null, tier: 3,
-                startX: target.x, startY: target.y,
-                x: target.x, y: target.y, moved: false, target: null
-            };
-        } else if (target.kind === 'socket' &&
-                this.socketState(target.element, target.tier,
-                    target.slot) === 'allocated' &&
-                this._isRemovableSocket(target.element, target.tier,
-                    target.slot)) {
-            this.drag = {
-                source: 'socket', element: target.element,
-                tier: target.tier, slot: target.slot,
-                startX: target.x, startY: target.y,
-                x: target.x, y: target.y, moved: false, target: target
-            };
-        }
-        if (this.drag) {
-            this.dragSprite.x = PANEL_X + target.x;
-            this.dragSprite.y = PANEL_Y + target.y;
-            this._drawDragSprite();
-            this.dragSprite.visible = false;
-        }
     };
 
     PixieSubMenuController.prototype._updatePointer = function(px, py) {
-        var target = this.hitAt(px, py);
-        this._setHoverTarget(target);
-        if (!this.drag) return;
-        var local = this._local(px, py);
-        this.drag.x = local.x;
-        this.drag.y = local.y;
-        if (Math.abs(local.x - this.drag.startX) +
-                Math.abs(local.y - this.drag.startY) > 6) {
-            this.drag.moved = true;
-        }
-        this.drag.target = target && target.kind === 'socket' ?
-            target : null;
-        this.dragSprite.x = PANEL_X + local.x;
-        this.dragSprite.y = PANEL_Y + local.y;
-        this.dragSprite.visible = this.drag.moved;
-        if (this.drag.moved) this._draw();
-    };
-
-    PixieSubMenuController.prototype._canDropOn = function(target, drag) {
-        if (!target || target.kind !== 'socket' || !drag) return false;
-        if (!this._isNextSocket(target.element, target.tier,
-                target.slot)) return false;
-        if (drag.source === 'pool') return this.pointsAvailable() > 0;
-        return drag.source === 'socket' &&
-            drag.element !== target.element;
-    };
-
-    PixieSubMenuController.prototype._dropDrag = function(target, drag) {
-        if (!drag || !drag.moved) return false;
-        if (this._canDropOn(target, drag)) {
-            if (drag.source === 'pool') {
-                return this._allocateStaged(target.element);
-            }
-            var before = PM.clonePoints(this.stagedPoints);
-            this.stagedPoints[drag.element]--;
-            return this._allocateStaged(target.element, before);
-        }
-        if (drag.source === 'socket') {
-            var dx = drag.x - CENTER_X;
-            var dy = drag.y - CENTER_Y;
-            if (dx * dx + dy * dy > CIRCLE_RADIUS * CIRCLE_RADIUS ||
-                    (target && target.kind === 'pool')) {
-                return this._deallocateStaged(drag.element);
-            }
-        }
-        if (target && target.kind === 'socket') DC.audio.buzzer();
-        return false;
+        this._setHoverTarget(this.hitAt(px, py));
     };
 
     PixieSubMenuController.prototype._saveAndClose = function() {
         if (this.isDirty()) {
             if (!PC.applyPointAllocation(this.stagedPoints,
-                    this.stagedLast)) {
+                    this.stagedLast, this.stagedSockets)) {
                 DC.audio.buzzer();
                 return false;
             }
             this.committedPoints = PM.clonePoints(this.stagedPoints);
+            this.committedSockets = PM.cloneSockets(
+                this.stagedSockets, this.stagedPoints);
             this.committedLast = this.stagedLast;
             DC.audio.confirm();
         } else {
@@ -964,6 +803,8 @@
 
     PixieSubMenuController.prototype._discardAndClose = function() {
         this.stagedPoints = PM.clonePoints(this.committedPoints);
+        this.stagedSockets = PM.cloneSockets(this.committedSockets,
+            this.committedPoints);
         this.stagedLast = this.committedLast;
         this.refresh();
         DC.audio.cancel();
@@ -972,14 +813,6 @@
 
     PixieSubMenuController.prototype.cancel = function() {
         if (!this._visible || this._closing) return false;
-        if (this.drag) {
-            this.drag = null;
-            this.pressTarget = null;
-            this.dragSprite.visible = false;
-            this._draw();
-            DC.audio.cancel();
-            return true;
-        }
         this._discardAndClose();
         return true;
     };
@@ -987,16 +820,8 @@
     PixieSubMenuController.prototype._endPointer = function(px, py) {
         var target = this.hitAt(px, py);
         var press = this.pressTarget;
-        var drag = this.drag;
         this.pressTarget = null;
-        this.drag = null;
-        this.dragSprite.visible = false;
         if (!press) return;
-        if (drag && drag.moved) {
-            this._dropDrag(target, drag);
-            this._draw();
-            return;
-        }
         if (!target || target.kind !== press.kind) return;
         if (target.kind === 'reset') {
             if (this.resetButton._enabled) {
@@ -1017,7 +842,7 @@
             return;
         }
         if (!PC.isUnlocked()) {
-            if (target.kind === 'socket' || target.kind === 'pool') {
+            if (target.kind === 'socket') {
                 DC.audio.buzzer();
             }
             return;
@@ -1028,26 +853,14 @@
         var state = this.socketState(target.element, target.tier,
             target.slot);
         if (state === 'available') {
-            this._lastAllocatedClick = null;
-            this._allocateStaged(target.element);
+            this._allocateStaged(target.element, target.tier,
+                target.slot);
             return;
         }
         if (state === 'allocated') {
-            var now = Graphics.frameCount || 0;
-            var last = this._lastAllocatedClick;
-            if (last && sameSocket(last.target, target) &&
-                    now - last.frame <= DOUBLE_CLICK_FRAMES) {
-                this._lastAllocatedClick = null;
-                if (this._isRemovableSocket(target.element,
-                        target.tier, target.slot)) {
-                    this._deallocateStaged(target.element);
-                } else {
-                    DC.audio.buzzer();
-                }
-            } else {
-                this._lastAllocatedClick = {
-                    target: target, frame: now
-                };
+            if (!this._deallocateStaged(target.element,
+                    target.tier, target.slot)) {
+                DC.audio.buzzer();
             }
             return;
         }
