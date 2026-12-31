@@ -1,6 +1,7 @@
 {
   "name": "<profile_name>",
   "rules": [
+    "IF ally dead present USE skill 6 ON dead ally",
     "IF 1 ally present USE flee",
     "IF self hp <= <percent_1_to_100> USE skill <heal_skill_id> ON self",
     "IF self status = <state_id> USE skill <cleanse_skill_id> ON self",

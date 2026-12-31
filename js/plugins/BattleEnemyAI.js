@@ -103,6 +103,17 @@
         });
     }
 
+    // Dead, non-fled troop members: resurrection pool for
+    // BattleEnemyRule (ally dead present / ON dead ally, skill 6).
+    // Kept separate from allies, which stays alive-only.
+    function getDeadTroopAllies() {
+        if (!$gameTroop || !$gameTroop.members) return [];
+        return $gameTroop.members().filter(function(e) {
+            return !!(e && e.isDead && e.isDead() &&
+                (!e.hasFled || !e.hasFled()));
+        });
+    }
+
     function getAlivePartyFoes() {
         if (!$gameParty || !$gameParty.battleMembers) return [];
         return $gameParty.battleMembers().filter(function(a) {
@@ -118,6 +129,7 @@
         return {
             self:           enemy,
             allies:         getAliveTroopAllies(),
+            deadAllies:     getDeadTroopAllies(),
             foes:           getAlivePartyFoes(),
             turnCount:      turnNum,
             matchedTargets: [],

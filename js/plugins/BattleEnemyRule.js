@@ -33,8 +33,13 @@
  *   with 4+ members instead of silently stopping, m3).
  *   foe:status = X         (any alive $gameParty with state X -> matchedTargets)
  *   ally:status = X        (any alive $gameTroop with state X -> matchedTargets)
+ *   ally dead present      (any dead, non-fled $gameTroop ally -> matchedTargets;
+ *                           resurrection gate, e.g. skill 6 Ress, scope 9)
  *   foe: undead            (any alive $gameParty undead -> matchedTargets)
  *   always                 (always true)
+ *
+ * Resurrection example (place above lower-priority rules):
+ *   IF ally dead present USE skill 6 ON dead ally
  *
  * Target Selectors (ON <target>, default pool = alive $gameParty unless noted):
  *   highest hp / lowest hp
@@ -45,6 +50,8 @@
  *   highest agility / lowest agility
  *   highest defense / lowest defense
  *   foe: undead
+ *   dead ally              (random dead, non-fled ally; requires a dead-ally
+ *                           scope 9/10 skill, otherwise resolves to no target)
  *   self
  *   random
  *   formation              (party formation slots: #1 40%, #2 35%, #3 25%;
@@ -493,6 +500,33 @@
         return $gameTroop.members().filter(isBattlerAlive);
     }
 
+    function isBattlerDeadAlly(b) {
+        return !!(b && b.isDead && b.isDead() &&
+            (!b.hasFled || !b.hasFled()));
+    }
+
+    // Dead allies are a separate context pool: context.allies is
+    // alive-only by contract (ally present / ally:status semantics),
+    // so resurrection needs context.deadAllies from BattleEnemyAI.
+    // Without it, derive from context.allies / troop members so
+    // direct API callers with a full roster still resolve.
+    function getContextDeadAllies(context) {
+        if (context && Array.isArray(context.deadAllies)) {
+            return context.deadAllies.filter(isBattlerDeadAlly);
+        }
+        var source = [];
+        if (context && Array.isArray(context.allies)) {
+            source = source.concat(context.allies);
+        }
+        if ($gameTroop && $gameTroop.members) {
+            var members = $gameTroop.members();
+            for (var i = 0; i < members.length; i++) {
+                if (source.indexOf(members[i]) < 0) source.push(members[i]);
+            }
+        }
+        return source.filter(isBattlerDeadAlly);
+    }
+
     function getContextFoes(context) {
         if (context && Array.isArray(context.foes)) {
             return context.foes.filter(isBattlerAlive);
@@ -648,6 +682,18 @@
             }
         },
         {
+            name: 'ally dead present',
+            regex: /^(?:ally dead|dead ally) present$/,
+            evalFn: function(match, context) {
+                var matched = getContextDeadAllies(context);
+                if (matched.length > 0) {
+                    if (context) context.matchedTargets = matched.slice();
+                    return true;
+                }
+                return false;
+            }
+        },
+        {
             name: 'foe: undead',
             regex: /^foe:\s*undead$/,
             evalFn: function(match, context) {
@@ -765,6 +811,14 @@
         var foes = getContextFoes(ctx);
         var rawAllies = (ctx.allies && ctx.allies.length) ? ctx.allies.slice()
             : (($gameTroop && $gameTroop.members) ? $gameTroop.members().slice() : []);
+        // context.allies is alive-only; merge the dead pool so
+        // scope 9/10 (dead ally) skills can resolve at all.
+        var deadAllies = getContextDeadAllies(ctx);
+        for (var di = 0; di < deadAllies.length; di++) {
+            if (rawAllies.indexOf(deadAllies[di]) < 0) {
+                rawAllies.push(deadAllies[di]);
+            }
+        }
         var allyScope = (scope === 7 || scope === 8 || scope === 9 || scope === 10);
         var deadScope = (scope === 9 || scope === 10);
         var pool;
@@ -823,6 +877,15 @@
             var undeadPool = pool.filter(function(f) { return isBattlerUndead(f); });
             var pickedUndead = pickRandomElement(undeadPool);
             return pickedUndead ? [pickedUndead] : [];
+        }
+
+        if (selector === 'dead ally') {
+            // Fail closed: only a dead-ally scope pool contains dead
+            // battlers, so a living-scope skill resolves to no target
+            // and the rule is skipped instead of wasting the turn.
+            var deadPool = pool.filter(isBattlerDeadAlly);
+            var pickedDead = pickRandomElement(deadPool);
+            return pickedDead ? [pickedDead] : [];
         }
 
         if (selector === 'target') {
@@ -912,6 +975,7 @@
         parseRuleLine:          parseRuleLine,
         parseActionSpec:        parseActionSpec,
         evaluateCondition:      evaluateCondition,
+        getDeadAllies:          getContextDeadAllies,
         isActionUsable:         isActionUsable,
         resolveTargets:         resolveTargets,
         formationTargetWeights: FORMATION_TARGET_WEIGHTS_3.slice(),
