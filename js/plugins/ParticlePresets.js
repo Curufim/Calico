@@ -55,8 +55,12 @@
  * helix_rise is a sequenced preset (manual, plus BattleEngine
  * skill hookup via the $helix_rise skill note tag): two
  * green lines (#38b764 / #a7f070) draw upward from opposite sides
- * of a 128px-wide base as a narrowing double helix built from
- * quadratic Bezier spans, touch at the top 144px above the spawn
+ * of a 128px-wide base as a narrowing double helix: each
+ * line is one continuous tapered PIXI.Graphics ribbon (the
+ * pixie_fire_dash missile-tail construction: filled bands with
+ * shared boundaries, soft outer/mid/core/white passes) sampled
+ * from chained quadratic Bezier spans, never sampled segment
+ * sprites. They touch at the top 144px above the spawn
  * point after 120f, and burst into 24 motes. The motes flare
  * outward, curve back along quadratic Bezier paths into the
  * battler center, shrink, and are absorbed there (216f total).
@@ -455,9 +459,11 @@
             // Sequenced in spawnHelixRise; registers name/list and
             // base config for validation. 216f total (120f rise +
             // 96f mote explosion), 144px tall, 128px base diameter.
+            // Lines are Graphics ribbons, not particles; particle
+            // count is motes (<=64) + flash + conductor.
             helix_rise: {images:['helix_segment','mote','mote_a','mote_b','glow'],
                 layer:'overlay',space:'world',blend:'add',interval:999,
-                burstCount:1,duration:216,maxParticles:180,life:216,
+                burstCount:1,duration:216,maxParticles:72,life:216,
                 scaleStart:1,scaleEnd:1,opacityStart:235,opacityEnd:0,
                 colorStart:0x38b764,colorEnd:0xa7f070,fieldResponse:0,
                 audio:{spawn:'Ice5',volume:50,pitch:100,cooldown:0,maxConcurrent:2}},
@@ -2818,8 +2824,178 @@
                 })(i);
             }
         }
-        line(0, primary);
-        line(Math.PI, secondary);
+        // Continuous ribbon lines, same construction as the
+        // pixie_fire_dash / prismatic missile tail: one
+        // PIXI.Graphics per line, filled tapered bands whose
+        // adjacent bands share boundary points and widths, soft
+        // outer/mid/core/white additive passes. No sampled
+        // segment sprites, so no gaps or pinch points at any
+        // age. Boundary points/normals/widths are precomputed
+        // once from the quadratic Bezier helix; per frame only
+        // the visible tail/head window, alpha and tail-white
+        // mix change. The segment-sprite line() above remains
+        // only as a fallback when Graphics or the layer
+        // container is unavailable.
+        var ribbons = [];
+        var ribbonBands = 80;
+        function cancelRibbons() {
+            for (var ri = 0; ri < ribbons.length; ri++) {
+                var rb = ribbons[ri];
+                if (!rb.active) continue;
+                rb.active = false;
+                if (rb.graphics.parent)
+                    rb.graphics.parent.removeChild(rb.graphics);
+                rb.graphics.clear();
+            }
+            ribbons.length = 0;
+        }
+        function makeRibbon(phase, color) {
+            if (typeof PIXI === 'undefined' || !PIXI.Graphics ||
+                    !pc.getLayerContainer ||
+                    (space === 'world' && !pc.worldToLayerPixels))
+                return null;
+            var layer = pc.getLayerContainer('overlay');
+            if (!layer) return null;
+            var graphics = new PIXI.Graphics();
+            if (PIXI.BLEND_MODES)
+                graphics.blendMode = PIXI.BLEND_MODES.ADD;
+            graphics.zIndex = 0;
+            layer.addChild(graphics);
+            var pts = [];
+            for (var i = 0; i <= ribbonBands; i++) {
+                var s = i / ribbonBands;
+                var pt = helixPoint(s, phase);
+                var len = Math.sqrt(pt.tangent.x * pt.tangent.x +
+                    pt.tangent.y * pt.tangent.y) || 1;
+                pts.push({
+                    s: s, x: pt.x, y: pt.y,
+                    nx: -pt.tangent.y / len,
+                    ny: pt.tangent.x / len,
+                    // Core half-width: rendered core ~4.5px at
+                    // the base tapering to ~1.5px at the touch,
+                    // the retained preferred thinner read.
+                    w: 2.25 - 1.5 * s
+                });
+            }
+            var scratch = [];
+            for (var j = 0; j < ribbonBands + 2; j++)
+                scratch.push({s:0, x:0, y:0, nx:0, ny:0, w:0});
+            var ribbon = {
+                graphics: graphics, active: true, pts: pts,
+                scratch: scratch,
+                passes: [
+                    {scale:2.6, alpha:0.20,
+                        color:helixMixTint(color, 0x262b44, 0.35)},
+                    {scale:1.7, alpha:0.34, color:color},
+                    {scale:1.0, alpha:0.62,
+                        color:helixMixTint(color, white, 0.35)},
+                    {scale:0.38, alpha:0.55, color:white}
+                ]
+            };
+            ribbons.push(ribbon);
+            return ribbon;
+        }
+        var _ribbonPos = {x:0, y:0};
+        function ribbonSample(ribbon, s, out) {
+            var f = Math.max(0, Math.min(1, s)) * ribbonBands;
+            var i = Math.min(ribbonBands - 1, Math.floor(f));
+            var t = f - i;
+            var a = ribbon.pts[i], b = ribbon.pts[i + 1];
+            out.s = s;
+            out.x = a.x + (b.x - a.x) * t;
+            out.y = a.y + (b.y - a.y) * t;
+            out.nx = a.nx + (b.nx - a.nx) * t;
+            out.ny = a.ny + (b.ny - a.ny) * t;
+            var nl = Math.sqrt(out.nx * out.nx +
+                out.ny * out.ny) || 1;
+            out.nx /= nl; out.ny /= nl;
+            out.w = a.w + (b.w - a.w) * t;
+            if (space === 'world') {
+                pc.worldToLayerPixels(out.x, out.y,
+                    'overlay', _ribbonPos);
+                out.x = _ribbonPos.x; out.y = _ribbonPos.y;
+            }
+            return out;
+        }
+        function drawRibbons(age) {
+            if (!ribbons.length) return;
+            var head = headAt(age);
+            var tail = Math.max(0, head - TRAIL);
+            var lineFade = 1;
+            if (age > rise) {
+                var ft = clamp01((age - rise) / 16);
+                lineFade = Math.pow(1 - ft, 1.5);
+            }
+            for (var ri = 0; ri < ribbons.length; ri++) {
+                var ribbon = ribbons[ri];
+                if (!ribbon.active) continue;
+                var g = ribbon.graphics;
+                g.clear();
+                if (lineFade <= 0 || head - tail < 0.004)
+                    continue;
+                // Visible boundary samples: exact clipped tail
+                // and head plus every fixed boundary between, so
+                // the ribbon neither overshoots the head nor
+                // lags the dissolving tail.
+                var count = 0;
+                ribbonSample(ribbon, tail,
+                    ribbon.scratch[count++]);
+                var first = Math.ceil(tail * ribbonBands);
+                var last = Math.floor(head * ribbonBands);
+                for (var i = first; i <= last; i++) {
+                    var bs = i / ribbonBands;
+                    if (bs <= tail + 0.0001 ||
+                            bs >= head - 0.0001) continue;
+                    ribbonSample(ribbon, bs,
+                        ribbon.scratch[count++]);
+                }
+                ribbonSample(ribbon, head,
+                    ribbon.scratch[count++]);
+                if (count < 2) continue;
+                for (var pi = 0; pi < ribbon.passes.length;
+                        pi++) {
+                    var pass = ribbon.passes[pi];
+                    for (var b = 0; b < count - 1; b++) {
+                        var p0 = ribbon.scratch[b];
+                        var p1 = ribbon.scratch[b + 1];
+                        var sm = (p0.s + p1.s) * 0.5;
+                        var tailFade =
+                            clamp01((sm - tail) / 0.20);
+                        var headFade = clamp01(
+                            (head - sm) / 0.012 + 0.55);
+                        var alpha = pass.alpha * lineFade *
+                            Math.pow(tailFade, 0.8) * headFade;
+                        if (alpha < 0.004) continue;
+                        var whiteMix =
+                            Math.pow(1 - tailFade, 2) * 0.92;
+                        var w0 = p0.w * pass.scale;
+                        var w1 = p1.w * pass.scale;
+                        g.lineStyle(0);
+                        g.beginFill(helixMixTint(pass.color,
+                            white, whiteMix), alpha);
+                        g.drawPolygon([
+                            p0.x + p0.nx * w0,
+                            p0.y + p0.ny * w0,
+                            p1.x + p1.nx * w1,
+                            p1.y + p1.ny * w1,
+                            p1.x - p1.nx * w1,
+                            p1.y - p1.ny * w1,
+                            p0.x - p0.nx * w0,
+                            p0.y - p0.ny * w0
+                        ]);
+                        g.endFill();
+                    }
+                }
+            }
+        }
+        var ribbonPrimary = makeRibbon(0, primary);
+        var ribbonSecondary = ribbonPrimary ?
+            makeRibbon(Math.PI, secondary) : null;
+        if (!ribbonPrimary || !ribbonSecondary) {
+            cancelRibbons();
+            line(0, primary);
+            line(Math.PI, secondary);
+        }
         // Touch flash: brief white-green glow at the meeting point.
         add({
             image: 'glow', scaleStart: 1, scaleEnd: 1,
@@ -2926,6 +3102,7 @@
             protected: true, priority: 'critical',
             onUpdate: function(p) {
                 p.opacity = 0; p.x = touchX; p.y = touchY;
+                drawRibbons(p.age);
                 if (finished || cancelled) return;
                 if (!chimed && p.age >= rise) {
                     chimed = true;
@@ -2941,6 +3118,7 @@
                 }
                 if (p.age >= duration && !finished) {
                     finished = true;
+                    cancelRibbons();
                     var hi = _helixHandles.indexOf(handle);
                     if (hi >= 0) _helixHandles.splice(hi, 1);
                     if (typeof opts.onComplete === 'function') {
@@ -2960,6 +3138,8 @@
             moteAbsorb: moteAbsorb,
             moteAbsorbDurations: moteAbsorbDurations,
             absorb: {x:absorbX, y:absorbY},
+            ribbonCount: ribbons.length,
+            ribbonBands: ribbonBands,
             height: height, width: width,
             touch: {x: touchX, y: touchY},
             getParticles: function() { return particles.slice(); },
@@ -2967,6 +3147,7 @@
                 if (finished || (cancelled && !conductorLost))
                     return false;
                 cancelled = true;
+                cancelRibbons();
                 var hi = _helixHandles.indexOf(handle);
                 if (hi >= 0) _helixHandles.splice(hi, 1);
                 return true;
@@ -2997,6 +3178,7 @@
             // onComplete in this failure path.
             conductorLost = true;
             cancelled = true;
+            cancelRibbons();
             laserWarn('helix_rise conductor dropped (pool ' +
                 'saturated); sequence inactive, no audio.');
         }

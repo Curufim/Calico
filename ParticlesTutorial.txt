@@ -379,9 +379,14 @@ Separate phases at the player position (out, then in):
 helix_rise is a sequenced preset, 216 frames total by default:
 two green lines (#38b764 and #a7f070) draw upward from opposite
 sides of the base as a narrowing double helix and touch at the
-top after 120f, bursting into 24 motes. Each line is sampled
-from chained quadratic Bezier spans (doctrine A26), with segment
-orientation from the Bezier tangent. The motes flare outward
+top after 120f, bursting into 24 motes. Each line is one
+continuous tapered ribbon (PIXI.Graphics filled bands with
+shared boundaries and soft outer/mid/core/white passes, the
+pixie_fire_dash missile-tail construction), sampled from
+chained quadratic Bezier spans (doctrine A26) with band
+orientation from the Bezier tangent. It is not built from
+sampled segment sprites; helix_segment remains only as a
+fallback when Graphics/the layer container is unavailable. The motes flare outward
 briefly, then curve back along quadratic Bezier paths into the
 battler center, shrinking and fading only in the final approach
 as they are absorbed; per-mote arrival times vary and every
@@ -391,9 +396,8 @@ touch exactly at x, y-144. BattleEngine passes the visible-body
 center as absorbX/absorbY; manual spawns default to x, y-64 and
 may pass absorbX/absorbY explicitly. The rendered line core
 tapers from ~4.5px at the base to ~1.5px at the touch point
-(helix_segment is a 64x8 graded-alpha ribbon; the nominal 9 -> 3
-calibration in code reads at half that width, and the thinner
-read is the preferred one). The bottom end of each line trails
+(the ribbon core pass; outer passes add the soft missile-tail
+glow around it). The bottom end of each line trails
 off snake-style as the lines lengthen, fading through white
 (#f4f4f4) to transparent; the touch explosion fades both lines
 out completely over its first 16f. A soft Ice5 chime (pitch
@@ -435,11 +439,11 @@ Authoring constraints:
 - Database effects/statuses/$counterstance defer to the
   first queued hit (the touch, by default); the database
   animation is suppressed while the preset spawns.
-- All-target cost: one helix spawns ~156 particles. Against
-  the 240/frame spawn cap (quality 0) a second simultaneous
-  helix is truncated and a third may spawn almost nothing
-  while its chime/damage still land; at quality 2 (cap 96)
-  even a single helix truncates. Prefer single-target use.
+- All-target cost: one helix spawns ~26 particles (24 motes +
+  flash + conductor) plus two Graphics ribbons redrawn per
+  frame during the rise. Simultaneous all-target helices no
+  longer threaten the spawn cap; ribbon redraw is the main
+  cost and stops 16f after the touch.
 - Resolve tail: the action wait extends past the latest
   $multihit trigger, so $multihit:[30:1] holds the action
   ~255f against the 216f preset; counter/victory/next action
@@ -529,8 +533,8 @@ damage splits exactly on the slash hit frames; with no valid
 $multihit on a damage/heal action that split is synthesized
 automatically (revive/buff/scope-0 suppress the preset).
 New tintable textures: slash_straight 128x32, helix_segment
-64x8 (helix_rise line ribbon, graded alpha, rendered core
-~4.5px -> ~1.5px over the rise, no pinch gaps),
+64x8 (helix_rise fallback line segment only; the line itself
+is a continuous Graphics ribbon, core ~4.5px -> ~1.5px),
 claw_rake 128x128, pierce_lance 128x32, impact_star 128x128.
 claw_rake/pierce_lance stay registered as known textures for
 future presets but are not preloaded while unused.

@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.2.1 Enemy HP hearts, layer pips, exact target HP & status icon strip. Requires BattleEngine.
+ * @plugindesc v1.2.3 Enemy HP hearts, layer pips, exact target HP & status icon strip. Requires BattleEngine.
  * @author
  *
  * @param Heart Directory
@@ -7,19 +7,19 @@
  * @default img/battleui/
  *
  * @param Full Heart File
- * @desc Full heart PNG filename (no extension). White fill + black outline (tinted at runtime).
+ * @desc Full heart PNG filename (no extension). Shaded fill + navy outline (tinted at runtime).
  * @default heart_full
  *
  * @param Half Heart File
- * @desc Half heart PNG filename. Left-half white, right-half transparent, black outline.
+ * @desc Half heart PNG filename. Left-half shaded fill, right-half empty/transparent, navy outline.
  * @default heart_half
  *
  * @param Empty Heart File
- * @desc Empty heart PNG filename. Grey fill + black outline (never tinted).
+ * @desc Empty heart PNG filename. Slate fill + navy outline (never tinted).
  * @default heart_empty
  *
  * @param Normalize Base
- * @desc Force-normalize heart PNGs to white/black before tinting. Enable if PNGs are pre-colored. Disable if PNGs are already white.
+ * @desc Convert colored heart shading to grayscale before multiply tinting. Navy outline and empty slate are preserved.
  * @default true
  *
  * @param Heart Size
@@ -133,6 +133,7 @@
         if (_sourceSignature === signature) return;
         _sourceSignature = signature;
         TINTED_CACHE = {};
+        _normalizedCache = {};
     }
 
     // ================================================================
@@ -142,8 +143,6 @@
     var HP_TRAIL_LERP_SPEED  = 0.06;
     var HP_TRAIL_HOLD_FRAMES = 14;
     var HP_TRAIL_OPACITY     = 130;
-    var LOW_HP_PULSE_SPEED   = 0.14;
-    var LOW_HP_OPACITY_DELTA = 95;
     var HP_RATIO_EPSILON     = 0.001;
     var HEARTS_DEATH_FADE_FRAMES = 26;
     var HEARTS_DEATH_FADE_DRIFT  = 0.35;
@@ -167,20 +166,60 @@
         (ENEMY_STATUS_MAX_ICONS - 1) * ENEMY_STATUS_ICON_GAP;
 
 
-    var HEART_WAVE_SPEED      = 0.02;
-    var HEART_WAVE_SPREAD     = 1.15;
-    var HEART_WAVE_WINDOW     = 2.6;
-    var HEART_PULSE_SCALE_UP  = 0.18;
-    var HEART_PULSE_SCALE_DN  = 0.08;
-    var HEART_LOW_SHAKE_AMP_X = 1.8;
-    var HEART_LOW_SHAKE_AMP_Y = 1.4;
+    // Heartbeat cascade. Phase speed is 15% faster than the former
+    // 0.02/frame wave. Each heart receives a primary swell, a brief
+    // contraction, then a smaller secondary swell; raised-cosine
+    // bumps keep velocity continuous at every join and at rest.
+    // Low HP blends in over ~18f: 28% faster again, stronger beats,
+    // and a small smooth sway instead of the former positional shake.
+    var HEART_WAVE_SPEED          = 0.023;
+    var HEART_WAVE_SPREAD         = 1.12;
+    var HEART_WAVE_WINDOW         = 2.55;
+    var HEART_WAVE_REST           = 0.95;
+    var HEART_PULSE_PRIMARY       = 0.130;
+    var HEART_PULSE_SECONDARY     = 0.055;
+    var HEART_PULSE_CONTRACTION   = 0.030;
+    var HEART_LOW_SPEED_MULT      = 1.28;
+    var HEART_LOW_PRIMARY         = 0.180;
+    var HEART_LOW_SECONDARY       = 0.085;
+    var HEART_LOW_CONTRACTION     = 0.045;
+    var HEART_LOW_BLEND_RATE      = 0.055;
+    var HEART_LOW_SWAY_X          = 0.55;
+    var HEART_LOW_LIFT_Y          = 0.30;
+
+    function heartPulseBump(t, center, width) {
+        var distance = (t - center) / (width * 0.5);
+        if (distance <= -1 || distance >= 1) return 0;
+        var raised = 0.5 + 0.5 * Math.cos(distance * Math.PI);
+        return raised * raised;
+    }
+
+    function heartPulseValue(t, lowBlend) {
+        var primary = HEART_PULSE_PRIMARY +
+            (HEART_LOW_PRIMARY - HEART_PULSE_PRIMARY) * lowBlend;
+        var secondary = HEART_PULSE_SECONDARY +
+            (HEART_LOW_SECONDARY - HEART_PULSE_SECONDARY) * lowBlend;
+        var contraction = HEART_PULSE_CONTRACTION +
+            (HEART_LOW_CONTRACTION - HEART_PULSE_CONTRACTION) * lowBlend;
+        return primary * heartPulseBump(t, 0.29, 0.54) -
+            contraction * heartPulseBump(t, 0.53, 0.30) +
+            secondary * heartPulseBump(t, 0.70, 0.34);
+    }
 
     // ================================================================
     // Normalization + Tinting
     // ================================================================
     var _normalizedCache = {};
 
-    function normalizeToWhite(srcBmp, key) {
+    function isPreservedHeartNeutral(r, g, b) {
+        var lum = r * 0.299 + g * 0.587 + b * 0.114;
+        // Navy outline (#262b44) and blue-slate empty fill are structural
+        // colors, not layer shading. Preserve both through normalization
+        // and tinting; authored neutral grays do not match this test.
+        return b - r >= 25 && b >= g && lum < 140;
+    }
+
+    function normalizeToGrayscale(srcBmp, key) {
         if (!NORMALIZE_BASE) return srcBmp;
         if (_normalizedCache[key]) return _normalizedCache[key];
         var w = srcBmp.width, h = srcBmp.height;
@@ -193,21 +232,37 @@
             var data = imageData.data;
             for (var i = 0; i < data.length; i += 4) {
                 if (data[i + 3] === 0) continue;
-                var lum = data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114;
-                // Doctrine S14 palette: dark pixels become #262b44, never black.
-                if (lum > 100) {
-                    data[i] = 255; data[i + 1] = 255; data[i + 2] = 255;
-                } else {
-                    data[i] = 38; data[i + 1] = 43; data[i + 2] = 68;
+                if (isPreservedHeartNeutral(data[i], data[i + 1], data[i + 2])) {
+                    continue;
                 }
+                // Preserve every authored shading step as grayscale.
+                // Max-channel value keeps saturated red/orange/purple
+                // steps distinct; the mild gamma lift prevents the
+                // subsequent multiply from crushing the heart body.
+                var peak = Math.max(data[i], data[i + 1], data[i + 2]);
+                var value = Math.round(255 * Math.pow(peak / 255, 0.72));
+                data[i] = value;
+                data[i + 1] = value;
+                data[i + 2] = value;
             }
             ctx.putImageData(imageData, 0, 0);
         } catch (e) {
-            console.warn('[BattleEnemyHealth] normalizeToWhite failed:', e.message);
+            console.warn('[BattleEnemyHealth] normalizeToGrayscale failed:', e.message);
         }
         bmp._setDirty();
         _normalizedCache[key] = bmp;
         return bmp;
+    }
+
+    function parseHexColor(color) {
+        var match = /^#([0-9a-f]{6})$/i.exec(String(color || ''));
+        if (!match) return null;
+        var value = parseInt(match[1], 16);
+        return {
+            r: (value >> 16) & 255,
+            g: (value >> 8) & 255,
+            b: value & 255
+        };
     }
 
     function tintBitmap(srcBmp, color) {
@@ -216,6 +271,31 @@
         var bmp = new Bitmap(w, h);
         var ctx = bmp._context;
         ctx.drawImage(srcBmp._canvas, 0, 0);
+        var rgb = parseHexColor(color);
+        if (rgb) {
+            try {
+                var imageData = ctx.getImageData(0, 0, w, h);
+                var data = imageData.data;
+                for (var i = 0; i < data.length; i += 4) {
+                    if (data[i + 3] === 0) continue;
+                    if (isPreservedHeartNeutral(
+                            data[i], data[i + 1], data[i + 2])) {
+                        continue;
+                    }
+                    // Grayscale multiply: authored highlight/body/shadow
+                    // values scale the layer color instead of collapsing
+                    // to one flat fill.
+                    data[i] = Math.round(data[i] * rgb.r / 255);
+                    data[i + 1] = Math.round(data[i + 1] * rgb.g / 255);
+                    data[i + 2] = Math.round(data[i + 2] * rgb.b / 255);
+                }
+                ctx.putImageData(imageData, 0, 0);
+                bmp._setDirty();
+                return bmp;
+            } catch (e) {
+                console.warn('[BattleEnemyHealth] tintBitmap failed:', e.message);
+            }
+        }
         ctx.globalCompositeOperation = 'multiply';
         ctx.fillStyle = color;
         ctx.fillRect(0, 0, w, h);
@@ -264,9 +344,9 @@
 
         var bmp;
         if (ready) {
-            var full  = normalizeToWhite(BASE_FULL,  'full');
-            var half  = normalizeToWhite(BASE_HALF,  'half');
-            var empty = normalizeToWhite(BASE_EMPTY, 'empty');
+            var full  = normalizeToGrayscale(BASE_FULL,  'full');
+            var half  = normalizeToGrayscale(BASE_HALF,  'half');
+            var empty = normalizeToGrayscale(BASE_EMPTY, 'empty');
             if (state === 'empty')      bmp = empty;
             else if (state === 'full')  bmp = tintBitmap(full, color);
             else                        bmp = compositeHalf(empty, half, color);
@@ -298,6 +378,7 @@
         this._trailHoldTimer = 0;
         this._pulseFrame = 0;
         this._wavePhase = 0;
+        this._heartPulseLowBlend = 0;
         this._lastRenderedKey = '';
         this._activeHeartCount = 0;
         this._heartBasePositions = [];
@@ -864,18 +945,32 @@
         facts = facts || this._facts();
         var count = this._activeHeartCount || 0;
         if (count <= 0 || facts.dead || this._displayRatio <= 0) {
+            this._heartPulseLowBlend = 0;
             for (var k = 0; k < MAX_HEARTS; k++) {
                 this._heartSprites[k].scale.x = 1;
                 this._heartSprites[k].scale.y = 1;
+                var inactivePos = this._heartBasePositions[k];
+                if (inactivePos) {
+                    this._heartSprites[k].x = inactivePos.x;
+                    this._heartSprites[k].y = inactivePos.y;
+                }
             }
             return;
         }
 
-        var cycleSpan = (count - 1) * HEART_WAVE_SPREAD + HEART_WAVE_WINDOW + 1.0;
-        this._wavePhase += HEART_WAVE_SPEED;
-        if (this._wavePhase >= cycleSpan) {
-            this._wavePhase -= cycleSpan;
+        var lowTarget = isLowHp ? 1 : 0;
+        this._heartPulseLowBlend +=
+            (lowTarget - this._heartPulseLowBlend) * HEART_LOW_BLEND_RATE;
+        if (Math.abs(lowTarget - this._heartPulseLowBlend) < 0.001) {
+            this._heartPulseLowBlend = lowTarget;
         }
+        var lowBlend = this._heartPulseLowBlend;
+
+        var cycleSpan = (count - 1) * HEART_WAVE_SPREAD +
+            HEART_WAVE_WINDOW + HEART_WAVE_REST;
+        this._wavePhase += HEART_WAVE_SPEED *
+            (1 + (HEART_LOW_SPEED_MULT - 1) * lowBlend);
+        this._wavePhase %= cycleSpan;
 
         for (var i = 0; i < MAX_HEARTS; i++) {
             var hSpr = this._heartSprites[i];
@@ -884,39 +979,36 @@
                 if (hSpr) {
                     hSpr.scale.x = 1;
                     hSpr.scale.y = 1;
+                    if (basePos) {
+                        hSpr.x = basePos.x;
+                        hSpr.y = basePos.y;
+                    }
                 }
                 continue;
             }
 
             var heartTrigger = i * HEART_WAVE_SPREAD;
             var dist = this._wavePhase - heartTrigger;
-            var activeEnv = 0;
+            var pulse = 0;
+            var swayX = 0;
+            var liftY = 0;
             if (dist >= 0 && dist <= HEART_WAVE_WINDOW) {
-                activeEnv = Math.sin((dist / HEART_WAVE_WINDOW) * Math.PI);
+                var t = dist / HEART_WAVE_WINDOW;
+                pulse = heartPulseValue(t, lowBlend);
+                if (lowBlend > 0) {
+                    var swayEnv = heartPulseBump(t, 0.50, 1.00);
+                    swayX = Math.sin((t * 2 - 1) * Math.PI) *
+                        HEART_LOW_SWAY_X * lowBlend * swayEnv;
+                    liftY = heartPulseBump(t, 0.38, 0.62) *
+                        HEART_LOW_LIFT_Y * lowBlend;
+                }
             }
 
-            if (isLowHp && i >= Math.max(0, count - 2)) {
-                var shakeMag = activeEnv;
-                var jx = shakeMag > 0 ? Math.sin(this._wavePhase * 3.4 + i * 1.7) * HEART_LOW_SHAKE_AMP_X * shakeMag : 0;
-                var jy = shakeMag > 0 ? Math.cos(this._wavePhase * 4.1 + i * 2.1) * HEART_LOW_SHAKE_AMP_Y * shakeMag : 0;
-                hSpr.x = basePos.x + jx;
-                hSpr.y = basePos.y + jy;
-                hSpr.scale.x = 1;
-                hSpr.scale.y = 1;
-            } else {
-                hSpr.x = basePos.x;
-                hSpr.y = basePos.y;
-                var scaleDelta = 0;
-                if (activeEnv > 0) {
-                    var curve = Math.sin((dist / HEART_WAVE_WINDOW) * Math.PI * 2);
-                    scaleDelta = curve >= 0
-                        ? curve * HEART_PULSE_SCALE_UP * activeEnv
-                        : curve * HEART_PULSE_SCALE_DN * activeEnv;
-                }
-                var s = Math.max(0.5, 1 + scaleDelta);
-                hSpr.scale.x = s;
-                hSpr.scale.y = s;
-            }
+            hSpr.x = basePos.x + swayX;
+            hSpr.y = basePos.y - liftY;
+            var s = 1 + pulse;
+            hSpr.scale.x = s;
+            hSpr.scale.y = s;
 
             if (this._heartAnimTimers[i] > 0) {
                 var animT = this._heartAnimTimers[i] / 18;

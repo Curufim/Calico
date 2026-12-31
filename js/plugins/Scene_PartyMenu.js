@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.4.1 DoctrineCore Phase 2 Scene_PartyMenu: Dedicated sprite-driven party scene with seamless drifting paper background, 9-slice windows, tiled 3-slice buttons, breathing arrow.png tabs, 2px chasing snake focus, gold inventory cells, and full mouse support.
+ * @plugindesc v1.4.1 DoctrineCore Phase 2 Scene_PartyMenu: Dedicated sprite-driven party scene with seamless drifting starfield background, 9-slice windows, tiled 3-slice buttons, breathing arrow.png tabs, 2px chasing snake focus, gold inventory cells, and full mouse support.
  * @author
  *
  * @param Image Directory
@@ -31,7 +31,8 @@
  *   coin.png          - 224x32 animated gold coin sheet, seven 32x32
  *                       frames, gold inventory cells;
  *                       frame 0 settled, one loop after every 9s
- *   party_menu_paper_bg.png - seamless light beige pixel-art paper tile;
+ *   party_menu_paper_bg.png - seamless 960x540 pixel-art starfield
+ *                             tile (legacy filename retained);
  *                             rendered at native size, tiled across the
  *                             screen, and drifted down-left at 2px/s;
  *                             gradient fallback remains if absent
@@ -137,22 +138,20 @@
     var GRID_W          = 248;
     var GRID_H          = 248;
     var FORMATION_W     = 176;
-    var FORMATION_H     = 249; // 38 + 3*63 + 22, see segment note
+    var FORMATION_H     = 252; // 41 + 3*63 + 22, see segment note
     var ITEM_W          = STATUS_W + PANEL_GAP_X + FORMATION_W +
         PANEL_GAP_X + GRID_W; // 844, unchanged total row width
     var PIXIE_W         = 150; // square, same height as item block
     var PIXIE_H         = 150;
     var ITEM_PANEL_W    = ITEM_W - PIXIE_W - PANEL_GAP_X; // 684
     // Authored formation sprites, native size: banner 176x41,
-    // repeatable segment 176x63, bottom cap 176x22. The banner
-    // ornament (y31-40) fades into the segment border blue at
-    // y38-40, the same blue as segment rows 0-1; segments start
-    // at y38 so those rows coincide instead of the segment white
-    // border line (row 2) cutting across the ornament at y39 and
-    // clipping its final blue row. Three members total 249px,
-    // fewer members end the body early (60 + 63 * count).
+    // repeatable segment 176x63, bottom cap 176x22. Segments
+    // start at y41, directly below the full banner; starting
+    // earlier covers the banner ornament rows y38-40. Three
+    // members total 252px; fewer members end the body early
+    // (63 + 63 * count).
     var FORMATION_BANNER_H = 41;
-    var FORMATION_SEGMENT_Y = 38;
+    var FORMATION_SEGMENT_Y = 41;
     var FORMATION_SEGMENT_H = 63;
     var FORMATION_BOTTOM_H = 22;
     var FORMATION_MAX = 3;
@@ -205,12 +204,12 @@
     var POPOUT_SPEED      = 1 / TIME_STANDARD_FRAMES;
     var POPOUT_OFFSET_Y   = 36; // opening travel, not off-screen
     var COLOR_LERP_SPD    = 0.26;
-    // Single-layer paper parallax: 2px/s is the diagonal vector
+    // Single-layer starfield parallax: 2px/s is the diagonal vector
     // magnitude, so each axis advances sqrt(2)px/s. Fractional
     // tile phase renders every frame for continuous motion;
     // native scale and bounded wrapped phase are retained
     // (S13/S23/S24).
-    var PAPER_BG_DRIFT_STEP = 2 / Math.sqrt(2) / 60;
+    var STAR_BG_DRIFT_STEP = 2 / Math.sqrt(2) / 60;
     var HOVER_LIFT_Y      = 2;
     var HOVER_TONE        = 13; // +5% brightness (S7)
     var PRESS_DEPTH_Y     = 3;
@@ -508,59 +507,59 @@
         this._bgSprite = new Sprite(bgBmp);
         this.addChild(this._bgSprite);
 
-        this._paperBgBmp = loadUiBitmap('party_menu_paper_bg');
-        this._paperBgDriftX = 0;
-        this._paperBgDriftY = 0;
-        this._paperBgSprite = new TilingSprite(this._paperBgBmp);
+        this._starBgBmp = loadUiBitmap('party_menu_paper_bg');
+        this._starBgDriftX = 0;
+        this._starBgDriftY = 0;
+        this._starBgSprite = new TilingSprite(this._starBgBmp);
         if (window.CalicoPixelGrid &&
                 window.CalicoPixelGrid.continuousParallax) {
             window.CalicoPixelGrid.continuousParallax(
-                this._paperBgSprite);
+                this._starBgSprite);
         }
-        this._paperBgSprite.move(0, 0, SCREEN_W, SCREEN_H);
-        this._paperBgSprite.visible = false;
-        this.addChild(this._paperBgSprite);
+        this._starBgSprite.move(0, 0, SCREEN_W, SCREEN_H);
+        this._starBgSprite.visible = false;
+        this.addChild(this._starBgSprite);
 
         var self = this;
-        var wrapPaperDrift = function() {
-            var bmp = self._paperBgBmp;
+        var wrapStarDrift = function() {
+            var bmp = self._starBgBmp;
             if (!bmp || !bmp.isReady() || bmp.width <= 0 ||
                     bmp.height <= 0) return false;
-            self._paperBgDriftX %= bmp.width;
-            self._paperBgDriftY %= bmp.height;
-            self._paperBgSprite.origin.x = self._paperBgDriftX;
-            self._paperBgSprite.origin.y = self._paperBgDriftY;
+            self._starBgDriftX %= bmp.width;
+            self._starBgDriftY %= bmp.height;
+            self._starBgSprite.origin.x = self._starBgDriftX;
+            self._starBgSprite.origin.y = self._starBgDriftY;
             return true;
         };
-        var syncPaperBackground = function() {
-            var bmp = self._paperBgBmp;
+        var syncStarBackground = function() {
+            var bmp = self._starBgBmp;
             if (!bmp || !bmp.isReady() || bmp.width <= 0 || bmp.height <= 0) {
-                self._paperBgSprite.visible = false;
+                self._starBgSprite.visible = false;
                 return;
             }
-            self._paperBgSprite.bitmap = bmp;
-            self._paperBgSprite.setFrame(0, 0, bmp.width, bmp.height);
-            self._paperBgSprite.move(0, 0, SCREEN_W, SCREEN_H);
-            self._paperBgSprite.scale.x = 1;
-            self._paperBgSprite.scale.y = 1;
-            wrapPaperDrift();
-            self._paperBgSprite.visible = true;
+            self._starBgSprite.bitmap = bmp;
+            self._starBgSprite.setFrame(0, 0, bmp.width, bmp.height);
+            self._starBgSprite.move(0, 0, SCREEN_W, SCREEN_H);
+            self._starBgSprite.scale.x = 1;
+            self._starBgSprite.scale.y = 1;
+            wrapStarDrift();
+            self._starBgSprite.visible = true;
         };
         // Scene_Base.updateChildren reaches this in the main menu
         // and every subview wrapper, including Pixie/relic overlays
         // that bypass Scene_PartyMenu.update. TilingSprite renders
-        // tilePosition=-origin, so origin +x/-y moves the paper
+        // tilePosition=-origin, so origin +x/-y moves the starfield
         // down-left. Phase wraps by tile size: bounded state, no
         // allocation, bitmap redraw, or display-list churn (S24).
-        this._paperBgSprite.update = function() {
-            self._paperBgDriftX += PAPER_BG_DRIFT_STEP;
-            self._paperBgDriftY -= PAPER_BG_DRIFT_STEP;
-            wrapPaperDrift();
+        this._starBgSprite.update = function() {
+            self._starBgDriftX += STAR_BG_DRIFT_STEP;
+            self._starBgDriftY -= STAR_BG_DRIFT_STEP;
+            wrapStarDrift();
         };
-        if (this._paperBgBmp && this._paperBgBmp.addLoadListener) {
-            this._paperBgBmp.addLoadListener(syncPaperBackground);
+        if (this._starBgBmp && this._starBgBmp.addLoadListener) {
+            this._starBgBmp.addLoadListener(syncStarBackground);
         }
-        syncPaperBackground();
+        syncStarBackground();
     };
 
     Scene_PartyMenu.prototype._createContentRoot = function() {
@@ -2723,7 +2722,7 @@
 
     Scene_PartyMenu.prototype._updateSubViewGrayscale = function() {
         // Pixie hides the main menu completely like relic grid;
-        // no grayscale/dim presentation remains on the paper
+        // no grayscale/dim presentation remains on the starfield
         // background behind it. Clear immediately on Pixie entry
         // instead of letting a prior subview filter decay there.
         var pixieActive = this._activeSubPanel === 'pixie';

@@ -227,14 +227,58 @@
     var LOW_HP_OPACITY_DELTA  = 35;
     var HURT_PORTRAIT_FADE_FRAMES = 12; // 200ms standard transition
 
-    // Action gauge edge gleam, ready burst & ambient full motes
-    var ACTION_TIP_COLOR      = '#fbdca5';
-    var ACTION_TIP_WIDTH      = 2;
-    var ACTION_PARTICLE_COLOR = '#f8b94b';
-    var ACTION_PARTICLE_COUNT = 8;
-    var ACTION_PARTICLE_LIFE  = 24;
-    var ACTION_MOTE_INTERVAL  = 14;
-    var ACTION_MOTE_LIFE      = 28;
+    // Action gauge soft flow: two translucent sine bands travel
+    // left-to-right inside the fill (pre-rendered tiles on
+    // TilingSprites, no per-frame redraw), speed rising near full
+    // and stronger while casting; leading-edge glow pulses.
+    // Full-charge falling particles removed (OP order).
+    var ACTION_FLOW_TILE_W    = 64;
+    var ACTION_FLOW_BASE_SPEED = 0.35; // px/frame
+    var ACTION_FLOW_NEAR_FULL  = 1.10; // added at ratio 1 (cubed)
+    var ACTION_FLOW_CAST_MULT  = 2.2;
+    var _actionFlowTileCache = {};
+    function actionFlowTile(height, phase) {
+        var key = height + '|' + phase;
+        if (_actionFlowTileCache[key]) return _actionFlowTileCache[key];
+        var bmp = new Bitmap(ACTION_FLOW_TILE_W, height);
+        var ctx = bmp._context;
+        var img = ctx.createImageData(ACTION_FLOW_TILE_W, height);
+        for (var x = 0; x < ACTION_FLOW_TILE_W; x++) {
+            var wave = (Math.sin((x / ACTION_FLOW_TILE_W) *
+                Math.PI * 2 + phase) + 1) * 0.5;
+            var band = Math.pow(wave, 2.2);
+            for (var y = 0; y < height; y++) {
+                var vMask = Math.sin(Math.PI *
+                    Math.max(0, Math.min(1, (y - 2) / (height - 5))));
+                var i = (y * ACTION_FLOW_TILE_W + x) * 4;
+                img.data[i] = 255; img.data[i + 1] = 255;
+                img.data[i + 2] = 255;
+                img.data[i + 3] = Math.round(255 * band * vMask);
+            }
+        }
+        ctx.putImageData(img, 0, 0);
+        bmp._setDirty();
+        _actionFlowTileCache[key] = bmp;
+        return bmp;
+    }
+    var _actionGlowBmp = null;
+    function actionGlowBitmap(height) {
+        if (_actionGlowBmp && _actionGlowBmp.height === height) {
+            return _actionGlowBmp;
+        }
+        var bmp = new Bitmap(18, height);
+        var ctx = bmp._context;
+        var grad = ctx.createRadialGradient(9, height / 2, 0.5,
+            9, height / 2, 9);
+        grad.addColorStop(0, 'rgba(255,255,255,0.95)');
+        grad.addColorStop(0.45, 'rgba(255,255,255,0.38)');
+        grad.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, 18, height);
+        bmp._setDirty();
+        _actionGlowBmp = bmp;
+        return bmp;
+    }
     var RATIO_EPSILON         = 0.001;
 
     // Status icons below action gauge at 24x24 (OP order; 32 was
@@ -1768,10 +1812,9 @@
         this._lastTargetRatio = initialRatio;
         this._trailHoldTimer = 0;
         this._wasFull = initialRatio >= 1.0;
-        this._moteTimer = 0;
         this._pulseFrame = 0;
-        this._particles = [];
-        this._particleBmp = null;
+        this._flowPhase = Math.random() * ACTION_FLOW_TILE_W;
+        this._actorSprite = null;
         this._previewDelta = 0;
         this._previewTimer = 0;
         this._impactFrom = initialRatio;
@@ -1836,6 +1879,25 @@
             // order (preview above fill, below ghost/ready).
             this.addChild(this._trailSprite);
             this.addChild(this._fillSprite);
+            this._flowSpriteA = new TilingSprite(
+                actionFlowTile(this._barH, 0));
+            this._flowSpriteB = new TilingSprite(
+                actionFlowTile(this._barH, Math.PI));
+            this._flowSpriteA.blendMode =
+                (window.PIXI && PIXI.BLEND_MODES) ?
+                PIXI.BLEND_MODES.ADD : 0;
+            this._flowSpriteB.blendMode = this._flowSpriteA.blendMode;
+            this._flowSpriteA.visible = false;
+            this._flowSpriteB.visible = false;
+            this.addChild(this._flowSpriteA);
+            this.addChild(this._flowSpriteB);
+            this._flowGlow = new Sprite(actionGlowBitmap(this._barH));
+            this._flowGlow.anchor.x = 0.5;
+            this._flowGlow.anchor.y = 0.5;
+            this._flowGlow.y = this._barH / 2;
+            this._flowGlow.blendMode = this._flowSpriteA.blendMode;
+            this._flowGlow.visible = false;
+            this.addChild(this._flowGlow);
             this.addChild(this._previewSprite);
             this.addChild(this._ghostSprite);
             // action_bar_diamond.png 15x15 authored sprite fitted
@@ -1852,8 +1914,6 @@
             this._applyActionTint();
         }
 
-        this._fxContainer = new Sprite();
-        this.addChild(this._fxContainer);
     };
 
     Sprite_AllyBar.prototype._applyActionTint = function() {
@@ -1871,50 +1931,9 @@
         this._previewTimer = Math.max(this._previewTimer, frames || 8);
     };
 
-    Sprite_AllyBar.prototype._getParticleBitmap = function() {
-        if (!this._particleBmp) {
-            this._particleBmp = new Bitmap(4, 4);
-            this._particleBmp.fillRect(0, 0, 4, 4, ACTION_SPEED_PALETTES[this._speedState][1]);
-            this._particleBmp._setDirty();
-        }
-        return this._particleBmp;
-    };
-
     Sprite_AllyBar.prototype._getTargetRatio = function() {
         var facts = battlerPresentation(this._actor);
         return this._kind === 'hp' ? facts.hpRatio : facts.chargeRatio;
-    };
-
-    Sprite_AllyBar.prototype._spawnParticles = function(count, speedYMin, speedYMax, life) {
-        var bmp = this._getParticleBitmap();
-        for (var i = 0; i < count; i++) {
-            var pSpr = new Sprite(bmp);
-            pSpr.x = count === 1 ? Math.random() * this._barW :
-                (i / Math.max(1, count - 1)) * this._barW;
-            pSpr.y = this._barH * 0.5;
-            this._fxContainer.addChild(pSpr);
-            this._particles.push({
-                sprite: pSpr,
-                vx: (Math.random() - 0.5) * 1.4,
-                vy: speedYMin - Math.random() * (speedYMax - speedYMin),
-                life: 0,
-                maxLife: life
-            });
-        }
-    };
-
-    Sprite_AllyBar.prototype._updateParticles = function() {
-        for (var i = this._particles.length - 1; i >= 0; i--) {
-            var p = this._particles[i];
-            p.life++;
-            p.sprite.x += p.vx;
-            p.sprite.y += p.vy;
-            p.sprite.opacity = Math.max(0, Math.floor(255 * (1 - p.life / p.maxLife)));
-            if (p.life >= p.maxLife) {
-                this._fxContainer.removeChild(p.sprite);
-                this._particles.splice(i, 1);
-            }
-        }
     };
 
     Sprite_AllyBar.prototype._placeSegment = function(sprite, fromRatio, toRatio, inset) {
@@ -1961,7 +1980,6 @@
             if (nextSpeedState !== this._speedState) {
                 this._prevSpeedState = this._speedState;
                 this._speedState = nextSpeedState;
-                this._particleBmp = null;
                 this._speedTransition = 12;
             }
         }
@@ -2100,13 +2118,9 @@
         }
 
         if (this._kind === 'action') {
-            // N53: ready diamond, full-charge burst and ambient
-            // motes require a living actor, not charge alone. A
-            // full-charge actor killed during resolution drops the
-            // marker at once and spawns no further particles;
-            // already-spawned motes finish their fade. _wasFull
-            // tracks this gated state, so a revive at full charge
-            // replays the burst (paired with the ready SE, S9).
+            // N53: ready diamond requires a living actor, not
+            // charge alone. Soft flow bands + leading glow replace
+            // the removed full-charge falling particles.
             var isFull = battlerPresentation(this._actor).ready;
             if (this._readyDiamond) {
                 this._readyDiamond.visible = isFull;
@@ -2115,18 +2129,59 @@
                 this._readyDiamond.scale.x = diamondScale;
                 this._readyDiamond.scale.y = diamondScale;
             }
-            if (isFull && !this._wasFull) {
-                this._spawnParticles(ACTION_PARTICLE_COUNT, 0.9, 2.3, ACTION_PARTICLE_LIFE);
-                this._moteTimer = 0;
-            } else if (isFull) {
-                this._moteTimer++;
-                if (this._moteTimer >= ACTION_MOTE_INTERVAL) {
-                    this._moteTimer = 0;
-                    this._spawnParticles(1, 0.5, 1.1, ACTION_MOTE_LIFE);
-                }
-            } else this._moteTimer = 0;
             this._wasFull = isFull;
-            this._updateParticles();
+            if (!this._actorSprite) {
+                var scene = SceneManager && SceneManager._scene;
+                var sprites = scene && scene._spriteset &&
+                    scene._spriteset._actorSprites;
+                if (sprites) {
+                    for (var si = 0; si < sprites.length; si++) {
+                        if (sprites[si] &&
+                                sprites[si]._actor === this._actor) {
+                            this._actorSprite = sprites[si];
+                            break;
+                        }
+                    }
+                }
+            }
+            var casting = !!(this._actorSprite &&
+                this._actorSprite._currentState === 'casting');
+            var ratio = Math.max(0, Math.min(1, this._displayRatio));
+            var flowSpeed = ACTION_FLOW_BASE_SPEED +
+                ACTION_FLOW_NEAR_FULL * ratio * ratio * ratio;
+            if (casting) flowSpeed *= ACTION_FLOW_CAST_MULT;
+            this._flowPhase += flowSpeed;
+            var flowTint = hexToTint(
+                ACTION_SPEED_PALETTES[this._speedState][0]);
+            var flowOn = fillW > 4;
+            this._flowSpriteA.visible = flowOn;
+            this._flowSpriteB.visible = flowOn;
+            if (flowOn) {
+                this._flowSpriteA.width = fillW;
+                this._flowSpriteA.height = this._barH;
+                this._flowSpriteB.width = fillW;
+                this._flowSpriteB.height = this._barH;
+                this._flowSpriteA.origin.x = -this._flowPhase;
+                this._flowSpriteB.origin.x =
+                    -this._flowPhase * 0.55 - 21;
+                this._flowSpriteA.tint = flowTint;
+                this._flowSpriteB.tint = flowTint;
+                this._flowSpriteA.opacity = casting ? 120 : 72;
+                this._flowSpriteB.opacity = casting ? 80 : 46;
+            }
+            this._flowGlow.visible = flowOn;
+            if (flowOn) {
+                this._flowGlow.x = fillW;
+                this._flowGlow.tint = flowTint;
+                var glowPulse = 0.72 + 0.28 *
+                    Math.sin(Graphics.frameCount * 0.16);
+                this._flowGlow.opacity = Math.round(
+                    (casting ? 215 : 150) * glowPulse *
+                    (0.45 + 0.55 * ratio));
+                var glowScale = casting ? 1.25 : 1;
+                this._flowGlow.scale.x = glowScale;
+                this._flowGlow.scale.y = glowScale;
+            }
         }
     };
 
@@ -3074,8 +3129,8 @@
         for (var j = 0; j < presentation.party.length; j++) {
             var memberFacts = presentation.party[j];
             // N53: ready SE keys on the same living-and-full
-            // state as the gauge marker/particles (S9 pairing);
-            // a revive at full charge replays it with the burst.
+            // state as the gauge marker (S9 pairing);
+            // a revive at full charge replays it.
             var isFull = memberFacts.ready;
             var wasFull = !!this._lastFull[memberFacts.actorId];
             if (isFull && !wasFull) {

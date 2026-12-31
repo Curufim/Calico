@@ -1594,8 +1594,40 @@
         bmp.fontSize = 26;
         bmp.textColor = '#ffcd75';
         bmp.outlineWidth = 4;
-        bmp.drawText(unlocked ? String(PC.pointsAvailable()) : '?',
-            this.centerX - 23, this.centerY - 17, 46, 34, 'center');
+        // Bitmap.drawText centers the advance box, but Dogica's
+        // digit ink sits left and high inside that box. Center the
+        // measured ink bounds on the mini-pie center instead; the
+        // uniform outline does not move that center. The fallback
+        // values are Dogica's digit bounds (ink x 100..600 of an
+        // 800-unit advance, cap height 700 units, no descender).
+        var label = unlocked ? String(PC.pointsAvailable()) : '?';
+        ctx.font = bmp._makeFontNameText();
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'alphabetic';
+        var metrics = ctx.measureText(label);
+        var inkLeft = metrics.actualBoundingBoxLeft;
+        var inkRight = metrics.actualBoundingBoxRight;
+        var inkAscent = metrics.actualBoundingBoxAscent;
+        var inkDescent = metrics.actualBoundingBoxDescent;
+        if (!(isFinite(inkLeft) && isFinite(inkRight) &&
+                isFinite(inkAscent) && isFinite(inkDescent))) {
+            inkLeft = -bmp.fontSize / 8;
+            inkRight = metrics.width - bmp.fontSize / 4;
+            inkAscent = bmp.fontSize * 7 / 8;
+            inkDescent = 0;
+        }
+        var squeeze = Math.min(1,
+            46 / Math.max(1, metrics.width));
+        var labelX = this.centerX -
+            (inkRight - inkLeft) * squeeze / 2;
+        var labelY = this.centerY +
+            (inkAscent - inkDescent) / 2;
+        ctx.strokeStyle = bmp.outlineColor;
+        ctx.lineWidth = bmp.outlineWidth;
+        ctx.lineJoin = 'round';
+        ctx.strokeText(label, labelX, labelY, 46);
+        ctx.fillStyle = bmp.textColor;
+        ctx.fillText(label, labelX, labelY, 46);
         ctx.restore();
         bmp._setDirty();
     };

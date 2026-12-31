@@ -409,11 +409,56 @@
     var ENEMY_ACTION_EPSILON        = 0.001;
     var ENEMY_ACTION_TIP_COLOR      = '#fbdca5';
     var ENEMY_ACTION_TIP_WIDTH      = 2;
-    var ENEMY_ACTION_PARTICLE_COLOR = '#f8b94b';
-    var ENEMY_ACTION_PARTICLE_COUNT = 6;
-    var ENEMY_ACTION_PARTICLE_LIFE  = 22;
-    var ENEMY_ACTION_MOTE_INTERVAL  = 16;
-    var ENEMY_ACTION_MOTE_LIFE      = 26;
+    // Soft flow bands inside the fill (pre-rendered sine tiles on
+    // TilingSprites); speed rises near full, stronger while
+    // casting. Full-charge falling particles removed (OP order).
+    var ENEMY_FLOW_TILE_W = 64;
+    var ENEMY_FLOW_BASE_SPEED = 0.35;
+    var ENEMY_FLOW_NEAR_FULL = 1.10;
+    var ENEMY_FLOW_CAST_MULT = 2.2;
+    var _enemyFlowTileCache = {};
+    function enemyFlowTile(height, phase) {
+        var key = height + '|' + phase;
+        if (_enemyFlowTileCache[key]) return _enemyFlowTileCache[key];
+        var bmp = new Bitmap(ENEMY_FLOW_TILE_W, height);
+        var ctx = bmp._context;
+        var img = ctx.createImageData(ENEMY_FLOW_TILE_W, height);
+        for (var x = 0; x < ENEMY_FLOW_TILE_W; x++) {
+            var wave = (Math.sin((x / ENEMY_FLOW_TILE_W) *
+                Math.PI * 2 + phase) + 1) * 0.5;
+            var band = Math.pow(wave, 2.2);
+            for (var y = 0; y < height; y++) {
+                var vMask = Math.sin(Math.PI *
+                    Math.max(0, Math.min(1, (y - 2) / (height - 5))));
+                var i = (y * ENEMY_FLOW_TILE_W + x) * 4;
+                img.data[i] = 255; img.data[i + 1] = 255;
+                img.data[i + 2] = 255;
+                img.data[i + 3] = Math.round(255 * band * vMask);
+            }
+        }
+        ctx.putImageData(img, 0, 0);
+        bmp._setDirty();
+        _enemyFlowTileCache[key] = bmp;
+        return bmp;
+    }
+    var _enemyGlowBmp = null;
+    function enemyGlowBitmap(height) {
+        if (_enemyGlowBmp && _enemyGlowBmp.height === height) {
+            return _enemyGlowBmp;
+        }
+        var bmp = new Bitmap(18, height);
+        var ctx = bmp._context;
+        var grad = ctx.createRadialGradient(9, height / 2, 0.5,
+            9, height / 2, 9);
+        grad.addColorStop(0, 'rgba(255,255,255,0.95)');
+        grad.addColorStop(0.45, 'rgba(255,255,255,0.38)');
+        grad.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, 18, height);
+        bmp._setDirty();
+        _enemyGlowBmp = bmp;
+        return bmp;
+    }
 
     var PARTY_FORMATIONS = {
         1: [[215, 290]],
@@ -2217,9 +2262,7 @@
         this._displayRatio = initialRatio;
         this._lastTargetRatio = initialRatio;
         this._wasFull = initialRatio >= 1.0;
-        this._moteTimer = 0;
-        this._particles = [];
-        this._particleBmp = null;
+        this._flowPhase = Math.random() * ENEMY_FLOW_TILE_W;
         this._ghostFrom = initialRatio;
         this._ghostTo = initialRatio;
         this._ghostTimer = 0;
@@ -2249,6 +2292,27 @@
 
         this.addChild(this._prevFillSprite);
         this.addChild(this._fillSprite);
+        this._flowSpriteA = new TilingSprite(
+            enemyFlowTile(ENEMY_ACTION_H, 0));
+        this._flowSpriteB = new TilingSprite(
+            enemyFlowTile(ENEMY_ACTION_H, Math.PI));
+        this._flowSpriteA.x = -ENEMY_ACTION_W / 2;
+        this._flowSpriteB.x = -ENEMY_ACTION_W / 2;
+        this._flowSpriteA.blendMode =
+            (window.PIXI && PIXI.BLEND_MODES) ?
+            PIXI.BLEND_MODES.ADD : 0;
+        this._flowSpriteB.blendMode = this._flowSpriteA.blendMode;
+        this._flowSpriteA.visible = false;
+        this._flowSpriteB.visible = false;
+        this.addChild(this._flowSpriteA);
+        this.addChild(this._flowSpriteB);
+        this._flowGlow = new Sprite(enemyGlowBitmap(ENEMY_ACTION_H));
+        this._flowGlow.anchor.x = 0.5;
+        this._flowGlow.anchor.y = 0.5;
+        this._flowGlow.y = ENEMY_ACTION_H / 2;
+        this._flowGlow.blendMode = this._flowSpriteA.blendMode;
+        this._flowGlow.visible = false;
+        this.addChild(this._flowGlow);
         this.addChild(this._ghostSprite);
 
         this._flashSprite = new Sprite(enemySolidBitmap('#f4f4f4'));
@@ -2273,9 +2337,6 @@
         this.addChild(this._queueSprite);
 
 
-        this._fxContainer = new Sprite();
-        this._fxContainer.x = -ENEMY_ACTION_W / 2;
-        this.addChild(this._fxContainer);
     };
 
     Sprite_ChargeGauge.prototype._drawTargetTicks = function() {
@@ -2300,50 +2361,9 @@
         bmp._setDirty();
     };
 
-    Sprite_ChargeGauge.prototype._getParticleBitmap = function() {
-        if (!this._particleBmp) {
-            this._particleBmp = new Bitmap(3, 3);
-            this._particleBmp.fillRect(0, 0, 3, 3, enemyActionPalette(this._speedState)[1]);
-            this._particleBmp._setDirty();
-        }
-        return this._particleBmp;
-    };
-
     Sprite_ChargeGauge.prototype._getTargetRatio = function() {
         var facts = selectorBattlerFacts(this._battler);
         return facts.fled ? 0 : facts.chargeRatio;
-    };
-
-    Sprite_ChargeGauge.prototype._spawnParticles = function(count, speedYMin, speedYMax, life) {
-        var bmp = this._getParticleBitmap();
-        for (var i = 0; i < count; i++) {
-            var pSpr = new Sprite(bmp);
-            pSpr.x = count === 1 ? Math.random() * this._barWidth :
-                (i / Math.max(1, count - 1)) * this._barWidth;
-            pSpr.y = this._barHeight * 0.5;
-            this._fxContainer.addChild(pSpr);
-            this._particles.push({
-                sprite: pSpr,
-                vx: (Math.random() - 0.5) * 1.1,
-                vy: speedYMin - Math.random() * (speedYMax - speedYMin),
-                life: 0,
-                maxLife: life
-            });
-        }
-    };
-
-    Sprite_ChargeGauge.prototype._updateParticles = function() {
-        for (var i = this._particles.length - 1; i >= 0; i--) {
-            var p = this._particles[i];
-            p.life++;
-            p.sprite.x += p.vx;
-            p.sprite.y += p.vy;
-            p.sprite.opacity = Math.max(0, Math.floor(255 * (1 - p.life / p.maxLife)));
-            if (p.life >= p.maxLife) {
-                this._fxContainer.removeChild(p.sprite);
-                this._particles.splice(i, 1);
-            }
-        }
     };
 
     Sprite_ChargeGauge.prototype._drawQueuePip = function(rank) {
@@ -2369,7 +2389,6 @@
         if (nextSpeedState !== this._speedState) {
             this._prevSpeedState = this._speedState;
             this._speedState = nextSpeedState;
-            this._particleBmp = null;
             this._speedTransition = 12;
         }
         var targetRatio = this._getTargetRatio();
@@ -2431,24 +2450,52 @@
         if (isFull && !this._wasFull) {
             var seName = ENEMY_READY_SE || 'Cursor2';
             AudioManager.playSe({ name: seName, volume: ENEMY_READY_SE ? 90 : 45, pitch: 100, pan: 0 });
-            this._spawnParticles(ENEMY_ACTION_PARTICLE_COUNT, 0.7, 1.8, ENEMY_ACTION_PARTICLE_LIFE);
             this._flashTimer = 12;
-            this._moteTimer = 0;
-        } else if (isFull) {
-            this._moteTimer++;
-            if (this._moteTimer >= ENEMY_ACTION_MOTE_INTERVAL) {
-                this._moteTimer = 0;
-                this._spawnParticles(1, 0.4, 0.9, ENEMY_ACTION_MOTE_LIFE);
-            }
-        } else this._moteTimer = 0;
+        }
         this._wasFull = isFull;
+        var casting = !!(this._battlerSprite &&
+            this._battlerSprite._currentState === 'casting');
+        var flowRatio = Math.max(0, Math.min(1, this._displayRatio));
+        var flowSpeed = ENEMY_FLOW_BASE_SPEED +
+            ENEMY_FLOW_NEAR_FULL * flowRatio * flowRatio * flowRatio;
+        if (casting) flowSpeed *= ENEMY_FLOW_CAST_MULT;
+        this._flowPhase += flowSpeed;
+        var flowTint = enemyHexTint(
+            enemyActionPalette(this._speedState)[0]);
+        var flowOn = fillW > 4;
+        this._flowSpriteA.visible = flowOn;
+        this._flowSpriteB.visible = flowOn;
+        if (flowOn) {
+            this._flowSpriteA.width = fillW;
+            this._flowSpriteA.height = ENEMY_ACTION_H;
+            this._flowSpriteB.width = fillW;
+            this._flowSpriteB.height = ENEMY_ACTION_H;
+            this._flowSpriteA.origin.x = -this._flowPhase;
+            this._flowSpriteB.origin.x = -this._flowPhase * 0.55 - 21;
+            this._flowSpriteA.tint = flowTint;
+            this._flowSpriteB.tint = flowTint;
+            this._flowSpriteA.opacity = casting ? 120 : 72;
+            this._flowSpriteB.opacity = casting ? 80 : 46;
+        }
+        this._flowGlow.visible = flowOn;
+        if (flowOn) {
+            this._flowGlow.x = -ENEMY_ACTION_W / 2 + fillW;
+            this._flowGlow.tint = flowTint;
+            var glowPulse = 0.72 + 0.28 *
+                Math.sin(Graphics.frameCount * 0.16);
+            this._flowGlow.opacity = Math.round(
+                (casting ? 215 : 150) * glowPulse *
+                (0.45 + 0.55 * flowRatio));
+            var glowScale = casting ? 1.25 : 1;
+            this._flowGlow.scale.x = glowScale;
+            this._flowGlow.scale.y = glowScale;
+        }
 
         if (this._flashTimer > 0) {
             this._flashTimer--;
             this._flashSprite.visible = true;
             this._flashSprite.opacity = Math.round(180 * this._flashTimer / 12);
         } else this._flashSprite.visible = false;
-        this._updateParticles();
         this._drawQueuePip(battlerFacts.queueRank);
 
         this._targetTicks.visible = false;
@@ -2457,7 +2504,7 @@
         // participant-dimmed (target selection or another
         // battler's action); only the battler sprite dims.
         // Authored child fades (speed-state blend, ghost, flash,
-        // motes) and the BattleDeathAnim death fade are distinct
+        // flow) and the BattleDeathAnim death fade are distinct
         // and retained.
         this.opacity = 255;
 

@@ -190,7 +190,8 @@
  *   setEmitterPos(emitter,x,y), setEmitterTarget(emitter,x,y)
  *   setLayerBehindSprite(layerName,targetSprite)
  *   clearSceneParticles(), killByTag(tag[,force]), killParticle(p),
- *   addClearListener(fn), getLayerContainer(layerName)
+ *   addClearListener(fn), getLayerContainer(layerName),
+ *   worldToLayerPixels(x, y, layerName, out)
  *   addClearListener registers fn to run before every scene clear
  *   (including internal goto/push/terminate clears), so sequenced
  *   preset handles can cancel instead of leaking. killParticle
@@ -3255,6 +3256,7 @@
         killParticle:         killParticle,
         addClearListener:     addClearListener,
         getLayerContainer:    getLayerContainer,
+        worldToLayerPixels:   worldToLayerPixels,
         loadBitmap:           loadParticleBitmap,
         preloadImages:        preloadImages,
         createField:          createField,
