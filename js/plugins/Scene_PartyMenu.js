@@ -23,7 +23,6 @@
  *   status_window.png - 96x96 px (32x32 corners)
  *   grid_window.png   - 144x144 px border (32x32 nine-slice corners)
  *   grid_window_in.png - 121x109 px solid inner, centered/stretched
- *   pixie_window.png  - 96x96 px placeholder copy of status_window
  *   item_window.png   - 96x96 px (32x32 corners)
  *   button.png        - 42x36 px (12px left, 17px repeated middle, 12px right)
  *   arrow.png         - 22x16 px (left-pointing; mirrored for right arrow)
@@ -650,16 +649,16 @@
         this._gridPreviewSpr.y = TOP_Y + 18;
         this._contentRoot.addChild(this._gridPreviewSpr);
 
-        // Pixie Window (below Status, square 1:1, placeholder
-        // pixie_window.png copied from status_window.png).
+        // Pixie block has no window panel: authored simplified
+        // pixie_block sprite sits directly over the paper. The
+        // invisible anchor retains panel-group animation state.
         var itemY = TOP_Y + STATUS_H + SECTION_GAP_Y;
-        this._pixiePanel = DC.skin.createNineSlice(IMG_DIR, 'pixie_window', { fallbackKind: 'status', corner: NINE_CORNER_SIZE, width: PIXIE_W, height: PIXIE_H });
+        this._pixiePanel = new Sprite();
         this._pixiePanel._anchorX = rowLeft;
         this._pixiePanel._anchorY = itemY;
         this._pixiePanel.x = rowLeft;
         this._pixiePanel.y = itemY;
-        this._pixiePanel.setSize(PIXIE_W, PIXIE_H);
-        this._contentRoot.addChild(this._pixiePanel);
+        this._pixiePanel.visible = false;
 
         this._pixieBlock = window.PixiePartyMenu ?
             window.PixiePartyMenu.createBlock({
@@ -2317,7 +2316,7 @@
         if (key === 'status') return this._statusPanel;
         if (key === 'formation') return this._formationPanel;
         if (key === 'grid') return this._gridPanel;
-        if (key === 'pixie') return this._pixiePanel;
+        if (key === 'pixie') return this._pixieContent;
         if (key === 'item') return this._itemPanel;
         if (key === 'arrow_left') return this._leftArrow;
         if (key === 'arrow_right') return this._rightArrow;

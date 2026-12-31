@@ -10,22 +10,27 @@
  * Scene_PartyMenu.js and owns allocation interaction.
  *
  * The Scene_PartyMenu block is one whole-surface button showing
- * only the native-size three-socket sprite and its three native
- * gem sprites, always shown regardless of allocation or lock
- * state. It has no pie, rings, point slots, buttons, pool, or
- * interaction.
+ * the simplified native 150x150 pixie_block.png: three elemental
+ * wedges and tier arcs by color identity only, no glyphs or
+ * sockets. Its only dynamic value is the yellow available-point
+ * count in the center room.
  *
  * In the allocation subview the center gems are tier 1. Point
  * slots then fill sequentially outward: tier 2 = 2 square
  * slots, tier 3 = 3 five-point-diamond slots. The next
  * sequential socket is available; later sockets are locked.
  *
- * Centerpiece assets:
- *   img/menu/pixie_sockets.png    128x128 three-socket frame
+ * Authored pie assets (416x416, shared center 208,208):
+ *   img/menu/pixie_pie_tier1.png
+ *   img/menu/pixie_pie_tier2_<water|earth|fire>.png
+ *   img/menu/pixie_pie_tier3_<water|earth|fire>.png
+ *   img/menu/pixie_glyph_<water|earth|fire>.png  32x32
+ *   img/menu/pixie_point.png                     32x32 point icon
  *   img/menu/pixie_gemstone.png   36x36 grayscale round gem
+ *   img/menu/pixie_block.png      150x150 simplified block sprite
+ * Locked tier sprites are dimmed/desaturated by transform.
  * Water/earth/fire gems occupy the top/lower-left/lower-right
- * sockets as the tier-1 point in the subview; the PartyMenu
- * block always shows all three gems.
+ * sockets as the tier-1 point in the subview.
  * The grayscale gem is tinted by element. Glow, inner highlight,
  * and particle speed/intensity scale with the element tier.
  * Missing art uses procedural socket/gem fallbacks.
@@ -319,6 +324,50 @@
         }
     }
 
+    function drawAuthoredSockets(ctx, cx, cy, radii, points,
+            pointsAvailable, unlocked, highlight, hidden) {
+        if (!unlocked) return;
+        for (var e = 0; e < ELEMENTS.length; e++) {
+            var element = ELEMENTS[e];
+            var info = ELEMENT_INFO[element];
+            for (var tier = 2; tier <= 3; tier++) {
+                for (var slot = 0; slot < TIER_SLOT_COUNTS[tier];
+                        slot++) {
+                    var pos = slotPosition(cx, cy, element, tier,
+                        slot, radii);
+                    var state = slotState(points, pointsAvailable,
+                        element, tier, slot, unlocked);
+                    if (hidden && hidden.element === element &&
+                            hidden.tier === tier &&
+                            hidden.slot === slot) continue;
+                    var highlighted = !!(highlight &&
+                        highlight.element === element &&
+                        highlight.tier === tier &&
+                        highlight.slot === slot);
+                    if (highlighted || state === 'available') {
+                        ctx.save();
+                        ctx.beginPath();
+                        ctx.arc(pos.x, pos.y, highlighted ? 25 : 23,
+                            0, Math.PI * 2);
+                        ctx.globalAlpha = highlighted ? 0.30 : 0.16;
+                        ctx.fillStyle = info.light;
+                        ctx.fill();
+                        ctx.globalAlpha = highlighted ? 0.95 : 0.55;
+                        ctx.lineWidth = highlighted ? 2 : 1;
+                        ctx.strokeStyle = info.light;
+                        ctx.stroke();
+                        ctx.restore();
+                    }
+                    if (state !== 'allocated') continue;
+                    // Point shape seats inside authored socket
+                    // inner radius 18; socket ring remains visible.
+                    drawSocket(ctx, element, tier, pos.x, pos.y,
+                        16, state, unlocked, false);
+                }
+            }
+        }
+    }
+
     function radialBitmap(size, stops) {
         var bmp = new Bitmap(size, size);
         var ctx = bmp._context;
@@ -406,6 +455,108 @@
             !(bmp.isError && bmp.isError()));
     }
 
+    function pieBitmap(key, path) {
+        return loadCenterpieceBitmap(key, path);
+    }
+
+    function tierBitmap(tier, element) {
+        if (tier === 1) {
+            return pieBitmap('pieTier1',
+                'img/menu/pixie_pie_tier1.png');
+        }
+        return pieBitmap('pieTier' + tier + element,
+            'img/menu/pixie_pie_tier' + tier + '_' + element +
+            '.png');
+    }
+
+    function pointBitmap() {
+        return pieBitmap('point', 'img/menu/pixie_point.png');
+    }
+
+    function pointReady() {
+        return bitmapReady(pointBitmap());
+    }
+
+    function blockBitmap() {
+        return pieBitmap('block', 'img/menu/pixie_block.png');
+    }
+
+    function PixiePie() {
+        this.root = new Sprite();
+        this.sprites = {};
+        this._ready = false;
+        var tier, i, element, sprite;
+        for (tier = 2; tier <= 3; tier++) {
+            for (i = 0; i < ELEMENTS.length; i++) {
+                element = ELEMENTS[i];
+                sprite = new Sprite(tierBitmap(tier, element));
+                sprite.anchor.x = 0.5;
+                sprite.anchor.y = 0.5;
+                sprite._toneKey = '';
+                this.sprites[tier + ':' + element] = sprite;
+                this.root.addChild(sprite);
+            }
+        }
+        sprite = new Sprite(tierBitmap(1));
+        sprite.anchor.x = 0.5;
+        sprite.anchor.y = 0.5;
+        sprite._toneKey = '';
+        this.sprites['1'] = sprite;
+        this.root.addChild(sprite);
+        this.root.visible = false;
+    }
+
+    PixiePie.prototype.setPosition = function(x, y) {
+        this.root.x = x;
+        this.root.y = y;
+    };
+
+    PixiePie.prototype.ready = function() {
+        if (this._ready) return true;
+        for (var key in this.sprites) {
+            if (!bitmapReady(this.sprites[key].bitmap)) {
+                return false;
+            }
+        }
+        this._ready = true;
+        this.root.visible = true;
+        return true;
+    };
+
+    PixiePie.prototype.update = function() {
+        var wasReady = this._ready;
+        return this.ready() !== wasReady;
+    };
+
+    PixiePie.prototype._setTransform = function(sprite, open,
+            unlocked) {
+        var key = !unlocked ? 'teaser' : open ? 'open' : 'locked';
+        if (sprite._toneKey === key) return;
+        sprite._toneKey = key;
+        sprite.opacity = key === 'open' ? 255 :
+            key === 'locked' ? 118 : 92;
+        if (sprite.setColorTone) {
+            sprite.setColorTone(key === 'open' ? [0, 0, 0, 0] :
+                key === 'locked' ? [-105, -105, -105, 175] :
+                [-150, -150, -150, 190]);
+        }
+    };
+
+    PixiePie.prototype.refresh = function(points, unlocked) {
+        points = clonePoints(points);
+        this._setTransform(this.sprites['1'], true, unlocked);
+        for (var tier = 2; tier <= 3; tier++) {
+            for (var i = 0; i < ELEMENTS.length; i++) {
+                var element = ELEMENTS[i];
+                var open = points[element] >= TIER_COSTS[tier - 1];
+                this._setTransform(
+                    this.sprites[tier + ':' + element], open,
+                    unlocked);
+            }
+        }
+        this.ready();
+    };
+
     function PixieVisual(scale, staticNative) {
         this.scale = scale || 1;
         this.staticNative = !!staticNative;
@@ -417,8 +568,7 @@
         this._unlocked = false;
         this._tiers = { water: 0, earth: 0, fire: 0 };
         this._assetsReady = false;
-        this._socketBitmap = loadCenterpieceBitmap('sockets',
-            'img/menu/pixie_sockets.png');
+        this._socketBitmap = tierBitmap(1);
         this._gemBitmap = loadCenterpieceBitmap('gemstone',
             'img/menu/pixie_gemstone.png');
         if (!_assetCache.glow) {
@@ -572,6 +722,15 @@
         if (this.socketSprite.bitmap !== socketBitmap) {
             this.socketSprite.bitmap = socketBitmap;
         }
+        if (socketBitmap === this._socketBitmap) {
+            // Block: native center crop. Subview: PixiePie owns
+            // the full tier-1 sprite, so this layer stays hidden.
+            this.socketSprite.setFrame(144, 144, 128, 128);
+            this.socketSprite.visible = this.staticNative;
+        } else {
+            this.socketSprite.setFrame(0, 0, 128, 128);
+            this.socketSprite.visible = true;
+        }
         var gemBitmap = bitmapReady(this._gemBitmap) ?
             this._gemBitmap : fallbackGemBitmap();
         for (var i = 0; i < ELEMENTS.length; i++) {
@@ -721,7 +880,7 @@
         this.width = opts.width || 150;
         this.height = opts.height || 150;
         this.centerX = Math.floor(this.width / 2);
-        this.centerY = 82;
+        this.centerY = 84;
         this.hovered = false;
         this.points = { water: 1, earth: 0, fire: 0 };
         this.lastAllocated = 'water';
@@ -732,14 +891,14 @@
         this.root.x = this.root._anchorX;
         this.root.y = this.root._anchorY;
 
-        this.visual = new PixieVisual(1, true);
-        this.visual.setPosition(this.centerX, this.centerY);
-        this.root.addChild(this.visual.root);
+        this.blockSprite = new Sprite(blockBitmap());
+        this.blockSprite.x = 0;
+        this.blockSprite.y = 0;
+        this.root.addChild(this.blockSprite);
 
         this.bitmap = new Bitmap(this.width, this.height);
         this.content = new Sprite(this.bitmap);
         this.root.addChild(this.content);
-        this.root.addChild(this.visual.effectRoot);
 
         this.syncFromCore(true);
     }
@@ -747,24 +906,31 @@
     PixieBlock.prototype.syncFromCore = function(force) {
         var state = PC.state();
         var points = clonePoints(state.points);
-        var changed = force || spentFor(points) !== spentFor(this.points) ||
+        var available = PC.pointsAvailable();
+        var blockReady = bitmapReady(blockBitmap());
+        var changed = force || blockReady !== this._blockReady || spentFor(points) !== spentFor(this.points) ||
             points.water !== this.points.water ||
             points.earth !== this.points.earth ||
             points.fire !== this.points.fire ||
+            available !== this._pointsAvailable ||
             state.lastAllocatedElement !== this.lastAllocated ||
             state.unlocked !== this._unlocked;
         this.points = points;
+        this._pointsAvailable = available;
+        this._blockReady = blockReady;
         this.lastAllocated = state.lastAllocatedElement || 'water';
         this._unlocked = !!state.unlocked;
         if (changed) this.refresh();
     };
 
     PixieBlock.prototype.refresh = function() {
+        this.blockSprite.visible = !!this._blockReady;
+        this.blockSprite.opacity = this._unlocked ? 255 : 190;
+        if (this.blockSprite.setColorTone) {
+            this.blockSprite.setColorTone(this._unlocked ?
+                [0, 0, 0, 0] : [-170, -170, -170, 170]);
+        }
         this._draw();
-        // Immutable centerpiece: sockets and all three gems are
-        // always shown at tier 1, whatever the allocation is.
-        this.visual.refresh({ water: 1, earth: 1, fire: 1 },
-            'water', true, true);
     };
 
     PixieBlock.prototype.setHovered = function(hovered) {
@@ -780,17 +946,54 @@
         var unlocked = PC.isUnlocked();
         bmp.clear();
         ctx.save();
+        if (!this._blockReady) {
+            // Missing-asset fallback: same simplified wedges,
+            // tier arcs, and center room, drawn once per refresh.
+            // Slate panel matching status_window on parchment.
+            ctx.fillStyle = '#6c8bae';
+            ctx.fillRect(2, 2, this.width - 4, this.height - 4);
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = '#333c57';
+            ctx.strokeRect(2, 2, this.width - 4, this.height - 4);
+            ctx.lineWidth = 1;
+            ctx.strokeStyle = '#ffcd75';
+            ctx.strokeRect(7, 7, this.width - 14, this.height - 14);
+            var sectors = [
+                [-Math.PI * 5 / 6, -Math.PI / 6, '#5b97cf'],
+                [-Math.PI / 6, Math.PI / 2, '#d98a68'],
+                [Math.PI / 2, Math.PI * 7 / 6, '#5da873']
+            ];
+            var radii = [30, 42, 54];
+            ctx.lineWidth = 10;
+            for (var si = 0; si < sectors.length; si++) {
+                ctx.strokeStyle = sectors[si][2];
+                for (var ri = 0; ri < radii.length; ri++) {
+                    ctx.beginPath();
+                    ctx.arc(this.centerX, this.centerY, radii[ri],
+                        sectors[si][0] + 0.025,
+                        sectors[si][1] - 0.025);
+                    ctx.stroke();
+                }
+            }
+            ctx.beginPath();
+            ctx.arc(this.centerX, this.centerY, 23, 0,
+                Math.PI * 2);
+            ctx.fillStyle = '#262b44';
+            ctx.fill();
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = '#ffcd75';
+            ctx.stroke();
+        }
         bmp.fontSize = 15;
         bmp.textColor = unlocked ? '#f4f4f4' : '#94b0c2';
         bmp.outlineColor = 'rgba(38,43,68,0.92)';
         bmp.outlineWidth = 3;
         bmp.drawText(unlocked ? 'Pixie' : '???', 12, 3, 64, 22, 'left');
-        if (unlocked) {
-            bmp.fontSize = 13;
-            bmp.textColor = '#ffcd75';
-            bmp.drawText(PC.pointsAvailable() + '/' + PC.pointsEarned(),
-                this.width - 52, 5, 40, 20, 'right');
-        }
+        bmp.fontSize = 26;
+        bmp.textColor = '#ffcd75';
+        bmp.outlineWidth = 4;
+        bmp.drawText(unlocked ? String(PC.pointsAvailable()) : '?',
+            this.centerX - 23, this.centerY - 17, 46, 34, 'center');
         ctx.restore();
         bmp._setDirty();
     };
@@ -804,7 +1007,7 @@
     };
 
     PixieBlock.prototype.update = function() {
-        this.visual.update();
+        this.syncFromCore(false);
     };
 
     window.PixiePartyMenu = {
@@ -812,6 +1015,10 @@
         createVisual: function(scale, staticNative) {
             return new PixieVisual(scale, staticNative);
         },
+        createPie: function() { return new PixiePie(); },
+        PixiePie: PixiePie,
+        pointBitmap: pointBitmap,
+        pointReady: pointReady,
         PixieBlock: PixieBlock,
         PixieVisual: PixieVisual,
         ELEMENTS: ELEMENTS.slice(),
@@ -828,6 +1035,7 @@
         slotState: slotState,
         drawCircle: drawCircle,
         drawSocket: drawSocket,
-        drawSockets: drawSockets
+        drawSockets: drawSockets,
+        drawAuthoredSockets: drawAuthoredSockets
     };
 })();

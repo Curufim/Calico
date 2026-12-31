@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.2 PartyMenu_PixieSubMenu: 760x500 elemental point-slot allocation window.
+ * @plugindesc v1.2 PartyMenu_PixieSubMenu: 760x500 elemental point-slot allocation pie.
  * @author
  *
  * @help
@@ -10,9 +10,9 @@
  * whole-surface button that opens this window; allocation happens
  * only here.
  *
- * Layout: 760x500 centered window, large three-slice circle with
- * the three-socket gemstone centerpiece, Points:#/#, point pool,
- * Reset, and Exit/Save beside the screen-centered circle. The
+ * Layout: authored 416x416 tier sprites form the pie directly
+ * over the PartyMenu paper, with
+ * Points:#/#, point pool, Reset, and Exit/Save beside it. The
  * center gemstones are tier 1; tier 2 has 2 square slots and
  * tier 3 has 3 five-point-diamond slots. Slots fill sequentially
  * outward, so a later ring stays locked until the previous tier
@@ -110,15 +110,11 @@
         // composite from every Pixie-menu frame (S24).
         this._backdrop = null;
 
-        this._panel = DC.skin.createNineSlice('img/menu/',
-            'pixie_window', {
-                fallbackKind: 'status', corner: 32,
-                width: PANEL_W, height: PANEL_H
-            });
-        this._panel.x = PANEL_X;
-        this._panel.y = PANEL_Y;
-        this._panel.setSize(PANEL_W, PANEL_H);
-        this._rootLayer.addChild(this._panel);
+        this.pie = PM.createPie();
+        this.pie.setPosition(PANEL_X + CENTER_X,
+            PANEL_Y + CENTER_Y);
+        this._rootLayer.addChild(this.pie.root);
+        this._pointReady = false;
 
         this.visual = PM.createVisual(1);
         this.visual.setPosition(PANEL_X + CENTER_X, PANEL_Y + CENTER_Y);
@@ -209,7 +205,7 @@
         var bmp = this._placementSprite.bitmap;
         var ctx = bmp._context;
         bmp.clear();
-        var radius = SOCKET_SIZES[target.tier];
+        var radius = 16;
         ctx.save();
         PM.shapePath(ctx, target.tier, 48, 48, radius);
         ctx.fillStyle = info.color;
@@ -419,6 +415,7 @@
     };
 
     PixieSubMenuController.prototype.refresh = function() {
+        this.pie.refresh(this.stagedPoints, PC.isUnlocked());
         this._draw();
         this._refreshButtons();
         this.visual.refresh(this.stagedPoints, this.stagedLast,
@@ -444,19 +441,31 @@
         bmp.clear();
         ctx.save();
 
-        PM.drawCircle(ctx, CENTER_X, CENTER_Y, CIRCLE_RADIUS,
-            RING_RADII, unlocked, false, CENTER_RADIUS,
-            this.stagedPoints);
+        var authored = this.pie.ready();
+        if (!authored) {
+            PM.drawCircle(ctx, CENTER_X, CENTER_Y, CIRCLE_RADIUS,
+                RING_RADII, unlocked, false, CENTER_RADIUS,
+                this.stagedPoints);
+        }
         if (unlocked) {
             var highlight = this.drag && this.drag.target &&
                     this.drag.target.kind === 'socket' ?
                 this.drag.target : this.hoverTarget;
-            PM.drawSockets(ctx, CENTER_X, CENTER_Y, SOCKET_RADII,
-                SOCKET_SIZES, this.stagedPoints,
-                this.pointsAvailable(), true, highlight,
-                this._placement && this._placement.falling ?
-                    this._placement : null);
-        } else {
+            var hidden = this._placement &&
+                    this._placement.falling ?
+                this._placement : null;
+            if (authored) {
+                PM.drawAuthoredSockets(ctx, CENTER_X, CENTER_Y,
+                    SOCKET_RADII, this.stagedPoints,
+                    this.pointsAvailable(), true, highlight,
+                    hidden);
+            } else {
+                PM.drawSockets(ctx, CENTER_X, CENTER_Y,
+                    SOCKET_RADII, SOCKET_SIZES, this.stagedPoints,
+                    this.pointsAvailable(), true, highlight,
+                    hidden);
+            }
+        } else if (!authored) {
             // Read-only teaser: socket silhouettes only, no points.
             for (var e = 0; e < ELEMENTS.length; e++) {
                 for (var tier = 2; tier <= 3; tier++) {
@@ -507,14 +516,27 @@
             var hovered = this.hoverTarget &&
                 this.hoverTarget.kind === 'pool';
             ctx.save();
-            ctx.globalAlpha = isAvailable ? 1 : 0.30;
-            PM.shapePath(ctx, 3, pos.x, pos.y,
-                hovered && isAvailable ? 13 : 11);
-            ctx.fillStyle = isAvailable ? '#ffcd75' : '#566c86';
-            ctx.fill();
-            ctx.lineWidth = 1;
-            ctx.strokeStyle = '#262b44';
-            ctx.stroke();
+            if (hovered && isAvailable) {
+                ctx.beginPath();
+                ctx.arc(pos.x, pos.y, 17, 0, Math.PI * 2);
+                ctx.globalAlpha = 0.28;
+                ctx.fillStyle = '#ffcd75';
+                ctx.fill();
+            }
+            ctx.globalAlpha = isAvailable ? 1 : 0.28;
+            if (PM.pointReady()) {
+                var pointBmp = PM.pointBitmap();
+                ctx.drawImage(pointBmp._canvas, pos.x - 16,
+                    pos.y - 16, 32, 32);
+            } else {
+                PM.shapePath(ctx, 3, pos.x, pos.y,
+                    hovered && isAvailable ? 13 : 11);
+                ctx.fillStyle = isAvailable ? '#ffcd75' : '#566c86';
+                ctx.fill();
+                ctx.lineWidth = 1;
+                ctx.strokeStyle = '#262b44';
+                ctx.stroke();
+            }
             ctx.restore();
         }
     };
@@ -758,13 +780,25 @@
         var info = this.drag.element ?
             ELEMENT_INFO[this.drag.element] : null;
         ctx.save();
-        PM.shapePath(ctx, this.drag.tier || 3, 32, 32, 24);
-        ctx.globalAlpha = 0.96;
-        ctx.fillStyle = info ? info.color : '#ffcd75';
-        ctx.fill();
-        ctx.lineWidth = 2;
-        ctx.strokeStyle = info ? info.light : '#f4f4f4';
-        ctx.stroke();
+        if (info) {
+            ctx.beginPath();
+            ctx.arc(32, 32, 19, 0, Math.PI * 2);
+            ctx.globalAlpha = 0.30;
+            ctx.fillStyle = info.light;
+            ctx.fill();
+        }
+        ctx.globalAlpha = 0.98;
+        if (PM.pointReady()) {
+            ctx.drawImage(PM.pointBitmap()._canvas, 16, 16,
+                32, 32);
+        } else {
+            PM.shapePath(ctx, this.drag.tier || 3, 32, 32, 16);
+            ctx.fillStyle = info ? info.color : '#ffcd75';
+            ctx.fill();
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = info ? info.light : '#f4f4f4';
+            ctx.stroke();
+        }
         ctx.restore();
         bmp._setDirty();
         this.dragSprite.visible = true;
@@ -987,6 +1021,11 @@
         }
         this.visual.update();
         this._updatePlacement();
+        var pointReady = PM.pointReady();
+        if (this.pie.update() || pointReady !== this._pointReady) {
+            this._pointReady = pointReady;
+            this._draw();
+        }
 
         var cursor = this._cursorXY();
         var frame = Graphics.frameCount || 0;
