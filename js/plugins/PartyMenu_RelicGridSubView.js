@@ -33,7 +33,10 @@
  * or disappear; the combined top, gap and bottom stay fixed.
  * Missing border art falls back to a plain light outline.
  * Equip mode keeps locked/possible/fixed-locked cells at full
- * opacity with partial desaturation only. DoctrineCore neon
+ * opacity with partial desaturation only. Possible cells use
+ * grid_2 in Equip mode, making them indistinguishable from locked
+ * cells; swapping modes closes/opens them with a white flash at
+ * the midpoint while swapping grid_1/grid_2. DoctrineCore neon
  * highlight marks the whole grid in Unlock mode with a 3px
  * invisible bounds pad; in Equip mode adjacent unlocked cells
  * merge into single-entity outer contours at slightly reduced
@@ -182,6 +185,9 @@
     var LIFT_SCALE_BOOST   = 0.08;
     var LIFT_EASE_SPEED    = 0.24;
     var FLASH_WHITE_FRAMES = 5;
+    var MODE_SWAP_FRAMES   = DC.motion.STANDARD; // 12f / 200ms
+    var MODE_SWAP_MIN_SCALE_X = 0.08;
+    var MODE_SWAP_MIN_SCALE_Y = 0.82;
     var DROP_BOUNCE_AMP    = 2.6;
     var DROP_SETTLE_SPEED  = 0.26;
 
@@ -413,19 +419,61 @@
         return DC.cache.bitmap('relicCellFallback|' + kind, size, size,
             function(bmp, ctx) {
                 ctx.save();
-                if (kind === 'unlocked' || kind === 'fixed_unlocked') {
-                    ctx.fillStyle = 'rgba(75,107,209,0.85)';
-                    ctx.strokeStyle = 'rgba(178,219,252,0.9)';
-                } else if (kind === 'possible') {
-                    ctx.fillStyle = 'rgba(61,159,95,0.62)';
-                    ctx.strokeStyle = 'rgba(162,238,188,0.85)';
-                } else {
-                    ctx.fillStyle = 'rgba(40,52,104,0.88)';
-                    ctx.strokeStyle = 'rgba(71,87,113,0.6)';
-                }
-                ctx.lineWidth = 1.5;
+                // Shape-coded to match grid_0/1/2: state must survive
+                // equip-mode desaturation without relying on hue.
+                ctx.fillStyle = '#262b44';
                 ctx.fillRect(0, 0, size, size);
-                ctx.strokeRect(1, 1, size - 2, size - 2);
+                if (kind === 'unlocked' || kind === 'fixed_unlocked') {
+                    ctx.fillStyle = '#333c57';
+                    ctx.fillRect(2, 2, size - 4, size - 4);
+                    ctx.strokeStyle = '#41a6f6';
+                    ctx.lineWidth = 1;
+                    ctx.strokeRect(0.5, 0.5, size - 1, size - 1);
+                    ctx.strokeStyle = '#94b0c2';
+                    ctx.beginPath();
+                    ctx.moveTo(10, 6);
+                    ctx.lineTo(14, 10);
+                    ctx.lineTo(10, 14);
+                    ctx.lineTo(6, 10);
+                    ctx.closePath();
+                    ctx.stroke();
+                    ctx.fillStyle = '#41a6f6';
+                    ctx.fillRect(9, 9, 2, 2);
+                } else if (kind === 'possible') {
+                    ctx.strokeStyle = '#ffcd75';
+                    ctx.lineWidth = 1;
+                    ctx.beginPath();
+                    ctx.moveTo(6, 0.5); ctx.lineTo(0.5, 0.5); ctx.lineTo(0.5, 6);
+                    ctx.moveTo(14, 0.5); ctx.lineTo(19.5, 0.5); ctx.lineTo(19.5, 6);
+                    ctx.moveTo(6, 19.5); ctx.lineTo(0.5, 19.5); ctx.lineTo(0.5, 14);
+                    ctx.moveTo(14, 19.5); ctx.lineTo(19.5, 19.5); ctx.lineTo(19.5, 14);
+                    ctx.stroke();
+                    ctx.strokeStyle = '#ef7d57';
+                    ctx.beginPath();
+                    ctx.moveTo(6, 2.5); ctx.lineTo(2.5, 2.5); ctx.lineTo(2.5, 6);
+                    ctx.moveTo(14, 2.5); ctx.lineTo(17.5, 2.5); ctx.lineTo(17.5, 6);
+                    ctx.moveTo(6, 17.5); ctx.lineTo(2.5, 17.5); ctx.lineTo(2.5, 14);
+                    ctx.moveTo(14, 17.5); ctx.lineTo(17.5, 17.5); ctx.lineTo(17.5, 14);
+                    ctx.stroke();
+                    ctx.fillStyle = '#a7f070';
+                    ctx.fillRect(9, 6, 2, 8);
+                    ctx.fillRect(6, 9, 8, 2);
+                    ctx.fillStyle = '#f4f4f4';
+                    ctx.fillRect(9, 9, 2, 2);
+                } else {
+                    ctx.strokeStyle = '#566c86';
+                    ctx.lineWidth = 1;
+                    ctx.strokeRect(0.5, 0.5, size - 1, size - 1);
+                    ctx.strokeStyle = '#333c57';
+                    ctx.beginPath();
+                    ctx.moveTo(4, 4); ctx.lineTo(16, 16);
+                    ctx.moveTo(16, 4); ctx.lineTo(4, 16);
+                    ctx.stroke();
+                    ctx.fillStyle = '#333c57';
+                    ctx.fillRect(8, 8, 4, 4);
+                    ctx.strokeStyle = '#566c86';
+                    ctx.strokeRect(8.5, 8.5, 3, 3);
+                }
                 ctx.restore();
             });
     }
@@ -774,10 +822,13 @@
         this._stateKind = 'locked';
         this._selectedForUnlock = false;
         this._dimmedInEdit = false;
+        this._possibleAsLocked = true;
         this._desatAmt = 0;
 
         this._liftAmt = 0;
         this._flashFrames = 0;
+        this._modeSwapFrames = 0;
+        this._modeSwapSwapped = true;
         this._dropVelY = 0;
         this._dropOffsetY = 0;
         this._pendingDrop = false;
@@ -786,32 +837,55 @@
         this.applyState('locked', false, false);
     };
 
+    Sprite_GridCellTile.prototype._displayKind = function(kind) {
+        // Logical possible cells deliberately read as locked in
+        // Equip mode; only Unlock mode reveals grid_1.
+        return (kind === 'possible' && this._possibleAsLocked) ?
+            'locked' : kind;
+    };
+
     Sprite_GridCellTile.prototype._resolveBitmapForKind = function(kind) {
         // MAJOR-14: fixed_unlocked draws the unlocked bitmap under its
         // piece (previously the locked bitmap); fixed_locked = locked.
-        var primary = (kind === 'unlocked' || kind === 'fixed_unlocked') ? this._bmpUnlocked
-                    : kind === 'possible' ? this._bmpPossible
+        var displayKind = this._displayKind(kind);
+        var primary = (displayKind === 'unlocked' ||
+                displayKind === 'fixed_unlocked') ? this._bmpUnlocked
+                    : displayKind === 'possible' ? this._bmpPossible
                     : this._bmpLocked;
         if (primary && primary.isReady() && primary.width > 0 && primary.height > 0) {
             return primary;
         }
-        return getFallbackCellBitmap(kind);
+        return getFallbackCellBitmap(displayKind);
     };
 
-    Sprite_GridCellTile.prototype.applyState = function(kind, isSelected, isDimmedInEdit) {
+    Sprite_GridCellTile.prototype.applyState = function(kind, isSelected,
+            isDimmedInEdit, possibleAsLocked) {
         var sel = (kind === 'possible') ? !!isSelected : false;
         var dim = !!isDimmedInEdit;
+        var asLocked = (kind === 'possible') ? !!possibleAsLocked : true;
         // MAJOR-23: dirty check; refresh passes over 400 tiles only
         // touch tiles whose displayed state actually changed.
         if (this._stateKind === kind && this._selectedForUnlock === sel &&
-                this._dimmedInEdit === dim && this._lastAppliedBmp) {
+                this._dimmedInEdit === dim &&
+                this._possibleAsLocked === asLocked &&
+                this._modeSwapFrames <= 0 && this._lastAppliedBmp) {
             return;
         }
         this._stateKind = kind;
         this._selectedForUnlock = sel;
         this._dimmedInEdit = dim;
+        this._possibleAsLocked = asLocked;
+        if (kind !== 'possible') {
+            this._modeSwapFrames = 0;
+            this._modeSwapSwapped = true;
+        } else if (this._modeSwapFrames > 0) {
+            // Settled target recorded; bitmap swaps at the closed
+            // midpoint in update(), not during the refresh pass.
+            return;
+        }
         var bmp = this._resolveBitmapForKind(kind);
-        this._bmpPending = (bmp === getFallbackCellBitmap(kind));
+        this._bmpPending = (bmp ===
+            getFallbackCellBitmap(this._displayKind(kind)));
         if (bmp !== this._lastAppliedBmp) {
             this.bitmap = bmp;
             if (bmp) {
@@ -832,10 +906,19 @@
         this.setBlendColor([255, 255, 255, 235]);
     };
 
+    Sprite_GridCellTile.prototype.triggerPossibleModeSwap = function() {
+        if (this._stateKind !== 'possible') return;
+        this._selectedForUnlock = false;
+        this._modeSwapFrames = MODE_SWAP_FRAMES;
+        this._modeSwapSwapped = false;
+    };
+
     Sprite_GridCellTile.prototype.resetVisuals = function() {
         this._selectedForUnlock = false;
         this._liftAmt = 0;
         this._flashFrames = 0;
+        this._modeSwapFrames = 0;
+        this._modeSwapSwapped = true;
         this._dropOffsetY = 0;
         this._dropVelY = 0;
         this._pendingDrop = false;
@@ -857,7 +940,8 @@
         if (!this._gridViewActive) return;
         var targetOpacity = 255;
         var targetDesat = this._dimmedInEdit ? EDIT_DIM_CELL_DESATURATION : 0;
-        var animating = this._flashFrames > 0 || this._pendingDrop ||
+        var animating = this._flashFrames > 0 || this._modeSwapFrames > 0 ||
+            this._pendingDrop ||
             Math.abs(this._dropOffsetY) > 0.01 || Math.abs(this._dropVelY) > 0.01 ||
             this.opacity !== targetOpacity ||
             Math.abs(this._desatAmt - targetDesat) > 0.001 ||
@@ -865,17 +949,46 @@
         var bmpPending = !!this._bmpPending;
         if (!animating && !bmpPending) return;
 
-        if (this._flashFrames <= 0 && bmpPending) {
+        if (this._flashFrames <= 0 && this._modeSwapFrames <= 0 && bmpPending) {
             var desiredBmp = this._resolveBitmapForKind(this._stateKind);
             this.bitmap = desiredBmp;
             if (desiredBmp) {
                 this.setFrame(0, 0, desiredBmp.width, desiredBmp.height);
             }
             this._lastAppliedBmp = desiredBmp;
-            this._bmpPending = (desiredBmp === getFallbackCellBitmap(this._stateKind));
+            this._bmpPending = (desiredBmp ===
+                getFallbackCellBitmap(this._displayKind(this._stateKind)));
         }
 
-        if (this._flashFrames > 0) {
+        var modeSwapScaleX = 1;
+        var modeSwapScaleY = 1;
+        if (this._modeSwapFrames > 0) {
+            this._modeSwapFrames--;
+            var swapProgress = 1 -
+                this._modeSwapFrames / Math.max(1, MODE_SWAP_FRAMES);
+            if (!this._modeSwapSwapped && swapProgress >= 0.5) {
+                var swapBmp = this._resolveBitmapForKind(this._stateKind);
+                this.bitmap = swapBmp;
+                if (swapBmp) {
+                    this.setFrame(0, 0, swapBmp.width, swapBmp.height);
+                }
+                this._lastAppliedBmp = swapBmp;
+                this._bmpPending = (swapBmp ===
+                    getFallbackCellBitmap(this._displayKind(this._stateKind)));
+                this._modeSwapSwapped = true;
+            }
+            var closedAmt = swapProgress < 0.5 ?
+                DC.motion.easeInCubic(swapProgress * 2) :
+                1 - DC.motion.easeOutCubic((swapProgress - 0.5) * 2);
+            modeSwapScaleX = 1 - (1 - MODE_SWAP_MIN_SCALE_X) * closedAmt;
+            modeSwapScaleY = 1 - (1 - MODE_SWAP_MIN_SCALE_Y) * closedAmt;
+            var swapAlpha = Math.round(235 *
+                Math.sin(Math.PI * DC.motion.clamp01(swapProgress)));
+            this.setBlendColor([255, 255, 255, Math.max(0, swapAlpha)]);
+            if (this._modeSwapFrames === 0 && this._flashFrames <= 0) {
+                this.setBlendColor([0, 0, 0, 0]);
+            }
+        } else if (this._flashFrames > 0) {
             this._flashFrames--;
             var alpha = Math.round(235 * (this._flashFrames / Math.max(1, FLASH_WHITE_FRAMES)));
             this.setBlendColor([255, 255, 255, Math.max(0, alpha)]);
@@ -913,8 +1026,8 @@
 
         this.x = this._centerX;
         this.y = Math.round((this._centerY + liftY + this._dropOffsetY) * 100) / 100;
-        this.scale.x = scaleVal;
-        this.scale.y = scaleVal;
+        this.scale.x = scaleVal * modeSwapScaleX;
+        this.scale.y = scaleVal * modeSwapScaleY;
 
         // Equip mode: locked/possible cells ease into partial
         // desaturation at full opacity (color-tone gray, no per-cell
@@ -1807,6 +1920,15 @@
         this._dragRelicSpr.visible = false;
         this._resetHoverTooltip();
         var changed = (this._mode !== nextMode);
+        if (changed && !silent) {
+            for (var r = 0; r < GRID_DIM; r++) {
+                for (var c = 0; c < GRID_DIM; c++) {
+                    var tile = this._cellSprites[r] &&
+                        this._cellSprites[r][c];
+                    if (tile) tile.triggerPossibleModeSwap();
+                }
+            }
+        }
         this._mode = nextMode;
         this._setUnlockTintTarget(nextMode === 'unlock', false);
         this._selectedUnlockCell = null;
@@ -2175,7 +2297,7 @@
                 // N13: fixed_locked always carries a relic; exempting it
                 // via !hasRelic made that term unreachable.
                 var dimInEdit = isEdit && (kind === 'fixed_locked' || (!hasRelic && (kind === 'locked' || kind === 'possible')));
-                tile.applyState(kind, isSel, dimInEdit);
+                tile.applyState(kind, isSel, dimInEdit, isEdit);
                 var neonCell = !isEdit ||
                     kind === 'unlocked' || kind === 'fixed_unlocked';
                 neonSignature += neonCell ? '1' : '0';
