@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.4.3 DoctrineCore Phase 2 Scene_PartyMenu: Dedicated sprite-driven party scene with seamless drifting starfield background, 9-slice windows, tiled 3-slice buttons, breathing arrow.png tabs, 2px chasing snake focus, gold inventory cells, and full mouse support.
+ * @plugindesc v1.4.6 DoctrineCore Phase 2 Scene_PartyMenu: Dedicated sprite-driven party scene with seamless drifting starfield background, 9-slice windows, tiled 3-slice buttons, breathing arrow.png tabs, 2px chasing snake focus, gold inventory cells, and full mouse support.
  * @author
  *
  * @param Image Directory
@@ -56,6 +56,7 @@
  *
  * OPENING THE SCENE (from Event Script or JS):
  *   Scene_PartyMenu.open();
+ *   The initially selected actor tab is formation slot #1.
  *
  * CONTROLS:
  *   Q / E or Left/Right Edge Arrows (or click) : Cycle party member tabs
@@ -235,7 +236,6 @@
     // Interruptible: reopening retargets at once.
     var RETURN_SLIDE_Y    = 0;
     var RETURN_TOTAL_FRAMES = TIME_FAST_FRAMES + STAGGER_FRAMES * 5;
-    var TAB_SLIDE_X       = 14;
     var POPOUT_SPEED      = 1 / TIME_STANDARD_FRAMES;
     var POPOUT_OFFSET_Y   = 36; // opening travel, not off-screen
     var COLOR_LERP_SPD    = 0.26;
@@ -371,7 +371,7 @@
 
     Scene_PartyMenu.prototype.initialize = function() {
         Scene_Base.prototype.initialize.call(this);
-        this._tabIndex = 0;
+        this._selectFormationLeaderTab();
         this._focusIndex = 0;
         this._activeSubPanel = null;
         this._lastFocusBySubPanel = {
@@ -410,8 +410,6 @@
         this._popoutOffsetY = {};
         this._popoutOpacity = {};
         this._popoutHidden = {};
-        this._tabSlideFrames = 0;
-        this._tabSlideDir = 0;
         this._bannerProgress = 0;
 
         this._hoverKey = '';
@@ -522,6 +520,32 @@
         return ($gameParty && $gameParty.battleMembers) ? $gameParty.battleMembers() : [];
     };
 
+    // Opening selection only: tab order remains party order, but
+    // the selected tab starts on formation slot #1. Matching by
+    // actor ID keeps this correct when formation order differs
+    // from party/join order. Missing formation data falls back
+    // to the first party tab.
+    Scene_PartyMenu.prototype._selectFormationLeaderTab = function() {
+        var list = this._partyMembers();
+        this._tabIndex = 0;
+        if (list.length <= 0) return null;
+
+        var formation = this._formationMembers();
+        var leader = formation.length > 0 ? formation[0] : null;
+        if (!leader) return list[0];
+
+        var leaderId = leader.actorId ? leader.actorId() : null;
+        for (var i = 0; i < list.length; i++) {
+            var actor = list[i];
+            if (actor === leader || (leaderId != null && actor &&
+                    actor.actorId && actor.actorId() === leaderId)) {
+                this._tabIndex = i;
+                break;
+            }
+        }
+        return list[this._tabIndex];
+    };
+
     Scene_PartyMenu.prototype._clampTabIndex = function() {
         var list = this._partyMembers();
         if (list.length <= 0) {
@@ -616,7 +640,7 @@
         this._contentRoot.addChild(this._statusPanel);
 
         // Status content root keeps the panel-group anchor contract
-        // (open/return/popout/tab-slide move this one container).
+        // (open/return/popout move this one container).
         this._statusContentSpr = new Sprite();
         this._statusContentSpr._anchorX = rowLeft;
         this._statusContentSpr._anchorY = TOP_Y;
@@ -905,7 +929,7 @@
     // cells inside the fixed preview capacity exist as sprites;
     // stacks beyond capacity are reachable (scrollable) in the
     // item sub-view, not here. Bounds use the live container
-    // position so panel lift / tab slide / open offset are exact.
+    // position so panel lift / open offset are exact.
     Scene_PartyMenu.prototype._previewGoldCellAt = function(px, py) {
         if (!this._itemPreviewCoinContainer ||
                 !this._itemPreviewCoinContainer.visible) return null;
@@ -1009,12 +1033,6 @@
         this._contentRoot.y = 0;
 
         var focusKey = this._currentFocusKey();
-        var tabOffsetX = 0;
-        if (this._tabSlideFrames > 0) {
-            tabOffsetX = Math.round(this._tabSlideDir * TAB_SLIDE_X *
-                DC.motion.easeOutCubic(this._tabSlideFrames / TIME_STANDARD_FRAMES));
-            this._tabSlideFrames--;
-        }
 
         // S2 stagger / S4 hierarchy: panels first, then buttons, then
         // arrows. S7 focus lift and +5% tone on focused panel.
@@ -1038,11 +1056,11 @@
             var visible = !this._popoutHidden[def.key] && state.opacity > 0;
             var groupOffsetY = popOffset + state.offsetY +
                 retState.offsetY - lift;
-            def.panel.x = def.panel._anchorX + tabOffsetX;
+            def.panel.x = def.panel._anchorX;
             def.panel.y = def.panel._anchorY + groupOffsetY;
             def.panel.opacity = opacity;
             def.panel.visible = visible;
-            def.content.x = def.content._anchorX + tabOffsetX;
+            def.content.x = def.content._anchorX;
             def.content.y = def.content._anchorY + groupOffsetY;
             def.content.opacity = opacity;
             def.content.visible = visible;
@@ -1125,8 +1143,7 @@
                 snakeState.offsetY + snakeReturn.offsetY -
                 HOVER_LIFT_Y;
             this._snakeSprite.x = this._snakeSprite._targetX -
-                (this._snakeSprite._contourPad || 0) +
-                (snakeGroup <= 3 ? tabOffsetX : 0);
+                (this._snakeSprite._contourPad || 0);
             this._snakeSprite.opacity = Math.min(snakeState.opacity,
                 snakeReturn.opacity);
         }
@@ -1337,8 +1354,6 @@
         var list = this._partyMembers();
         if (list.length <= 1) return;
         this._tabIndex = (this._tabIndex + delta + list.length) % list.length;
-        this._tabSlideDir = delta > 0 ? 1 : -1;
-        this._tabSlideFrames = TIME_STANDARD_FRAMES;
         DC.audio.hover();
         this._refreshAll();
     };
@@ -1349,8 +1364,6 @@
         var list = this._partyMembers();
         if (list.length > 1) {
             this._tabIndex = (this._tabIndex + dir + list.length) % list.length;
-            this._tabSlideDir = dir > 0 ? 1 : -1;
-            this._tabSlideFrames = TIME_STANDARD_FRAMES;
             DC.audio.hover();
             this._refreshAll();
         }
@@ -2221,6 +2234,15 @@
         if (infoKey !== this._statusInfoKey) {
             this._statusInfoKey = infoKey;
             this._drawStatusInfo(activeActor);
+            // Hover tone makes MV Sprite render from a tint-canvas
+            // snapshot. Bitmap redraw alone leaves that snapshot
+            // stale (previous actor name/stats), even though the
+            // identity-bearing info key changed. Refresh only on
+            // this dirty redraw, never per frame (S24).
+            if (this._statusInfoSpr &&
+                    this._statusInfoSpr._refresh) {
+                this._statusInfoSpr._refresh();
+            }
         }
     };
 
