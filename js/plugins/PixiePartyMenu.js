@@ -9,16 +9,22 @@
  * Scene_PartyMenu.js. PartyMenu_PixieSubMenu.js loads after
  * Scene_PartyMenu.js and owns allocation interaction.
  *
- * The Scene_PartyMenu block is one whole-surface button showing
- * the simplified native 150x150 pixie_block.png: three elemental
- * wedges and tier arcs by color identity only, no glyphs or
- * sockets. Its only dynamic value is the yellow available-point
- * count in the center room.
+ * The Scene_PartyMenu block is one whole-surface 150x150 button:
+ * pixie_window.png nine-sliced beneath the separate native
+ * 128x128 pixie_mini_pie.png, both centered at 75,75. The mini
+ * pie shows three elemental wedges and tier arcs by color
+ * identity only, no glyphs, sockets, or label. Its only dynamic
+ * value is the yellow available-point count at the exact center.
  *
  * In the allocation subview the center gems are tier 1. Point
  * slots then fill sequentially outward: tier 2 = 2 square
- * slots, tier 3 = 3 five-point-diamond slots. The next
+ * slots, tier 3 = 3 five-point-diamond slots. All allocated
+ * tiers use the element-tinted pixie_gemstone.png. The next
  * sequential socket is available; later sockets are locked.
+ * Allocation-driven tier unlocks flash white, pop, and reveal
+ * color from desaturation; relocks quickly dim/desaturate.
+ * Element glyphs overlay their authored outer-annulus marks;
+ * pixie_glyph_glow strength follows element tier 1/2/3.
  *
  * Authored pie assets (416x416, shared center 208,208):
  *   img/menu/pixie_pie_tier1.png
@@ -27,7 +33,8 @@
  *   img/menu/pixie_glyph_<water|earth|fire>.png  32x32
  *   img/menu/pixie_point.png                     32x32 point icon
  *   img/menu/pixie_gemstone.png   36x36 grayscale round gem
- *   img/menu/pixie_block.png      150x150 simplified block sprite
+ *   img/menu/pixie_window.png     96x96 nine-slice block window
+ *   img/menu/pixie_mini_pie.png   128x128 simplified mini pie
  * Locked tier sprites are dimmed/desaturated by transform.
  * Water/earth/fire gems occupy the top/lower-left/lower-right
  * sockets as the tier-1 point in the subview.
@@ -62,6 +69,21 @@
         fire: { x: 26.75, y: 14.25 }
     };
     var GEM_PARTICLE_COUNTS = [0, 3, 5, 8];
+    // Baked glyph terminals in the authored tier-3 sprites,
+    // relative to the shared 416x416 pie center.
+    var GLYPH_POSITIONS = {
+        water: { x: 132.7, y: -89.5 },
+        earth: { x: -143.8, y: -70.2 },
+        fire: { x: 11.2, y: 159.6 }
+    };
+    var GLYPH_GLOW_STRENGTHS = [null,
+        { interval: 16, maxParticles: 6, radius: 9,
+            opacityStart: 70, scaleStart: 0.35, scaleEnd: 0.65 },
+        { interval: 11, maxParticles: 10, radius: 12,
+            opacityStart: 105, scaleStart: 0.45, scaleEnd: 0.85 },
+        { interval: 7, maxParticles: 16, radius: 15,
+            opacityStart: 145, scaleStart: 0.55, scaleEnd: 1.05 }
+    ];
     var _assetCache = {};
     var ELEMENT_INFO = {
         water: {
@@ -242,6 +264,34 @@
         }
     }
 
+    function gemBitmap() {
+        return loadCenterpieceBitmap('gemstone',
+            'img/menu/pixie_gemstone.png');
+    }
+
+    function gemReady() {
+        return bitmapReady(gemBitmap());
+    }
+
+    function tintedGemCanvas(element) {
+        var key = 'tintedGem:' + element;
+        if (_assetCache[key]) return _assetCache[key];
+        if (!gemReady()) return null;
+        var canvas = document.createElement('canvas');
+        canvas.width = 36;
+        canvas.height = 36;
+        var ctx = canvas.getContext('2d');
+        ctx.drawImage(gemBitmap()._canvas, 0, 0, 36, 36);
+        ctx.globalCompositeOperation = 'multiply';
+        ctx.fillStyle = ELEMENT_INFO[element].color;
+        ctx.fillRect(0, 0, 36, 36);
+        ctx.globalCompositeOperation = 'destination-in';
+        ctx.drawImage(gemBitmap()._canvas, 0, 0, 36, 36);
+        ctx.globalCompositeOperation = 'source-over';
+        _assetCache[key] = canvas;
+        return canvas;
+    }
+
     function drawSocket(ctx, element, tier, x, y, radius, state,
             unlocked, highlighted) {
         var info = ELEMENT_INFO[element];
@@ -262,30 +312,38 @@
         ctx.strokeStyle = state === 'locked' ? '#566c86' : info.light;
         ctx.stroke();
 
-        shapePath(ctx, tier, x, y, radius);
         if (state === 'allocated') {
+            var gemCanvas = tintedGemCanvas(element);
             ctx.globalAlpha = unlocked ? 1 : 0.35;
-            ctx.fillStyle = info.color;
-            ctx.fill();
-            ctx.lineWidth = 1;
-            ctx.strokeStyle = info.dark;
-            ctx.stroke();
-            ctx.beginPath();
-            ctx.moveTo(x, y - radius * 0.72);
-            ctx.lineTo(x + radius * 0.42, y);
-            ctx.lineTo(x, y + radius * 0.72);
-            ctx.lineTo(x - radius * 0.42, y);
-            ctx.closePath();
-            ctx.globalAlpha = 0.42;
-            ctx.fillStyle = info.light;
-            ctx.fill();
-            ctx.beginPath();
-            ctx.arc(x - radius * 0.28, y - radius * 0.34,
-                Math.max(1.4, radius * 0.14), 0, Math.PI * 2);
-            ctx.globalAlpha = 0.9;
-            ctx.fillStyle = '#f4f4f4';
-            ctx.fill();
+            if (gemCanvas) {
+                // Native 36x36 tinted gemstone at every tier,
+                // seated in the authored socket inner radius.
+                ctx.drawImage(gemCanvas, x - 18, y - 18, 36, 36);
+            } else {
+                shapePath(ctx, tier, x, y, radius);
+                ctx.fillStyle = info.color;
+                ctx.fill();
+                ctx.lineWidth = 1;
+                ctx.strokeStyle = info.dark;
+                ctx.stroke();
+                ctx.beginPath();
+                ctx.moveTo(x, y - radius * 0.72);
+                ctx.lineTo(x + radius * 0.42, y);
+                ctx.lineTo(x, y + radius * 0.72);
+                ctx.lineTo(x - radius * 0.42, y);
+                ctx.closePath();
+                ctx.globalAlpha = 0.42;
+                ctx.fillStyle = info.light;
+                ctx.fill();
+                ctx.beginPath();
+                ctx.arc(x - radius * 0.28, y - radius * 0.34,
+                    Math.max(1.4, radius * 0.14), 0, Math.PI * 2);
+                ctx.globalAlpha = 0.9;
+                ctx.fillStyle = '#f4f4f4';
+                ctx.fill();
+            }
         } else {
+            shapePath(ctx, tier, x, y, radius);
             ctx.globalAlpha = state === 'available' ? 0.20 : 0.08;
             ctx.fillStyle = info.color;
             ctx.fill();
@@ -477,8 +535,13 @@
         return bitmapReady(pointBitmap());
     }
 
-    function blockBitmap() {
-        return pieBitmap('block', 'img/menu/pixie_block.png');
+    function glyphBitmap(element) {
+        return pieBitmap('glyph:' + element,
+            'img/menu/pixie_glyph_' + element + '.png');
+    }
+
+    function miniPieBitmap() {
+        return pieBitmap('miniPie', 'img/menu/pixie_mini_pie.png');
     }
 
     function PixiePie() {
@@ -503,6 +566,24 @@
         sprite._toneKey = '';
         this.sprites['1'] = sprite;
         this.root.addChild(sprite);
+        this.glyphSprites = {};
+        this._glyphStrength = { water: 0, earth: 0, fire: 0 };
+        this._glyphEmitters = {};
+        this._glowActive = false;
+        this._glowOffsetY = 0;
+        this._points = { water: 0, earth: 0, fire: 0 };
+        this._unlocked = false;
+        for (i = 0; i < ELEMENTS.length; i++) {
+            element = ELEMENTS[i];
+            sprite = new Sprite(glyphBitmap(element));
+            sprite.anchor.x = 0.5;
+            sprite.anchor.y = 0.5;
+            sprite.x = GLYPH_POSITIONS[element].x;
+            sprite.y = GLYPH_POSITIONS[element].y;
+            sprite._toneKey = '';
+            this.glyphSprites[element] = sprite;
+            this.root.addChild(sprite);
+        }
         this.root.visible = false;
     }
 
@@ -525,13 +606,26 @@
 
     PixiePie.prototype.update = function() {
         var wasReady = this._ready;
-        return this.ready() !== wasReady;
+        var changed = this.ready() !== wasReady;
+        for (var key in this.sprites) {
+            var sprite = this.sprites[key];
+            if (!sprite._anim) continue;
+            sprite._anim.frame++;
+            this._applyTierAnimation(sprite);
+            if (sprite._anim.frame >= sprite._anim.duration) {
+                sprite._anim = null;
+                sprite.scale.x = 1;
+                sprite.scale.y = 1;
+                this._applyBaseTransform(sprite);
+            }
+        }
+        if (this._glowActive) this._positionGlyphGlow();
+        return changed;
     };
 
-    PixiePie.prototype._setTransform = function(sprite, open,
-            unlocked) {
-        var key = !unlocked ? 'teaser' : open ? 'open' : 'locked';
-        if (sprite._toneKey === key) return;
+    PixiePie.prototype._applyBaseTransform = function(sprite) {
+        var key = !this._unlocked ? 'teaser' :
+            sprite._open ? 'open' : 'locked';
         sprite._toneKey = key;
         sprite.opacity = key === 'open' ? 255 :
             key === 'locked' ? 118 : 92;
@@ -542,8 +636,136 @@
         }
     };
 
+    PixiePie.prototype._setTransform = function(sprite, open,
+            unlocked) {
+        sprite._open = !!open;
+        this._unlocked = !!unlocked;
+        if (sprite._anim) {
+            this._applyTierAnimation(sprite);
+            return;
+        }
+        var key = !unlocked ? 'teaser' : open ? 'open' : 'locked';
+        if (sprite._toneKey === key) return;
+        this._applyBaseTransform(sprite);
+    };
+
+    PixiePie.prototype.triggerTierTransition = function(element,
+            tier, unlocking) {
+        var sprite = this.sprites[tier + ':' + element];
+        if (!sprite || !this._unlocked) return;
+        sprite._anim = {
+            frame: 0,
+            duration: unlocking ? 36 : 24,
+            unlocking: !!unlocking
+        };
+        this._applyTierAnimation(sprite);
+    };
+
+    PixiePie.prototype._applyTierAnimation = function(sprite) {
+        var anim = sprite._anim;
+        if (!anim) return;
+        var progress = clamp(anim.frame / anim.duration, 0, 1);
+        var eased = 1 - Math.pow(1 - progress, 3);
+        var flash, tone, gray, scale;
+        if (anim.unlocking) {
+            // White flash first, then desaturation lifts while
+            // the sector pops and settles at native scale.
+            flash = progress < 0.22 ?
+                Math.sin(progress / 0.22 * Math.PI) : 0;
+            tone = Math.round(-105 * (1 - eased) + 190 * flash);
+            gray = Math.round(175 * (1 - eased));
+            sprite.opacity = Math.round(118 + 137 * eased);
+            scale = 1 + Math.sin(progress * Math.PI) * 0.025;
+        } else {
+            // Quick relock: color drains back to dim gray.
+            tone = Math.round(-105 * eased);
+            gray = Math.round(175 * eased);
+            sprite.opacity = Math.round(255 - 137 * eased);
+            scale = 1 - Math.sin(progress * Math.PI) * 0.015;
+        }
+        sprite.scale.x = scale;
+        sprite.scale.y = scale;
+        if (sprite.setColorTone) {
+            sprite.setColorTone([tone, tone, tone, gray]);
+        }
+    };
+
+    PixiePie.prototype.setGlyphGlowActive = function(active,
+            offsetY) {
+        active = !!active;
+        offsetY = Number(offsetY) || 0;
+        var changed = active !== this._glowActive ||
+            offsetY !== this._glowOffsetY;
+        this._glowActive = active;
+        this._glowOffsetY = offsetY;
+        if (changed) this._syncGlyphGlow();
+        else if (active) this._positionGlyphGlow();
+    };
+
+    PixiePie.prototype._stopGlyphGlow = function(element) {
+        var handle = this._glyphEmitters[element];
+        if (handle && handle.stop) handle.stop();
+        this._glyphEmitters[element] = null;
+    };
+
+    PixiePie.prototype._positionGlyphGlow = function() {
+        for (var i = 0; i < ELEMENTS.length; i++) {
+            var element = ELEMENTS[i];
+            var handle = this._glyphEmitters[element];
+            if (!handle || !handle.emitters) continue;
+            var pos = GLYPH_POSITIONS[element];
+            for (var j = 0; j < handle.emitters.length; j++) {
+                var emitter = handle.emitters[j];
+                emitter.x = this.root.x + pos.x;
+                emitter.y = this.root.y + this._glowOffsetY + pos.y;
+            }
+        }
+    };
+
+    PixiePie.prototype._syncGlyphGlow = function() {
+        for (var i = 0; i < ELEMENTS.length; i++) {
+            var element = ELEMENTS[i];
+            var strength = this._glowActive ?
+                this._glyphStrength[element] : 0;
+            var handle = this._glyphEmitters[element];
+            if (handle && handle._pixieStrength !== strength) {
+                this._stopGlyphGlow(element);
+                handle = null;
+            }
+            if (!strength || handle) continue;
+            if (!window.ParticlePresets ||
+                    !window.ParticlePresets.start) continue;
+            var spec = GLYPH_GLOW_STRENGTHS[strength];
+            var info = ELEMENT_INFO[element];
+            var pos = GLYPH_POSITIONS[element];
+            handle = window.ParticlePresets.start(
+                'pixie_glyph_glow',
+                this.root.x + pos.x,
+                this.root.y + this._glowOffsetY + pos.y, {
+                    tag: 'pixie_glyph_glow:' + element,
+                    audio: false,
+                    interval: spec.interval,
+                    maxParticles: spec.maxParticles,
+                    radius: spec.radius,
+                    opacityStart: spec.opacityStart,
+                    scaleStart: spec.scaleStart,
+                    scaleEnd: spec.scaleEnd,
+                    colorStart: info.lightTint,
+                    colorMid: info.tint,
+                    colorEnd: parseInt(info.dark.slice(1), 16)
+                });
+            if (handle) {
+                handle._pixieStrength = strength;
+                this._glyphEmitters[element] = handle;
+            }
+        }
+        if (this._glowActive) this._positionGlyphGlow();
+    };
+
     PixiePie.prototype.refresh = function(points, unlocked) {
         points = clonePoints(points);
+        this._points = points;
+        this._unlocked = !!unlocked;
         this._setTransform(this.sprites['1'], true, unlocked);
         for (var tier = 2; tier <= 3; tier++) {
             for (var i = 0; i < ELEMENTS.length; i++) {
@@ -554,6 +776,29 @@
                     unlocked);
             }
         }
+        for (var g = 0; g < ELEMENTS.length; g++) {
+            var glyphElement = ELEMENTS[g];
+            // Tier 1 glow only after its point is allocated;
+            // strength then escalates with element tier 1/2/3.
+            this._glyphStrength[glyphElement] = unlocked ?
+                tierForPoints(points[glyphElement]) : 0;
+            var glyph = this.glyphSprites[glyphElement];
+            var glyphKey = !unlocked ? 'teaser' :
+                this._glyphStrength[glyphElement] > 0 ?
+                'open' : 'locked';
+            if (glyph._toneKey !== glyphKey) {
+                glyph._toneKey = glyphKey;
+                glyph.opacity = glyphKey === 'open' ? 255 :
+                    glyphKey === 'locked' ? 118 : 92;
+                if (glyph.setColorTone) {
+                    glyph.setColorTone(glyphKey === 'open' ?
+                        [0, 0, 0, 0] : glyphKey === 'locked' ?
+                        [-105, -105, -105, 175] :
+                        [-150, -150, -150, 190]);
+                }
+            }
+        }
+        this._syncGlyphGlow();
         this.ready();
     };
 
@@ -880,7 +1125,7 @@
         this.width = opts.width || 150;
         this.height = opts.height || 150;
         this.centerX = Math.floor(this.width / 2);
-        this.centerY = 84;
+        this.centerY = Math.floor(this.height / 2);
         this.hovered = false;
         this.points = { water: 1, earth: 0, fire: 0 };
         this.lastAllocated = 'water';
@@ -891,10 +1136,19 @@
         this.root.x = this.root._anchorX;
         this.root.y = this.root._anchorY;
 
-        this.blockSprite = new Sprite(blockBitmap());
-        this.blockSprite.x = 0;
-        this.blockSprite.y = 0;
-        this.root.addChild(this.blockSprite);
+        this.windowSprite = window.DoctrineCore.skin.createNineSlice(
+            'img/menu/', 'pixie_window', {
+                fallbackKind: 'status', corner: 32,
+                width: this.width, height: this.height
+            });
+        this.windowSprite.x = 0;
+        this.windowSprite.y = 0;
+        this.root.addChild(this.windowSprite);
+
+        this.miniPieSprite = new Sprite(miniPieBitmap());
+        this.miniPieSprite.x = Math.floor((this.width - 128) / 2);
+        this.miniPieSprite.y = Math.floor((this.height - 128) / 2);
+        this.root.addChild(this.miniPieSprite);
 
         this.bitmap = new Bitmap(this.width, this.height);
         this.content = new Sprite(this.bitmap);
@@ -907,7 +1161,7 @@
         var state = PC.state();
         var points = clonePoints(state.points);
         var available = PC.pointsAvailable();
-        var blockReady = bitmapReady(blockBitmap());
+        var blockReady = bitmapReady(miniPieBitmap());
         var changed = force || blockReady !== this._blockReady || spentFor(points) !== spentFor(this.points) ||
             points.water !== this.points.water ||
             points.earth !== this.points.earth ||
@@ -924,11 +1178,17 @@
     };
 
     PixieBlock.prototype.refresh = function() {
-        this.blockSprite.visible = !!this._blockReady;
-        this.blockSprite.opacity = this._unlocked ? 255 : 190;
-        if (this.blockSprite.setColorTone) {
-            this.blockSprite.setColorTone(this._unlocked ?
-                [0, 0, 0, 0] : [-170, -170, -170, 170]);
+        this.miniPieSprite.visible = !!this._blockReady;
+        var opacity = this._unlocked ? 255 : 190;
+        var tone = this._unlocked ? [0, 0, 0, 0] :
+            [-170, -170, -170, 170];
+        this.windowSprite.opacity = opacity;
+        this.miniPieSprite.opacity = opacity;
+        if (this.windowSprite.setColorTone) {
+            this.windowSprite.setColorTone(tone);
+        }
+        if (this.miniPieSprite.setColorTone) {
+            this.miniPieSprite.setColorTone(tone);
         }
         this._draw();
     };
@@ -947,24 +1207,16 @@
         bmp.clear();
         ctx.save();
         if (!this._blockReady) {
-            // Missing-asset fallback: same simplified wedges,
-            // tier arcs, and center room, drawn once per refresh.
-            // Slate panel matching status_window on parchment.
-            ctx.fillStyle = '#6c8bae';
-            ctx.fillRect(2, 2, this.width - 4, this.height - 4);
-            ctx.lineWidth = 3;
-            ctx.strokeStyle = '#333c57';
-            ctx.strokeRect(2, 2, this.width - 4, this.height - 4);
-            ctx.lineWidth = 1;
-            ctx.strokeStyle = '#ffcd75';
-            ctx.strokeRect(7, 7, this.width - 14, this.height - 14);
+            // Missing mini-pie fallback: same simplified wedges,
+            // tier arcs, and center room over pixie_window,
+            // drawn once per refresh.
             var sectors = [
                 [-Math.PI * 5 / 6, -Math.PI / 6, '#5b97cf'],
                 [-Math.PI / 6, Math.PI / 2, '#d98a68'],
                 [Math.PI / 2, Math.PI * 7 / 6, '#5da873']
             ];
-            var radii = [30, 42, 54];
-            ctx.lineWidth = 10;
+            var radii = [27, 39, 51];
+            ctx.lineWidth = 9;
             for (var si = 0; si < sectors.length; si++) {
                 ctx.strokeStyle = sectors[si][2];
                 for (var ri = 0; ri < radii.length; ri++) {
@@ -984,11 +1236,7 @@
             ctx.strokeStyle = '#ffcd75';
             ctx.stroke();
         }
-        bmp.fontSize = 15;
-        bmp.textColor = unlocked ? '#f4f4f4' : '#94b0c2';
         bmp.outlineColor = 'rgba(38,43,68,0.92)';
-        bmp.outlineWidth = 3;
-        bmp.drawText(unlocked ? 'Pixie' : '???', 12, 3, 64, 22, 'left');
         bmp.fontSize = 26;
         bmp.textColor = '#ffcd75';
         bmp.outlineWidth = 4;
@@ -1019,6 +1267,8 @@
         PixiePie: PixiePie,
         pointBitmap: pointBitmap,
         pointReady: pointReady,
+        gemReady: gemReady,
+        tintedGemCanvas: tintedGemCanvas,
         PixieBlock: PixieBlock,
         PixieVisual: PixieVisual,
         ELEMENTS: ELEMENTS.slice(),

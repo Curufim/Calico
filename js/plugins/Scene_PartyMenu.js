@@ -24,6 +24,8 @@
  *   grid_window.png   - 144x144 px border (32x32 nine-slice corners)
  *   grid_window_in.png - 121x109 px solid inner, centered/stretched
  *   item_window.png   - 96x96 px (32x32 corners)
+ *   pixie_window.png  - 96x96 px (32x32 corners), Pixie block
+ *   pixie_mini_pie.png - 128x128 px centered mini pie
  *   button.png        - 42x36 px (12px left, 17px repeated middle, 12px right)
  *   arrow.png         - 22x16 px (left-pointing; mirrored for right arrow)
  *   coin.png          - 224x32 animated gold coin sheet, seven 32x32
@@ -649,9 +651,9 @@
         this._gridPreviewSpr.y = TOP_Y + 18;
         this._contentRoot.addChild(this._gridPreviewSpr);
 
-        // Pixie block has no window panel: authored simplified
-        // pixie_block sprite sits directly over the paper. The
-        // invisible anchor retains panel-group animation state.
+        // Pixie block: pixie_window nine-slice beneath the
+        // separate centered pixie_mini_pie sprite. The invisible
+        // anchor retains panel-group animation state.
         var itemY = TOP_Y + STATUS_H + SECTION_GAP_Y;
         this._pixiePanel = new Sprite();
         this._pixiePanel._anchorX = rowLeft;

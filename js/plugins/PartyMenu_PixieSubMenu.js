@@ -12,12 +12,16 @@
  *
  * Layout: authored 416x416 tier sprites form the pie directly
  * over the PartyMenu paper, with
- * Points:#/#, point pool, Reset, and Exit/Save beside it. The
- * center gemstones are tier 1; tier 2 has 2 square slots and
- * tier 3 has 3 five-point-diamond slots. Slots fill sequentially
+ * Points: available + pixie_point.png, point pool, Reset, and
+ * Exit/Save beside it. The center gemstones are tier 1; tier 2
+ * has 2 slots and tier 3 has 3 slots. Every allocated tier uses
+ * the element-tinted pixie_gemstone.png. Slots fill sequentially
  * outward, so a later ring stays locked until the previous tier
- * is full. Placing a point drops the gem/shape into its socket
+ * is full. Placing a point drops the gemstone into its socket
  * with a bounce, squash, and element-colored socket glow.
+ * Allocation-driven tier unlocks flash white and reveal color;
+ * removing the gating point quickly relocks the tier. Element
+ * glyphs overlay the pie with escalating pixie_glyph_glow.
  *
  * Interaction is staged until Save: click an available socket,
  * drag a pool point into it, drag the outermost allocated gem out
@@ -205,29 +209,34 @@
         var bmp = this._placementSprite.bitmap;
         var ctx = bmp._context;
         bmp.clear();
-        var radius = 16;
+        var gemCanvas = PM.tintedGemCanvas(element);
         ctx.save();
-        PM.shapePath(ctx, target.tier, 48, 48, radius);
-        ctx.fillStyle = info.color;
-        ctx.fill();
-        ctx.lineWidth = 1;
-        ctx.strokeStyle = info.dark;
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.moveTo(48, 48 - radius * 0.72);
-        ctx.lineTo(48 + radius * 0.42, 48);
-        ctx.lineTo(48, 48 + radius * 0.72);
-        ctx.lineTo(48 - radius * 0.42, 48);
-        ctx.closePath();
-        ctx.globalAlpha = 0.42;
-        ctx.fillStyle = info.light;
-        ctx.fill();
-        ctx.beginPath();
-        ctx.arc(48 - radius * 0.28, 48 - radius * 0.34,
-            Math.max(1.4, radius * 0.14), 0, Math.PI * 2);
-        ctx.globalAlpha = 0.9;
-        ctx.fillStyle = '#f4f4f4';
-        ctx.fill();
+        if (gemCanvas) {
+            ctx.drawImage(gemCanvas, 30, 30, 36, 36);
+        } else {
+            var radius = 16;
+            PM.shapePath(ctx, target.tier, 48, 48, radius);
+            ctx.fillStyle = info.color;
+            ctx.fill();
+            ctx.lineWidth = 1;
+            ctx.strokeStyle = info.dark;
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(48, 48 - radius * 0.72);
+            ctx.lineTo(48 + radius * 0.42, 48);
+            ctx.lineTo(48, 48 + radius * 0.72);
+            ctx.lineTo(48 - radius * 0.42, 48);
+            ctx.closePath();
+            ctx.globalAlpha = 0.42;
+            ctx.fillStyle = info.light;
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(48 - radius * 0.28, 48 - radius * 0.34,
+                Math.max(1.4, radius * 0.14), 0, Math.PI * 2);
+            ctx.globalAlpha = 0.9;
+            ctx.fillStyle = '#f4f4f4';
+            ctx.fill();
+        }
         ctx.restore();
         bmp._setDirty();
         this._placement = {
@@ -363,6 +372,7 @@
         this.pressTarget = null;
         this.drag = null;
         this.dragSprite.visible = false;
+        this.pie.setGlyphGlowActive(false, this._rootLayer.y);
         this._resetTooltip();
         return true;
     };
@@ -370,6 +380,7 @@
     PixieSubMenuController.prototype._finishClose = function() {
         this._visible = false;
         this._closing = false;
+        this.pie.setGlyphGlowActive(false, 0);
         this._rootLayer.visible = false;
         this._setMainMenuVisible(true);
         if (this._scene._activeSubPanel === 'pixie') {
@@ -497,16 +508,35 @@
 
     PixieSubMenuController.prototype._drawSidePanel = function(bmp, ctx,
             unlocked) {
-        // Only Points:#/# remains beside the centered circle;
+        // Only available Points beside the centered circle;
         // element/tier labels and instructions are removed.
         // Buttons are separate sprites below the point pool.
         bmp.fontSize = 16;
         bmp.textColor = unlocked ? '#ffcd75' : '#94b0c2';
         bmp.outlineColor = 'rgba(38,43,68,0.92)';
         bmp.outlineWidth = 3;
-        bmp.drawText(unlocked ? ('Points: ' +
-            this.pointsAvailable() + '/' + PC.pointsEarned()) :
-            '???', SIDE_X, 24, SIDE_W, 24, 'right');
+        if (unlocked) {
+            var pointsLabel = 'Points: ' + this.pointsAvailable();
+            var labelWidth = bmp.measureTextWidth(pointsLabel);
+            var groupWidth = labelWidth + 4 + 32;
+            var groupX = SIDE_X + SIDE_W - groupWidth;
+            bmp.drawText(pointsLabel, groupX, 24,
+                labelWidth, 24, 'left');
+            if (PM.pointReady()) {
+                ctx.drawImage(PM.pointBitmap()._canvas,
+                    groupX + labelWidth + 4, 20, 32, 32);
+            } else {
+                PM.shapePath(ctx, 3,
+                    groupX + labelWidth + 20, 36, 11);
+                ctx.fillStyle = '#ffcd75';
+                ctx.fill();
+                ctx.lineWidth = 1;
+                ctx.strokeStyle = '#262b44';
+                ctx.stroke();
+            }
+        } else {
+            bmp.drawText('???', SIDE_X, 24, SIDE_W, 24, 'right');
+        }
         if (!unlocked) return;
         var earned = PC.pointsEarned();
         var available = this.pointsAvailable();
@@ -738,12 +768,34 @@
         }
     };
 
-    PixieSubMenuController.prototype._allocateStaged = function(element) {
+    PixieSubMenuController.prototype._triggerTierTransitions =
+            function(before, after) {
+        // Allocation actions only: menu open/discard refreshes
+        // never call this, so existing unlocks do not replay.
+        for (var i = 0; i < ELEMENTS.length; i++) {
+            var element = ELEMENTS[i];
+            for (var tier = 2; tier <= 3; tier++) {
+                var gate = PM.TIER_COSTS[tier - 1];
+                var wasOpen = before[element] >= gate;
+                var isOpen = after[element] >= gate;
+                if (wasOpen !== isOpen) {
+                    this.pie.triggerTierTransition(element, tier,
+                        isOpen);
+                }
+            }
+        }
+    };
+
+    PixieSubMenuController.prototype._allocateStaged = function(element,
+            beforeOverride) {
         if (!PC.isUnlocked() || this.stagedPoints[element] >= 6 ||
                 this.pointsAvailable() < 1) return false;
+        var before = beforeOverride || PM.clonePoints(
+            this.stagedPoints);
         this.stagedPoints[element]++;
         this.stagedLast = element;
         this.refresh();
+        this._triggerTierTransitions(before, this.stagedPoints);
         this._triggerPlacement(element);
         DC.audio.confirm();
         return true;
@@ -752,19 +804,23 @@
     PixieSubMenuController.prototype._deallocateStaged = function(element) {
         if (!PC.isUnlocked() ||
                 this.stagedPoints[element] <= 0) return false;
+        var before = PM.clonePoints(this.stagedPoints);
         this.stagedPoints[element]--;
         this.refresh();
+        this._triggerTierTransitions(before, this.stagedPoints);
         DC.audio.cancel();
         return true;
     };
 
     PixieSubMenuController.prototype._resetStaged = function() {
         if (!PC.isUnlocked()) return false;
+        var before = PM.clonePoints(this.stagedPoints);
         this.stagedPoints = { water: 0, earth: 0, fire: 0 };
         this._placement = null;
         this._placementSprite.visible = false;
         this._placementGlow.visible = false;
         this.refresh();
+        this._triggerTierTransitions(before, this.stagedPoints);
         DC.audio.confirm();
         return true;
     };
@@ -788,7 +844,11 @@
             ctx.fill();
         }
         ctx.globalAlpha = 0.98;
-        if (PM.pointReady()) {
+        var dragGem = this.drag.source === 'socket' && info ?
+            PM.tintedGemCanvas(this.drag.element) : null;
+        if (dragGem) {
+            ctx.drawImage(dragGem, 14, 14, 36, 36);
+        } else if (PM.pointReady()) {
             ctx.drawImage(PM.pointBitmap()._canvas, 16, 16,
                 32, 32);
         } else {
@@ -869,8 +929,9 @@
             if (drag.source === 'pool') {
                 return this._allocateStaged(target.element);
             }
+            var before = PM.clonePoints(this.stagedPoints);
             this.stagedPoints[drag.element]--;
-            return this._allocateStaged(target.element);
+            return this._allocateStaged(target.element, before);
         }
         if (drag.source === 'socket') {
             var dx = drag.x - CENTER_X;
@@ -1009,6 +1070,8 @@
             this._closeProgress = Math.min(1,
                 this._closeProgress + 1 / CLOSE_FRAMES);
             this._applyTransform();
+            this.pie.setGlyphGlowActive(false, this._rootLayer.y);
+            this.pie.update();
             this.visual.update();
             this._updatePlacement();
             if (this._closeProgress >= 1) this._finishClose();
@@ -1021,9 +1084,14 @@
         }
         this.visual.update();
         this._updatePlacement();
+        this.pie.setGlyphGlowActive(this._openProgress >= 1,
+            this._rootLayer.y);
         var pointReady = PM.pointReady();
-        if (this.pie.update() || pointReady !== this._pointReady) {
+        var gemReady = PM.gemReady();
+        if (this.pie.update() || pointReady !== this._pointReady ||
+                gemReady !== this._gemReady) {
             this._pointReady = pointReady;
+            this._gemReady = gemReady;
             this._draw();
         }
 

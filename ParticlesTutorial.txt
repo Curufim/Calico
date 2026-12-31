@@ -1622,6 +1622,13 @@ Automatic:
   the home feet position through dash/shake/recoil. Fades in/out over
   18f with the stance. Silent; $nocounteraura on the state opts out.
   Manual: ParticleBattle.startAura(scene, battler, 'counter');
+- pixie_glyph_glow: soft colorless glow/motes for the Pixie pie
+  element glyphs. PixiePartyMenu color-codes water/earth/fire and
+  escalates interval/count/opacity/size at element tier 1/2/3;
+  tier 1 shows only after that element has a point. Silent.
+  Manual: var h = ParticlePresets.start('pixie_glyph_glow', x, y,
+  {audio:false, colorStart:0x73eff7, colorMid:0x41a6f6,
+  colorEnd:0x3b5dc9}); h.stop();
 - Stun stars (particlebattle_status_stun): $stun battlers carry four
   glowing egg-yellow five-point stars orbiting the head slowly on a
   fake-3D ellipse (360f/rev). Each star leaves a short narrowing

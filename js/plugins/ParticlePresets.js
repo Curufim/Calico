@@ -104,7 +104,8 @@
  * Presets: snow, waterfall_mist, torch, chimney_smoke, pollen,
  * fireflies, dust_shaft, dust_puff, magical_cast, leaf_drift,
  * poison_bubbles, shadow_smoke, ground_splash, impact_sparks,
- * impact_spark, heal_motes, poison_motes, guard_spark, death_residue,
+ * impact_spark, heal_motes, poison_motes, pixie_glyph_glow,
+ * guard_spark, death_residue,
  * residue_heal, soul_departure, pixie_beneficial_dash,
  * pixie_fire_dash, pixie_chain_heal, pixie_revive,
  * pixie_prismatic_barrage, pixie_prismatic_missile,
@@ -366,6 +367,20 @@
                 layer:'overlay',space:'screen',blend:'add',interval:999,burstCount:1,
                 duration:96,maxParticles:14,life:96,scaleStart:0.36,scaleEnd:0.58,
                 opacityStart:200,opacityEnd:0,colorStart:0xb13e53,colorEnd:0x5d275d,
+                priority:'low',fieldResponse:0},
+            // Soft colorless base glow for Pixie pie element glyphs.
+            // PixiePartyMenu color-codes it per element and scales
+            // interval/count/opacity/size by element tier 1/2/3.
+            // Manual: ParticlePresets.start('pixie_glyph_glow', x, y,
+            // {audio:false, colorStart:0x73eff7, colorMid:0x41a6f6,
+            // colorEnd:0x3b5dc9}); stop the returned handle.
+            pixie_glyph_glow: {images:['glow','mote_a','mote_b'],
+                layer:'overlay',space:'screen',blend:'add',interval:16,
+                burstCount:1,duration:-1,maxParticles:6,shape:'circle',
+                radius:9,lifeMin:36,lifeMax:60,vxMin:-0.08,vxMax:0.08,
+                vyMin:-0.16,vyMax:-0.02,scaleStart:0.35,scaleEnd:0.65,
+                opacityStart:70,opacityEnd:0,colorStart:0xf4f4f4,
+                colorMid:0xf4f4f4,colorEnd:0xf4f4f4,
                 priority:'low',fieldResponse:0},
             guard_spark: {images:['spark_a','spark_b','spark_c','shard_c'],
                 layer:'overlay',space:'screen',blend:'add',interval:999,burstCount:1,
