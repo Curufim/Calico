@@ -20,7 +20,9 @@
  * tier, sockets fill freely in any order. Placing a point drops the gemstone into its socket
  * with a bounce, squash, and element-colored socket glow.
  * Allocation-driven tier unlocks flash white and reveal color;
- * removing the gating point quickly relocks the tier. Element
+ * removing the gating point quickly relocks the tier. Fully
+ * socketing tier 3 pulses that element segment center-outward.
+ * Element
  * glyphs overlay the pie with escalating pixie_glyph_glow.
  *
  * Interaction is staged until Save: click an empty socket in
@@ -739,6 +741,9 @@
         this.stagedLast = element;
         this.refresh();
         this._triggerTierTransitions(before, this.stagedPoints);
+        if (before[element] < 6 && this.stagedPoints[element] >= 6) {
+            this.pie.triggerCompletionPulse(element);
+        }
         this._triggerPlacement(element, tier, slot);
         DC.audio.confirm();
         return true;

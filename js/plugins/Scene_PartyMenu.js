@@ -1865,23 +1865,30 @@
         bmp.drawText(')', lx + prefixW + ptsW, ly, bmp.width,
             LABEL_H, 'left');
 
-        // Board below the label row inside the inner rect: largest
-        // integer cell that fits (20x20 at 9px = 180px board).
-        var boardTop = ly + LABEL_H + 4;
-        var cellPx = Math.max(4, Math.floor(Math.min(bmp.width,
-            bmp.height - boardTop) / size));
-        var gridW = size * cellPx;
-        var gridH = size * cellPx;
-        var gx = Math.floor((bmp.width - gridW) * 0.5);
-        var gy = boardTop + Math.max(0,
-            Math.floor((bmp.height - boardTop - gridH) * 0.5));
+        // The label row reserves 32px at the top of the inner
+        // bitmap. Reserve the same 32px at the bottom, then fit
+        // the largest square miniature between those reserves.
+        // With the 224x212 inner bitmap and its 12/18px block
+        // insets, the resulting 148px miniature sits exactly
+        // 50px from every side of the 248x248 block.
+        var labelGap = ly + LABEL_H + 4;
+        var boardSize = Math.max(1, Math.min(bmp.width,
+            bmp.height - labelGap * 2));
+        var pitch = boardSize / size;
+        var dotRadius = Math.max(1, pitch * 0.31);
+        var gx = (bmp.width - boardSize) * 0.5;
+        var gy = labelGap;
+        var ctx = bmp._context;
 
+        ctx.save();
         for (var r = 0; r < size; r++) {
             for (var c = 0; c < size; c++) {
                 var cell = state ? state.cells[r][c] : null;
                 var unlocked = cell ? cell.unlocked : false;
                 var occ = cell ? cell.occupantId : null;
                 var fixedId = cell ? cell.fixedRelicId : null;
+                var cx = gx + (c + 0.5) * pitch;
+                var cy = gy + (r + 0.5) * pitch;
 
                 var color = 'rgba(41,53,108,0.55)';
                 if (occ) {
@@ -1889,14 +1896,24 @@
                 } else if (fixedId && unlocked) {
                     color = '#49d078';
                 } else if (fixedId && !unlocked) {
-                    color = 'rgba(73,208,120,0.30)';
+                    color = 'rgba(73,208,120,0.55)';
                 } else if (unlocked) {
                     color = 'rgba(135,199,250,0.65)';
                 }
 
-                bmp.fillRect(gx + c * cellPx, gy + r * cellPx, cellPx - 1, cellPx - 1, color);
+                ctx.beginPath();
+                ctx.arc(cx, cy, dotRadius, 0, Math.PI * 2);
+                if (fixedId && !occ && !unlocked) {
+                    ctx.strokeStyle = color;
+                    ctx.lineWidth = 1;
+                    ctx.stroke();
+                } else {
+                    ctx.fillStyle = color;
+                    ctx.fill();
+                }
             }
         }
+        ctx.restore();
         bmp._setDirty();
     };
 

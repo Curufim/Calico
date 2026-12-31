@@ -23,6 +23,8 @@
  * can be filled freely in any order by clicking them.
  * Allocation-driven tier unlocks flash white, pop, and reveal
  * color from desaturation; relocks quickly dim/desaturate.
+ * Fully socketing tier 3 pulses the whole element segment
+ * from the pie center outward, with a delayed echo.
  * Element glyphs overlay their authored outer-annulus marks;
  * pixie_glyph_glow strength follows element tier 1/2/3.
  *
@@ -487,6 +489,48 @@
         return bmp;
     }
 
+    function completionPulseBitmap(element) {
+        var key = 'completionPulse:' + element;
+        if (_assetCache[key]) return _assetCache[key];
+        var info = ELEMENT_INFO[element];
+        var bmp = new Bitmap(416, 416);
+        var ctx = bmp._context;
+        var center = 208;
+        var start = info.angle - Math.PI / 3;
+        var end = info.angle + Math.PI / 3;
+        var gradient = ctx.createRadialGradient(center, center, 0,
+            center, center, 196);
+        gradient.addColorStop(0, 'rgba(244,244,244,0)');
+        gradient.addColorStop(0.34, info.light);
+        gradient.addColorStop(0.72, info.color);
+        gradient.addColorStop(1, info.dark);
+        ctx.save();
+        ctx.globalAlpha = 0.34;
+        ctx.beginPath();
+        ctx.moveTo(center, center);
+        ctx.arc(center, center, 196, start, end);
+        ctx.closePath();
+        ctx.fillStyle = gradient;
+        ctx.fill();
+        ctx.globalAlpha = 0.95;
+        ctx.beginPath();
+        ctx.arc(center, center, 188, start + 0.035, end - 0.035);
+        ctx.lineWidth = 7;
+        ctx.strokeStyle = info.light;
+        ctx.stroke();
+        ctx.globalAlpha = 0.55;
+        ctx.beginPath();
+        ctx.arc(center, center, 126, start + 0.045, end - 0.045);
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = '#f4f4f4';
+        ctx.stroke();
+        ctx.restore();
+        bmp._setDirty();
+        bmp.smooth = true;
+        _assetCache[key] = bmp;
+        return bmp;
+    }
+
     function fallbackSocketBitmap() {
         if (_assetCache.fallbackSockets) {
             return _assetCache.fallbackSockets;
@@ -635,6 +679,26 @@
         sprite._toneKey = '';
         this.sprites['1'] = sprite;
         this.root.addChild(sprite);
+        this._completionPulses = {};
+        for (i = 0; i < ELEMENTS.length; i++) {
+            element = ELEMENTS[i];
+            var pulses = [];
+            for (var pulseIndex = 0; pulseIndex < 2; pulseIndex++) {
+                var pulse = new Sprite(
+                    completionPulseBitmap(element));
+                pulse.anchor.x = 0.5;
+                pulse.anchor.y = 0.5;
+                pulse.blendMode = 1;
+                pulse.visible = false;
+                pulse.opacity = 0;
+                pulse._delay = pulseIndex * 12;
+                pulses.push(pulse);
+                this.root.addChild(pulse);
+            }
+            this._completionPulses[element] = {
+                frame: -1, duration: 48, sprites: pulses
+            };
+        }
         this.glyphSprites = {};
         this._glyphStrength = { water: 0, earth: 0, fire: 0 };
         this._glyphEmitters = {};
@@ -725,6 +789,7 @@
                 this._applyBaseTransform(sprite);
             }
         }
+        this._updateCompletionPulses();
         this._moteTick++;
         this._updateGemMotes();
         if (this._glowActive) this._positionGlyphGlow();
@@ -767,6 +832,52 @@
             unlocking: !!unlocking
         };
         this._applyTierAnimation(sprite);
+    };
+
+    PixiePie.prototype.triggerCompletionPulse = function(element) {
+        var pulse = this._completionPulses[element];
+        if (!pulse || !this._unlocked) return;
+        pulse.frame = 0;
+        this._applyCompletionPulse(pulse);
+    };
+
+    PixiePie.prototype._applyCompletionPulse = function(pulse) {
+        for (var i = 0; i < pulse.sprites.length; i++) {
+            var sprite = pulse.sprites[i];
+            var frame = pulse.frame - sprite._delay;
+            if (frame < 0 || frame >= pulse.duration) {
+                sprite.visible = false;
+                sprite.opacity = 0;
+                continue;
+            }
+            var progress = frame / pulse.duration;
+            var eased = 1 - Math.pow(1 - progress, 3);
+            var scale = 0.14 + eased * 0.90;
+            sprite.visible = true;
+            sprite.scale.x = scale;
+            sprite.scale.y = scale;
+            sprite.opacity = Math.round((i === 0 ? 205 : 125) *
+                Math.sin(progress * Math.PI));
+        }
+    };
+
+    PixiePie.prototype._updateCompletionPulses = function() {
+        for (var i = 0; i < ELEMENTS.length; i++) {
+            var pulse = this._completionPulses[ELEMENTS[i]];
+            if (!pulse || pulse.frame < 0) continue;
+            pulse.frame++;
+            if (pulse.frame >= pulse.duration + 12) {
+                pulse.frame = -1;
+                for (var j = 0; j < pulse.sprites.length; j++) {
+                    pulse.sprites[j].visible = false;
+                    pulse.sprites[j].opacity = 0;
+                    pulse.sprites[j].scale.x = 1;
+                    pulse.sprites[j].scale.y = 1;
+                }
+                continue;
+            }
+            this._applyCompletionPulse(pulse);
+        }
     };
 
     PixiePie.prototype._applyTierAnimation = function(sprite) {
@@ -904,6 +1015,16 @@
         this._points = points;
         this._sockets = cloneSockets(sockets, points);
         this._unlocked = !!unlocked;
+        for (var p = 0; p < ELEMENTS.length; p++) {
+            var pulseElement = ELEMENTS[p];
+            if (unlocked && points[pulseElement] >= 6) continue;
+            var pulse = this._completionPulses[pulseElement];
+            pulse.frame = -1;
+            for (var s = 0; s < pulse.sprites.length; s++) {
+                pulse.sprites[s].visible = false;
+                pulse.sprites[s].opacity = 0;
+            }
+        }
         this._setTransform(this.sprites['1'], true, unlocked);
         for (var tier = 2; tier <= 3; tier++) {
             for (var i = 0; i < ELEMENTS.length; i++) {
