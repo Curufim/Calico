@@ -57,7 +57,7 @@
  * ==========
  * Load after PixieCore, before PixieBattle. PixieCore owns
  * allocation, element charge and element priority (tier weight
- * + charge x2 + 1 when the element's selected valid skill has
+ * + charge x2 + the element's selected valid skill cooldown
  * an authored cooldown, tie water > earth > fire, anti-repeat).
  * PixieAI owns which ability inside the chosen element is used.
  *
@@ -715,7 +715,7 @@
             if (abilities[element]) {
                 validElements.push(element);
                 scoreBonuses[element] =
-                    abilities[element].cooldownTurns > 0 ? 1 : 0;
+                    abilities[element].cooldownTurns;
             }
         }
 
