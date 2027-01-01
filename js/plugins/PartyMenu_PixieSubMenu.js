@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.2 PartyMenu_PixieSubMenu: 760x500 elemental point-slot allocation pie.
+ * @plugindesc v1.2.1 PartyMenu_PixieSubMenu: 760x500 elemental point-slot allocation pie.
  * @author
  *
  * @help
@@ -19,6 +19,8 @@
  * locked until the previous tier is full; inside an unlocked
  * tier, sockets fill freely in any order. Placing a point drops the gemstone into its socket
  * with a bounce, squash, and element-colored socket glow.
+ * Removing a point untints its gem immediately; the raw gem
+ * pixel-dissolves upward over 18 frames.
  * Allocation-driven tier unlocks flash white and reveal color;
  * removing the gating point quickly relocks the tier. Fully
  * socketing tier 3 pulses that element segment center-outward.
@@ -72,6 +74,15 @@
     var SIDE_W = 160;
     var OPEN_FRAMES = DC.motion.STANDARD || 12;
     var CLOSE_FRAMES = DC.motion.FAST || 6;
+    var DISSOLVE_FRAMES = 18;
+    var DISSOLVE_POOL_SIZE = 18;
+    // Deterministic 3px-block thresholds for gem dissolve;
+    // computed once, never per frame (C1/C10).
+    var DISSOLVE_THRESHOLDS = [];
+    for (var _di = 0; _di < 144; _di++) {
+        var _dv = Math.sin((_di + 1) * 12.9898) * 43758.5453;
+        DISSOLVE_THRESHOLDS.push(_dv - Math.floor(_dv));
+    }
 
     // S24/C1: socket hit geometry is constant; precompute once
     // instead of PM.slotPosition allocations for every socket on
@@ -110,6 +121,8 @@
         this.hoverTarget = null;
         this.pressTarget = null;
         this._placement = null;
+        this._dissolves = [];
+        this._activeDissolves = 0;
         this.committedPoints = { water: 1, earth: 0, fire: 0 };
         this.committedSockets = PM.socketsForPoints(this.committedPoints);
         this.committedLast = 'water';
@@ -159,6 +172,20 @@
         this._placementSprite.visible = false;
         this._rootLayer.addChild(this._placementSprite);
 
+        // Bounded dissolve pool: 18 = every socket in the pie,
+        // so Reset can dissolve the full allocation at once.
+        // Dormant entries cost no per-frame work (C3/C5).
+        for (var di = 0; di < DISSOLVE_POOL_SIZE; di++) {
+            var dissolveSprite = new Sprite(new Bitmap(64, 64));
+            dissolveSprite.anchor.x = 0.5;
+            dissolveSprite.anchor.y = 0.5;
+            dissolveSprite.visible = false;
+            this._rootLayer.addChild(dissolveSprite);
+            this._dissolves.push({
+                sprite: dissolveSprite, active: false, frame: 0,
+                element: null, tier: 0, slot: 0, seed: di * 37
+            });
+        }
 
         this.resetButton = this._makeButton('Reset');
         this.resetButton.setBasePos(PANEL_X + SIDE_X,
@@ -321,6 +348,144 @@
         }
     };
 
+    PixieSubMenuController.prototype._socketCenter = function(
+            element, tier, slot) {
+        if (tier === 1) {
+            var center = PM.SOCKET_CENTERS[element];
+            return { x: CENTER_X + center.x, y: CENTER_Y + center.y };
+        }
+        return PM.slotPosition(CENTER_X, CENTER_Y, element,
+            tier, slot, SOCKET_RADII);
+    };
+
+    PixieSubMenuController.prototype._drawDissolve = function(entry) {
+        var bmp = entry.sprite.bitmap;
+        var ctx = bmp._context;
+        var progress = entry.frame / DISSOLVE_FRAMES;
+        bmp.clear();
+        ctx.save();
+        var gemCanvas = PM.untintedGemCanvas ?
+            PM.untintedGemCanvas() : null;
+        if (gemCanvas) {
+            ctx.drawImage(gemCanvas, 14, 14, 36, 36);
+        } else {
+            // Asset not ready: raw slate gem silhouette, still
+            // untinted, so removal never flashes element color.
+            PM.shapePath(ctx, entry.tier, 32, 32, 16);
+            ctx.fillStyle = '#94b0c2';
+            ctx.fill();
+            ctx.lineWidth = 1;
+            ctx.strokeStyle = '#566c86';
+            ctx.stroke();
+        }
+        // Pixel dissolve: deterministic 3px blocks vanish in
+        // threshold order, biased upward as progress rises.
+        ctx.globalCompositeOperation = 'destination-out';
+        for (var by = 0; by < 12; by++) {
+            for (var bx = 0; bx < 12; bx++) {
+                var index = (by * 12 + bx + entry.seed) % 144;
+                var threshold = DISSOLVE_THRESHOLDS[index] * 0.72 +
+                    (by / 11) * 0.28;
+                if (threshold < progress) {
+                    ctx.fillRect(14 + bx * 3, 14 + by * 3, 3, 3);
+                }
+            }
+        }
+        ctx.globalCompositeOperation = 'source-over';
+        // Untinted motes lift off the dissolving gem.
+        ctx.fillStyle = '#f4f4f4';
+        for (var m = 0; m < 8; m++) {
+            var moteSeed = DISSOLVE_THRESHOLDS[
+                (entry.seed + m * 17) % 144];
+            var moteT = clamp(progress * 1.25 - moteSeed * 0.25,
+                0, 1);
+            if (moteT <= 0 || moteT >= 1) continue;
+            ctx.globalAlpha = 0.75 * (1 - moteT);
+            var moteX = 20 + moteSeed * 24 +
+                Math.sin((entry.frame + m * 3) * 0.45) * 2;
+            var moteY = 42 - moteT * 34;
+            ctx.fillRect(Math.round(moteX), Math.round(moteY),
+                m % 3 === 0 ? 3 : 2, m % 3 === 0 ? 3 : 2);
+        }
+        ctx.restore();
+        bmp._setDirty();
+        entry.sprite.opacity = Math.round(255 *
+            (1 - progress * progress));
+        var scale = 1 - progress * 0.10;
+        entry.sprite.scale.x = scale;
+        entry.sprite.scale.y = scale;
+    };
+
+    PixieSubMenuController.prototype._triggerDissolve = function(
+            element, tier, slot) {
+        var entry = null;
+        for (var i = 0; i < this._dissolves.length; i++) {
+            if (!this._dissolves[i].active) {
+                entry = this._dissolves[i];
+                break;
+            }
+        }
+        if (!entry) {
+            // Pool exhausted: reuse the oldest dissolve.
+            entry = this._dissolves[0];
+            for (var j = 1; j < this._dissolves.length; j++) {
+                if (this._dissolves[j].frame > entry.frame) {
+                    entry = this._dissolves[j];
+                }
+            }
+        } else {
+            this._activeDissolves++;
+        }
+        var pos = this._socketCenter(element, tier, slot);
+        entry.active = true;
+        entry.frame = 0;
+        entry.element = element;
+        entry.tier = tier;
+        entry.slot = slot;
+        entry.sprite.x = PANEL_X + pos.x;
+        entry.sprite.y = PANEL_Y + pos.y;
+        entry.sprite.visible = true;
+        this._drawDissolve(entry);
+    };
+
+    PixieSubMenuController.prototype._cancelDissolve = function(
+            element, tier, slot) {
+        for (var i = 0; i < this._dissolves.length; i++) {
+            var entry = this._dissolves[i];
+            if (entry.active && entry.element === element &&
+                    entry.tier === tier && entry.slot === slot) {
+                entry.active = false;
+                entry.sprite.visible = false;
+                this._activeDissolves--;
+            }
+        }
+    };
+
+    PixieSubMenuController.prototype._clearDissolves = function() {
+        if (!this._activeDissolves) return;
+        for (var i = 0; i < this._dissolves.length; i++) {
+            this._dissolves[i].active = false;
+            this._dissolves[i].sprite.visible = false;
+        }
+        this._activeDissolves = 0;
+    };
+
+    PixieSubMenuController.prototype._updateDissolves = function() {
+        if (!this._activeDissolves) return;
+        for (var i = 0; i < this._dissolves.length; i++) {
+            var entry = this._dissolves[i];
+            if (!entry.active) continue;
+            entry.frame++;
+            if (entry.frame >= DISSOLVE_FRAMES) {
+                entry.active = false;
+                entry.sprite.visible = false;
+                this._activeDissolves--;
+            } else {
+                this._drawDissolve(entry);
+            }
+        }
+    };
+
     PixieSubMenuController.prototype._makeButton = function(label) {
         var width = Math.max(160, DC.button.width(label));
         var button = DC.button.create({
@@ -371,6 +536,7 @@
         this._placement = null;
         this._placementSprite.visible = false;
         this._placementGlow.visible = false;
+        this._clearDissolves();
         this._visible = true;
         this._closing = false;
         this._openProgress = 0;
@@ -832,6 +998,7 @@
                 this.socketState(element, tier, slot) !==
                     'available') return false;
         var before = PM.clonePoints(this.stagedPoints);
+        this._cancelDissolve(element, tier, slot);
         this.stagedSockets[element][PM.socketIndex(tier, slot)] = true;
         this.stagedPoints[element]++;
         this.stagedLast = element;
@@ -855,6 +1022,7 @@
         this.stagedPoints[element]--;
         this.refresh();
         this._triggerTierTransitions(before, this.stagedPoints);
+        this._triggerDissolve(element, tier, slot);
         DC.audio.cancel();
         return true;
     };
@@ -862,6 +1030,17 @@
     PixieSubMenuController.prototype._resetStaged = function() {
         if (!PC.isUnlocked()) return false;
         var before = PM.clonePoints(this.stagedPoints);
+        // Every staged gem unequips: dissolve each in place.
+        for (var e = 0; e < ELEMENTS.length; e++) {
+            for (var t = 1; t <= 3; t++) {
+                for (var s = 0; s < TIER_SLOT_COUNTS[t]; s++) {
+                    if (this.stagedSockets[ELEMENTS[e]][
+                            PM.socketIndex(t, s)]) {
+                        this._triggerDissolve(ELEMENTS[e], t, s);
+                    }
+                }
+            }
+        }
         this.stagedPoints = { water: 0, earth: 0, fire: 0 };
         this.stagedSockets = PM.socketsForPoints(this.stagedPoints);
         this._placement = null;
@@ -908,6 +1087,7 @@
         this.stagedSockets = PM.cloneSockets(this.committedSockets,
             this.committedPoints);
         this.stagedLast = this.committedLast;
+        this._clearDissolves();
         this.refresh();
         DC.audio.cancel();
         this.close();
@@ -994,6 +1174,7 @@
             this.pie.update();
             this.visual.update();
             this._updatePlacement();
+            this._updateDissolves();
             if (this._closeProgress >= 1) this._finishClose();
             return;
         }
@@ -1004,6 +1185,7 @@
         }
         this.visual.update();
         this._updatePlacement();
+        this._updateDissolves();
         this.pie.setGlyphGlowActive(this._openProgress >= 1,
             this._rootLayer.y);
         var pointReady = PM.pointReady();

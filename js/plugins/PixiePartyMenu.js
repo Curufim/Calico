@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.2.1 PixiePartyMenu: non-interactive elemental summary block for Scene_PartyMenu.
+ * @plugindesc v1.2.2 PixiePartyMenu: non-interactive elemental summary block for Scene_PartyMenu.
  * @author
  *
  * @help
@@ -400,6 +400,18 @@
         ctx.drawImage(gemBitmap()._canvas, 0, 0, 36, 36);
         ctx.globalCompositeOperation = 'source-over';
         _assetCache[key] = canvas;
+        return canvas;
+    }
+
+    function untintedGemCanvas() {
+        if (_assetCache.untintedGem) return _assetCache.untintedGem;
+        if (!gemReady()) return null;
+        var canvas = document.createElement('canvas');
+        canvas.width = 36;
+        canvas.height = 36;
+        canvas.getContext('2d').drawImage(
+            gemBitmap()._canvas, 0, 0, 36, 36);
+        _assetCache.untintedGem = canvas;
         return canvas;
     }
 
@@ -2015,6 +2027,7 @@
         pointReady: pointReady,
         gemReady: gemReady,
         tintedGemCanvas: tintedGemCanvas,
+        untintedGemCanvas: untintedGemCanvas,
         PixieBlock: PixieBlock,
         PixieVisual: PixieVisual,
         ELEMENTS: ELEMENTS.slice(),
