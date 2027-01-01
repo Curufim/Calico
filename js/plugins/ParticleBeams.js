@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.4.1 Magic beams, battler anchors ($anchor), bright green anchor crosshairs, and $beamFile scripts.
+ * @plugindesc v1.4.2 Magic beams, battler anchors ($anchor), bright green anchor crosshairs, and $beamFile scripts.
  * @author
  *
  * @param Beam Scripts Folder
@@ -30,7 +30,7 @@
  * @default 0.3
  *
  * @help
- * ParticleBeams.js (v1.4.1)
+ * ParticleBeams.js (v1.4.2)
  * =========================
  * Phase 2 module: supports cross-platform registered scripts, async script
  * preloading for Android/WebViews, external .js files in js/beams/ via
@@ -71,6 +71,18 @@
  *   getBattlerAnchor(battler, scene, anchorName, isOrigin)
  *   getBattlerAnchors(battler, scene)
  *   setShowAnchors(enabled)
+ *   getBeamStats()
+ *
+ * Demand budgets (bounded visual degradation only): at most 24
+ * concurrent beam emitters, 288 segment spawns per frame, and an
+ * estimated 384 alive beam segments. Over-budget due emitters
+ * share the frame/stock budgets by priority (critical > high >
+ * normal > low > ambient/residue; $beam:...,priority=high), keep
+ * a two-segment skeleton when the budget allows, and may stretch
+ * their refire interval up to 4x before segment count is cut
+ * further. A higher-priority emitter admitted at the cap evicts
+ * the oldest lowest-priority emitter; otherwise it is rejected
+ * inactive. Segment life/timing are otherwise unchanged.
  */
 (function() {
     'use strict';
@@ -88,12 +100,38 @@
     var DEFAULT_WAVE_FREQ = isFinite(Number(params['Default Wave Freq'])) && params['Default Wave Freq'] !== '' && params['Default Wave Freq'] != null ? Number(params['Default Wave Freq']) : 0.3;
 
     var ANCHOR_NAMES = ['hand', 'chest', 'head', 'feet'];
+    var MAX_BEAM_EMITTERS = 24;
+    var MAX_BEAM_SEGMENTS_PER_FRAME = 288;
+    var MAX_BEAM_ALIVE_SEGMENTS = 384;
+    var BEAM_SCRIPT_CACHE_MAX = 64;
+    var BEAM_WARNED_MAX = 256;
     var _activeBeamEmitters = [];
+    var _beamEmitterSeq = 0;
+    var _beamUpdateSeq = 0;
+    var _beamClockFrame = null;
+    var _beamFallbackFrame = 0;
+    var _beamSegmentsThisFrame = 0;
+    var _beamAliveSegments = 0;
+    var _beamAliveDirectSegments = 0;
+    var _beamAliveEmitterSegments = 0;
+    var _beamExpiryDirect = [];
+    var _beamExpiryEmitter = [];
+    for (var _bei = 0; _bei < 1024; _bei++) {
+        _beamExpiryDirect.push(0);
+        _beamExpiryEmitter.push(0);
+    }
+    var _beamDueScratch = [];
+    var _beamOrderScratch = [];
+    var _beamSpawnScratch = {};
     var _registeredScripts = Object.create(null);
     var _scriptCache = Object.create(null);
+    var _scriptCacheCount = 0;
+    var _scriptCacheSeq = 0;
     var _loadingCallbacks = Object.create(null);
     var _beamLoadWarned = Object.create(null);
+    var _beamLoadWarnedCount = 0;
     var _beamWarnedKeys = Object.create(null);
+    var _beamWarnedKeyCount = 0;
     var _anchorOverlay = null;
     var _anchorOverlayParent = null;
 
@@ -109,6 +147,27 @@
         if (val === undefined || val === null || String(val).trim() === '') return fallback;
         var n = Number(val);
         return isNaN(n) ? fallback : n;
+    }
+
+    function beamWarnOnce(map, countName, key) {
+        if (map[key]) return false;
+        if (countName === 'load') {
+            if (_beamLoadWarnedCount >= BEAM_WARNED_MAX) {
+                _beamLoadWarned = Object.create(null);
+                _beamLoadWarnedCount = 0;
+                map = _beamLoadWarned;
+            }
+            _beamLoadWarnedCount++;
+        } else {
+            if (_beamWarnedKeyCount >= BEAM_WARNED_MAX) {
+                _beamWarnedKeys = Object.create(null);
+                _beamWarnedKeyCount = 0;
+                map = _beamWarnedKeys;
+            }
+            _beamWarnedKeyCount++;
+        }
+        map[key] = true;
+        return true;
     }
 
     function normalizeScriptKey(scriptName) {
@@ -262,11 +321,37 @@
         return relPath;
     }
 
+    function scriptCacheGet(key) {
+        var entry = _scriptCache[key];
+        if (!entry) return null;
+        entry.last = ++_scriptCacheSeq;
+        return entry.runner;
+    }
+
     function cacheCompiledScript(key, code) {
         if (!key || !code) return null;
         var runner = compileCodeToRunner(code, key);
         if (runner) {
-            _scriptCache[key] = runner;
+            if (!_scriptCache[key]) {
+                if (_scriptCacheCount >= BEAM_SCRIPT_CACHE_MAX) {
+                    var lruKey = null;
+                    var lruLast = Infinity;
+                    for (var oldKey in _scriptCache) {
+                        if (_scriptCache[oldKey].last < lruLast) {
+                            lruLast = _scriptCache[oldKey].last;
+                            lruKey = oldKey;
+                        }
+                    }
+                    if (lruKey != null) {
+                        delete _scriptCache[lruKey];
+                        _scriptCacheCount--;
+                    }
+                }
+                _scriptCacheCount++;
+            }
+            _scriptCache[key] = {
+                runner: runner, last: ++_scriptCacheSeq
+            };
         }
         return runner;
     }
@@ -277,7 +362,7 @@
             if (typeof callback === 'function') callback(false);
             return;
         }
-        if (_registeredScripts[key] || _scriptCache[key]) {
+        if (_registeredScripts[key] || scriptCacheGet(key)) {
             if (typeof callback === 'function') callback(true);
             return;
         }
@@ -391,7 +476,8 @@
         if (!key) return null;
 
         if (_registeredScripts[key]) return _registeredScripts[key];
-        if (_scriptCache[key]) return _scriptCache[key];
+        var cachedRunner = scriptCacheGet(key);
+        if (cachedRunner) return cachedRunner;
 
         var code = null;
         if (typeof require === 'function') {
@@ -415,8 +501,7 @@
             // later hook/action can fire once loaded. Database
             // scripts are preloaded at battle create, so this is
             // only for un-preloaded ad-hoc names.
-            if (!_beamLoadWarned[key]) {
-                _beamLoadWarned[key] = true;
+            if (beamWarnOnce(_beamLoadWarned, 'load', key)) {
                 console.warn('[ParticleBeams] Beam script "' + key +
                     '" not preloaded; loading async, shot skipped.');
             }
@@ -430,6 +515,7 @@
 
     function clearScriptCache() {
         _scriptCache = Object.create(null);
+        _scriptCacheCount = 0;
     }
 
     // ================================================================
@@ -525,6 +611,7 @@
     // beam providers and crosshairs. Cache per battler, keyed by a
     // cheap identity signature of the note sources.
     var _anchorDefCache = [];
+    var _anchorDefCacheSeq = 0;
     function anchorDefSignature(battler) {
         var parts = [];
         var actorObj = safeBattlerCall(battler, 'actor');
@@ -553,12 +640,25 @@
         for (var i = 0; i < _anchorDefCache.length; i++) {
             var entry = _anchorDefCache[i];
             if (entry.battler === battler && entry.sig === sig) {
+                entry.last = ++_anchorDefCacheSeq;
                 return entry.defs;
             }
         }
         var defs = collectBattlerAnchorDefsUncached(battler);
-        _anchorDefCache.push({ battler: battler, sig: sig, defs: defs });
-        if (_anchorDefCache.length > 32) _anchorDefCache.shift();
+        if (_anchorDefCache.length >= 32) {
+            var lruIndex = 0;
+            for (var li = 1; li < _anchorDefCache.length; li++) {
+                if (_anchorDefCache[li].last <
+                        _anchorDefCache[lruIndex].last) {
+                    lruIndex = li;
+                }
+            }
+            _anchorDefCache[lruIndex] = _anchorDefCache[
+                _anchorDefCache.length - 1];
+            _anchorDefCache.length--;
+        }
+        _anchorDefCache.push({ battler: battler, sig: sig, defs: defs,
+            last: ++_anchorDefCacheSeq });
         return defs;
     }
 
@@ -737,7 +837,8 @@
             offsetX1:     0,
             offsetY1:     0,
             offsetX2:     0,
-            offsetY2:     0
+            offsetY2:     0,
+            priority:     'normal'
         };
 
         if (beamMatches) {
@@ -866,9 +967,11 @@
                     case 'oy2':
                         spec.offsetY2 = parseNum(val, 0);
                         break;
+                    case 'priority':
+                        spec.priority = val.toLowerCase();
+                        break;
                     default:
-                        if (!_beamWarnedKeys[key]) {
-                            _beamWarnedKeys[key] = true;
+                        if (beamWarnOnce(_beamWarnedKeys, 'key', key)) {
                             console.warn('[ParticleBeams] Unknown $beam key "' +
                                 key + '"; ignored.');
                         }
@@ -883,8 +986,8 @@
         for (var af = 0; af < anchorFields.length; af++) {
             var av = String(spec[anchorFields[af]] || 'chest');
             if (!/^[a-z0-9_-]+$/.test(av)) {
-                if (!_beamWarnedKeys['anchor:' + av]) {
-                    _beamWarnedKeys['anchor:' + av] = true;
+                if (beamWarnOnce(_beamWarnedKeys, 'key',
+                        'anchor:' + av)) {
                     console.warn('[ParticleBeams] Invalid anchor name "' +
                         av + '"; using chest.');
                 }
@@ -991,22 +1094,297 @@
     // ================================================================
     // Beam & Energy Ribbon Spawning
     // ================================================================
-    function fireBeam(startPt, endPt, specOrOpts, timeTick) {
-        if (!window.ParticleCore || typeof window.ParticleCore.spawn !== 'function') {
-            return;
+    function beamPriority(spec) {
+        var p = String((spec && spec.priority) || 'normal').toLowerCase();
+        switch (p) {
+            case 'critical': case 'high': case 'normal':
+            case 'low': case 'ambient': case 'residue':
+                return p;
+            default:
+                return 'normal';
         }
-        var spec = {};
-        for (var k in (specOrOpts || {})) {
-            if (Object.prototype.hasOwnProperty.call(specOrOpts, k)) {
-                spec[k] = specOrOpts[k];
+    }
+
+    function beamPriorityRank(priority) {
+        switch (priority) {
+            case 'critical': return 5;
+            case 'high': return 4;
+            case 'normal': return 3;
+            case 'low': return 2;
+            case 'ambient': return 1;
+            case 'residue': return 0;
+            default: return 3;
+        }
+    }
+
+    function beamPriorityWeight(priority) {
+        switch (priority) {
+            case 'critical': return 4;
+            case 'high': return 2;
+            case 'normal': return 1;
+            case 'low': return 0.5;
+            default: return 0.25;
+        }
+    }
+
+    function beamRequestedCount(spec) {
+        return Math.max(2, Math.min(120,
+            Math.round(Number(spec && spec.count) || DEFAULT_COUNT)));
+    }
+
+    function beamLife(spec) {
+        return Math.max(1, Math.min(600,
+            Math.round(Number(spec && spec.life) || DEFAULT_LIFE)));
+    }
+
+    function beamIntervalOf(handle) {
+        return Math.max(1, Math.round(handle.interval || 1));
+    }
+
+    function beamWaves(life, interval) {
+        return Math.max(1, Math.ceil(life / Math.max(1, interval)));
+    }
+
+    function currentBeamFrame() {
+        if (typeof Graphics !== 'undefined' &&
+                isFinite(Number(Graphics.frameCount))) {
+            return Math.floor(Number(Graphics.frameCount));
+        }
+        return _beamFallbackFrame;
+    }
+
+    function advanceBeamClock(frame) {
+        if (_beamClockFrame === frame) return;
+        if (_beamClockFrame == null || frame < _beamClockFrame ||
+                frame - _beamClockFrame >= 1024) {
+            for (var i = 0; i < 1024; i++) {
+                _beamExpiryDirect[i] = 0;
+                _beamExpiryEmitter[i] = 0;
+            }
+            _beamAliveSegments = 0;
+            _beamAliveDirectSegments = 0;
+            _beamAliveEmitterSegments = 0;
+        } else {
+            for (var f = _beamClockFrame + 1; f <= frame; f++) {
+                var slot = ((f % 1024) + 1024) % 1024;
+                _beamAliveDirectSegments -= _beamExpiryDirect[slot];
+                _beamAliveEmitterSegments -= _beamExpiryEmitter[slot];
+                _beamExpiryDirect[slot] = 0;
+                _beamExpiryEmitter[slot] = 0;
+            }
+            if (_beamAliveDirectSegments < 0) {
+                _beamAliveDirectSegments = 0;
+            }
+            if (_beamAliveEmitterSegments < 0) {
+                _beamAliveEmitterSegments = 0;
+            }
+            _beamAliveSegments = _beamAliveDirectSegments +
+                _beamAliveEmitterSegments;
+        }
+        _beamClockFrame = frame;
+        _beamSegmentsThisFrame = 0;
+    }
+
+    function reserveBeamSegments(count, life, fromEmitter) {
+        if (count <= 0) return;
+        var expiry = _beamClockFrame + life;
+        var slot = ((expiry % 1024) + 1024) % 1024;
+        if (fromEmitter) {
+            _beamExpiryEmitter[slot] += count;
+            _beamAliveEmitterSegments += count;
+        } else {
+            _beamExpiryDirect[slot] += count;
+            _beamAliveDirectSegments += count;
+        }
+        _beamAliveSegments += count;
+        _beamSegmentsThisFrame += count;
+    }
+
+    // Estimated steady-state stock reserved by continuous (or not
+    // yet fired delayed) emitters. excludeStamp >= 0 skips handles
+    // marked due in the current allocation pass.
+    function beamStockWaves(handle, interval) {
+        if (handle.duration <= 0) return 1;
+        // Alive stock is bounded by both segment life and the
+        // number of refire waves inside the emitter duration.
+        return Math.min(
+            beamWaves(beamLife(handle.spec), interval),
+            beamWaves(handle.duration, interval));
+    }
+
+    function beamReservedStock(excludeStamp, excludeHandle) {
+        var total = 0;
+        for (var i = 0; i < _activeBeamEmitters.length; i++) {
+            var h = _activeBeamEmitters[i];
+            if (!h || !h.active || h === excludeHandle) continue;
+            if (excludeStamp >= 0 && h._beamDueStamp === excludeStamp) {
+                continue;
+            }
+            if (h.duration <= 0 && h._hasFired) continue;
+            var count = h._allocatedCount != null
+                ? h._allocatedCount : beamRequestedCount(h.spec);
+            var interval = h._effectiveInterval || beamIntervalOf(h);
+            total += count * beamStockWaves(h, interval);
+        }
+        return total;
+    }
+
+    function beamActiveWeight() {
+        var total = 0;
+        for (var i = 0; i < _activeBeamEmitters.length; i++) {
+            var h = _activeBeamEmitters[i];
+            if (h && h.active && h.duration > 0) {
+                total += beamPriorityWeight(h.priority);
             }
         }
+        return total;
+    }
+
+    function beamEffectiveInterval(handle, allocated, share) {
+        var interval = beamIntervalOf(handle);
+        if (handle.duration <= 0 || allocated <= 0) return interval;
+        if (allocated * beamStockWaves(handle, interval) <= share) {
+            return interval;
+        }
+        var needed = Math.ceil(beamLife(handle.spec) * allocated /
+            Math.max(1, share));
+        var cap = interval * 4;
+        if (allocated <= 2) {
+            // Skeleton exception: a two-segment beam may stretch
+            // its refire interval toward its duration rather than
+            // vanish entirely under impossible aggregate demand.
+            cap = Math.max(cap, Math.min(handle.duration, needed));
+        }
+        return Math.min(cap, Math.max(interval, needed));
+    }
+
+    function allocateSingleBeam(handle, requested) {
+        var interval = beamIntervalOf(handle);
+        var frameBudget = Math.max(0,
+            MAX_BEAM_SEGMENTS_PER_FRAME - _beamSegmentsThisFrame);
+        var allocated;
+        var share;
+        if (handle.duration > 0) {
+            // Fair stock share among concurrent continuous
+            // emitters, so an all-target volley started one
+            // emitter at a time cannot starve later targets:
+            // early emitters rebalance at their next due fire.
+            var totalWeight = Math.max(beamPriorityWeight(handle.priority),
+                beamActiveWeight());
+            share = Math.max(0, MAX_BEAM_ALIVE_SEGMENTS -
+                _beamAliveDirectSegments) *
+                beamPriorityWeight(handle.priority) / totalWeight;
+            var minWaves = beamStockWaves(handle, interval * 4);
+            var stockCap = Math.floor(share / Math.max(1, minWaves));
+            if (stockCap < 2 && share >= 2) stockCap = 2;
+            allocated = Math.min(requested, frameBudget, stockCap);
+        } else {
+            share = Math.max(0, MAX_BEAM_ALIVE_SEGMENTS -
+                _beamAliveDirectSegments - beamReservedStock(-1, handle));
+            allocated = Math.min(requested, frameBudget,
+                Math.floor(share));
+        }
+        handle._allocatedCount = Math.max(0, allocated);
+        handle._effectiveInterval = beamEffectiveInterval(
+            handle, handle._allocatedCount, share);
+        return handle._allocatedCount;
+    }
+
+    function allocateDueBeams(due, dueCount, stamp) {
+        var frameBudget = Math.max(0,
+            MAX_BEAM_SEGMENTS_PER_FRAME - _beamSegmentsThisFrame);
+        var totalStock = Math.max(0, MAX_BEAM_ALIVE_SEGMENTS -
+            _beamAliveDirectSegments);
+        var activeWeight = beamActiveWeight();
+        var i, h;
+        for (i = 0; i < dueCount; i++) {
+            h = due[i];
+            h._beamRequested = beamRequestedCount(h.spec);
+            h._beamLife = beamLife(h.spec);
+            h._allocatedCount = 0;
+            h._effectiveInterval = beamIntervalOf(h);
+            if (h.duration > 0) {
+                h._beamShare = activeWeight > 0
+                    ? totalStock * beamPriorityWeight(h.priority) /
+                        activeWeight
+                    : totalStock;
+                var minWaves = beamStockWaves(
+                    h, beamIntervalOf(h) * 4);
+                h._beamCap = Math.floor(
+                    h._beamShare / Math.max(1, minWaves));
+                if (h._beamCap < 2 && h._beamShare >= 2) {
+                    h._beamCap = 2;
+                }
+            } else {
+                h._beamShare = h._beamRequested;
+                h._beamCap = h._beamRequested;
+            }
+            if (h._beamCap > h._beamRequested) {
+                h._beamCap = h._beamRequested;
+            }
+            if (h._beamCap < 0) h._beamCap = 0;
+        }
+        // Priority-ordered skeleton first, then round-robin
+        // single segments in priority order under the frame
+        // budget; per-emitter stock caps above bound alive stock.
+        var order = _beamOrderScratch;
+        order.length = dueCount;
+        for (i = 0; i < dueCount; i++) order[i] = i;
+        order.sort(function(a, b) {
+            var rankDiff = beamPriorityRank(due[b].priority) -
+                beamPriorityRank(due[a].priority);
+            return rankDiff !== 0 ? rankDiff : a - b;
+        });
+        var frameLeft = frameBudget;
+        var oi;
+        for (oi = 0; oi < order.length; oi++) {
+            h = due[order[oi]];
+            var skeleton = Math.min(2, h._beamCap);
+            while (h._allocatedCount < skeleton && frameLeft > 0) {
+                h._allocatedCount++;
+                frameLeft--;
+            }
+        }
+        var progressed = true;
+        while (progressed && frameLeft > 0) {
+            progressed = false;
+            for (oi = 0; oi < order.length; oi++) {
+                h = due[order[oi]];
+                if (h._allocatedCount >= h._beamCap) continue;
+                if (frameLeft <= 0) continue;
+                h._allocatedCount++;
+                frameLeft--;
+                progressed = true;
+            }
+        }
+        for (i = 0; i < dueCount; i++) {
+            h = due[i];
+            h._effectiveInterval = beamEffectiveInterval(
+                h, h._allocatedCount, h._beamShare);
+        }
+    }
+
+    function fireBeamInternal(startPt, endPt, spec, timeTick,
+            allowedCount, fromEmitter) {
+        if (!window.ParticleCore ||
+                typeof window.ParticleCore.spawn !== 'function') {
+            return 0;
+        }
+        spec = spec || {};
+        advanceBeamClock(currentBeamFrame());
+        var requested = beamRequestedCount(spec);
+        var count = allowedCount == null ? requested
+            : Math.max(0, Math.min(requested,
+                Math.floor(allowedCount)));
+        count = Math.min(count,
+            MAX_BEAM_SEGMENTS_PER_FRAME - _beamSegmentsThisFrame,
+            MAX_BEAM_ALIVE_SEGMENTS - _beamAliveSegments);
+        if (count <= 0) return 0;
 
         var x1 = (startPt ? startPt.x : 0) + (spec.offsetX1 || 0);
         var y1 = (startPt ? startPt.y : 0) + (spec.offsetY1 || 0);
         var x2 = (endPt ? endPt.x : 0)   + (spec.offsetX2 || 0);
         var y2 = (endPt ? endPt.y : 0)   + (spec.offsetY2 || 0);
-
         var dx = x2 - x1;
         var dy = y2 - y1;
         var dist = Math.sqrt(dx * dx + dy * dy);
@@ -1016,37 +1394,38 @@
         var py = nx;
         var beamAngleRad = Math.atan2(dy, dx);
         var beamAngleDeg = (beamAngleRad * 180) / Math.PI;
-
-        // m12: clamp beam segment count/life at the spawn site too,
-        // not only in note parsing (direct API callers bypass parse).
-        var count = Math.max(2, Math.min(120,
-            Math.round(Number(spec.count) || DEFAULT_COUNT)));
-        var life = Math.max(1, Math.min(600,
-            Math.round(Number(spec.life) || DEFAULT_LIFE)));
+        var life = beamLife(spec);
         var waveAmp = isFinite(Number(spec.waveAmp)) && spec.waveAmp != null ? Number(spec.waveAmp) : DEFAULT_WAVE_AMP;
         var waveFreq = isFinite(Number(spec.waveFreq)) && spec.waveFreq != null ? Number(spec.waveFreq) : DEFAULT_WAVE_FREQ;
         var wavePhase = isFinite(Number(spec.wavePhase)) ? Number(spec.wavePhase) : 0;
         var isRibbon = !!spec.ribbon;
         var useTaper = spec.taper !== false;
         var tick = Number(timeTick || 0);
-
         var baseScaleStart = isFinite(Number(spec.scaleStart)) && spec.scaleStart != null ? Number(spec.scaleStart) : 1.0;
         var baseScaleEnd   = isFinite(Number(spec.scaleEnd)) && spec.scaleEnd != null ? Number(spec.scaleEnd)   : 0.2;
         var baseOpStart    = isFinite(Number(spec.opacityStart)) && spec.opacityStart != null ? Number(spec.opacityStart) : 255;
         var baseOpEnd      = isFinite(Number(spec.opacityEnd)) && spec.opacityEnd != null ? Number(spec.opacityEnd)   : 0;
+        var image = spec.image || 'spark';
+        var frames = spec.frames === 3 ? 3 : 1;
+        var frameIndex = spec.frameIndex;
+        var animSpeed = spec.animSpeed != null ? spec.animSpeed : 0.2;
+        var layer = spec.layer || 'world';
+        var space = spec.space || 'world';
+        var blend = spec.blend || 'add';
+        var faceVelocity = !!spec.faceVelocity;
+        var priority = beamPriority(spec);
+        var cfg = _beamSpawnScratch;
 
+        reserveBeamSegments(count, life, fromEmitter);
         for (var i = 0; i < count; i++) {
             var u = count > 1 ? i / (count - 1) : 0;
             var bx = x1 + dx * u;
             var by = y1 + dy * u;
-
             var envelope = isRibbon ? Math.sin(u * Math.PI) : 1;
             var waveArg = u * Math.PI * 2 * (waveFreq * 4) + wavePhase - tick * waveFreq;
             var offsetDist = Math.sin(waveArg) * waveAmp * (isRibbon ? Math.max(0.25, envelope) : 1);
-
             var sx = bx + px * offsetDist;
             var sy = by + py * offsetDist;
-
             var nextU = Math.min(1, u + 0.04);
             var nbx = x1 + dx * nextU;
             var nby = y1 + dy * nextU;
@@ -1057,37 +1436,68 @@
             var segAngleRad = isRibbon && (Math.abs(nsx - sx) > 0.001 || Math.abs(nsy - sy) > 0.001)
                 ? Math.atan2(nsy - sy, nsx - sx)
                 : beamAngleRad;
-
             var taperFactor = useTaper ? (1 - u * 0.55) : 1;
             var pScaleStart = baseScaleStart * taperFactor * (isRibbon ? (0.65 + 0.5 * envelope) : 1);
             var pScaleEnd   = baseScaleEnd   * taperFactor;
             var pOpStart    = Math.round(baseOpStart * (useTaper ? (1 - u * 0.35) : 1));
             var pOpEnd      = Math.round(baseOpEnd);
+            var rotVal = faceVelocity ? segAngleRad : ((beamAngleDeg * Math.PI) / 180);
 
-            var rotVal = spec.faceVelocity ? segAngleRad : ((beamAngleDeg * Math.PI) / 180);
-
-            window.ParticleCore.spawn({
-                tag:          'beam',
-                image:        spec.image || 'spark',
-                frames:       spec.frames === 3 ? 3 : 1,
-                frameIndex:   spec.frameIndex,
-                animSpeed:    spec.animSpeed != null ? spec.animSpeed : 0.2,
-                layer:        spec.layer || 'world',
-                space:        spec.space || 'world',
-                blend:        spec.blend || 'add',
-                x:            sx,
-                y:            sy,
-                vx:           nx * 0.35,
-                vy:           ny * 0.35,
-                life:         life,
-                scaleStart:   pScaleStart,
-                scaleEnd:     pScaleEnd,
-                opacityStart: pOpStart,
-                opacityEnd:   pOpEnd,
-                rotation:     rotVal * 180 / Math.PI,
-                faceVelocity: !!spec.faceVelocity
-            });
+            cfg.tag = 'beam';
+            cfg.priority = priority;
+            cfg.image = image;
+            cfg.frames = frames;
+            cfg.frameIndex = frameIndex;
+            cfg.animSpeed = animSpeed;
+            cfg.layer = layer;
+            cfg.space = space;
+            cfg.blend = blend;
+            cfg.x = sx;
+            cfg.y = sy;
+            cfg.vx = nx * 0.35;
+            cfg.vy = ny * 0.35;
+            cfg.life = life;
+            cfg.scaleStart = pScaleStart;
+            cfg.scaleEnd = pScaleEnd;
+            cfg.opacityStart = pOpStart;
+            cfg.opacityEnd = pOpEnd;
+            cfg.rotation = rotVal * 180 / Math.PI;
+            cfg.faceVelocity = faceVelocity;
+            window.ParticleCore.spawn(cfg);
         }
+        return count;
+    }
+
+    function fireBeam(startPt, endPt, specOrOpts, timeTick) {
+        var spec = specOrOpts || {};
+        advanceBeamClock(currentBeamFrame());
+        var requested = beamRequestedCount(spec);
+        // Direct demand shares the aggregate budgets and yields
+        // stock already reserved by continuous emitters.
+        var stockRoom = MAX_BEAM_ALIVE_SEGMENTS - Math.max(
+            _beamAliveSegments,
+            _beamAliveDirectSegments + beamReservedStock(-1));
+        var allowed = Math.min(requested, Math.max(0, stockRoom));
+        return fireBeamInternal(startPt, endPt, spec, timeTick,
+            allowed, false);
+    }
+
+    function removeBeamEmitterAt(index) {
+        var last = _activeBeamEmitters[_activeBeamEmitters.length - 1];
+        var removed = _activeBeamEmitters[index];
+        _activeBeamEmitters[index] = last;
+        if (last) last._beamIndex = index;
+        _activeBeamEmitters.length--;
+        if (removed) removed._beamIndex = -1;
+        return removed;
+    }
+
+    function clearBeamEmitters() {
+        for (var i = 0; i < _activeBeamEmitters.length; i++) {
+            _activeBeamEmitters[i].active = false;
+            _activeBeamEmitters[i]._beamIndex = -1;
+        }
+        _activeBeamEmitters.length = 0;
     }
 
     function startBeamEmitter(startProvider, endProvider, specOrOpts) {
@@ -1096,70 +1506,154 @@
             startProvider: startProvider,
             endProvider:   endProvider,
             spec:          spec,
+            priority:      beamPriority(spec),
             delay:         Math.max(0, Math.round(isFinite(Number(spec.delay)) ? Number(spec.delay) : 0)),
             duration:      Math.max(0, Math.round(isFinite(Number(spec.duration)) ? Number(spec.duration) : 0)),
             interval:      Math.max(1, Math.round(isFinite(Number(spec.interval)) && Number(spec.interval) > 0 ? Number(spec.interval) : 2)),
             age:           0,
             timer:         0,
-            active:        true
+            active:        true,
+            _beamIndex:    -1,
+            _beamSeq:      ++_beamEmitterSeq,
+            _beamDueStamp: -1,
+            _allocatedCount: null,
+            _effectiveInterval: null,
+            _hasFired:     false,
+            _rejected:     false
         };
+        handle._effectiveInterval = handle.interval;
 
-        // m5: register before first fire so a provider/onSpawn
-        // stop during that fire can actually stop this emitter.
+        if (_activeBeamEmitters.length >= MAX_BEAM_EMITTERS) {
+            var victimIndex = -1;
+            var victimRank = Infinity;
+            var victimSeq = Infinity;
+            for (var vi = 0; vi < _activeBeamEmitters.length; vi++) {
+                var cand = _activeBeamEmitters[vi];
+                var rank = beamPriorityRank(cand.priority);
+                if (rank < victimRank ||
+                        (rank === victimRank && cand._beamSeq < victimSeq)) {
+                    victimRank = rank;
+                    victimSeq = cand._beamSeq;
+                    victimIndex = vi;
+                }
+            }
+            if (victimIndex >= 0 &&
+                    beamPriorityRank(handle.priority) > victimRank) {
+                stopBeamEmitter(_activeBeamEmitters[victimIndex]);
+            } else {
+                handle.active = false;
+                handle._rejected = true;
+                return handle;
+            }
+        }
+
+        // Register before first fire so a provider/onSpawn stop
+        // during that fire can actually stop this emitter.
+        handle._beamIndex = _activeBeamEmitters.length;
         _activeBeamEmitters.push(handle);
         if (handle.delay === 0) {
-            fireBeam(resolvePoint(startProvider, true), resolvePoint(endProvider, false), spec, 0);
-            handle.timer = handle.interval;
+            var allocated = allocateSingleBeam(handle,
+                beamRequestedCount(spec));
+            var startPt = resolvePoint(startProvider, true);
+            var endPt = resolvePoint(endProvider, false);
+            if (handle.active) {
+                fireBeamInternal(startPt, endPt, spec, 0,
+                    allocated, true);
+                handle._hasFired = true;
+            }
+            handle.timer = handle._effectiveInterval || handle.interval;
         } else {
-            // M22: fire once when age passes delay (timer counts only
+            // Fire once when age passes delay (timer counts only
             // after delay in updateBeamEmitters).
             handle.timer = 1;
         }
-
         return handle;
     }
 
     function stopBeamEmitter(handle) {
         if (!handle) return;
         handle.active = false;
-        var idx = _activeBeamEmitters.indexOf(handle);
-        if (idx >= 0) _activeBeamEmitters.splice(idx, 1);
+        var idx = handle._beamIndex;
+        if (idx < 0 || _activeBeamEmitters[idx] !== handle) {
+            idx = _activeBeamEmitters.indexOf(handle);
+        }
+        if (idx >= 0) removeBeamEmitterAt(idx);
     }
 
     function updateBeamEmitters(scene) {
         if (scene && typeof scene.isHitStopActive === 'function' && scene.isHitStopActive()) {
             return;
         }
-        // m5: snapshot iteration. Providers are author functions and
-        // may start/stop emitters (or a scene goto may clear the
-        // list) mid-update; index-based splice could remove the
-        // wrong handle. Removal goes through stopBeamEmitter.
-        var snapshot = _activeBeamEmitters.slice();
-        for (var i = 0; i < snapshot.length; i++) {
-            var h = snapshot[i];
-            if (!h || !h.active) {
-                stopBeamEmitter(h);
-                continue;
-            }
-            if (_activeBeamEmitters.indexOf(h) === -1) continue;
+        if (typeof Graphics === 'undefined' ||
+                !isFinite(Number(Graphics.frameCount))) {
+            _beamFallbackFrame++;
+        }
+        advanceBeamClock(currentBeamFrame());
+        var stamp = ++_beamUpdateSeq;
+        var dueCount = 0;
+        var initialLength = _activeBeamEmitters.length;
+        var i, h;
+        // Age/collect first (no provider calls), allocate the due
+        // set as one aggregate, then fire in registration order.
+        // Providers may start/stop emitters during a fire; due
+        // handles are revalidated before firing and expiry uses
+        // swap-remove, so no snapshot copy or splice is needed.
+        for (i = 0; i < initialLength; i++) {
+            h = _activeBeamEmitters[i];
+            if (!h || !h.active) continue;
             h.age++;
+            h._beamExpired = h.duration > 0
+                ? h.age >= h.delay + h.duration
+                : h.age > h.delay;
             if (h.age > h.delay) {
                 h.timer--;
                 if (h.timer <= 0) {
-                    fireBeam(resolvePoint(h.startProvider, true), resolvePoint(h.endProvider, false), h.spec, h.age);
-                    h.timer = h.interval;
+                    h._beamDueStamp = stamp;
+                    _beamDueScratch[dueCount++] = h;
                 }
             }
-            if (!h.active) continue;
-            // M22: duration 0 = single shot (immediate or delayed),
-            // not removal before the delayed shot fires.
-            var expired = h.duration > 0
-                ? h.age >= h.delay + h.duration
-                : h.age > h.delay;
-            if (expired) {
-                stopBeamEmitter(h);
+        }
+        if (dueCount > 0) {
+            allocateDueBeams(_beamDueScratch, dueCount, stamp);
+            for (i = 0; i < dueCount; i++) {
+                h = _beamDueScratch[i];
+                _beamDueScratch[i] = null;
+                if (!h.active || h._beamIndex < 0 ||
+                        _activeBeamEmitters[h._beamIndex] !== h) {
+                    continue;
+                }
+                var startPt = resolvePoint(h.startProvider, true);
+                var endPt = resolvePoint(h.endProvider, false);
+                if (!h.active || h._beamIndex < 0 ||
+                        _activeBeamEmitters[h._beamIndex] !== h) {
+                    continue;
+                }
+                fireBeamInternal(startPt, endPt, h.spec, h.age,
+                    h._allocatedCount, true);
+                h._hasFired = true;
+                h.timer = h._effectiveInterval || h.interval;
             }
         }
+        for (i = _activeBeamEmitters.length - 1; i >= 0; i--) {
+            h = _activeBeamEmitters[i];
+            if (!h || !h.active || h._beamExpired) {
+                if (h) h.active = false;
+                removeBeamEmitterAt(i);
+            }
+        }
+    }
+
+    function getBeamStats() {
+        advanceBeamClock(currentBeamFrame());
+        return {
+            activeEmitters: _activeBeamEmitters.length,
+            maxEmitters: MAX_BEAM_EMITTERS,
+            segmentsThisFrame: _beamSegmentsThisFrame,
+            maxSegmentsPerFrame: MAX_BEAM_SEGMENTS_PER_FRAME,
+            aliveSegments: _beamAliveSegments,
+            maxAliveSegments: MAX_BEAM_ALIVE_SEGMENTS,
+            reservedStock: beamReservedStock(-1)
+        };
     }
 
     // ================================================================
@@ -1464,7 +1958,7 @@
         var _SB_terminate = Scene_Battle.prototype.terminate;
         if (typeof _SB_terminate === 'function') {
             Scene_Battle.prototype.terminate = function() {
-                _activeBeamEmitters = [];
+                clearBeamEmitters();
                 destroyAnchorOverlay();
                 _SB_terminate.call(this);
             };
@@ -1483,14 +1977,14 @@
 
     var _SceneManager_goto = SceneManager.goto;
     SceneManager.goto = function(sceneClass) {
-        _activeBeamEmitters = [];
+        clearBeamEmitters();
         destroyAnchorOverlay();
         _SceneManager_goto.call(this, sceneClass);
     };
 
     var _SceneManager_push = SceneManager.push;
     SceneManager.push = function(sceneClass) {
-        _activeBeamEmitters = [];
+        clearBeamEmitters();
         destroyAnchorOverlay();
         _SceneManager_push.call(this, sceneClass);
     };
@@ -1507,6 +2001,7 @@
         clearScriptCache:     clearScriptCache,
         getBattlerAnchor:     getBattlerAnchor,
         getBattlerAnchors:    getBattlerAnchors,
-        setShowAnchors:       setShowAnchors
+        setShowAnchors:       setShowAnchors,
+        getBeamStats:         getBeamStats
     };
 })();

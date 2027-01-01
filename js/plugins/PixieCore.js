@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.1 PixieCore: companion state, elemental point slots/tiers, charge/cooldown action priority, tutorial flags, save persistence.
+ * @plugindesc v1.1.1 PixieCore: companion state, elemental point slots/tiers, charge/cooldown action priority, tutorial flags, save persistence.
  * @author
  *
  * Ability cooldowns are per database skill and owned by
@@ -124,12 +124,24 @@
     }
 
     function isElement(element) {
-        return ELEMENTS.indexOf(String(element || '').toLowerCase()) >= 0;
+        return element === 'water' || element === 'earth' ||
+            element === 'fire' ||
+            ELEMENTS.indexOf(
+                String(element || '').toLowerCase()) >= 0;
     }
 
+    // Per-frame callers (sprite dominant/charge queries) pass
+    // exact lowercase element names; the fast path avoids the
+    // String/toLowerCase/indexOf chain. Mixed-case and other
+    // inputs keep the original normalization semantics.
     function normalizeElement(element) {
+        if (element === 'water' || element === 'earth' ||
+                element === 'fire') {
+            return element;
+        }
         var key = String(element || '').toLowerCase();
-        return isElement(key) ? key : null;
+        return (key === 'water' || key === 'earth' ||
+            key === 'fire') ? key : null;
     }
 
     function defaultState() {
@@ -314,22 +326,48 @@
         return spentForPoints(_state.points);
     }
 
+    // Dominant/sprite cache: sprite queries run per frame.
+    // Signature is the three point counts plus the
+    // last-allocated element (tie breaker); any allocation
+    // change recomputes. Sprite name is cached with it so
+    // settled frames do no string concatenation.
+    var _dominantCache = {
+        water: -1, earth: -1, fire: -1, last: null,
+        dominant: null, spriteName: 'pixie'
+    };
     function dominantElement() {
-        if (pointsSpent() <= 0) return null;
-        var bestPoints = -1;
-        var i, element, points;
-        for (i = 0; i < ELEMENTS.length; i++) {
-            points = allocatedPoints(ELEMENTS[i]);
-            if (points > bestPoints) bestPoints = points;
+        var points = _state.points;
+        var cache = _dominantCache;
+        if (cache.water === points.water &&
+                cache.earth === points.earth &&
+                cache.fire === points.fire &&
+                cache.last === _state.lastAllocatedElement) {
+            return cache.dominant;
         }
-        if (allocatedPoints(_state.lastAllocatedElement) === bestPoints) {
-            return _state.lastAllocatedElement;
+        var dominant = null;
+        var spent = points.water + points.earth + points.fire;
+        if (spent > 0) {
+            var bestPoints = Math.max(points.water,
+                points.earth, points.fire);
+            var last = _state.lastAllocatedElement;
+            if (last && points[last] === bestPoints) {
+                dominant = last;
+            } else if (points.water === bestPoints) {
+                dominant = 'water';
+            } else if (points.earth === bestPoints) {
+                dominant = 'earth';
+            } else {
+                dominant = 'fire';
+            }
         }
-        for (i = 0; i < ELEMENTS.length; i++) {
-            element = ELEMENTS[i];
-            if (allocatedPoints(element) === bestPoints) return element;
-        }
-        return 'water';
+        cache.water = points.water;
+        cache.earth = points.earth;
+        cache.fire = points.fire;
+        cache.last = _state.lastAllocatedElement;
+        cache.dominant = dominant;
+        cache.spriteName = dominant ?
+            'pixie_' + dominant : 'pixie';
+        return dominant;
     }
 
     function actionDescriptor(element, scoreBonus) {
@@ -416,8 +454,9 @@
             if (element !== exceptElement && chargeOnly[element] &&
                     !noCharge[element] &&
                     _state.points[element] > 0) {
-                _state.charges[element] = Math.min(MAX_CHARGE,
-                    _state.charges[element] + 1);
+                if (_state.charges[element] < MAX_CHARGE) {
+                    _state.charges[element]++;
+                }
             }
         }
     }
@@ -433,8 +472,14 @@
 
         state: function() { return cloneState(_state); },
         isUnlocked: function() { return !!_state.unlocked; },
-        unlock: function() { _state.unlocked = true; return true; },
-        lock: function() { _state.unlocked = false; return true; },
+        unlock: function() {
+            if (!_state.unlocked) _state.unlocked = true;
+            return true;
+        },
+        lock: function() {
+            if (_state.unlocked) _state.unlocked = false;
+            return true;
+        },
 
         pointsEarned: function() { return _state.pointsEarned; },
         pointsSpent: pointsSpent,
@@ -577,8 +622,8 @@
         dominantElement: dominantElement,
         spriteVariant: dominantElement,
         spriteName: function() {
-            var element = dominantElement();
-            return element ? 'pixie_' + element : 'pixie';
+            dominantElement();
+            return _dominantCache.spriteName;
         },
         baseSpriteName: function() { return 'pixie'; },
         charge: function(element) {
@@ -591,11 +636,20 @@
         },
         resetBattleState: function() {
             for (var i = 0; i < ELEMENTS.length; i++) {
-                _state.charges[ELEMENTS[i]] = 0;
-                _state.cooldowns[ELEMENTS[i]] = 0;
-                _state.cooldownFresh[ELEMENTS[i]] = false;
+                var element = ELEMENTS[i];
+                if (_state.charges[element] !== 0) {
+                    _state.charges[element] = 0;
+                }
+                if (_state.cooldowns[element] !== 0) {
+                    _state.cooldowns[element] = 0;
+                }
+                if (_state.cooldownFresh[element]) {
+                    _state.cooldownFresh[element] = false;
+                }
             }
-            _state.lastAction = null;
+            if (_state.lastAction !== null) {
+                _state.lastAction = null;
+            }
             return true;
         },
         // Battle start: charges reset. Per-ability initial
@@ -652,17 +706,29 @@
                 return null;
             }
             var descriptor = actionDescriptor(key);
-            _state.charges[key] = 0;
-            _state.cooldowns[key] = clampInt(cooldownTurns, 0, 99, 0);
-            _state.cooldownFresh[key] = _state.cooldowns[key] > 0;
+            if (_state.charges[key] !== 0) {
+                _state.charges[key] = 0;
+            }
+            var cooldown = clampInt(cooldownTurns, 0, 99, 0);
+            if (_state.cooldowns[key] !== cooldown) {
+                _state.cooldowns[key] = cooldown;
+            }
+            var fresh = cooldown > 0;
+            if (_state.cooldownFresh[key] !== fresh) {
+                _state.cooldownFresh[key] = fresh;
+            }
             grantChargeToOthers(key, options);
-            _state.lastAction = key;
+            if (_state.lastAction !== key) {
+                _state.lastAction = key;
+            }
             return descriptor;
         },
         commitFallback: function(options) {
             if (!_state.unlocked) return null;
             grantChargeToOthers(null, options);
-            _state.lastAction = 'fallback';
+            if (_state.lastAction !== 'fallback') {
+                _state.lastAction = 'fallback';
+            }
             return actionDescriptor(null);
         },
         nextAction: function(options) {
@@ -701,7 +767,11 @@
 
         setTutorialFlag: function(key, value) {
             if (key == null || String(key) === '') return false;
-            _state.tutorialFlags[String(key)] = !!value;
+            var flagKey = String(key);
+            var flagValue = !!value;
+            if (_state.tutorialFlags[flagKey] !== flagValue) {
+                _state.tutorialFlags[flagKey] = flagValue;
+            }
             return true;
         },
         tutorialFlag: function(key) {

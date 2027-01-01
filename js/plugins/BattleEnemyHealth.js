@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.2.4 Enemy HP hearts, layer pips, exact target HP & status icon strip. Requires BattleEngine.
+ * @plugindesc v1.2.5 Enemy HP hearts, layer pips, exact target HP & status icon strip. Requires BattleEngine.
  * @author
  *
  * @param Heart Directory
@@ -121,21 +121,14 @@
     var BASE_HALF  = ImageManager.loadBitmap(HEART_DIR, HALF_FILE);
     var BASE_EMPTY = ImageManager.loadBitmap(HEART_DIR, EMPTY_FILE);
 
+    // S24/C2: heart source params are read once at load and never
+    // mutated, so the tint/normalize/silhouette caches keyed below
+    // need no per-call source signature or invalidation check.
+    // Bounded: 9 layer colors x 3 states per cache (C5).
     var TINTED_CACHE = {};
-    var _sourceSignature = '';
-
-    function sourceSignature() {
-        return HEART_DIR + '|' + FULL_FILE + '|' + HALF_FILE + '|' +
-            EMPTY_FILE + '|' + NORMALIZE_BASE;
-    }
-
-    function clearTintCacheIfSourceChanged() {
-        var signature = sourceSignature();
-        if (_sourceSignature === signature) return;
-        _sourceSignature = signature;
-        TINTED_CACHE = {};
-        _normalizedCache = {};
-    }
+    var SILHOUETTE_CACHE = {};
+    var ROMAN_NUMERALS = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII',
+        'VIII', 'IX'];
 
     // ================================================================
     // Customization — Enemy HP Motion, Trailing & Low-HP Pulse
@@ -337,10 +330,14 @@
         return bmp;
     }
 
+    function heartsBitmapsReady() {
+        return BASE_FULL.isReady() && BASE_HALF.isReady() &&
+            BASE_EMPTY.isReady();
+    }
+
     function getHeartBitmap(color, state) {
         var key = color + '|' + state;
-        clearTintCacheIfSourceChanged();
-        var ready = BASE_FULL.isReady() && BASE_HALF.isReady() && BASE_EMPTY.isReady();
+        var ready = heartsBitmapsReady();
         if (ready && TINTED_CACHE[key]) return TINTED_CACHE[key];
 
         var bmp;
@@ -356,6 +353,62 @@
             var ph = buildPlaceholder(state);
             bmp = (state === 'empty') ? ph : tintBitmap(ph, color);
         }
+        return bmp;
+    }
+
+    // Shadow silhouette of a cached heart bitmap (S24 item 14):
+    // built once per color/state and assigned directly to shadow
+    // sprites, replacing the per-step SLOT_SPAN shadow redraw.
+    // Placeholder-era silhouettes are not cached (load transient).
+    function getHeartSilhouetteBitmap(color, state) {
+        var key = color + '|' + state;
+        var ready = heartsBitmapsReady();
+        if (ready && SILHOUETTE_CACHE[key]) {
+            return SILHOUETTE_CACHE[key];
+        }
+        var heartBmp = getHeartBitmap(color, state);
+        if (!heartBmp || !heartBmp.isReady()) return heartBmp;
+        var bmp = new Bitmap(HEART_SIZE, HEART_SIZE);
+        var ctx = bmp._context;
+        ctx.drawImage(heartBmp._canvas, 0, 0, HEART_SIZE,
+            HEART_SIZE, 0, 0, HEART_SIZE, HEART_SIZE);
+        ctx.globalCompositeOperation = 'source-in';
+        ctx.fillStyle = '#262b44';
+        ctx.fillRect(0, 0, HEART_SIZE, HEART_SIZE);
+        ctx.globalCompositeOperation = 'source-over';
+        bmp._setDirty();
+        if (ready) SILHOUETTE_CACHE[key] = bmp;
+        return bmp;
+    }
+
+    // One shared crack bitmap for every heart/enemy (S24 item
+    // 14): the crack drawing is identical for all damage events,
+    // so it is rendered once and assigned, never redrawn.
+    var _crackBitmap = null;
+    function crackBitmap() {
+        if (_crackBitmap) return _crackBitmap;
+        var bmp = new Bitmap(HEART_SIZE, HEART_SIZE);
+        var ctx = bmp._context;
+        ctx.save();
+        ctx.strokeStyle = '#f4f4f4';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(6, 1);
+        ctx.lineTo(5, 5);
+        ctx.lineTo(8, 7);
+        ctx.lineTo(6, 11);
+        ctx.stroke();
+        ctx.strokeStyle = '#262b44';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(7, 1);
+        ctx.lineTo(6, 5);
+        ctx.lineTo(9, 7);
+        ctx.lineTo(7, 11);
+        ctx.stroke();
+        ctx.restore();
+        bmp._setDirty();
+        _crackBitmap = bmp;
         return bmp;
     }
 
@@ -380,9 +433,23 @@
         this._pulseFrame = 0;
         this._wavePhase = 0;
         this._heartPulseLowBlend = 0;
-        this._lastRenderedKey = '';
+        // S24/C1 scalar dirty fields (item 14): display hearts +
+        // shadow + layer label share one segment; the trail row
+        // dirties independently, so a trail step never redraws
+        // hearts and a display step never redraws the trail.
+        this._lastDispMhp = -1;
+        this._lastDispRounded = -1;
+        this._lastDispReady = null;
+        this._lastTrailMhp = -1;
+        this._lastTrailRounded = -1;
+        this._lastTrailReady = null;
+        this._trailShown = false;
         this._activeHeartCount = 0;
+        // Preallocated base positions, mutated in place (C1).
         this._heartBasePositions = [];
+        for (var pi = 0; pi < MAX_HEARTS; pi++) {
+            this._heartBasePositions.push({ x: 0, y: 0 });
+        }
 
         this._lastRoundedHP = this._roundedHPFromRatio(initRatio);
         this._heartAnimTimers = [];
@@ -391,27 +458,49 @@
             this._heartAnimTimers.push(0);
             this._heartAnimKinds.push('');
         }
-        this._lastLayerKey = '';
-        this._lastExactKey = '';
+        this._lastLayerCurrent = -1;
+        this._lastLayerTotal = -1;
+        this._lastLayerStartX = -1;
+        this._lastExactShow = false;
+        this._lastExactHp = -1;
+        this._lastExactMhp = -1;
+        this._deathSettled = false;
+        this._cascadeResetDone = false;
+        this._statusLeftDisp = -1;
+        this._statusLeftLayers = -1;
+        this._statusLeftX = 0;
 
-        this._shadowSprite = new Sprite(new Bitmap(SLOT_SPAN, HEART_SIZE));
-        this._shadowSprite.x = 2;
-        this._shadowSprite.y = 2;
-        this._shadowSprite.opacity = 165;
-        this.addChild(this._shadowSprite);
-
-        this._trailSprite = new Sprite(new Bitmap(SLOT_SPAN, HEART_SIZE));
-        this._trailSprite.opacity = HP_TRAIL_OPACITY;
-        this._trailSprite.visible = false;
-        this.addChild(this._trailSprite);
-
+        // Shadow/trail/heart rows are per-heart sprites sharing
+        // cached bitmaps (item 14): a rounded-HP step assigns
+        // bitmap references only -- no canvas copy, no texture
+        // dirty/upload. Layer order shadow < trail < hearts.
+        this._shadowSprites = [];
+        this._trailSprites = [];
         this._heartSprites = [];
         for (var i = 0; i < MAX_HEARTS; i++) {
-            var hSpr = new Sprite(new Bitmap(HEART_SIZE, HEART_SIZE));
+            var shSpr = new Sprite();
+            shSpr.anchor.x = 0.5;
+            shSpr.anchor.y = 0.5;
+            shSpr.opacity = 165;
+            shSpr.visible = false;
+            this._shadowSprites.push(shSpr);
+            this.addChild(shSpr);
+        }
+        for (var ti = 0; ti < MAX_HEARTS; ti++) {
+            var trSpr = new Sprite();
+            trSpr.anchor.x = 0.5;
+            trSpr.anchor.y = 0.5;
+            trSpr.opacity = HP_TRAIL_OPACITY;
+            trSpr.visible = false;
+            this._trailSprites.push(trSpr);
+            this.addChild(trSpr);
+        }
+        for (var hi = 0; hi < MAX_HEARTS; hi++) {
+            var hSpr = new Sprite();
             hSpr.anchor.x = 0.5;
             hSpr.anchor.y = 0.5;
             hSpr.visible = false;
-            var crack = new Sprite(new Bitmap(HEART_SIZE, HEART_SIZE));
+            var crack = new Sprite(crackBitmap());
             crack.anchor.x = 0.5;
             crack.anchor.y = 0.5;
             crack.visible = false;
@@ -425,7 +514,10 @@
         this._statusSprite.x = 0; // set per-frame in _refreshStatusIcons
         this._statusSprite.y = -(ENEMY_STATUS_ICON_SIZE + ENEMY_STATUS_OFFSET_Y);
         this.addChild(this._statusSprite);
-        this._lastStatusKey = '';
+        this._lastStatusPage = -1;
+        this._lastStatusPageCount = -1;
+        this._lastStatusIcons = [-1, -1, -1, -1];
+        this._lastStatusIconLen = -1;
         this._statusIconCount = 0;
         this._statusPageCount = 1;
 
@@ -451,54 +543,109 @@
         this._redraw();
     };
 
-    Sprite_EnemyHearts.prototype._renderHeartsToSprites = function(roundedHP, layers) {
-        this._heartBasePositions = [];
-        this._activeHeartCount = 0;
-
-        for (var i = 0; i < MAX_HEARTS; i++) {
-            this._heartSprites[i].visible = false;
-            this._heartSprites[i].bitmap.clear();
+    // Assign a shared cached bitmap to a heart-row sprite only
+    // on change (item 14/38). Frame is pinned to HEART_SIZE so
+    // an authored sheet larger than the slot crops exactly as
+    // the former blt copy did. MV's bitmap setter and setFrame
+    // already no-op on same value; the identity check also
+    // skips the frame reset the setter performs on change.
+    function assignHeartBitmap(sprite, bmp) {
+        if (sprite.bitmap !== bmp) {
+            sprite.bitmap = bmp;
+            sprite.setFrame(0, 0, HEART_SIZE, HEART_SIZE);
         }
+    }
 
+    // Display hearts + their static shadows. Shadow sprites do
+    // not pulse (the former row bitmap did not either); they sit
+    // at base position +2,+2 under the pulsing hearts.
+    Sprite_EnemyHearts.prototype._renderHeartsToSprites = function(roundedHP, layers) {
+        this._activeHeartCount = 0;
+        var i;
         if (roundedHP <= 0 || layers.length === 0) {
-            for (var c = 0; c < MAX_HEARTS; c++) {
-                this._heartSprites[c].bitmap._setDirty();
+            for (i = 0; i < MAX_HEARTS; i++) {
+                this._heartSprites[i].visible = false;
+                this._shadowSprites[i].visible = false;
             }
             return;
         }
 
-        var visIdx = 0;
-        for (var l = layers.length - 1; l >= 0; l--) {
-            if (roundedHP - layers[l].layerIndex * HP_PER_LAYER > 0) {
-                visIdx = l;
-                break;
-            }
-        }
-        var layer = layers[visIdx];
+        var layer = this._visibleLayer(roundedHP, layers);
         var layerHP = Math.max(0, roundedHP - layer.layerIndex * HP_PER_LAYER);
 
         var layerSpan = layer.maxHearts * HEART_SIZE + (layer.maxHearts - 1) * HEART_GAP;
         var startX = Math.floor((SLOT_SPAN - layerSpan) / 2);
         this._activeHeartCount = layer.maxHearts;
 
-        for (var h = 0; h < layer.maxHearts; h++) {
+        for (var h = 0; h < MAX_HEARTS; h++) {
+            var hSpr = this._heartSprites[h];
+            var shSpr = this._shadowSprites[h];
+            if (h >= layer.maxHearts) {
+                hSpr.visible = false;
+                shSpr.visible = false;
+                continue;
+            }
             var heartHP = Math.max(0, Math.min(HP_PER_HEART, layerHP - h * HP_PER_HEART));
             var state = heartHP >= HP_PER_HEART ? 'full' : (heartHP >= 5 ? 'half' : 'empty');
-            var heartBmp = getHeartBitmap(layer.color, state);
-
-            var hSpr = this._heartSprites[h];
-            var bmp = hSpr.bitmap;
-            if (heartBmp && heartBmp.isReady()) {
-                bmp.blt(heartBmp, 0, 0, HEART_SIZE, HEART_SIZE, 0, 0, HEART_SIZE, HEART_SIZE);
-            }
-            bmp._setDirty();
+            assignHeartBitmap(hSpr, getHeartBitmap(layer.color, state));
+            assignHeartBitmap(shSpr,
+                getHeartSilhouetteBitmap(layer.color, state));
 
             var cx = startX + h * (HEART_SIZE + HEART_GAP) + HEART_SIZE * 0.5;
             var cy = HEART_SIZE * 0.5;
-            this._heartBasePositions.push({ x: cx, y: cy });
+            this._heartBasePositions[h].x = cx;
+            this._heartBasePositions[h].y = cy;
             hSpr.x = cx;
             hSpr.y = cy;
             hSpr.visible = true;
+            shSpr.x = cx + 2;
+            shSpr.y = cy + 2;
+            shSpr.visible = true;
+        }
+    };
+
+    // Trail row, dirtied independently of the display row.
+    Sprite_EnemyHearts.prototype._renderTrailToSprites =
+            function(roundedHP, layers) {
+        var layer = roundedHP > 0 && layers.length > 0
+            ? this._visibleLayer(roundedHP, layers) : null;
+        if (!layer) {
+            for (var i = 0; i < MAX_HEARTS; i++) {
+                this._trailSprites[i].visible = false;
+            }
+            return;
+        }
+        var layerHP = Math.max(0,
+            roundedHP - layer.layerIndex * HP_PER_LAYER);
+        var layerSpan = layer.maxHearts * HEART_SIZE +
+            (layer.maxHearts - 1) * HEART_GAP;
+        var startX = Math.floor((SLOT_SPAN - layerSpan) / 2);
+        for (var h = 0; h < MAX_HEARTS; h++) {
+            var trSpr = this._trailSprites[h];
+            if (h >= layer.maxHearts) {
+                trSpr.visible = false;
+                continue;
+            }
+            var heartHP = Math.max(0, Math.min(HP_PER_HEART,
+                layerHP - h * HP_PER_HEART));
+            var state = heartHP >= HP_PER_HEART ? 'full' :
+                (heartHP >= 5 ? 'half' : 'empty');
+            assignHeartBitmap(trSpr,
+                getHeartBitmap(layer.color, state));
+            trSpr.x = startX + h * (HEART_SIZE + HEART_GAP) +
+                HEART_SIZE * 0.5;
+            trSpr.y = HEART_SIZE * 0.5;
+            trSpr.visible = true;
+        }
+    };
+
+    Sprite_EnemyHearts.prototype._setTrailShown = function(shown) {
+        if (this._trailShown === shown) return;
+        this._trailShown = shown;
+        if (!shown) {
+            for (var i = 0; i < MAX_HEARTS; i++) {
+                this._trailSprites[i].visible = false;
+            }
         }
     };
 
@@ -514,9 +661,10 @@
     Sprite_EnemyHearts.prototype._layers = function(facts) {
         facts = facts || this._facts();
         var maxHP = facts.mhp;
-        var cacheKey = maxHP + '|' + HEART_SIZE + '|' + HEART_GAP +
-            '|' + LAYER_COLORS.join(',');
-        if (this._layerCacheKey === cacheKey && this._layerCache) {
+        // HEART_SIZE/GAP/colors are load-time constants; mhp is
+        // the only variable input, so the cache keys on it alone
+        // (no per-call string build, C1).
+        if (this._layerCacheMhp === maxHP && this._layerCache) {
             return this._layerCache;
         }
         var out = [];
@@ -529,7 +677,7 @@
             if (cap > 0) out.push({ layerIndex: L, maxHearts: cap,
                 color: LAYER_COLORS[L % LAYER_COLORS.length] });
         }
-        this._layerCacheKey = cacheKey;
+        this._layerCacheMhp = maxHP;
         this._layerCache = out;
         return out;
     };
@@ -547,17 +695,31 @@
         // gauge during HP lerp (settles to the target layer).
         var rounded = this._roundedHPFromRatio(
             this._displayRatio, facts);
+        // Called per frame from _refreshStatusIcons; the result
+        // only moves on a rounded-HP step or layer-count change.
+        if (rounded === this._statusLeftDisp &&
+                layers.length === this._statusLeftLayers) {
+            return this._statusLeftX;
+        }
         var layer = this._visibleLayer(rounded, layers) || layers[0];
         var layerSpan = layer.maxHearts * HEART_SIZE +
             (layer.maxHearts - 1) * HEART_GAP;
         var heartsStartX = Math.floor((SLOT_SPAN - layerSpan) / 2);
-        if (layers.length <= 1) return heartsStartX;
-        var current = layer.layerIndex + 1;
-        var roman = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX'][current - 1] || String(current);
-        var romanW = roman.length * 10;
-        var pipCount = Math.min(layers.length, 9);
-        var contentW = romanW + 2 + pipCount * 7;
-        return heartsStartX - 4 - contentW;
+        var leftX;
+        if (layers.length <= 1) {
+            leftX = heartsStartX;
+        } else {
+            var current = layer.layerIndex + 1;
+            var roman = ROMAN_NUMERALS[current - 1] || String(current);
+            var romanW = roman.length * 10;
+            var pipCount = Math.min(layers.length, 9);
+            var contentW = romanW + 2 + pipCount * 7;
+            leftX = heartsStartX - 4 - contentW;
+        }
+        this._statusLeftDisp = rounded;
+        this._statusLeftLayers = layers.length;
+        this._statusLeftX = leftX;
+        return leftX;
     };
 
     Sprite_EnemyHearts.prototype._isBoss = function(facts) {
@@ -571,14 +733,21 @@
     Sprite_EnemyHearts.prototype._applyBossSuppression =
             function(facts) {
         if (!this._isBoss(facts)) return;
-        this._shadowSprite.visible = false;
-        this._trailSprite.visible = false;
-        this._layerSprite.visible = false;
-        this._exactSprite.visible = false;
-        this._targetTicks.visible = false;
-        for (var i = 0; i < this._heartSprites.length; i++) {
-            this._heartSprites[i].visible = false;
+        if (this._layerSprite.visible) this._layerSprite.visible = false;
+        if (this._exactSprite.visible) this._exactSprite.visible = false;
+        if (this._targetTicks.visible) this._targetTicks.visible = false;
+        for (var i = 0; i < MAX_HEARTS; i++) {
+            if (this._heartSprites[i].visible) {
+                this._heartSprites[i].visible = false;
+            }
+            if (this._shadowSprites[i].visible) {
+                this._shadowSprites[i].visible = false;
+            }
+            if (this._trailSprites[i].visible) {
+                this._trailSprites[i].visible = false;
+            }
         }
+        this._trailShown = false;
     };
 
     Sprite_EnemyHearts.prototype._refreshStatusIcons =
@@ -587,14 +756,21 @@
         facts = facts || this._facts();
         // Boss: no layer gauge, so the row starts at the hearts
         // span left edge (aligned with the action gauge below).
-        this._statusSprite.x = facts.isBoss ? 0 :
+        var statusX = facts.isBoss ? 0 :
             this._statusRowLeftX(facts);
+        if (this._statusSprite.x !== statusX) {
+            this._statusSprite.x = statusX;
+        }
         if (!facts.alive) {
             this._statusIconCount = 0;
             this._statusPageCount = 1;
-            this._statusSprite.opacity = 255;
-            if (this._lastStatusKey !== '') {
-                this._lastStatusKey = '';
+            if (this._statusSprite.opacity !== 255) {
+                this._statusSprite.opacity = 255;
+            }
+            if (this._lastStatusIconLen !== 0) {
+                this._lastStatusIconLen = 0;
+                this._lastStatusPage = 0;
+                this._lastStatusPageCount = 1;
                 this._statusSprite.bitmap.clear();
                 this._statusSprite.bitmap._setDirty();
             }
@@ -612,37 +788,57 @@
             : 0;
         // Page-flip dip (S1, no hard cut), same shape as the
         // party plate status row.
+        var statusOpacity = 255;
         if (pageCount > 1) {
             var flipPhase = Graphics.frameCount %
                 ENEMY_STATUS_PAGE_FRAMES;
             var dip = Math.min(flipPhase,
                 ENEMY_STATUS_PAGE_FRAMES - flipPhase);
-            this._statusSprite.opacity = dip >= 8 ? 255
+            statusOpacity = dip >= 8 ? 255
                 : Math.round(40 + 215 * (dip / 8));
-        } else {
-            this._statusSprite.opacity = 255;
         }
-        var iconStates = allIcons.slice(
-            page * ENEMY_STATUS_MAX_ICONS,
-            (page + 1) * ENEMY_STATUS_MAX_ICONS);
-
-        var key = iconStates.join(',') + '|' + page + '/' + pageCount;
-        if (key === this._lastStatusKey) return;
+        if (this._statusSprite.opacity !== statusOpacity) {
+            this._statusSprite.opacity = statusOpacity;
+        }
+        // Scalar dirty check (C1): compare the visible page's
+        // icon ids in place; no slice/join per frame.
+        var pageStart = page * ENEMY_STATUS_MAX_ICONS;
+        var pageLen = Math.min(ENEMY_STATUS_MAX_ICONS,
+            allIcons.length - pageStart);
+        if (pageLen < 0) pageLen = 0;
+        var dirty = page !== this._lastStatusPage ||
+            pageCount !== this._lastStatusPageCount ||
+            pageLen !== this._lastStatusIconLen;
+        if (!dirty) {
+            for (var ci = 0; ci < pageLen; ci++) {
+                if (allIcons[pageStart + ci] !==
+                        this._lastStatusIcons[ci]) {
+                    dirty = true;
+                    break;
+                }
+            }
+        }
+        if (!dirty) return;
 
         var iconSet = ImageManager.loadSystem('IconSet');
-        if (iconStates.length > 0 &&
+        if (pageLen > 0 &&
                 (!iconSet || !iconSet.isReady())) {
-            // N51: do not latch the key (or clear) before the
-            // sheet is ready; next frame retries the same page.
+            // N51: do not latch the dirty state (or clear)
+            // before the sheet is ready; next frame retries.
             return;
         }
-        this._lastStatusKey = key;
+        this._lastStatusPage = page;
+        this._lastStatusPageCount = pageCount;
+        this._lastStatusIconLen = pageLen;
+        for (var li = 0; li < pageLen; li++) {
+            this._lastStatusIcons[li] = allIcons[pageStart + li];
+        }
 
         var bmp = this._statusSprite.bitmap;
         bmp.clear();
 
-        for (var j = 0; j < iconStates.length; j++) {
-            var iconIndex = iconStates[j];
+        for (var j = 0; j < pageLen; j++) {
+            var iconIndex = allIcons[pageStart + j];
             var sx = (iconIndex % 16) * 32;
             var sy = Math.floor(iconIndex / 16) * 32;
             // Left-aligned from the roman gauge left edge (sprite x),
@@ -662,47 +858,6 @@
         var r = Math.round(approxHP / 5) * 5;
         return Math.max(5, Math.min(facts.mhp, r));
     };
-
-    Sprite_EnemyHearts.prototype._renderHeartsToBitmap = function(targetBmp, roundedHP, layers, silhouette) {
-        var ctx = targetBmp._context;
-        targetBmp.clear();
-        if (roundedHP <= 0 || layers.length === 0) {
-            targetBmp._setDirty();
-            return;
-        }
-
-        var visIdx = 0;
-        for (var i = layers.length - 1; i >= 0; i--) {
-            if (roundedHP - layers[i].layerIndex * HP_PER_LAYER > 0) {
-                visIdx = i;
-                break;
-            }
-        }
-        var layer = layers[visIdx];
-        var layerHP = Math.max(0, roundedHP - layer.layerIndex * HP_PER_LAYER);
-
-        var layerSpan = layer.maxHearts * HEART_SIZE + (layer.maxHearts - 1) * HEART_GAP;
-        var startX = Math.floor((SLOT_SPAN - layerSpan) / 2);
-
-        for (var h = 0; h < layer.maxHearts; h++) {
-            var heartHP = Math.max(0, Math.min(HP_PER_HEART, layerHP - h * HP_PER_HEART));
-            var state = heartHP >= HP_PER_HEART ? 'full' : (heartHP >= 5 ? 'half' : 'empty');
-            var heartBmp = getHeartBitmap(layer.color, state);
-            if (heartBmp && heartBmp.isReady()) {
-                var hx = startX + h * (HEART_SIZE + HEART_GAP);
-                ctx.drawImage(heartBmp._canvas, 0, 0, HEART_SIZE, HEART_SIZE, hx, 0, HEART_SIZE, HEART_SIZE);
-                if (silhouette) {
-                    ctx.save();
-                    ctx.globalCompositeOperation = 'source-in';
-                    ctx.fillStyle = '#262b44';
-                    ctx.fillRect(hx, 0, HEART_SIZE, HEART_SIZE);
-                    ctx.restore();
-                }
-            }
-        }
-        targetBmp._setDirty();
-    };
-
 
     Sprite_EnemyHearts.prototype._drawTargetTicks = function() {
         var bmp = this._targetTicks.bitmap;
@@ -746,15 +901,18 @@
         var layerSpan = layer ? layer.maxHearts * HEART_SIZE +
             (layer.maxHearts - 1) * HEART_GAP : SLOT_SPAN;
         var heartsStartX = Math.floor((SLOT_SPAN - layerSpan) / 2);
-        var key = current + '/' + totalLayers + '@' + heartsStartX;
-        if (key === this._lastLayerKey) return;
-        this._lastLayerKey = key;
+        if (current === this._lastLayerCurrent &&
+                totalLayers === this._lastLayerTotal &&
+                heartsStartX === this._lastLayerStartX) return;
+        this._lastLayerCurrent = current;
+        this._lastLayerTotal = totalLayers;
+        this._lastLayerStartX = heartsStartX;
         this._layerSprite.x = heartsStartX - 4;
         var bmp = this._layerSprite.bitmap;
         var ctx = bmp._context;
         bmp.clear();
         if (totalLayers > 1 && current > 0) {
-            var roman = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX'][current - 1] || String(current);
+            var roman = ROMAN_NUMERALS[current - 1] || String(current);
             var romanW = roman.length * 10;
             // Pips beyond bitmap width would clip; numeral carries
             // exact depth, pips show at most the last 9 layers.
@@ -812,20 +970,30 @@
     Sprite_EnemyHearts.prototype._refreshExactHp =
             function(show, facts) {
         facts = facts || this._facts();
-        var key = show ? facts.hp + '/' + facts.mhp : '';
-        this._exactSprite.visible = !!show;
+        show = !!show;
+        if (this._exactSprite.visible !== show) {
+            this._exactSprite.visible = show;
+        }
         // N50: exact HP (x46..110) overlapped the status row
         // (y-26..-2) at 2+ icons. With icons present it rides
         // above the status row (y-40..-26, clear of the cast
         // icon top at hearts-local y-23); without icons it
         // keeps the y-14 slot. Travel eases (S1/P3), no snap.
+        // Settled travel writes nothing (C3).
         var exactTargetY = this._exactHpTargetY();
-        this._exactSprite.y += (exactTargetY - this._exactSprite.y) * 0.35;
-        if (Math.abs(exactTargetY - this._exactSprite.y) < 0.5) {
-            this._exactSprite.y = exactTargetY;
+        if (this._exactSprite.y !== exactTargetY) {
+            this._exactSprite.y +=
+                (exactTargetY - this._exactSprite.y) * 0.35;
+            if (Math.abs(exactTargetY - this._exactSprite.y) < 0.5) {
+                this._exactSprite.y = exactTargetY;
+            }
         }
-        if (key === this._lastExactKey) return;
-        this._lastExactKey = key;
+        if (show === this._lastExactShow &&
+                (!show || (facts.hp === this._lastExactHp &&
+                    facts.mhp === this._lastExactMhp))) return;
+        this._lastExactShow = show;
+        this._lastExactHp = facts.hp;
+        this._lastExactMhp = facts.mhp;
         var bmp = this._exactSprite.bitmap;
         bmp.clear();
         if (show) {
@@ -833,7 +1001,8 @@
             bmp.textColor = '#f4f4f4';
             bmp.outlineColor = 'rgba(38,43,68,0.95)';
             bmp.outlineWidth = 3;
-            bmp.drawText(key, 0, 0, 64, 14, 'right');
+            bmp.drawText(facts.hp + '/' + facts.mhp,
+                0, 0, 64, 14, 'right');
         }
         bmp._setDirty();
     };
@@ -860,52 +1029,33 @@
             if (oldHeart !== newHeart) order.push(h);
         }
         if (kind === 'damage') order.reverse();
-        var self = this;
-        order.forEach(function(h, i) {
-            self._heartAnimKinds[h] = kind;
-            self._heartAnimTimers[h] = 18 + i * 3;
-            var crack = self._heartSprites[h]._crackSprite;
-            if (crack) {
-                var bmp = crack.bitmap;
-                var ctx = bmp._context;
-                bmp.clear();
-                if (kind === 'damage') {
-                    ctx.save();
-                    ctx.strokeStyle = '#f4f4f4';
-                    ctx.lineWidth = 2;
-                    ctx.beginPath();
-                    ctx.moveTo(6, 1);
-                    ctx.lineTo(5, 5);
-                    ctx.lineTo(8, 7);
-                    ctx.lineTo(6, 11);
-                    ctx.stroke();
-                    ctx.strokeStyle = '#262b44';
-                    ctx.lineWidth = 1;
-                    ctx.beginPath();
-                    ctx.moveTo(7, 1);
-                    ctx.lineTo(6, 5);
-                    ctx.lineTo(9, 7);
-                    ctx.lineTo(7, 11);
-                    ctx.stroke();
-                    ctx.restore();
-                }
-                bmp._setDirty();
-                crack.visible = kind === 'damage';
-            }
-        });
+        for (var oi = 0; oi < order.length; oi++) {
+            var oh = order[oi];
+            this._heartAnimKinds[oh] = kind;
+            this._heartAnimTimers[oh] = 18 + oi * 3;
+            // Shared crack bitmap (item 14): visibility only,
+            // no per-event redraw/dirty. Heal hides it; the
+            // cascade fades/hides it during damage.
+            var crack = this._heartSprites[oh]._crackSprite;
+            if (crack) crack.visible = kind === 'damage';
+        }
     };
 
     Sprite_EnemyHearts.prototype._redraw = function(facts) {
         facts = facts || this._facts();
         if (facts.dead || this._displayRatio <= 0) {
-            this._lastRenderedKey = null;
+            // Item 33: dead/empty state writes once, then the
+            // scalar segment fields latch it (C3 settled exit).
+            if (this._lastDispRounded === 0 &&
+                    this._activeHeartCount === 0) return;
+            this._lastDispRounded = 0;
+            this._lastTrailRounded = 0;
             this._activeHeartCount = 0;
-            this._heartBasePositions = [];
             for (var i = 0; i < MAX_HEARTS; i++) {
                 this._heartSprites[i].visible = false;
+                this._shadowSprites[i].visible = false;
             }
-            this._trailSprite.visible = false;
-            if (this._shadowSprite) this._shadowSprite.visible = false;
+            this._setTrailShown(false);
             return;
         }
 
@@ -914,30 +1064,43 @@
             this._displayRatio, facts);
         var trailRounded = this._roundedHPFromRatio(
             this._trailRatio, facts);
-        // N51: readiness in the render key. Before the heart
+        // N51: readiness in the dirty fields. Before the heart
         // sheets load, placeholder squares render; without this
-        // the key latched and placeholders stayed until HP
-        // changed. The ready flip now forces one real redraw.
-        var heartsReady = BASE_FULL.isReady() && BASE_HALF.isReady() &&
-            BASE_EMPTY.isReady();
-        var key = facts.mhp + '|' + dispRounded + '|' +
-            trailRounded + '|' + (heartsReady ? 'ready' : 'loading');
+        // the state latched and placeholders stayed until HP
+        // changed. The ready flip forces one real redraw.
+        var heartsReady = heartsBitmapsReady();
 
-        if (key === this._lastRenderedKey) return;
-        this._lastRenderedKey = key;
+        // Display segment: hearts + shadow + layer label +
+        // damage/heal animation triggers.
+        if (facts.mhp !== this._lastDispMhp ||
+                dispRounded !== this._lastDispRounded ||
+                heartsReady !== this._lastDispReady) {
+            this._lastDispMhp = facts.mhp;
+            this._lastDispRounded = dispRounded;
+            this._lastDispReady = heartsReady;
+            this._triggerHeartAnimations(
+                this._lastRoundedHP, dispRounded, layers);
+            this._lastRoundedHP = dispRounded;
+            this._renderHeartsToSprites(dispRounded, layers);
+            this._refreshLayerLabel(dispRounded, layers);
+        }
 
-        this._triggerHeartAnimations(this._lastRoundedHP, dispRounded, layers);
-        this._lastRoundedHP = dispRounded;
-        this._renderHeartsToSprites(dispRounded, layers);
-        this._renderHeartsToBitmap(this._shadowSprite.bitmap, dispRounded, layers, true);
-        this._shadowSprite.visible = true;
-        this._refreshLayerLabel(dispRounded, layers);
-
+        // Trail segment: independent dirty (item 14). A trail
+        // step reassigns trail bitmaps only; the shown gate
+        // hides the row without touching assignments.
         if (trailRounded > dispRounded) {
-            this._renderHeartsToBitmap(this._trailSprite.bitmap, trailRounded, layers);
-            this._trailSprite.visible = true;
+            if (facts.mhp !== this._lastTrailMhp ||
+                    trailRounded !== this._lastTrailRounded ||
+                    heartsReady !== this._lastTrailReady ||
+                    !this._trailShown) {
+                this._lastTrailMhp = facts.mhp;
+                this._lastTrailRounded = trailRounded;
+                this._lastTrailReady = heartsReady;
+                this._trailShown = true;
+                this._renderTrailToSprites(trailRounded, layers);
+            }
         } else {
-            this._trailSprite.visible = false;
+            this._setTrailShown(false);
         }
     };
 
@@ -946,18 +1109,30 @@
         facts = facts || this._facts();
         var count = this._activeHeartCount || 0;
         if (count <= 0 || facts.dead || this._displayRatio <= 0) {
+            // Item 33/C3: reset transforms once on entering the
+            // inactive state, not every frame while dead/empty.
             this._heartPulseLowBlend = 0;
-            for (var k = 0; k < MAX_HEARTS; k++) {
-                this._heartSprites[k].scale.x = 1;
-                this._heartSprites[k].scale.y = 1;
-                var inactivePos = this._heartBasePositions[k];
-                if (inactivePos) {
-                    this._heartSprites[k].x = inactivePos.x;
-                    this._heartSprites[k].y = inactivePos.y;
+            if (!this._cascadeResetDone) {
+                this._cascadeResetDone = true;
+                for (var k = 0; k < MAX_HEARTS; k++) {
+                    this._heartSprites[k].scale.x = 1;
+                    this._heartSprites[k].scale.y = 1;
+                    this._heartSprites[k].x =
+                        this._heartBasePositions[k].x;
+                    this._heartSprites[k].y =
+                        this._heartBasePositions[k].y;
+                    if (this._heartSprites[k].tint !== 0xffffff) {
+                        this._heartSprites[k].tint = 0xffffff;
+                    }
+                    var crack0 = this._heartSprites[k]._crackSprite;
+                    if (crack0 && crack0.visible) {
+                        crack0.visible = false;
+                    }
                 }
             }
             return;
         }
+        this._cascadeResetDone = false;
 
         var lowTarget = isLowHp ? 1 : 0;
         this._heartPulseLowBlend +=
@@ -976,15 +1151,12 @@
         for (var i = 0; i < MAX_HEARTS; i++) {
             var hSpr = this._heartSprites[i];
             var basePos = this._heartBasePositions[i];
-            if (!hSpr || !basePos || i >= count) {
-                if (hSpr) {
-                    hSpr.scale.x = 1;
-                    hSpr.scale.y = 1;
-                    if (basePos) {
-                        hSpr.x = basePos.x;
-                        hSpr.y = basePos.y;
-                    }
-                }
+            if (i >= count) {
+                // Inactive slot: settled writes guarded (38).
+                if (hSpr.scale.x !== 1) hSpr.scale.x = 1;
+                if (hSpr.scale.y !== 1) hSpr.scale.y = 1;
+                if (hSpr.x !== basePos.x) hSpr.x = basePos.x;
+                if (hSpr.y !== basePos.y) hSpr.y = basePos.y;
                 continue;
             }
 
@@ -1015,50 +1187,51 @@
                 var animT = this._heartAnimTimers[i] / 18;
                 var animWave = Math.sin(Math.max(0, Math.min(1, animT)) * Math.PI);
                 if (this._heartAnimKinds[i] === 'damage') {
-                    hSpr.tint = animWave > 0.45 ? 0xffffff : 0xf6b9c4;
+                    var dmgTint = animWave > 0.45 ? 0xffffff : 0xf6b9c4;
+                    if (hSpr.tint !== dmgTint) hSpr.tint = dmgTint;
                     hSpr.scale.x *= 1 - animWave * 0.18;
                     hSpr.scale.y *= 1 - animWave * 0.18;
                     if (hSpr._crackSprite) {
-                        hSpr._crackSprite.visible = true;
+                        if (!hSpr._crackSprite.visible) {
+                            hSpr._crackSprite.visible = true;
+                        }
                         hSpr._crackSprite.opacity = Math.round(255 * animT);
                     }
                 } else if (this._heartAnimKinds[i] === 'heal') {
-                    hSpr.tint = 0xcef9dd;
+                    if (hSpr.tint !== 0xcef9dd) hSpr.tint = 0xcef9dd;
                     hSpr.scale.x *= 1 + animWave * 0.22;
                     hSpr.scale.y *= 1 + animWave * 0.22;
                     hSpr.y -= animWave * 2;
                 }
                 this._heartAnimTimers[i]--;
                 if (this._heartAnimTimers[i] <= 0) {
-                    hSpr.tint = 0xffffff;
-                    if (hSpr._crackSprite) hSpr._crackSprite.visible = false;
+                    if (hSpr.tint !== 0xffffff) hSpr.tint = 0xffffff;
+                    if (hSpr._crackSprite &&
+                            hSpr._crackSprite.visible) {
+                        hSpr._crackSprite.visible = false;
+                    }
                 }
             } else {
-                hSpr.tint = 0xffffff;
-                if (hSpr._crackSprite) hSpr._crackSprite.visible = false;
+                if (hSpr.tint !== 0xffffff) hSpr.tint = 0xffffff;
+                if (hSpr._crackSprite && hSpr._crackSprite.visible) {
+                    hSpr._crackSprite.visible = false;
+                }
             }
         }
     };
 
     Sprite_EnemyHearts.prototype.disposeHearts = function() {
-        for (var i = 0; i < this._heartSprites.length; i++) {
-            if (this._heartSprites[i] && this._heartSprites[i].bitmap) {
-                if (this._heartSprites[i].bitmap.dispose) this._heartSprites[i].bitmap.dispose();
+        // Heart/shadow/trail/crack bitmaps are shared cache
+        // entries (item 14) and must not be disposed here; only
+        // this instance's private row bitmaps are owned.
+        var owned = [this._statusSprite, this._layerSprite,
+            this._exactSprite, this._targetTicks];
+        for (var i = 0; i < owned.length; i++) {
+            var sprite = owned[i];
+            if (sprite && sprite.bitmap && sprite.bitmap.dispose) {
+                sprite.bitmap.dispose();
             }
-            var crack = this._heartSprites[i]._crackSprite;
-            if (crack && crack.bitmap && crack.bitmap.dispose) {
-                crack.bitmap.dispose();
-            }
         }
-        if (this._trailSprite && this._trailSprite.bitmap) {
-            if (this._trailSprite.bitmap.dispose) this._trailSprite.bitmap.dispose();
-        }
-        if (this._statusSprite && this._statusSprite.bitmap) {
-            if (this._statusSprite.bitmap.dispose) this._statusSprite.bitmap.dispose();
-        }
-        [this._shadowSprite, this._layerSprite, this._exactSprite, this._targetTicks].forEach(function(sprite) {
-            if (sprite && sprite.bitmap && sprite.bitmap.dispose) sprite.bitmap.dispose();
-        });
         if (this.parent) {
             this.parent.removeChild(this);
         }
@@ -1067,6 +1240,11 @@
     Sprite_EnemyHearts.prototype.update = function() {
         var facts = this._facts();
         if (facts.dead) {
+            // Item 33/C3: once the death fade completes and the
+            // status row is cleared, the dead state is settled;
+            // no per-frame writes/checks until a revive flips
+            // facts.dead. Fade/drift timing unchanged.
+            if (this._deathSettled) return;
             this._deathFadeTimer = (this._deathFadeTimer || 0) + 1;
             var p = Math.min(1, this._deathFadeTimer / HEARTS_DEATH_FADE_FRAMES);
             this.opacity = Math.max(0, Math.round(255 * (1 - p)));
@@ -1077,9 +1255,11 @@
             this.visible = this.opacity > 0;
             this._refreshStatusIcons(facts);
             this._applyBossSuppression(facts);
+            if (p >= 1) this._deathSettled = true;
             return;
         }
         this._deathFadeTimer = 0;
+        this._deathSettled = false;
 
         var introReady = !BattleManager.isIntroRevealDone || BattleManager.isIntroRevealDone();
         if (!introReady) {
@@ -1141,18 +1321,30 @@
         // only the battler sprite dims. Intro reveal alpha above
         // and the death fade are distinct and retained; authored
         // child opacities (shadow, trail, page-flip dip) stand.
-        this.opacity = this._introHudAlpha;
-        this._targetTicks.visible = false;
+        if (this.opacity !== this._introHudAlpha) {
+            this.opacity = this._introHudAlpha;
+        }
+        if (this._targetTicks.visible) {
+            this._targetTicks.visible = false;
+        }
         this._refreshStatusIcons(facts);
         this._refreshExactHp(targeted && !isBoss, facts);
         this._applyBossSuppression(facts);
 
         if (this._battlerSprite) {
-            this.x = Math.round(this._battlerSprite.x - SLOT_SPAN / 2);
-            this.y = Math.round(this._battlerSprite.y + HEARTS_Y_OFFSET);
+            var heartsX = Math.round(
+                this._battlerSprite.x - SLOT_SPAN / 2);
+            var heartsY = Math.round(
+                this._battlerSprite.y + HEARTS_Y_OFFSET);
+            if (this.x !== heartsX) this.x = heartsX;
+            if (this.y !== heartsY) this.y = heartsY;
             // Boss container stays visible for the status row;
             // _applyBossSuppression hides the hearts themselves.
-            this.visible = this._battlerSprite.visible && facts.alive;
+            var heartsVisible = this._battlerSprite.visible &&
+                facts.alive;
+            if (this.visible !== heartsVisible) {
+                this.visible = heartsVisible;
+            }
         }
     };
 

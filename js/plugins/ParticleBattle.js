@@ -1,9 +1,9 @@
 /*:
- * @plugindesc v2.3.1 Battle particle presets, boss rune orbit, counter-state aura, and stun stars; other skill/status effects are manual-authoring only.
+ * @plugindesc v2.3.3 Battle particle presets, boss rune orbit, counter-state aura, and stun stars; other skill/status effects are manual-authoring only.
  * @author
  *
  * @help
- * ParticleBattle.js v2.3.1
+ * ParticleBattle.js v2.3.2
  * ===================================
  * Load order:
  *   ParticleCore.js -> ParticleBeams.js -> ParticleDecals.js ->
@@ -269,6 +269,8 @@
 
     var _presetsRegistered = false;
     var _warnedPresets = {};
+    var _warnedPresetCount = 0;
+    var _counterRingUseSeq = 0;
     var _counters = { cast: 0, projectile: 0, impact: 0, heal: 0, counter: 0, death: 0, residue: 0 };
     var MAX_RESIDUE_PER_BATTLER = 3;
     var MAX_RESIDUE_GLOBAL = 12;
@@ -324,8 +326,8 @@
         return (battler.hp || 0) <= 0;
     }
 
-    function allBattlers(scene) {
-        var out = [];
+    function allBattlersInto(scene, out) {
+        out.length = 0;
         var i;
         if (scene && Array.isArray(scene._battlerSprites)) {
             for (i = 0; i < scene._battlerSprites.length; i++) {
@@ -335,12 +337,27 @@
             if (out.length) return out;
         }
         if (typeof $gameParty !== 'undefined' && $gameParty && $gameParty.battleMembers) {
-            out = out.concat($gameParty.battleMembers());
+            var party = $gameParty.battleMembers();
+            for (i = 0; i < party.length; i++) out.push(party[i]);
         }
         if (typeof $gameTroop !== 'undefined' && $gameTroop && $gameTroop.members) {
-            out = out.concat($gameTroop.members());
+            var troop = $gameTroop.members();
+            for (i = 0; i < troop.length; i++) out.push(troop[i]);
         }
         return out;
+    }
+
+    function allBattlers(scene) {
+        return allBattlersInto(scene, []);
+    }
+
+    // C1/C2: BattleEngine owns cached note parsing; delegate the
+    // reconciliation predicates so the 6-frame pass runs no regex.
+    function battleEngineApi() {
+        var be = window.BattleEngine;
+        return (be && typeof be.hasCounterAuraStance === 'function' &&
+            typeof be.hasStunStatus === 'function' &&
+            typeof be.isBossBattler === 'function') ? be : null;
     }
 
     function spriteFor(scene, battler) {
@@ -401,6 +418,133 @@
         var st = sceneState(scene);
         if (st && tag) st.tags[tag] = true;
         return tag;
+    }
+
+    // Stable depth bands for the three battler-straddling auras.
+    // Exact adjacency (rear = battler-1, front = battler+1) cannot
+    // hold for counter+stun+boss at once: each ensure pass used to
+    // reparent against the others every frame. The invariant is
+    // relative order only, with unrelated children allowed in gaps:
+    //   bossRear < counterRear < stunRear < battler
+    //     < counterFront < stunFront < bossFront
+    // Steady state is an O(1) structural check of the cached slots;
+    // a scan/repair runs only when parent, battler sprite, or a
+    // cached slot actually changed.
+    function auraLayerRank(handle, front) {
+        if (handle.bossAura) return front ? 6 : 0;
+        if (handle.counterAura) return front ? 4 : 1;
+        return front ? 5 : 2; // stun
+    }
+
+    function ensureAuraLayers(scene, handle) {
+        var spr = spriteFor(scene, handle.battler);
+        var parent = (spr && spr.parent) || scene._battleField || scene;
+        if (!parent) return null;
+        if (!spr || spr.parent !== parent || !parent.children) {
+            if (handle.rear.parent !== parent) parent.addChild(handle.rear);
+            if (handle.front.parent !== parent) parent.addChild(handle.front);
+            handle._layerParent = parent;
+            handle._layerSprite = null;
+            handle._layerRearIndex = -1;
+            handle._layerFrontIndex = -1;
+            handle._layerSprIndex = -1;
+            return spr;
+        }
+        var children = parent.children;
+        if (handle._layerParent === parent &&
+                handle._layerSprite === spr &&
+                children[handle._layerRearIndex] === handle.rear &&
+                children[handle._layerFrontIndex] === handle.front &&
+                children[handle._layerSprIndex] === spr) {
+            return spr;
+        }
+        // Structural change: gather every registered aura for this
+        // battler (plus this handle if unregistered) and validate
+        // or repair the whole band in one pass, so sibling ensures
+        // later this frame hit the O(1) path instead of fighting.
+        var st = sceneState(scene);
+        var uid = battlerUid(scene, handle.battler);
+        var handles = [];
+        var candidates = [st.boss[uid], st.counter[uid], st.stun[uid]];
+        var i, cand;
+        for (i = 0; i < candidates.length; i++) {
+            cand = candidates[i];
+            if (cand && !cand.destroyed && handles.indexOf(cand) < 0) {
+                handles.push(cand);
+            }
+        }
+        if (handles.indexOf(handle) < 0) handles.push(handle);
+        var entries = [];
+        for (i = 0; i < handles.length; i++) {
+            cand = handles[i];
+            entries.push({ obj: cand.rear, handle: cand, front: false,
+                rank: auraLayerRank(cand, false), index: -1 });
+            entries.push({ obj: cand.front, handle: cand, front: true,
+                rank: auraLayerRank(cand, true), index: -1 });
+        }
+        entries.push({ obj: spr, handle: null, front: false,
+            rank: 3, index: -1 });
+        entries.sort(function(a, b) { return a.rank - b.rank; });
+        var valid = true;
+        var prevIndex = -1;
+        for (i = 0; i < entries.length; i++) {
+            var entry = entries[i];
+            if (entry.obj.parent !== parent) { valid = false; break; }
+            entry.index = children.indexOf(entry.obj);
+            if (entry.index <= prevIndex) { valid = false; break; }
+            prevIndex = entry.index;
+        }
+        if (!valid) {
+            for (i = 0; i < entries.length; i++) {
+                if (entries[i].handle && entries[i].obj.parent) {
+                    entries[i].obj.parent.removeChild(entries[i].obj);
+                }
+            }
+            var sprIndex = children.indexOf(spr);
+            if (sprIndex < 0) sprIndex = children.length;
+            var rearCount = 0;
+            for (i = 0; i < entries.length; i++) {
+                if (entries[i].handle && !entries[i].front) rearCount++;
+            }
+            var rearSlot = sprIndex;
+            var frontSlot = sprIndex + rearCount + 1;
+            for (i = 0; i < entries.length; i++) {
+                entry = entries[i];
+                if (!entry.handle) {
+                    entry.index = sprIndex + rearCount;
+                } else if (!entry.front) {
+                    entry.index = rearSlot;
+                    parent.addChildAt(entry.obj, rearSlot);
+                    rearSlot++;
+                } else {
+                    entry.index = frontSlot;
+                    parent.addChildAt(entry.obj, frontSlot);
+                    frontSlot++;
+                }
+            }
+        }
+        var sprSlot = -1;
+        for (i = 0; i < entries.length; i++) {
+            if (!entries[i].handle) sprSlot = entries[i].index;
+        }
+        for (i = 0; i < entries.length; i++) {
+            entry = entries[i];
+            if (!entry.handle) continue;
+            entry.handle._layerParent = parent;
+            entry.handle._layerSprite = spr;
+            entry.handle._layerSprIndex = sprSlot;
+            if (entry.front) entry.handle._layerFrontIndex = entry.index;
+            else entry.handle._layerRearIndex = entry.index;
+        }
+        return spr;
+    }
+
+    function clearAuraLayerCache(handle) {
+        handle._layerParent = null;
+        handle._layerSprite = null;
+        handle._layerRearIndex = -1;
+        handle._layerFrontIndex = -1;
+        handle._layerSprIndex = -1;
     }
 
     // ================================================================
@@ -514,7 +658,12 @@
         var pc = core();
         if (pc && typeof pc.hasPreset === 'function' && !pc.hasPreset(name)) {
             if (!_warnedPresets[name]) {
+                if (_warnedPresetCount >= 256) {
+                    _warnedPresets = {};
+                    _warnedPresetCount = 0;
+                }
                 _warnedPresets[name] = true;
+                _warnedPresetCount++;
                 console.warn('[ParticleBattle] Unknown preset "' + name + '" in $' + tag + '; using default.');
             }
             return null;
@@ -904,7 +1053,10 @@
             return;
         }
         if (handle && (handle.counterAura || handle.stunAura)) {
-            if (killOwned) destroyCounterAura(handle);
+            if (killOwned) {
+                if (handle.stunAura) destroyStunAura(handle);
+                else destroyCounterAura(handle);
+            }
             else handle.dying = true;
             return;
         }
@@ -921,7 +1073,8 @@
             if (!Object.prototype.hasOwnProperty.call(st.cast, uid)) continue;
             var ch = st.cast[uid];
             var cp = anchorPos(scene, ch.battler, 'chest', true);
-            ch.anchor.x = cp.x; ch.anchor.y = cp.y;
+            if (ch.anchor.x !== cp.x) ch.anchor.x = cp.x;
+            if (ch.anchor.y !== cp.y) ch.anchor.y = cp.y;
             if (st.frame >= ch.nextRingFrame) {
                 ch.nextRingFrame = st.frame + CAST_RING_INTERVAL;
                 var feet = anchorPos(scene, ch.battler, 'feet', true);
@@ -935,7 +1088,8 @@
                 if (!Object.prototype.hasOwnProperty.call(st.auras[uid], tag)) continue;
                 var ah = st.auras[uid][tag];
                 var ap = anchorPos(scene, ah.battler, ah.anchorName, false);
-                ah.anchor.x = ap.x; ah.anchor.y = ap.y;
+                if (ah.anchor.x !== ap.x) ah.anchor.x = ap.x;
+                if (ah.anchor.y !== ap.y) ah.anchor.y = ap.y;
             }
         }
     }
@@ -1265,6 +1419,8 @@
     // ================================================================
     function hasCounterStance(battler) {
         if (!battler) return false;
+        var be = battleEngineApi();
+        if (be) return be.hasCounterAuraStance(battler);
         if (typeof battler.states === 'function') {
             var optOutStates = battler.states() || [];
             for (var oi = 0; oi < optOutStates.length; oi++) {
@@ -1332,16 +1488,31 @@
         var rx = bucket;
         var ry = counterRingBucketRadiusY(bucket);
         var key = rx + ':' + part;
-        if (_counterRingBitmaps[key]) return _counterRingBitmaps[key];
+        var hit = _counterRingBitmaps[key];
+        if (hit) {
+            hit._counterRingLastUse = ++_counterRingUseSeq;
+            return hit;
+        }
         if (_counterRingBitmapCount >= COUNTER_RING_CACHE_MAX) {
+            // True LRU: evict only the least-recently-used owned
+            // bitmap (deferred disposal below), never the whole
+            // cache. Bucket geometry bounds this to 42 entries in
+            // practice, under the 64 cap, so eviction is a guard
+            // against future bucket widening, not steady churn.
+            var lruKey = null;
+            var lruUse = Infinity;
             for (var oldKey in _counterRingBitmaps) {
-                if (Object.prototype.hasOwnProperty.call(
-                        _counterRingBitmaps, oldKey)) {
-                    _counterRingEvicted.push(_counterRingBitmaps[oldKey]);
-                }
+                if (!Object.prototype.hasOwnProperty.call(
+                        _counterRingBitmaps, oldKey)) continue;
+                var use = _counterRingBitmaps[oldKey]
+                    ._counterRingLastUse || 0;
+                if (use < lruUse) { lruUse = use; lruKey = oldKey; }
             }
-            _counterRingBitmaps = {};
-            _counterRingBitmapCount = 0;
+            if (lruKey != null) {
+                _counterRingEvicted.push(_counterRingBitmaps[lruKey]);
+                delete _counterRingBitmaps[lruKey];
+                _counterRingBitmapCount--;
+            }
         }
         var bmp = new Bitmap(rx * 2 + 16, ry * 2 + 16);
         bmp.smooth = true;
@@ -1394,6 +1565,7 @@
             }
         }
         if (bmp._setDirty) bmp._setDirty();
+        bmp._counterRingLastUse = ++_counterRingUseSeq;
         _counterRingBitmaps[key] = bmp;
         _counterRingBitmapCount++;
         return bmp;
@@ -1436,13 +1608,16 @@
             centerX: 0, centerY: 0, feetY: 0,
             radiusX: 0, radiusY: 0,
             bodyWidth: 0, bodyHeight: 0,
-            pulse: 0, pulseOpacity: 0, visibleTicks: 0, borderTint: 0xffffff
+            pulse: 0, pulseOpacity: 0, visibleTicks: 0, borderTint: 0xffffff,
+            _layerParent: null, _layerSprite: null,
+            _layerRearIndex: -1, _layerFrontIndex: -1, _layerSprIndex: -1
         };
     }
 
     function destroyCounterAura(handle) {
         if (!handle || handle.destroyed) return;
         handle.destroyed = true;
+        clearAuraLayerCache(handle);
         var layers = [handle.rear, handle.front];
         for (var i = 0; i < layers.length; i++) {
             var layer = layers[i];
@@ -1455,25 +1630,7 @@
     }
 
     function ensureCounterAuraLayers(scene, handle) {
-        var spr = spriteFor(scene, handle.battler);
-        var parent = (spr && spr.parent) || scene._battleField || scene;
-        if (!parent) return null;
-        if (handle.rear.parent !== parent) parent.addChild(handle.rear);
-        if (handle.front.parent !== parent) parent.addChild(handle.front);
-        if (spr && spr.parent === parent) {
-            if (parent.getChildIndex(handle.rear) !==
-                    parent.getChildIndex(spr) - 1) {
-                parent.removeChild(handle.rear);
-                parent.addChildAt(handle.rear, parent.getChildIndex(spr));
-            }
-            if (parent.getChildIndex(handle.front) !==
-                    parent.getChildIndex(spr) + 1) {
-                parent.removeChild(handle.front);
-                parent.addChildAt(handle.front,
-                    parent.getChildIndex(spr) + 1);
-            }
-        }
-        return spr;
+        return ensureAuraLayers(scene, handle);
     }
 
     function updateCounterAura(scene, handle) {
@@ -1572,18 +1729,34 @@
         // the pulse swell the sprite already carried.
         var scaleX = scale * handle.radiusX / ringBucket;
         var scaleY = scale * handle.radiusY / ringBucketRadiusY;
-        var parts = [handle.glow, handle.rearRing, handle.frontRing];
-        for (var pi = 0; pi < parts.length; pi++) {
-            parts[pi].x = handle.centerX;
-            parts[pi].y = handle.centerY;
-            parts[pi].scale.set(scaleX, scaleY);
-        }
-        handle.glow.opacity = Math.round(
+        var glow = handle.glow;
+        var rearRing = handle.rearRing;
+        var frontRing = handle.frontRing;
+        if (glow.x !== handle.centerX) glow.x = handle.centerX;
+        if (glow.y !== handle.centerY) glow.y = handle.centerY;
+        if (glow.scale.x !== scaleX) glow.scale.x = scaleX;
+        if (glow.scale.y !== scaleY) glow.scale.y = scaleY;
+        if (rearRing.x !== handle.centerX) rearRing.x = handle.centerX;
+        if (rearRing.y !== handle.centerY) rearRing.y = handle.centerY;
+        if (rearRing.scale.x !== scaleX) rearRing.scale.x = scaleX;
+        if (rearRing.scale.y !== scaleY) rearRing.scale.y = scaleY;
+        if (frontRing.x !== handle.centerX) frontRing.x = handle.centerX;
+        if (frontRing.y !== handle.centerY) frontRing.y = handle.centerY;
+        if (frontRing.scale.x !== scaleX) frontRing.scale.x = scaleX;
+        if (frontRing.scale.y !== scaleY) frontRing.scale.y = scaleY;
+        var glowOpacity = Math.round(
             (18 + pulse * 22) * handle.fade * dimFactor);
-        handle.rearRing.opacity = Math.round(
+        if (glow.opacity !== glowOpacity) glow.opacity = glowOpacity;
+        var rearOpacity = Math.round(
             (78 + pulse * 54) * handle.fade * dimFactor);
-        handle.frontRing.opacity = Math.round(
+        if (rearRing.opacity !== rearOpacity) {
+            rearRing.opacity = rearOpacity;
+        }
+        var frontOpacity = Math.round(
             (92 + pulse * 66) * handle.fade * dimFactor);
+        if (frontRing.opacity !== frontOpacity) {
+            frontRing.opacity = frontOpacity;
+        }
         handle.pulseOpacity = handle.frontRing.opacity;
         // Border color pulse: deep red at rest to bright orange at
         // peak, in phase with the size swell. Tint multiplies the
@@ -1592,8 +1765,12 @@
         var borderG = Math.round(118 + pulse * 82);
         var borderB = Math.round(118 + pulse * 42);
         handle.borderTint = (borderR << 16) | (borderG << 8) | borderB;
-        handle.rearRing.tint = handle.borderTint;
-        handle.frontRing.tint = handle.borderTint;
+        if (rearRing.tint !== handle.borderTint) {
+            rearRing.tint = handle.borderTint;
+        }
+        if (frontRing.tint !== handle.borderTint) {
+            frontRing.tint = handle.borderTint;
+        }
 
         return true;
     }
@@ -1656,12 +1833,12 @@
         if (immediate && !uid) st.counter = {};
     }
 
-    function reconcileCounterAuras(scene) {
+    function reconcileCounterAuras(scene, battlersArg) {
         scene = resolveScene(scene);
         if (!scene || !core()) return;
         registerPresets();
         var st = sceneState(scene);
-        var battlers = allBattlers(scene);
+        var battlers = battlersArg || allBattlers(scene);
         var desired = {};
         var i;
         if (scene._phase !== 'end') {
@@ -1710,6 +1887,8 @@
     // ================================================================
     function hasStunStatus(battler) {
         if (!battler) return false;
+        var be = battleEngineApi();
+        if (be) return be.hasStunStatus(battler);
         if (typeof battler.states === 'function') {
             var states = battler.states() || [];
             for (var oi = 0; oi < states.length; oi++) {
@@ -1841,13 +2020,16 @@
             fade: 0, dying: false, popAge: 0, destroyed: false,
             geometryReady: false, centerX: 0, centerY: 0,
             radiusX: 0, radiusY: 0, bodyWidth: 0, bodyHeight: 0,
-            visibleStars: 0, behindStars: 0, frontStars: 0
+            visibleStars: 0, behindStars: 0, frontStars: 0,
+            _layerParent: null, _layerSprite: null,
+            _layerRearIndex: -1, _layerFrontIndex: -1, _layerSprIndex: -1
         };
     }
 
     function destroyStunAura(handle) {
         if (!handle || handle.destroyed) return;
         handle.destroyed = true;
+        clearAuraLayerCache(handle);
         var layers = [handle.rear, handle.front];
         for (var i = 0; i < layers.length; i++) {
             var layer = layers[i];
@@ -1862,28 +2044,7 @@
     }
 
     function ensureStunLayers(scene, handle) {
-        var spr = spriteFor(scene, handle.battler);
-        var parent = (spr && spr.parent) || scene._battleField || scene;
-        if (!parent) return null;
-        if (handle.rear.parent !== parent) parent.addChild(handle.rear);
-        if (handle.front.parent !== parent) parent.addChild(handle.front);
-        if (spr && spr.parent === parent) {
-            // Boss-rune depth setup: rear immediately below the
-            // battler, front immediately above it.
-            if (parent.getChildIndex(handle.rear) !==
-                    parent.getChildIndex(spr) - 1) {
-                parent.removeChild(handle.rear);
-                parent.addChildAt(handle.rear,
-                    parent.getChildIndex(spr));
-            }
-            if (parent.getChildIndex(handle.front) !==
-                    parent.getChildIndex(spr) + 1) {
-                parent.removeChild(handle.front);
-                parent.addChildAt(handle.front,
-                    parent.getChildIndex(spr) + 1);
-            }
-        }
-        return spr;
+        return ensureAuraLayers(scene, handle);
     }
 
     function placeStunOrbitSprite(handle, item, front) {
@@ -1989,21 +2150,32 @@
             item.pop = pop;
             item.trailShrink = trailShrink;
             placeStunOrbitSprite(handle, item, front);
-            item.sprite.x = handle.centerX +
+            var starX = handle.centerX +
                 Math.cos(angle) * handle.radiusX;
-            item.sprite.y = handle.centerY + sin * handle.radiusY;
+            var starY = handle.centerY + sin * handle.radiusY;
+            if (item.sprite.x !== starX) item.sprite.x = starX;
+            if (item.sprite.y !== starY) item.sprite.y = starY;
             // Boss-rune depth language, gentler for stars: rear
             // center is smaller/dimmer, then scale and opacity
             // recover continuously through the side crossings into
             // the front half. Rear stars never vanish outright.
             scale = (0.66 + depth * 0.44) * popScale;
-            item.sprite.scale.set(scale, scale);
-            item.sprite.rotation = handle.spinAngle + item.spinPhase +
+            if (item.sprite.scale.x !== scale) item.sprite.scale.x = scale;
+            if (item.sprite.scale.y !== scale) item.sprite.scale.y = scale;
+            var starRotation = handle.spinAngle + item.spinPhase +
                 pop * pop * 1.2;
-            item.sprite.opacity = Math.round(
+            if (item.sprite.rotation !== starRotation) {
+                item.sprite.rotation = starRotation;
+            }
+            var starOpacity = Math.round(
                 (118 + depth * 137) * handle.fade * popOpacity);
-            item.sprite.visible = item.sprite.opacity > 0 &&
-                scale > 0.01;
+            if (item.sprite.opacity !== starOpacity) {
+                item.sprite.opacity = starOpacity;
+            }
+            var starVisible = starOpacity > 0 && scale > 0.01;
+            if (item.sprite.visible !== starVisible) {
+                item.sprite.visible = starVisible;
+            }
             if (item.behind) handle.behindStars++;
             else handle.frontStars++;
             if (item.sprite.visible) handle.visibleStars++;
@@ -2041,19 +2213,27 @@
             front = sin >= 0;
             item.depth = depth;
             placeStunOrbitSprite(handle, item, front);
-            item.sprite.x = u * u * p0x + 2 * u * t * p1x +
+            var trailX = u * u * p0x + 2 * u * t * p1x +
                 t * t * p2x;
-            item.sprite.y = u * u * p0y + 2 * u * t * p1y +
+            var trailY = u * u * p0y + 2 * u * t * p1y +
                 t * t * p2y;
+            if (item.sprite.x !== trailX) item.sprite.x = trailX;
+            if (item.sprite.y !== trailY) item.sprite.y = trailY;
             scale = (0.85 + depth * 0.45) *
                 (Math.pow(u, 0.8) * 0.92 + 0.08) *
                 star.trailShrink;
-            item.sprite.scale.set(scale, scale);
-            item.sprite.opacity = Math.round(
+            if (item.sprite.scale.x !== scale) item.sprite.scale.x = scale;
+            if (item.sprite.scale.y !== scale) item.sprite.scale.y = scale;
+            var trailOpacity = Math.round(
                 (96 + depth * 104) * (1 - t * 0.85) *
                 handle.fade * star.trailShrink);
-            item.sprite.visible = item.sprite.opacity > 0 &&
-                scale > 0.02;
+            if (item.sprite.opacity !== trailOpacity) {
+                item.sprite.opacity = trailOpacity;
+            }
+            var trailVisible = trailOpacity > 0 && scale > 0.02;
+            if (item.sprite.visible !== trailVisible) {
+                item.sprite.visible = trailVisible;
+            }
         }
         return true;
     }
@@ -2107,12 +2287,12 @@
         if (immediate && !uid) st.stun = {};
     }
 
-    function reconcileStunAuras(scene) {
+    function reconcileStunAuras(scene, battlersArg) {
         scene = resolveScene(scene);
         if (!scene || !core()) return;
         registerPresets();
         var st = sceneState(scene);
-        var battlers = allBattlers(scene);
+        var battlers = battlersArg || allBattlers(scene);
         var desired = {};
         if (scene._phase !== 'end') {
             for (var i = 0; i < battlers.length; i++) {
@@ -2256,7 +2436,7 @@
         scene = resolveScene(scene);
         if (!scene || !core()) return;
         var st = sceneState(scene);
-        var battlers = allBattlers(scene);
+        var battlers = battlersArg || allBattlers(scene);
         var seen = {};
         var i, tag;
         for (i = 0; i < battlers.length; i++) {
@@ -2359,6 +2539,8 @@
     }
 
     function isBoss(battler) {
+        var be = battleEngineApi();
+        if (be) return !!be.isBossBattler(battler);
         return !!(battler && battler.isEnemy && battler.isEnemy() &&
             /\$boss(?![\w:])/i.test(battlerNote(battler)));
     }
@@ -2478,13 +2660,16 @@
             dying: false,
             fade: 0,
             swaps: 0,
-            centerX: 0, centerY: 0, radiusX: 0, radiusY: 0
+            centerX: 0, centerY: 0, radiusX: 0, radiusY: 0,
+            _layerParent: null, _layerSprite: null,
+            _layerRearIndex: -1, _layerFrontIndex: -1, _layerSprIndex: -1
         };
     }
 
     function destroyBossRuneAura(handle) {
         if (!handle || handle.destroyed) return;
         handle.destroyed = true;
+        clearAuraLayerCache(handle);
         var layers = [handle.rear, handle.front];
         for (var i = 0; i < layers.length; i++) {
             var layer = layers[i];
@@ -2498,26 +2683,7 @@
     }
 
     function ensureBossRuneLayers(scene, handle) {
-        var spr = spriteFor(scene, handle.battler);
-        var parent = (spr && spr.parent) || scene._battleField || scene;
-        if (!parent) return null;
-        if (handle.rear.parent !== parent) parent.addChild(handle.rear);
-        if (handle.front.parent !== parent) parent.addChild(handle.front);
-        if (spr && spr.parent === parent) {
-            var idx = parent.getChildIndex(spr);
-            // Rear immediately below the battler, front immediately
-            // above it (still below gauges/hearts added later).
-            if (parent.getChildIndex(handle.rear) !== idx - 1) {
-                parent.removeChild(handle.rear);
-                parent.addChildAt(handle.rear, parent.getChildIndex(spr));
-            }
-            idx = parent.getChildIndex(spr);
-            if (parent.getChildIndex(handle.front) !== idx + 1) {
-                parent.removeChild(handle.front);
-                parent.addChildAt(handle.front, parent.getChildIndex(spr) + 1);
-            }
-        }
-        return spr;
+        return ensureAuraLayers(scene, handle);
     }
 
     function swapBossRuneGlyph(handle, rune, bitmaps) {
@@ -2706,29 +2872,63 @@
                 scaleX = scale * (0.7 + hash * 0.7);
                 scaleY = scale * (hash2 < 0.3 ? 0.35 : 1);
                 opacity *= 0.45 + hash2 * 0.9; // flicker
-                rune.sprite.tint = hash2 < 0.35 ?
+                var glitchTint = hash2 < 0.35 ?
                     BOSS_RUNE_GLITCH_TINTS[i % BOSS_RUNE_GLITCH_TINTS.length] :
                     BOSS_RUNE_TINT;
+                if (rune.sprite.tint !== glitchTint) {
+                    rune.sprite.tint = glitchTint;
+                }
             } else if (rune.sprite.tint !== BOSS_RUNE_TINT) {
                 rune.sprite.tint = BOSS_RUNE_TINT;
             }
-            rune.sprite.x = px;
-            rune.sprite.y = py;
-            rune.sprite.scale.set(scaleX, scaleY);
-            rune.sprite.rotation = cos * 0.08;
-            rune.sprite.visible = !rune.droppedOut;
-            rune.sprite.opacity = Math.round(opacity);
+            if (rune.sprite.x !== px) rune.sprite.x = px;
+            if (rune.sprite.y !== py) rune.sprite.y = py;
+            if (rune.sprite.scale.x !== scaleX) {
+                rune.sprite.scale.x = scaleX;
+            }
+            if (rune.sprite.scale.y !== scaleY) {
+                rune.sprite.scale.y = scaleY;
+            }
+            var runeRotation = cos * 0.08;
+            if (rune.sprite.rotation !== runeRotation) {
+                rune.sprite.rotation = runeRotation;
+            }
+            var runeVisible = !rune.droppedOut;
+            if (rune.sprite.visible !== runeVisible) {
+                rune.sprite.visible = runeVisible;
+            }
+            var runeOpacity = Math.round(opacity);
+            if (rune.sprite.opacity !== runeOpacity) {
+                rune.sprite.opacity = runeOpacity;
+            }
             if (rune.ghost) {
-                var showGhost = glitchThis && opacity > 0;
-                rune.ghost.visible = !!showGhost;
+                var showGhost = !!(glitchThis && opacity > 0);
+                if (rune.ghost.visible !== showGhost) {
+                    rune.ghost.visible = showGhost;
+                }
                 if (showGhost) {
-                    rune.ghost.x = px - Math.round((hash - 0.5) * 10) - 3;
-                    rune.ghost.y = py + Math.round((hash2 - 0.5) * 4);
-                    rune.ghost.scale.set(scaleX, scaleY);
-                    rune.ghost.rotation = rune.sprite.rotation;
-                    rune.ghost.tint = BOSS_RUNE_GLITCH_TINTS[
+                    var ghostX = px - Math.round((hash - 0.5) * 10) - 3;
+                    var ghostY = py + Math.round((hash2 - 0.5) * 4);
+                    if (rune.ghost.x !== ghostX) rune.ghost.x = ghostX;
+                    if (rune.ghost.y !== ghostY) rune.ghost.y = ghostY;
+                    if (rune.ghost.scale.x !== scaleX) {
+                        rune.ghost.scale.x = scaleX;
+                    }
+                    if (rune.ghost.scale.y !== scaleY) {
+                        rune.ghost.scale.y = scaleY;
+                    }
+                    if (rune.ghost.rotation !== runeRotation) {
+                        rune.ghost.rotation = runeRotation;
+                    }
+                    var ghostTint = BOSS_RUNE_GLITCH_TINTS[
                         (i + 1) % BOSS_RUNE_GLITCH_TINTS.length];
-                    rune.ghost.opacity = Math.round(opacity * 0.55);
+                    if (rune.ghost.tint !== ghostTint) {
+                        rune.ghost.tint = ghostTint;
+                    }
+                    var ghostOpacity = Math.round(opacity * 0.55);
+                    if (rune.ghost.opacity !== ghostOpacity) {
+                        rune.ghost.opacity = ghostOpacity;
+                    }
                 }
             }
             rune.depth = depth;
@@ -2745,7 +2945,7 @@
         }
     }
 
-    function reconcileBossAmbience(scene) {
+    function reconcileBossAmbience(scene, battlersArg) {
         scene = resolveScene(scene);
         var pc = core();
         if (!scene || !pc) return;
@@ -2900,6 +3100,62 @@
             (scene && scene._currentBattler) || null;
     }
 
+    var _reconcileBattlers = [];
+    var _reconcileSig = [];
+    var _reconcileSigScratch = [];
+    function reconcileSignature(scene, st, battlers) {
+        var sig = _reconcileSigScratch;
+        sig.length = 0;
+        sig.push(scene._phase || '');
+        var be = battleEngineApi();
+        var i;
+        if (be && typeof be.reconciliationSignatureInto === 'function') {
+            var one = [];
+            for (i = 0; i < battlers.length; i++) {
+                be.reconciliationSignatureInto(battlers[i], one);
+                for (var j = 0; j < one.length; j++) sig.push(one[j]);
+            }
+        } else {
+            for (i = 0; i < battlers.length; i++) {
+                sig.push(battlers[i], isAlive(battlers[i]) ? 1 : 0,
+                    isBoss(battlers[i]) ? 1 : 0,
+                    hasCounterStance(battlers[i]) ? 1 : 0,
+                    hasStunStatus(battlers[i]) ? 1 : 0);
+            }
+        }
+        var maps = [st.boss, st.counter, st.stun];
+        for (var m = 0; m < maps.length; m++) {
+            var map = maps[m] || {};
+            for (var uid in map) {
+                if (!Object.prototype.hasOwnProperty.call(map, uid)) continue;
+                var handle = map[uid];
+                sig.push(m, uid, handle && handle.manual ? 1 : 0,
+                    handle && handle.dying ? 1 : 0);
+            }
+        }
+        return sig;
+    }
+    function reconcileIfChanged(scene) {
+        var st = sceneState(scene);
+        var battlers = allBattlersInto(scene, _reconcileBattlers);
+        var sig = reconcileSignature(scene, st, battlers);
+        var prev = st._reconcileSig;
+        var same = !!prev && prev.length === sig.length;
+        if (same) {
+            for (var i = 0; i < sig.length; i++) {
+                if (prev[i] !== sig[i]) { same = false; break; }
+            }
+        }
+        if (same) return;
+        st._reconcileSig = sig.slice();
+        reconcileBossAmbience(scene, battlers);
+        reconcileCounterAuras(scene, battlers);
+        reconcileStunAuras(scene, battlers);
+        // Handles may have changed; refresh stored signature so the
+        // next settled pass compares against post-reconcile state.
+        st._reconcileSig = reconcileSignature(scene, st, battlers).slice();
+    }
+
     function installHooks() {
         if (typeof Scene_Battle === 'undefined' || !Scene_Battle.prototype) return false;
         var proto = Scene_Battle.prototype;
@@ -2918,9 +3174,7 @@
                 updateFollowAnchors(this);
                 if (st.frame - st.lastReconcile >= RECONCILE_INTERVAL) {
                     st.lastReconcile = st.frame;
-                    reconcileBossAmbience(this);
-                    reconcileCounterAuras(this);
-                    reconcileStunAuras(this);
+                    reconcileIfChanged(this);
                 }
                 var result = origUpdate.call(this);
                 updateBossAuras(this);

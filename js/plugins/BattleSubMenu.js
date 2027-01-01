@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.8.4 Requires DoctrineCore. Sprite-based 9-slice battle submenus (Magic, Special, Items) with element frame/icons, dynamic grid sizing, chasing two-snake selection border, hover tooltips, micro-animations, and full mouse/keyboard support.
+ * @plugindesc v1.8.5 Requires DoctrineCore. Sprite-based 9-slice battle submenus (Magic, Special, Items) with element frame/icons, dynamic grid sizing, chasing two-snake selection border, hover tooltips, micro-animations, and full mouse/keyboard support.
  * @author
  *
  * @param Image Directory
@@ -39,7 +39,7 @@
  * @default Parry
  *
  * @help
- * BattleSubMenu.js (v1.8.1)
+ * BattleSubMenu.js (v1.8.5)
  * =========================
  * Load DoctrineCore FIRST, then AFTER BattleUI.js (and before or after BattleTarget.js).
  *
@@ -276,37 +276,80 @@
         }
         return ['physical'];
     }
-    function applyElementSnake(border, entry, curRgb) {
-        var elems = entry && entry.elements ? entry.elements : [];
-        var tri = elems.indexOf('fire') >= 0 &&
-            elems.indexOf('water') >= 0 &&
-            elems.indexOf('earth') >= 0;
-        var key = tri ? 'rainbow' : elems.slice(0, 2).join('+');
-        if (tri) {
-            if (border._elementSnakeKey !== key) {
-                border._elementSnakeKey = key;
-                border.setRainbow(true);
-            }
-            return;
+    // C1/C2: category border colors parsed once at load;
+    // per-frame badge/snake paths read scalars, never parse hex.
+    for (var styleName in CATEGORY_STYLES) {
+        if (CATEGORY_STYLES.hasOwnProperty(styleName)) {
+            var styleDef = CATEGORY_STYLES[styleName];
+            styleDef.rgb = hexToRgb(styleDef.border);
+            styleDef.tailRgb = DC.state.desaturateRgb(styleDef.rgb,
+                SNAKE_TAIL_DESAT, SNAKE_TAIL_DARKEN);
         }
-        if (elems.length >= 2) {
-            if (border._elementSnakeKey !== key) {
-                border._elementSnakeKey = key;
+    }
+    function applyElementSnake(border, entry, curRgb) {
+        // Entry element mode/colors are static per entry: resolve
+        // once, cache on the entry (no indexOf/slice/join or
+        // color-object allocation per frame).
+        if (entry && entry._snakeMode === undefined) {
+            var elems = entry.elements || [];
+            var tri = elems.indexOf('fire') >= 0 &&
+                elems.indexOf('water') >= 0 &&
+                elems.indexOf('earth') >= 0;
+            if (tri) {
+                entry._snakeMode = 'rainbow';
+            } else if (elems.length >= 2) {
+                entry._snakeMode = 'pair';
                 var colors = [];
                 for (var i = 0; i < 2; i++) {
                     var st = CATEGORY_STYLES[elems[i]] ||
                         CATEGORY_STYLES.physical;
-                    var head = hexToRgb(st.border);
-                    colors.push({ head: head, tail: DC.state.desaturateRgb(
-                        head, SNAKE_TAIL_DESAT, SNAKE_TAIL_DARKEN) });
+                    colors.push({ head: st.rgb, tail: st.tailRgb });
                 }
-                border.setSnakeColors(colors);
+                entry._snakeColors = colors;
+            } else {
+                entry._snakeMode = 'single';
+            }
+        }
+        var mode = entry ? entry._snakeMode : 'single';
+        if (mode === 'rainbow') {
+            if (border._elementSnakeKey !== 'rainbow') {
+                border._elementSnakeKey = 'rainbow';
+                border.setRainbow(true);
             }
             return;
         }
-        border._elementSnakeKey = '';
-        border.setColors(curRgb, DC.state.desaturateRgb(
-            curRgb, SNAKE_TAIL_DESAT, SNAKE_TAIL_DARKEN));
+        if (mode === 'pair') {
+            if (border._elementSnakeEntry !== entry) {
+                border._elementSnakeEntry = entry;
+                border._elementSnakeKey = 'pair';
+                border.setSnakeColors(entry._snakeColors);
+            }
+            return;
+        }
+        // Single element: head color lerps toward the category
+        // color, then settles. Reuse one tail object mutated in
+        // place; skip setColors when quantized rgb is unchanged.
+        var qR = Math.round(curRgb.r);
+        var qG = Math.round(curRgb.g);
+        var qB = Math.round(curRgb.b);
+        if (border._elementSnakeKey === 'single' &&
+                border._snakeRgbR === qR &&
+                border._snakeRgbG === qG &&
+                border._snakeRgbB === qB) {
+            return;
+        }
+        border._elementSnakeKey = 'single';
+        border._elementSnakeEntry = null;
+        border._snakeRgbR = qR;
+        border._snakeRgbG = qG;
+        border._snakeRgbB = qB;
+        if (!border._snakeTailRgb) border._snakeTailRgb = {};
+        var tail = DC.state.desaturateRgb(curRgb,
+            SNAKE_TAIL_DESAT, SNAKE_TAIL_DARKEN);
+        border._snakeTailRgb.r = tail.r;
+        border._snakeTailRgb.g = tail.g;
+        border._snakeTailRgb.b = tail.b;
+        border.setColors(curRgb, border._snakeTailRgb);
     }
 
     function isCancelTriggered() {
@@ -405,6 +448,8 @@
         }
     };
 
+    Sprite_SubMenuEntryCell.FLASH_TONE = [255, 255, 255, 180];
+    Sprite_SubMenuEntryCell.CLEAR_TONE = [0, 0, 0, 0];
     Sprite_SubMenuEntryCell.prototype.triggerPressVibration = function() {
         this._vibrateFrames = BTN_VIBRATE_FRAMES;
     };
@@ -499,8 +544,19 @@
 
         var targetLiftScale = (this._isSelected && enabled) ? CELL_LIFT_SCALE : 1.0;
         var targetLiftY = (this._isSelected && enabled) ? CELL_LIFT_Y : 0;
-        this._liftScale += (targetLiftScale - this._liftScale) * 0.28;
-        this._liftOffsetY += (targetLiftY - this._liftOffsetY) * 0.28;
+        if (this._liftScale !== targetLiftScale) {
+            this._liftScale +=
+                (targetLiftScale - this._liftScale) * 0.28;
+            if (Math.abs(targetLiftScale - this._liftScale) < 0.0005) {
+                this._liftScale = targetLiftScale;
+            }
+        }
+        if (this._liftOffsetY !== targetLiftY) {
+            this._liftOffsetY += (targetLiftY - this._liftOffsetY) * 0.28;
+            if (Math.abs(targetLiftY - this._liftOffsetY) < 0.01) {
+                this._liftOffsetY = targetLiftY;
+            }
+        }
 
         var bounceScale = 1.0;
         var bounceY = 0;
@@ -529,18 +585,25 @@
             jy = Math.abs(vDecay) * BTN_VIBRATE_AMP_Y * 0.6;
         }
 
-        if (this._flashFrames > 0) {
-            this._flashFrames--;
-            this.setColorTone([255, 255, 255, 180]);
-        } else {
-            this.setColorTone([0, 0, 0, 0]);
+        // C4: tone writes only on flash transitions, with
+        // shared tone arrays (no per-cell per-frame allocation).
+        var flashOn = this._flashFrames > 0;
+        if (flashOn) this._flashFrames--;
+        if (this._flashApplied !== flashOn) {
+            this._flashApplied = flashOn;
+            this.setColorTone(flashOn ?
+                Sprite_SubMenuEntryCell.FLASH_TONE :
+                Sprite_SubMenuEntryCell.CLEAR_TONE);
         }
 
         var finalScale = this._liftScale * bounceScale;
-        this.scale.x = finalScale;
-        this.scale.y = finalScale;
-        this.x = Math.round(this._anchorX + jx);
-        this.y = Math.round(this._anchorY + this._liftOffsetY + bounceY + jy);
+        if (this.scale.x !== finalScale) this.scale.x = finalScale;
+        if (this.scale.y !== finalScale) this.scale.y = finalScale;
+        var nextX = Math.round(this._anchorX + jx);
+        var nextY = Math.round(this._anchorY + this._liftOffsetY +
+            bounceY + jy);
+        if (this.x !== nextX) this.x = nextX;
+        if (this.y !== nextY) this.y = nextY;
     };
 
     function Sprite_BattleSubMenu() {
@@ -572,9 +635,11 @@
         this._targetMainH = 140;
 
         this._selRect = { init: false };
-        this._curRgb = hexToRgb(CATEGORY_STYLES.physical.border);
-        this._targetAccentRgb = hexToRgb(CATEGORY_STYLES.physical.border);
-        this._curAccentRgb = hexToRgb(CATEGORY_STYLES.physical.border);
+        var physRgb = CATEGORY_STYLES.physical.rgb;
+        this._curRgb = { r: physRgb.r, g: physRgb.g, b: physRgb.b };
+        this._targetAccentRgb = physRgb;
+        this._curAccentRgb = { r: physRgb.r, g: physRgb.g,
+            b: physRgb.b };
 
         this._lastMouseX = -1;
         this._lastMouseY = -1;
@@ -656,12 +721,22 @@
     };
 
     Sprite_BattleSubMenu.prototype._getCursorXY = function() {
-        var pos = DC.pointer.pos();
-        if (pos.x > -9000) return pos;
-        if (typeof TouchInput !== 'undefined' && TouchInput) {
-            return { x: TouchInput.x || 0, y: TouchInput.y || 0 };
+        // C1: reusable scratch; callers read x/y immediately.
+        if (!this._cursorScratch) this._cursorScratch = { x: 0, y: 0 };
+        var px = DC.pointer.x(), py = DC.pointer.y();
+        if (px > -9000) {
+            this._cursorScratch.x = px;
+            this._cursorScratch.y = py;
+            return this._cursorScratch;
         }
-        return { x: 0, y: 0 };
+        if (typeof TouchInput !== 'undefined' && TouchInput) {
+            this._cursorScratch.x = TouchInput.x || 0;
+            this._cursorScratch.y = TouchInput.y || 0;
+            return this._cursorScratch;
+        }
+        this._cursorScratch.x = 0;
+        this._cursorScratch.y = 0;
+        return this._cursorScratch;
     };
 
     Sprite_BattleSubMenu.prototype._createLayers = function() {
@@ -772,6 +847,7 @@
     Sprite_BattleSubMenu.prototype.close = function() {
         this._active = false;
         this._openProgress = 0;
+        this._appliedOpenProgress = null;
         this._pendingRightClickCancel = false;
         this.visible = false;
         this._resetHoverTooltip();
@@ -816,14 +892,19 @@
 
         var selectedEntry = this._getSelectedEntry();
         var initStyle = selectedEntry ? CATEGORY_STYLES[selectedEntry.category] : CATEGORY_STYLES.physical;
-        this._curRgb = hexToRgb(initStyle.border);
-        this._targetAccentRgb = hexToRgb(initStyle.border);
-        this._curAccentRgb = hexToRgb(initStyle.border);
+        this._curRgb = { r: initStyle.rgb.r, g: initStyle.rgb.g,
+            b: initStyle.rgb.b };
+        this._targetAccentRgb = initStyle.rgb;
+        this._curAccentRgb = { r: initStyle.rgb.r,
+            g: initStyle.rgb.g, b: initStyle.rgb.b };
+        this._lastBadgeCategory = null;
+        this._layoutSigW = null;
 
         this._active = true;
         this.visible = true;
         this._hideUnderlyingSceneUi();
         this._openProgress = 0;
+        this._appliedOpenProgress = null;
         this._applyOpenProgress(0);
 
         this._applyLayoutPositions(1.0);
@@ -835,12 +916,27 @@
 
     Sprite_BattleSubMenu.prototype._applyOpenProgress = function(progress) {
         var p = DC.clamp01(progress != null ? progress : 1);
+        // C3: settled progress + screen width already applied
+        // (close/setup invalidate via _appliedOpenProgress).
+        if (this._appliedOpenProgress === p &&
+                this._appliedOpenWidth === Graphics.width) return;
+        this._appliedOpenProgress = p;
+        this._appliedOpenWidth = Graphics.width;
         var eased = DC.motion.easeOutCubic(p);
-        this._dimSprite.setTarget(Math.round(DIM_OPACITY * eased), true);
-        this._root.opacity = Math.round(255 * eased);
-        this._root.scale.x = 1.0;
-        this._root.scale.y = 1.0;
-        this._root.x = Math.round((Graphics.width - PANEL_WIDTH) * 0.5 + HORIZONTAL_OFFSET_X + (1 - eased) * PAGE_SLIDE_X);
+        var dimTarget = Math.round(DIM_OPACITY * eased);
+        if (this._dimSprite.opacity !== dimTarget ||
+                this._dimSprite._targetOpacity !== dimTarget) {
+            this._dimSprite.setTarget(dimTarget, true);
+        }
+        var rootOpacity = Math.round(255 * eased);
+        if (this._root.opacity !== rootOpacity) {
+            this._root.opacity = rootOpacity;
+        }
+        if (this._root.scale.x !== 1.0) this._root.scale.x = 1.0;
+        if (this._root.scale.y !== 1.0) this._root.scale.y = 1.0;
+        var rootX = Math.round((Graphics.width - PANEL_WIDTH) * 0.5 +
+            HORIZONTAL_OFFSET_X + (1 - eased) * PAGE_SLIDE_X);
+        if (this._root.x !== rootX) this._root.x = rootX;
     };
 
     Sprite_BattleSubMenu.prototype._getSelectedEntry = function() {
@@ -933,6 +1029,10 @@
     };
 
     Sprite_BattleSubMenu.prototype._cellGeometry = function(visIndex) {
+        // C1: reusable scratch; callers read fields immediately.
+        if (!this._geomScratch) {
+            this._geomScratch = { x: 0, y: 0, w: 0, h: 0 };
+        }
         var cols = this._activeCols || CELL_COLS;
         var row = Math.floor(visIndex / cols);
         var col = visIndex % cols;
@@ -940,9 +1040,13 @@
         var cellW = cols === 1
             ? innerW
             : Math.floor((innerW - CELL_GAP_X * (cols - 1)) / cols);
-        var x = Math.round(MAIN_PAD_X + col * (cellW + CELL_GAP_X));
-        var y = Math.round(this._mainWindow.y + MAIN_PAD_Y + row * (CELL_HEIGHT + CELL_GAP_Y));
-        return { x: x, y: y, w: cellW, h: CELL_HEIGHT };
+        this._geomScratch.x =
+            Math.round(MAIN_PAD_X + col * (cellW + CELL_GAP_X));
+        this._geomScratch.y = Math.round(this._mainWindow.y +
+            MAIN_PAD_Y + row * (CELL_HEIGHT + CELL_GAP_Y));
+        this._geomScratch.w = cellW;
+        this._geomScratch.h = CELL_HEIGHT;
+        return this._geomScratch;
     };
 
     Sprite_BattleSubMenu.prototype._syncCellGrid = function() {
@@ -950,9 +1054,14 @@
         var cols = this._activeCols || CELL_COLS;
         var rows = this._visibleRows || 1;
         var g0 = this._cellGeometry(0);
-        var key = cols + 'x' + rows + '|' + g0.w + 'x' + g0.h;
-        if (key !== this._cellGridKey) {
-            this._cellGridKey = key;
+        if (this._cellGridCols !== cols ||
+                this._cellGridRows !== rows ||
+                this._cellGridW !== g0.w ||
+                this._cellGridH !== g0.h) {
+            this._cellGridCols = cols;
+            this._cellGridRows = rows;
+            this._cellGridW = g0.w;
+            this._cellGridH = g0.h;
             var grid = DC.iconCell.grid({
                 cols: cols, rows: rows,
                 cellW: g0.w, cellH: g0.h,
@@ -961,9 +1070,9 @@
             });
             this._cellGrid.bitmap = grid.bitmap;
         }
-        this._cellGrid.x = g0.x;
-        this._cellGrid.y = g0.y;
-        this._cellGrid.visible = true;
+        if (this._cellGrid.x !== g0.x) this._cellGrid.x = g0.x;
+        if (this._cellGrid.y !== g0.y) this._cellGrid.y = g0.y;
+        if (!this._cellGrid.visible) this._cellGrid.visible = true;
     };
 
     Sprite_BattleSubMenu.prototype._refreshCells = function() {
@@ -987,7 +1096,11 @@
             emptyCell.setEntryData(null, false, false, g0.w, g0.h);
             emptyCell.x = emptyCell._anchorX;
             emptyCell.y = emptyCell._anchorY;
-            this._scrollHintSprite.bitmap.clear();
+            if (this._scrollHintKey !== -1) {
+                this._scrollHintKey = -1;
+                this._scrollHintSprite.bitmap.clear();
+                this._scrollHintSprite.bitmap._setDirty();
+            }
             return;
         }
 
@@ -1009,15 +1122,26 @@
             cell.setEntryData(entry, isSelected, isDimmed, geom.w, geom.h);
         }
 
-        var sb = this._scrollHintSprite.bitmap;
-        sb.clear();
-        if (this._totalRows > this._visibleRows) {
-            sb.fontSize = FONT_SIZE_SCROLL_HINT;
-            sb.outlineWidth = TEXT_OUTLINE_WIDTH;
-            sb.textColor = 'rgba(227,233,252,0.75)';
-            var upArrow = this._scrollRow > 0 ? '▲ ' : '';
-            var downArrow = (this._scrollRow + this._visibleRows < this._totalRows) ? ' ▼' : '';
-            sb.drawText(upArrow + (this._scrollRow + 1) + '/' + (this._totalRows - this._visibleRows + 1) + downArrow, 0, 0, sb.width, sb.height, 'right');
+        // C4: scroll hint redraws only when scroll state changes
+        // (selection moves within the page keep the same hint).
+        var hintKey = this._totalRows > this._visibleRows ?
+            this._scrollRow * 1000 + this._totalRows * 10 +
+                this._visibleRows : -1;
+        if (this._scrollHintKey !== hintKey) {
+            this._scrollHintKey = hintKey;
+            var sb = this._scrollHintSprite.bitmap;
+            sb.clear();
+            if (hintKey >= 0) {
+                sb.fontSize = FONT_SIZE_SCROLL_HINT;
+                sb.outlineWidth = TEXT_OUTLINE_WIDTH;
+                sb.textColor = 'rgba(227,233,252,0.75)';
+                var upArrow = this._scrollRow > 0 ? '▲ ' : '';
+                var downArrow = (this._scrollRow + this._visibleRows <
+                    this._totalRows) ? ' ▼' : '';
+                sb.drawText(upArrow + (this._scrollRow + 1) + '/' +
+                    (this._totalRows - this._visibleRows + 1) +
+                    downArrow, 0, 0, sb.width, sb.height, 'right');
+            }
             sb._setDirty();
         }
     };
@@ -1051,7 +1175,13 @@
         var cat = entry ? entry.category : (this._mode === 'item' ? 'item' : 'physical');
         var st = CATEGORY_STYLES[cat] || CATEGORY_STYLES.physical;
 
-        this._targetAccentRgb = hexToRgb(st.border);
+        // C2/C3: settled category + loaded badge = no work.
+        // Unloaded badge keeps retrying for late bitmap load.
+        if (this._lastBadgeCategory === cat && this._badgeIconLoaded) {
+            return;
+        }
+        this._lastBadgeCategory = cat;
+        this._targetAccentRgb = st.rgb;
         if (this._lastBadgeIcon === st.icon && this._badgeIconLoaded) {
             return;
         }
@@ -1098,34 +1228,67 @@
         var scale = popScale || 1.0;
         var hasDesc = this._entries.length > 0 && this._index >= 0;
         var topStackH = hasDesc ? (DESC_HEIGHT + this._badgeZoneH) : 0;
-        var totalH = topStackH + this._curMainH;
-
-        var rootY = Math.round((Graphics.height - totalH * scale) * 0.5 + VERTICAL_OFFSET_Y);
-        this._root.y = rootY;
-
-        var descX = Math.round((PANEL_WIDTH - this._descW) * 0.5);
-        this._descWindow.visible = hasDesc;
-        this._descTextSprite.visible = hasDesc;
-        if (hasDesc) {
-            this._descWindow.x = descX;
-            this._descWindow.y = 0;
-            this._descWindow.setSize(this._descW, DESC_HEIGHT);
-
-            this._descTextSprite.x = Math.round(descX + this._descTextLeftInset);
-            this._descTextSprite.y = Math.round(DESC_TEXT_PAD_Y);
+        var mainY = Math.round(topStackH);
+        // C2/C3: static layout recomputes only when its scalar
+        // signature changes (size lerp, desc presence, screen
+        // height). Badge bob/pop below stays per-frame motion.
+        if (this._layoutSigW !== this._curMainW ||
+                this._layoutSigH !== this._curMainH ||
+                this._layoutSigDesc !== hasDesc ||
+                this._layoutSigScale !== scale ||
+                this._layoutSigGraphicsH !== Graphics.height) {
+            this._layoutSigW = this._curMainW;
+            this._layoutSigH = this._curMainH;
+            this._layoutSigDesc = hasDesc;
+            this._layoutSigScale = scale;
+            this._layoutSigGraphicsH = Graphics.height;
+            var totalH = topStackH + this._curMainH;
+            var rootY = Math.round((Graphics.height -
+                totalH * scale) * 0.5 + VERTICAL_OFFSET_Y);
+            if (this._root.y !== rootY) this._root.y = rootY;
+            var descX = Math.round((PANEL_WIDTH - this._descW) * 0.5);
+            if (this._descWindow.visible !== hasDesc) {
+                this._descWindow.visible = hasDesc;
+            }
+            if (this._descTextSprite.visible !== hasDesc) {
+                this._descTextSprite.visible = hasDesc;
+            }
+            if (hasDesc) {
+                if (this._descWindow.x !== descX) {
+                    this._descWindow.x = descX;
+                }
+                if (this._descWindow.y !== 0) this._descWindow.y = 0;
+                this._descWindow.setSize(this._descW, DESC_HEIGHT);
+                var descTextX = Math.round(descX +
+                    this._descTextLeftInset);
+                if (this._descTextSprite.x !== descTextX) {
+                    this._descTextSprite.x = descTextX;
+                }
+                var descTextY = Math.round(DESC_TEXT_PAD_Y);
+                if (this._descTextSprite.y !== descTextY) {
+                    this._descTextSprite.y = descTextY;
+                }
+            }
+            if (this._mainWindow.x !== 0) this._mainWindow.x = 0;
+            if (this._mainWindow.y !== mainY) {
+                this._mainWindow.y = mainY;
+            }
+            this._mainWindow.setSize(this._curMainW, this._curMainH);
+            this._syncCellGrid();
+            var hintX = Math.round(PANEL_WIDTH + SCROLL_HINT_OFFSET_X);
+            var hintY = Math.round(mainY + this._curMainH +
+                SCROLL_HINT_OFFSET_Y);
+            if (this._scrollHintSprite.x !== hintX) {
+                this._scrollHintSprite.x = hintX;
+            }
+            if (this._scrollHintSprite.y !== hintY) {
+                this._scrollHintSprite.y = hintY;
+            }
         }
 
-        var mainY = Math.round(topStackH);
-        this._mainWindow.x = 0;
-        this._mainWindow.y = mainY;
-        this._mainWindow.setSize(this._curMainW, this._curMainH);
-        this._syncCellGrid();
-
-        this._scrollHintSprite.x = Math.round(PANEL_WIDTH + SCROLL_HINT_OFFSET_X);
-        this._scrollHintSprite.y = Math.round(mainY + this._curMainH + SCROLL_HINT_OFFSET_Y);
-
         if (this._badgePopScale && this._badgePopScale > 1.0) {
-            this._badgePopScale = Math.max(1.0, this._badgePopScale - 0.04);
+            this._badgePopScale = Math.max(1.0,
+                this._badgePopScale - 0.04);
         } else {
             this._badgePopScale = 1.0;
         }
@@ -1133,14 +1296,27 @@
         var badgeCenterY = hasDesc
             ? (DESC_HEIGHT + BADGE_CLEARANCE_Y + ELEMENT_FRAME_H * 0.5)
             : (mainY - BADGE_CLEARANCE_Y - ELEMENT_FRAME_H * 0.5);
-
-        this._badgeContainer.x = Math.round(PANEL_WIDTH * 0.5);
-        this._badgeContainer.y = Math.round(badgeCenterY + bobY);
-        this._badgeContainer.scale.x = this._badgePopScale;
-        this._badgeContainer.scale.y = this._badgePopScale;
+        var badgeX = Math.round(PANEL_WIDTH * 0.5);
+        var badgeY = Math.round(badgeCenterY + bobY);
+        if (this._badgeContainer.x !== badgeX) {
+            this._badgeContainer.x = badgeX;
+        }
+        if (this._badgeContainer.y !== badgeY) {
+            this._badgeContainer.y = badgeY;
+        }
+        if (this._badgeContainer.scale.x !== this._badgePopScale) {
+            this._badgeContainer.scale.x = this._badgePopScale;
+        }
+        if (this._badgeContainer.scale.y !== this._badgePopScale) {
+            this._badgeContainer.scale.y = this._badgePopScale;
+        }
     };
 
     Sprite_BattleSubMenu.prototype._getFocusBounds = function() {
+        // C1: reusable scratch; caller reads fields immediately.
+        if (!this._focusScratch) {
+            this._focusScratch = { x: 0, y: 0, w: 0, h: 0 };
+        }
         var cols = this._activeCols || CELL_COLS;
         var visSlot = this._index - this._scrollRow * cols;
         var cell = (visSlot >= 0 && visSlot < this._cellPool.length) ? this._cellPool[visSlot] : null;
@@ -1149,31 +1325,63 @@
             var ch = cell._cellH * (cell.scale ? cell.scale.y : 1);
             var ax = cell.anchor ? cell.anchor.x : 0.5;
             var ay = cell.anchor ? cell.anchor.y : 0.5;
-            return {
-                x: cell.x - cw * ax,
-                y: cell.y - ch * ay,
-                w: cw,
-                h: ch
-            };
+            this._focusScratch.x = cell.x - cw * ax;
+            this._focusScratch.y = cell.y - ch * ay;
+            this._focusScratch.w = cw;
+            this._focusScratch.h = ch;
+            return this._focusScratch;
         }
         var fallbackGeom = this._cellGeometry(Math.max(0, visSlot));
-        return { x: fallbackGeom.x, y: fallbackGeom.y, w: fallbackGeom.w, h: fallbackGeom.h };
+        this._focusScratch.x = fallbackGeom.x;
+        this._focusScratch.y = fallbackGeom.y;
+        this._focusScratch.w = fallbackGeom.w;
+        this._focusScratch.h = fallbackGeom.h;
+        return this._focusScratch;
     };
 
     Sprite_BattleSubMenu.prototype._syncSelectionBorder = function(instant) {
         if (this._entries.length > 0 && this._index >= 0) {
             var targetGeom = this._getFocusBounds();
 
-            this._curAccentRgb.r += (this._targetAccentRgb.r - this._curAccentRgb.r) * COLOR_LERP_SPD;
-            this._curAccentRgb.g += (this._targetAccentRgb.g - this._curAccentRgb.g) * COLOR_LERP_SPD;
-            this._curAccentRgb.b += (this._targetAccentRgb.b - this._curAccentRgb.b) * COLOR_LERP_SPD;
-
+            // Color lerp with settle snap (<0.5 channel unit is
+            // below canvas rounding): settled colors stop
+            // feeding snake color writes.
+            var accent = this._curAccentRgb;
+            var accentTarget = this._targetAccentRgb;
+            if (accent.r !== accentTarget.r ||
+                    accent.g !== accentTarget.g ||
+                    accent.b !== accentTarget.b) {
+                accent.r += (accentTarget.r - accent.r) *
+                    COLOR_LERP_SPD;
+                accent.g += (accentTarget.g - accent.g) *
+                    COLOR_LERP_SPD;
+                accent.b += (accentTarget.b - accent.b) *
+                    COLOR_LERP_SPD;
+                if (Math.abs(accentTarget.r - accent.r) < 0.5 &&
+                        Math.abs(accentTarget.g - accent.g) < 0.5 &&
+                        Math.abs(accentTarget.b - accent.b) < 0.5) {
+                    accent.r = accentTarget.r;
+                    accent.g = accentTarget.g;
+                    accent.b = accentTarget.b;
+                }
+            }
             var entry = this._getSelectedEntry();
             var st = entry ? CATEGORY_STYLES[entry.category] : CATEGORY_STYLES.physical;
-            var targetRgb = hexToRgb(st.border);
-            this._curRgb.r += (targetRgb.r - this._curRgb.r) * COLOR_LERP_SPD;
-            this._curRgb.g += (targetRgb.g - this._curRgb.g) * COLOR_LERP_SPD;
-            this._curRgb.b += (targetRgb.b - this._curRgb.b) * COLOR_LERP_SPD;
+            var targetRgb = st.rgb;
+            var cur = this._curRgb;
+            if (cur.r !== targetRgb.r || cur.g !== targetRgb.g ||
+                    cur.b !== targetRgb.b) {
+                cur.r += (targetRgb.r - cur.r) * COLOR_LERP_SPD;
+                cur.g += (targetRgb.g - cur.g) * COLOR_LERP_SPD;
+                cur.b += (targetRgb.b - cur.b) * COLOR_LERP_SPD;
+                if (Math.abs(targetRgb.r - cur.r) < 0.5 &&
+                        Math.abs(targetRgb.g - cur.g) < 0.5 &&
+                        Math.abs(targetRgb.b - cur.b) < 0.5) {
+                    cur.r = targetRgb.r;
+                    cur.g = targetRgb.g;
+                    cur.b = targetRgb.b;
+                }
+            }
 
             applyElementSnake(this._selectionBorder, entry, this._curRgb);
             var cols = this._activeCols || CELL_COLS;
@@ -1264,7 +1472,12 @@
             var left = cx - cw * 0.5;
             var top = cy - ch * 0.5;
             if (localX >= left && localX <= left + cw && localY >= top && localY <= top + ch) {
-                return { slot: slot, index: entryIdx, entry: this._entries[entryIdx], cell: cell };
+                if (!this._hitScratch) this._hitScratch = {};
+                this._hitScratch.slot = slot;
+                this._hitScratch.index = entryIdx;
+                this._hitScratch.entry = this._entries[entryIdx];
+                this._hitScratch.cell = cell;
+                return this._hitScratch;
             }
         }
         return null;
@@ -1286,32 +1499,64 @@
             return;
         }
         var pos = this._getCursorXY();
-        var hit = this._hitTestAt(pos.x, pos.y);
+        var px = pos.x, py = pos.y;
+        // C2: stationary cursor + unchanged layout/selection
+        // reuses the last hit; dwell tick still advances below.
+        if (this._hoverEntry && px === this._tooltipPosX &&
+                py === this._tooltipPosY &&
+                this._hoverRootX === this._root.x &&
+                this._hoverRootY === this._root.y &&
+                this._hoverScrollRow === this._scrollRow &&
+                this._hoverEntries === this._entries) {
+            if (this._hoverText == null) {
+                this._hoverText =
+                    this._formatTooltipText(this._hoverEntry);
+            }
+            this._tooltipSpr.updateHover(this._hoverIndex,
+                this._hoverText, px, py);
+            return;
+        }
+        var hit = this._hitTestAt(px, py);
         if (!hit || !hit.entry) {
             this._hoverKey = '';
             this._hoverEntry = null;
+            this._tooltipPosX = px;
+            this._tooltipPosY = py;
             this._resetHoverTooltip();
             return;
         }
-        var key = hit.entry.type + '_' + hit.entry.id + '_' + hit.index;
-        if (key !== this._hoverKey) {
-            this._hoverKey = key;
+        if (hit.entry !== this._hoverEntry ||
+                hit.index !== this._hoverIndex) {
             this._hoverEntry = hit.entry;
-            this._tooltipPosX = pos.x;
-            this._tooltipPosY = pos.y;
+            this._hoverIndex = hit.index;
+            this._hoverKey = hit.index;
+            this._hoverText = null;
+            this._tooltipPosX = px;
+            this._tooltipPosY = py;
+            this._hoverRootX = this._root.x;
+            this._hoverRootY = this._root.y;
+            this._hoverScrollRow = this._scrollRow;
+            this._hoverEntries = this._entries;
             this._resetHoverTooltip();
             return;
         }
         // Dwell requires a stationary cursor, as before: any move
         // restarts the core tooltip delay.
-        if (pos.x !== this._tooltipPosX || pos.y !== this._tooltipPosY) {
-            this._tooltipPosX = pos.x;
-            this._tooltipPosY = pos.y;
+        if (px !== this._tooltipPosX || py !== this._tooltipPosY) {
+            this._tooltipPosX = px;
+            this._tooltipPosY = py;
+            this._hoverRootX = this._root.x;
+            this._hoverRootY = this._root.y;
+            this._hoverScrollRow = this._scrollRow;
+            this._hoverEntries = this._entries;
             this._resetHoverTooltip();
             return;
         }
-        this._tooltipSpr.updateHover(key,
-            this._formatTooltipText(this._hoverEntry), pos.x, pos.y);
+        if (this._hoverText == null) {
+            this._hoverText = this._formatTooltipText(this._hoverEntry);
+        }
+        this._tooltipSpr.updateHover(this._hoverIndex,
+            this._hoverText, px, py);
     };
 
     Sprite_BattleSubMenu.prototype._updateInput = function() {
@@ -1343,7 +1588,11 @@
             this._lastMouseX = mx;
             this._lastMouseY = my;
 
-            var hit = this._hitTestAt(mx, my);
+            // C3: hit test only on mouse move or click; a
+            // stationary cursor cannot change selection.
+            var triggered = TouchInput.isTriggered();
+            var hit = (moved || triggered) ?
+                this._hitTestAt(mx, my) : null;
             if (moved && hit && hit.index !== this._index) {
                 this._index = hit.index;
                 DC.audio.hover();
@@ -1352,7 +1601,7 @@
                 this._refreshElementBadge(false);
             }
 
-            if (TouchInput.isTriggered() && this._entries.length > 0) {
+            if (triggered && this._entries.length > 0) {
                 this._resetHoverTooltip();
                 if (TouchInput._triggered !== undefined) TouchInput._triggered = false;
                 if (TouchInput._released !== undefined) TouchInput._released = false;
@@ -1448,8 +1697,20 @@
         }
         this._applyOpenProgress(this._openProgress);
 
-        this._curMainW += (this._targetMainW - this._curMainW) * WINDOW_RESIZE_SPEED;
-        this._curMainH += (this._targetMainH - this._curMainH) * WINDOW_RESIZE_SPEED;
+        if (this._curMainW !== this._targetMainW) {
+            this._curMainW += (this._targetMainW - this._curMainW) *
+                WINDOW_RESIZE_SPEED;
+            if (Math.abs(this._targetMainW - this._curMainW) < 0.5) {
+                this._curMainW = this._targetMainW;
+            }
+        }
+        if (this._curMainH !== this._targetMainH) {
+            this._curMainH += (this._targetMainH - this._curMainH) *
+                WINDOW_RESIZE_SPEED;
+            if (Math.abs(this._targetMainH - this._curMainH) < 0.5) {
+                this._curMainH = this._targetMainH;
+            }
+        }
 
         this._refreshElementBadge(false);
         this._applyLayoutPositions(1.0);
@@ -1559,6 +1820,22 @@
             scene._subMenuGrayProgress = Math.max(0, scene._subMenuGrayProgress - 1 / 12);
         }
         var progress = scene._subMenuGrayProgress;
+        // C3 settled pre-exit: progress pinned at the active
+        // endpoint and that amount already applied at this size.
+        // Canvas fallback with amount > 0 still walks (below),
+        // preserving the rebuilt-descendant tone fix.
+        var settledAmount = active && progress >= 1 ? 1 :
+            (!active && progress <= 0 ? 0 : -1);
+        var webgl = !!(window.PIXI && PIXI.ColorMatrixFilter &&
+            Graphics.isWebGL && Graphics.isWebGL());
+        if (settledAmount >= 0 &&
+                scene._subMenuGrayAppliedAmount === settledAmount &&
+                scene._subMenuGrayAppliedW === Graphics.width &&
+                scene._subMenuGrayAppliedH === Graphics.height &&
+                (webgl || settledAmount <= 0.001)) {
+            scene._subMenuGrayAmount = settledAmount;
+            return;
+        }
         var amount = active ? DC.motion.easeOutCubic(progress)
             : DC.motion.easeInCubic(progress);
         scene._subMenuGrayAmount = amount;
@@ -1566,8 +1843,6 @@
         // WebGL root filters cover rebuilt descendants automatically;
         // canvas tone fallback must keep walking while amount > 0 so
         // rebuilt sprites receive the tone.
-        var webgl = !!(window.PIXI && PIXI.ColorMatrixFilter &&
-            Graphics.isWebGL && Graphics.isWebGL());
         if (scene._subMenuGrayAppliedAmount === amount &&
                 scene._subMenuGrayAppliedW === Graphics.width &&
                 scene._subMenuGrayAppliedH === Graphics.height &&

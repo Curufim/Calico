@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.9.5 Battle UI: TP gauge, integrated actor plates, boss HP gauge, announcement banner, combo counter, diamond action menu, hover tooltips, and ally highlight/dimming.
+ * @plugindesc v1.9.6 Battle UI: TP gauge, integrated actor plates, boss HP gauge, announcement banner, combo counter, diamond action menu, hover tooltips, and ally highlight/dimming.
  * @author
  *
  * @param Ally Ready SE
@@ -874,12 +874,82 @@
         this._displayRatio = 0;
         this._trailRatio = 0;
         this._trailHoldTimer = 0;
-        this._drawKey = '';
+        // S24 item 13 scalar dirty fields: the static base/top
+        // layers redraw only when fill/trail/segment values
+        // change; shimmer and segment pulse are moving clipped
+        // overlays updated on the former 2-frame bucket, so no
+        // 880x11 canvas redraws or texture uploads occur while
+        // TP merely shimmers.
+        this._baseFillW = -1;
+        this._baseTrailW = -1;
+        this._topFillW = -1;
+        this._topSegLevel = -1;
+        this._maskFillW = -1;
+        this._lastPhaseBucket = -1;
+        this._lastSparkFrame = -2;
+        this._fillWidth = 0;
 
         this._gaugeSprite = new Sprite(new Bitmap(TP_BAR_W, TP_BAR_H));
         this._gaugeSprite.x = 0;
         this._gaugeSprite.y = 0;
         this.addChild(this._gaugeSprite);
+
+        // Segment rarity pulse: solid overlay, alpha carries the
+        // former rgba pulse value; frame width carries the
+        // completed-segment span (its right edge sits under the
+        // segment divider drawn in the top layer).
+        var pulseBmp = new Bitmap(TP_BAR_W, TP_BAR_H);
+        pulseBmp.fillRect(0, 0, TP_BAR_W, TP_BAR_H, '#fef4e2');
+        this._pulseSprite = new Sprite(pulseBmp);
+        this._pulseSprite.visible = false;
+        this.addChild(this._pulseSprite);
+
+        // Shimmer: pre-rendered diagonal band pattern one period
+        // wider than the bar; the sprite translates by the
+        // bucketed shimmer phase instead of redrawing bands.
+        var shimmerBmp = new Bitmap(TP_BAR_W + 72, TP_BAR_H);
+        var sctx = shimmerBmp._context;
+        sctx.save();
+        sctx.fillStyle = 'rgba(244,244,244,0.16)';
+        for (var sx0 = 0; sx0 < TP_BAR_W + 72; sx0 += 72) {
+            sctx.beginPath();
+            sctx.moveTo(sx0, TP_BAR_H);
+            sctx.lineTo(sx0 + 10, 0);
+            sctx.lineTo(sx0 + 26, 0);
+            sctx.lineTo(sx0 + 16, TP_BAR_H);
+            sctx.closePath();
+            sctx.fill();
+        }
+        sctx.restore();
+        shimmerBmp._setDirty();
+        this._shimmerSprite = new Sprite(shimmerBmp);
+        this._shimmerSprite.x = -72;
+        this._shimmerSprite.visible = false;
+        this.addChild(this._shimmerSprite);
+
+        // Fill-path clip shared by pulse + shimmer, rebuilt only
+        // when the fill width changes. The mask graphics must be
+        // in the display tree for its transform to track.
+        this._fillMask = (typeof PIXI !== 'undefined' &&
+            PIXI.Graphics) ? new PIXI.Graphics() : null;
+        if (this._fillMask) {
+            this.addChild(this._fillMask);
+            this._pulseSprite.mask = this._fillMask;
+            this._shimmerSprite.mask = this._fillMask;
+        }
+
+        // Static top layer: specular line, dividers, diamonds,
+        // outlines -- above pulse/shimmer exactly as the former
+        // single-canvas draw order.
+        this._gaugeTopSprite = new Sprite(
+            new Bitmap(TP_BAR_W, TP_BAR_H));
+        this.addChild(this._gaugeTopSprite);
+
+        // Segment-complete sparks on their own small overlay,
+        // redrawn only while the 20f animation runs.
+        this._sparkSprite = new Sprite(new Bitmap(96, TP_BAR_H));
+        this._sparkSprite.visible = false;
+        this.addChild(this._sparkSprite);
 
         this.refresh();
         this._displayRatio = this._currentRatio;
@@ -889,13 +959,15 @@
 
     Window_TPGauge.prototype.update = function() {
         Window_Base.prototype.update.call(this);
-        this.visible = true;
-        this.alpha = 1;
+        if (this.alpha !== 1) this.alpha = 1;
 
         var hudAlpha = updateHudRevealAlpha();
-        this.visible = hudAlpha > 0;
-        this.opacity = 0;
-        this.contentsOpacity = hudAlpha;
+        var hudVisible = hudAlpha > 0;
+        if (this.visible !== hudVisible) this.visible = hudVisible;
+        if (this.opacity !== 0) this.opacity = 0;
+        if (this.contentsOpacity !== hudAlpha) {
+            this.contentsOpacity = hudAlpha;
+        }
         if (!this.visible) return;
 
         var partyTp = requireBattlePresentationSelector().partyTp();
@@ -945,8 +1017,10 @@
             var t = this._animFrame / this._animDuration;
             shakeX = Math.sin(this._animFrame * 0.7) * 3 * (1 - t);
         }
-        this.x = Math.floor((screenWidth() - TP_BAR_W) / 2) + shakeX;
-        this.y = TP_TOP_MARGIN;
+        var gaugeX = Math.floor((screenWidth() - TP_BAR_W) / 2) +
+            shakeX;
+        if (this.x !== gaugeX) this.x = gaugeX;
+        if (this.y !== TP_TOP_MARGIN) this.y = TP_TOP_MARGIN;
 
         this._drawGauge(false);
     };
@@ -983,20 +1057,86 @@
         ctx.closePath();
     };
 
+    // Layered gauge (S24 item 13). Draw order and sampled
+    // values are identical to the former single-canvas redraw:
+    // base (track/trail/banded fill) -> segment pulse ->
+    // shimmer -> top (specular/dividers/diamonds/outlines) ->
+    // sparks. Base/top/mask rebuild only on value change;
+    // pulse alpha and shimmer x advance on the same 2-frame
+    // bucket the former redraw used, reading the same
+    // _pulseFrame/_shimmerX samples.
     Window_TPGauge.prototype._drawGauge = function(force) {
         if (!this._gaugeSprite || !this._gaugeSprite.bitmap) return;
         var fillW = Math.floor((TP_BAR_W - 5) * this._displayRatio);
         var trailW = Math.floor((TP_BAR_W - 5) * this._trailRatio);
         var segLevel = this._lastSegmentLevel;
-        // Shimmer/pulse advance in 2-frame buckets; everything else
-        // redraws only on change.
-        var phaseBucket = Math.floor(this._pulseFrame / 2);
-        var key = fillW + '|' + trailW + '|' + segLevel + '|' +
-            (fillW > 0 ? phaseBucket : 0) + '|' + this._animFrame;
-        if (!force && key === this._drawKey) return;
-        this._drawKey = key;
         this._fillWidth = fillW;
 
+        var baseDirty = force || fillW !== this._baseFillW ||
+            trailW !== this._baseTrailW;
+        if (baseDirty) {
+            this._baseFillW = fillW;
+            this._baseTrailW = trailW;
+            this._drawGaugeBase(fillW, trailW);
+        }
+        if (force || fillW !== this._maskFillW) {
+            this._maskFillW = fillW;
+            this._rebuildFillMask(fillW);
+        }
+        if (force || fillW !== this._topFillW ||
+                segLevel !== this._topSegLevel) {
+            this._topFillW = fillW;
+            this._topSegLevel = segLevel;
+            this._drawGaugeTop(fillW, segLevel);
+        }
+
+        // Pulse/shimmer overlays: visibility is value-driven;
+        // phase syncs on bucket change and on any value change
+        // (the former redraw sampled current phase then too).
+        var pulseVisible = segLevel > 0 && fillW > 0;
+        if (this._pulseSprite.visible !== pulseVisible) {
+            this._pulseSprite.visible = pulseVisible;
+        }
+        var shimmerVisible = fillW > 0;
+        if (this._shimmerSprite.visible !== shimmerVisible) {
+            this._shimmerSprite.visible = shimmerVisible;
+        }
+        var phaseBucket = Math.floor(this._pulseFrame / 2);
+        if (force || baseDirty || segLevel !== this._phaseSegLevel ||
+                (fillW > 0 && phaseBucket !== this._lastPhaseBucket)) {
+            this._lastPhaseBucket = phaseBucket;
+            this._phaseSegLevel = segLevel;
+            if (pulseVisible) {
+                var pulse = 0.10 + 0.08 *
+                    (Math.sin(this._pulseFrame * 0.09) + 1) * 0.5;
+                this._pulseSprite.alpha = pulse;
+                this._pulseSprite.setFrame(0, 0,
+                    Math.floor((TP_BAR_W / 3) * segLevel), TP_BAR_H);
+            }
+            if (shimmerVisible) {
+                this._shimmerSprite.x = -72 + this._shimmerX;
+            }
+        }
+
+        // Sparks overlay redraws only on animation frames.
+        if (this._animFrame !== this._lastSparkFrame) {
+            this._lastSparkFrame = this._animFrame;
+            this._drawSparks();
+        }
+    };
+
+    Window_TPGauge.prototype._rebuildFillMask = function(fillW) {
+        if (!this._fillMask) return;
+        var mask = this._fillMask;
+        mask.clear();
+        if (fillW <= 0) return;
+        mask.beginFill(0xffffff, 1);
+        mask.drawPolygon([4, 1, fillW + 4, 1,
+            Math.max(0, fillW), TP_BAR_H - 1, 0, TP_BAR_H - 1]);
+        mask.endFill();
+    };
+
+    Window_TPGauge.prototype._drawGaugeBase = function(fillW, trailW) {
         var bmp = this._gaugeSprite.bitmap;
         var ctx = bmp._context;
         bmp.clear();
@@ -1027,6 +1167,8 @@
         }
 
         // Banded gold fill, same band proportions as HP/MP/action.
+        // Segment pulse, shimmer and specular ride in overlays /
+        // the top layer (see _drawGauge).
         if (fillW > 0) {
             this._fillPath(ctx, fillW + 4);
             ctx.save();
@@ -1037,25 +1179,25 @@
             ctx.fillRect(0, 0, TP_BAR_W, Math.max(2, Math.floor(TP_BAR_H * 0.34)));
             ctx.fillStyle = TP_PALETTE[2];
             ctx.fillRect(0, TP_BAR_H - Math.max(2, Math.floor(TP_BAR_H * 0.28)), TP_BAR_W, TP_BAR_H);
-            // Completed segments carry a slow rarity pulse.
-            if (segLevel > 0) {
-                var pulse = 0.10 + 0.08 * (Math.sin(this._pulseFrame * 0.09) + 1) * 0.5;
-                ctx.fillStyle = 'rgba(254,244,226,' + pulse.toFixed(3) + ')';
-                ctx.fillRect(0, 0, (TP_BAR_W / 3) * segLevel, TP_BAR_H);
-            }
-            // Procedural flow: diagonal shimmer bands replacing the
-            // old flowshader pattern scroll.
-            ctx.fillStyle = 'rgba(244,244,244,0.16)';
-            for (var sx = -72 + this._shimmerX; sx < fillW + 4; sx += 72) {
-                ctx.beginPath();
-                ctx.moveTo(sx, TP_BAR_H);
-                ctx.lineTo(sx + 10, 0);
-                ctx.lineTo(sx + 26, 0);
-                ctx.lineTo(sx + 16, TP_BAR_H);
-                ctx.closePath();
-                ctx.fill();
-            }
-            // Specular line, brighter than the other gauges.
+            ctx.restore();
+        }
+
+        ctx.restore();
+        bmp._setDirty();
+    };
+
+    Window_TPGauge.prototype._drawGaugeTop = function(fillW, segLevel) {
+        var bmp = this._gaugeTopSprite.bitmap;
+        var ctx = bmp._context;
+        bmp.clear();
+        ctx.save();
+
+        // Specular line, brighter than the other gauges; drawn
+        // over the shimmer overlay as in the former order.
+        if (fillW > 0) {
+            this._fillPath(ctx, fillW + 4);
+            ctx.save();
+            ctx.clip();
             ctx.fillStyle = 'rgba(244,244,244,0.90)';
             ctx.fillRect(0, 2, fillW + 4, 1);
             ctx.restore();
@@ -1093,24 +1235,40 @@
         ctx.lineTo(TP_BAR_W - 1.5, 1.5);
         ctx.stroke();
 
-        // Segment-complete sparks, retained from the sprite version.
-        if (this._animFrame >= 0) {
-            var alpha = 1 - (this._animFrame / this._animDuration);
-            var doneSeg = Math.max(1, Math.min(3, this._lastNewSegment)) - 1;
-            var sparkX = (TP_BAR_W / 3) * (doneSeg + 0.5);
-            for (var i = 0; i < this._sparks.length; i++) {
-                var sp = this._sparks[i];
-                var px = sparkX + sp.x + Math.sin(this._animFrame * 0.4 + sp.phase) * 6;
-                var py = TP_BAR_H * 0.5 + sp.y * 0.25 + sp.vy * this._animFrame;
-                ctx.fillStyle = 'rgba(251,216,154,' + alpha + ')';
-                ctx.beginPath();
-                ctx.arc(px, py, sp.size, 0, Math.PI * 2);
-                ctx.fill();
-            }
-        }
-
         ctx.restore();
         bmp._setDirty();
+    };
+
+    Window_TPGauge.prototype._drawSparks = function() {
+        var spr = this._sparkSprite;
+        if (this._animFrame < 0) {
+            if (spr.visible) spr.visible = false;
+            return;
+        }
+        var doneSeg = Math.max(1, Math.min(3, this._lastNewSegment)) - 1;
+        var sparkX = (TP_BAR_W / 3) * (doneSeg + 0.5);
+        spr.x = Math.round(sparkX - 48);
+        spr.y = 0;
+        var bmp = spr.bitmap;
+        var ctx = bmp._context;
+        bmp.clear();
+        ctx.save();
+        var alpha = 1 - (this._animFrame / this._animDuration);
+        ctx.fillStyle = 'rgba(251,216,154,' + alpha + ')';
+        for (var i = 0; i < this._sparks.length; i++) {
+            var sp = this._sparks[i];
+            var px = sparkX + sp.x +
+                Math.sin(this._animFrame * 0.4 + sp.phase) * 6 -
+                spr.x;
+            var py = TP_BAR_H * 0.5 + sp.y * 0.25 +
+                sp.vy * this._animFrame;
+            ctx.beginPath();
+            ctx.arc(px, py, sp.size, 0, Math.PI * 2);
+            ctx.fill();
+        }
+        ctx.restore();
+        bmp._setDirty();
+        spr.visible = true;
     };
 
     Window_TPGauge.prototype._drawSegmentDiamond = function(ctx, cx, filled) {
@@ -1221,11 +1379,15 @@
         this._entrance = 0;
         this._entranceFrame = 0;
         this._entranceSePlayed = false;
-        if (this._entranceFxSprite) {
+        // Called every frame while no boss / unsettled: clear
+        // the FX canvas only when it actually holds a frame.
+        if (this._entranceFxSprite && this._entranceFxSprite.visible) {
             this._entranceFxSprite.visible = false;
             this._entranceFxSprite.bitmap.clear();
             this._entranceFxSprite.bitmap._setDirty();
         }
+        this._fallbackClipW = -1;
+        this._fallbackFillRight = -1;
     };
 
     Sprite_BossHpGauge.prototype._refreshText = function(bossFacts) {
@@ -1267,7 +1429,7 @@
         var boss = bossFacts.battler;
         var hudAlpha = updateHudRevealAlpha();
         if (!boss) {
-            this.visible = false;
+            if (this.visible) this.visible = false;
             this._boss = null;
             this._resetEntrance();
             return;
@@ -1288,7 +1450,7 @@
         var settled = hudAlpha >= 255 && !transitionActive &&
             bossFacts.revealReady;
         if (!settled) {
-            this.visible = false;
+            if (this.visible) this.visible = false;
             this._resetEntrance();
             return;
         }
@@ -1331,9 +1493,10 @@
         // (S13). The gauge now holds its settled integer y for
         // the whole 5s reveal; frame/sweep/name staging above
         // is unchanged.
-        this.visible = true;
-        this.opacity = hudAlpha;
-        this.y = TP_TOP_MARGIN + TP_BAR_H + 2;
+        if (!this.visible) this.visible = true;
+        if (this.opacity !== hudAlpha) this.opacity = hudAlpha;
+        var bossGaugeY = TP_TOP_MARGIN + TP_BAR_H + 2;
+        if (this.y !== bossGaugeY) this.y = bossGaugeY;
 
         var target = bossFacts.hpRatio;
         var prev = this._displayRatio;
@@ -1379,23 +1542,33 @@
             BOSS_HP_EMPTY_BMP.width >= 816 && BOSS_HP_FULL_BMP &&
             BOSS_HP_FULL_BMP.isReady() && BOSS_HP_FULL_BMP.width >= 816;
         if (!bitmapsReady && clipW > 0) {
-            var fbmp = this._fallbackSprite.bitmap;
-            var fctx = fbmp._context;
-            fbmp.clear();
-            fctx.save();
-            fctx.fillStyle = '#262b44';
-            fctx.fillRect(clipLeft, 0, clipW, 15);
-            if (fillRight > clipLeft) {
-                fctx.fillStyle = '#b82c46';
-                fctx.fillRect(clipLeft, 5, fillRight - clipLeft, 5);
+            // Fallback canvas redraws only when its geometry
+            // changes (entrance sweep / fill step), not per
+            // frame while settled (C4).
+            if (clipW !== this._fallbackClipW ||
+                    fillRight !== this._fallbackFillRight) {
+                this._fallbackClipW = clipW;
+                this._fallbackFillRight = fillRight;
+                var fbmp = this._fallbackSprite.bitmap;
+                var fctx = fbmp._context;
+                fbmp.clear();
+                fctx.save();
+                fctx.fillStyle = '#262b44';
+                fctx.fillRect(clipLeft, 0, clipW, 15);
+                if (fillRight > clipLeft) {
+                    fctx.fillStyle = '#b82c46';
+                    fctx.fillRect(clipLeft, 5, fillRight - clipLeft, 5);
+                }
+                fctx.strokeStyle = '#5c3021';
+                fctx.lineWidth = 2;
+                fctx.strokeRect(clipLeft + 1, 1, Math.max(0, clipW - 2), 13);
+                fctx.restore();
+                fbmp._setDirty();
             }
-            fctx.strokeStyle = '#5c3021';
-            fctx.lineWidth = 2;
-            fctx.strokeRect(clipLeft + 1, 1, Math.max(0, clipW - 2), 13);
-            fctx.restore();
-            fbmp._setDirty();
-            this._fallbackSprite.visible = true;
-        } else {
+            if (!this._fallbackSprite.visible) {
+                this._fallbackSprite.visible = true;
+            }
+        } else if (this._fallbackSprite.visible) {
             this._fallbackSprite.visible = false;
         }
         this._refreshText(bossFacts);
@@ -1407,7 +1580,7 @@
         // are distinct and retained. ??/?? is always beside the
         // name, superseding the hover/target-only doto display;
         // exact boss HP stays hidden.
-        this.opacity = hudAlpha;
+        if (this.opacity !== hudAlpha) this.opacity = hudAlpha;
         if (bossSprite) {
             var groupW = this._nameTextW + BOSS_NAME_NUMERIC_GAP +
                 this._numericTextW;
@@ -1903,14 +2076,51 @@
 
     };
 
+    // Speed-state tints parsed once (item 38): _applyActionTint
+    // formerly re-parsed hex strings and rewrote tints on every
+    // frame for every action gauge.
+    var ACTION_SPEED_TINTS = {
+        normal: hexToTint(ACTION_SPEED_PALETTES.normal[1]),
+        haste: hexToTint(ACTION_SPEED_PALETTES.haste[1]),
+        slow: hexToTint(ACTION_SPEED_PALETTES.slow[1])
+    };
+    // Solid segment bitmaps cached by color (DoctrineCore
+    // lookup avoided per frame; assignment identity-guarded).
+    var _segmentSolidCache = {};
+    function segmentSolid(color) {
+        if (!_segmentSolidCache[color]) {
+            _segmentSolidCache[color] =
+                DoctrineCore.gauge.solid(color);
+        }
+        return _segmentSolidCache[color];
+    }
+    function assignBitmapIfChanged(sprite, bmp) {
+        if (sprite.bitmap !== bmp) sprite.bitmap = bmp;
+    }
+
     Sprite_AllyBar.prototype._applyActionTint = function() {
         if (this._kind !== 'action') return;
-        var tint = hexToTint(ACTION_SPEED_PALETTES[this._speedState][1]);
-        var prevTint = hexToTint(
-            ACTION_SPEED_PALETTES[this._prevSpeedState][1]);
-        this._bgSprite.tint = 0xffffff;
-        this._fillSprite.tint = tint;
-        this._trailSprite.tint = this._speedTransition > 0 ? prevTint : tint;
+        var transitioning = this._speedTransition > 0;
+        if (this._appliedTintState === this._speedState &&
+                this._appliedPrevTintState === this._prevSpeedState &&
+                this._appliedTintTransition === transitioning) {
+            return;
+        }
+        this._appliedTintState = this._speedState;
+        this._appliedPrevTintState = this._prevSpeedState;
+        this._appliedTintTransition = transitioning;
+        var tint = ACTION_SPEED_TINTS[this._speedState];
+        var prevTint = ACTION_SPEED_TINTS[this._prevSpeedState];
+        if (this._bgSprite.tint !== 0xffffff) {
+            this._bgSprite.tint = 0xffffff;
+        }
+        if (this._fillSprite.tint !== tint) {
+            this._fillSprite.tint = tint;
+        }
+        var trailTint = transitioning ? prevTint : tint;
+        if (this._trailSprite.tint !== trailTint) {
+            this._trailSprite.tint = trailTint;
+        }
     };
 
     Sprite_AllyBar.prototype.setPreview = function(deltaRatio, frames) {
@@ -1950,7 +2160,7 @@
         var b = Math.max(0, Math.min(1, Math.max(fromRatio, toRatio)));
         var x = Math.round(a * this._barW);
         var w = Math.max(0, Math.round((b - a) * this._barW));
-        sprite.bitmap = mask;
+        assignBitmapIfChanged(sprite, mask);
         sprite.setFrame(x, 0, w, this._barH);
         sprite.x = x;
         sprite.y = 0;
@@ -2011,10 +2221,16 @@
 
         // Horizontal clipping of the full sprite at display ratio.
         var fillW = Math.round(this._barW * this._displayRatio);
+        // setFrame no-ops on same frame in MV core; visible and
+        // opacity writes are guarded here (item 38).
         if (fillW > 0) {
             this._fillSprite.setFrame(0, 0, fillW, this._barH);
-            this._fillSprite.visible = true;
-        } else this._fillSprite.visible = false;
+            if (!this._fillSprite.visible) {
+                this._fillSprite.visible = true;
+            }
+        } else if (this._fillSprite.visible) {
+            this._fillSprite.visible = false;
+        }
 
         var trailW = Math.round(this._barW * this._trailRatio);
         this._speedBlend = 1;
@@ -2027,13 +2243,25 @@
             this._trailSprite.visible = fillW > 0;
             this._fillSprite.opacity = Math.round(255 * blend);
         } else if (trailW > fillW && this._kind !== 'action') {
-            this._trailSprite.opacity = BAR_TRAIL_OPACITY;
+            if (this._trailSprite.opacity !== BAR_TRAIL_OPACITY) {
+                this._trailSprite.opacity = BAR_TRAIL_OPACITY;
+            }
             this._trailSprite.setFrame(0, 0, trailW, this._barH);
-            this._trailSprite.visible = true;
-            this._fillSprite.opacity = 255;
+            if (!this._trailSprite.visible) {
+                this._trailSprite.visible = true;
+            }
+            // Low-HP pulse below overrides this same frame.
+            if (this._fillSprite.opacity !== 255) {
+                this._fillSprite.opacity = 255;
+            }
         } else {
-            this._trailSprite.visible = false;
-            this._fillSprite.opacity = 255;
+            if (this._trailSprite.visible) {
+                this._trailSprite.visible = false;
+            }
+            if (this._fillSprite.opacity !== 255 &&
+                    this._kind === 'action') {
+                this._fillSprite.opacity = 255;
+            }
         }
         this._applyActionTint();
 
@@ -2047,14 +2275,19 @@
                         ? 'rgba(167,245,194,0.82)'
                         : 'rgba(244,244,244,0.72)');
             } else {
-                this._previewSprite.bitmap = DoctrineCore.gauge.solid(
-                    this._previewDelta > 0 ? 'rgba(167,245,194,0.82)' :
-                    'rgba(244,244,244,0.72)');
+                assignBitmapIfChanged(this._previewSprite,
+                    segmentSolid(this._previewDelta > 0 ?
+                        'rgba(167,245,194,0.82)' :
+                        'rgba(244,244,244,0.72)'));
                 this._placeSegment(this._previewSprite, targetRatio,
                     previewTo, 2);
             }
-            this._previewSprite.opacity = 255;
-        } else this._previewSprite.visible = false;
+            if (this._previewSprite.opacity !== 255) {
+                this._previewSprite.opacity = 255;
+            }
+        } else if (this._previewSprite.visible) {
+            this._previewSprite.visible = false;
+        }
 
         if (this._impactTimer > 0) {
             this._impactTimer--;
@@ -2066,7 +2299,9 @@
                     this._impactFrom, 2);
             }
             this._impactSprite.opacity = Math.round(255 * this._impactTimer / 12);
-        } else this._impactSprite.visible = false;
+        } else if (this._impactSprite.visible) {
+            this._impactSprite.visible = false;
+        }
 
         if (this._gainTimer > 0) {
             this._gainTimer--;
@@ -2077,18 +2312,23 @@
             } else {
                 this._placeSegment(this._gainSprite,
                     Math.max(0, gainEdge - 0.018), gainEdge, 1);
-                this._gainSprite.bitmap = DoctrineCore.gauge.solid(
-                    '#cef9dd');
+                assignBitmapIfChanged(this._gainSprite,
+                    segmentSolid('#cef9dd'));
             }
             this._gainSprite.opacity = Math.round(255 * this._gainTimer / 12);
-        } else this._gainSprite.visible = false;
+        } else if (this._gainSprite.visible) {
+            this._gainSprite.visible = false;
+        }
 
         if (this._ghostTimer > 0) {
             this._ghostTimer--;
             this._placeSegment(this._ghostSprite, this._ghostFrom, this._ghostTo, 1);
-            this._ghostSprite.bitmap = DoctrineCore.gauge.solid(ACTION_SPEED_PALETTES[this._speedState][0]);
+            assignBitmapIfChanged(this._ghostSprite,
+                segmentSolid(ACTION_SPEED_PALETTES[this._speedState][0]));
             this._ghostSprite.opacity = Math.round(180 * this._ghostTimer / 12);
-        } else this._ghostSprite.visible = false;
+        } else if (this._ghostSprite.visible) {
+            this._ghostSprite.visible = false;
+        }
 
         var lowHp = this._kind === 'hp' &&
             battlerPresentation(this._actor).lowHp;
@@ -2101,7 +2341,10 @@
             this._fillSprite.opacity = 255 - Math.round(LOW_HP_OPACITY_DELTA * wave);
         } else {
             this._pulseFrame = 0;
-            if (this._kind !== 'action') this._fillSprite.opacity = 255;
+            if (this._kind !== 'action' &&
+                    this._fillSprite.opacity !== 255) {
+                this._fillSprite.opacity = 255;
+            }
         }
 
         if (this._kind === 'action') {
@@ -2110,11 +2353,17 @@
             // glow removed (OP order 2027-01-01).
             var isFull = battlerPresentation(this._actor).ready;
             if (this._readyDiamond) {
-                this._readyDiamond.visible = isFull;
+                if (this._readyDiamond.visible !== isFull) {
+                    this._readyDiamond.visible = isFull;
+                }
                 var diamondScale = isFull && this._wasFull ? 1 :
                     1 + Math.sin(Graphics.frameCount * 0.35) * 0.12;
-                this._readyDiamond.scale.x = diamondScale;
-                this._readyDiamond.scale.y = diamondScale;
+                if (this._readyDiamond.scale.x !== diamondScale) {
+                    this._readyDiamond.scale.x = diamondScale;
+                }
+                if (this._readyDiamond.scale.y !== diamondScale) {
+                    this._readyDiamond.scale.y = diamondScale;
+                }
             }
             this._wasFull = isFull;
         }
@@ -2441,7 +2690,8 @@
         this._lastCharge = initialFacts.charge;
         this._reactionTimer = 0;
         this._reactionKind = '';
-        this._stateKey = '';
+        this._overlayTargeted = null;
+        this._overlayDead = null;
         this._hudActive = false;
         this._hudTargeted = false;
         this._hudQueueRank = 0;
@@ -2575,10 +2825,25 @@
         if (!actor) return;
         var portraitReady = portraitBitmapReady(this._portraitBmp);
         if (portraitReady) {
-            this._faceSprite.bitmap = this._portraitBmp;
-            this._faceSprite.setFrame(0, 0, this._portraitBmp.width, this._portraitBmp.height);
-            this._faceSprite.visible = true;
-        } else this._faceSprite.visible = false;
+            // Bitmap/frame assignment only on change (item 38);
+            // the bitmap object is fixed per portrait, so this
+            // fires once when the sheet finishes loading.
+            if (this._faceSprite.bitmap !== this._portraitBmp) {
+                this._faceSprite.bitmap = this._portraitBmp;
+            }
+            if (this._faceFrameW !== this._portraitBmp.width ||
+                    this._faceFrameH !== this._portraitBmp.height) {
+                this._faceFrameW = this._portraitBmp.width;
+                this._faceFrameH = this._portraitBmp.height;
+                this._faceSprite.setFrame(0, 0,
+                    this._faceFrameW, this._faceFrameH);
+            }
+            if (!this._faceSprite.visible) {
+                this._faceSprite.visible = true;
+            }
+        } else if (this._faceSprite.visible) {
+            this._faceSprite.visible = false;
+        }
 
         var actorFacts = battlerPresentation(actor);
         var dead = actorFacts.dead;
@@ -2599,11 +2864,22 @@
                 this._hurtBlend - 1 / HURT_PORTRAIT_FADE_FRAMES);
         }
         if (hurtReady && this._hurtBlend > 0) {
-            this._hurtFaceSprite.bitmap = this._hurtPortraitBmp;
-            this._hurtFaceSprite.setFrame(0, 0,
-                this._hurtPortraitBmp.width, this._hurtPortraitBmp.height);
-            this._hurtFaceSprite.visible = true;
-        } else {
+            if (this._hurtFaceSprite.bitmap !==
+                    this._hurtPortraitBmp) {
+                this._hurtFaceSprite.bitmap = this._hurtPortraitBmp;
+            }
+            if (this._hurtFrameW !== this._hurtPortraitBmp.width ||
+                    this._hurtFrameH !==
+                        this._hurtPortraitBmp.height) {
+                this._hurtFrameW = this._hurtPortraitBmp.width;
+                this._hurtFrameH = this._hurtPortraitBmp.height;
+                this._hurtFaceSprite.setFrame(0, 0,
+                    this._hurtFrameW, this._hurtFrameH);
+            }
+            if (!this._hurtFaceSprite.visible) {
+                this._hurtFaceSprite.visible = true;
+            }
+        } else if (this._hurtFaceSprite.visible) {
             this._hurtFaceSprite.visible = false;
         }
 
@@ -2631,16 +2907,34 @@
             else if (this._reactionKind === 'ready') offsetY = -1 * wave;
             this._reactionTimer--;
         }
-        this._frameSprite.x = Math.round(offsetX);
-        this._frameSprite.y = Math.round(offsetY);
-        this._faceSprite.x = Math.round((FRAME_W - PORTRAIT_W) / 2) +
-            PORTRAIT_OFFSET_X + Math.round(offsetX);
-        this._faceSprite.y = Math.round((FRAME_H - PORTRAIT_H) / 2) +
-            PORTRAIT_OFFSET_Y + Math.round(offsetY);
-        this._hurtFaceSprite.x = this._faceSprite.x;
-        this._hurtFaceSprite.y = this._faceSprite.y;
-        this._readyDiamond.x = FRAME_W / 2 + Math.round(offsetX);
-        this._readyDiamond.y = FRAME_H - 12 + Math.round(offsetY);
+        var roundOffsetX = Math.round(offsetX);
+        var roundOffsetY = Math.round(offsetY);
+        if (this._frameSprite.x !== roundOffsetX) {
+            this._frameSprite.x = roundOffsetX;
+        }
+        if (this._frameSprite.y !== roundOffsetY) {
+            this._frameSprite.y = roundOffsetY;
+        }
+        var faceX = Math.round((FRAME_W - PORTRAIT_W) / 2) +
+            PORTRAIT_OFFSET_X + roundOffsetX;
+        var faceY = Math.round((FRAME_H - PORTRAIT_H) / 2) +
+            PORTRAIT_OFFSET_Y + roundOffsetY;
+        if (this._faceSprite.x !== faceX) this._faceSprite.x = faceX;
+        if (this._faceSprite.y !== faceY) this._faceSprite.y = faceY;
+        if (this._hurtFaceSprite.x !== faceX) {
+            this._hurtFaceSprite.x = faceX;
+        }
+        if (this._hurtFaceSprite.y !== faceY) {
+            this._hurtFaceSprite.y = faceY;
+        }
+        var diamondX = FRAME_W / 2 + roundOffsetX;
+        var diamondY = FRAME_H - 12 + roundOffsetY;
+        if (this._readyDiamond.x !== diamondX) {
+            this._readyDiamond.x = diamondX;
+        }
+        if (this._readyDiamond.y !== diamondY) {
+            this._readyDiamond.y = diamondY;
+        }
 
         var faceTint = 0xffffff;
         var faceOpacity = 255;
@@ -2655,12 +2949,21 @@
             var channel = Math.round(105 + 95 * pulse);
             faceTint = (255 << 16) | (channel << 8) | channel;
         }
-        this._faceSprite.tint = faceTint;
-        this._faceSprite.opacity = faceOpacity;
-        this._hurtFaceSprite.tint = faceTint;
+        if (this._faceSprite.tint !== faceTint) {
+            this._faceSprite.tint = faceTint;
+        }
+        if (this._faceSprite.opacity !== faceOpacity) {
+            this._faceSprite.opacity = faceOpacity;
+        }
+        if (this._hurtFaceSprite.tint !== faceTint) {
+            this._hurtFaceSprite.tint = faceTint;
+        }
         var hurtEase = this._hurtBlend * this._hurtBlend *
             (3 - 2 * this._hurtBlend); // smoothstep, shared easing feel
-        this._hurtFaceSprite.opacity = Math.round(faceOpacity * hurtEase);
+        var hurtOpacity = Math.round(faceOpacity * hurtEase);
+        if (this._hurtFaceSprite.opacity !== hurtOpacity) {
+            this._hurtFaceSprite.opacity = hurtOpacity;
+        }
 
         // N48: the 24x24 queue numeral at container (-10,-10)
         // entirely covers this 12x12 diamond at portrait (0,0)
@@ -2671,20 +2974,29 @@
         // still keys on `ready` itself.
         var showReadyDiamond = ready &&
             !(this._hudQueueRank >= 1 && this._hudQueueRank <= 3);
-        this._readyDiamond.visible = showReadyDiamond;
+        if (this._readyDiamond.visible !== showReadyDiamond) {
+            this._readyDiamond.visible = showReadyDiamond;
+        }
         if (showReadyDiamond) {
             var scale = 1 + Math.sin(Graphics.frameCount * 0.3) * 0.1;
             this._readyDiamond.scale.x = scale;
             this._readyDiamond.scale.y = scale;
         }
 
-        this._guardBadge.visible = actorFacts.guarding && !dead;
+        var guardVisible = actorFacts.guarding && !dead;
+        if (this._guardBadge.visible !== guardVisible) {
+            this._guardBadge.visible = guardVisible;
+        }
 
-
-        var key = [this._hudActive, this._hudTargeted, lowHp, dead, ready,
-            Math.floor(Graphics.frameCount / 4)].join('|');
-        if (key !== this._stateKey) {
-            this._stateKey = key;
+        // Item 23: the overlay drawing depends only on
+        // targeted/dead. The former key carried a 4-frame
+        // bucket (plus unused active/lowHp/ready), redrawing
+        // the overlay canvas every 4 frames forever; it now
+        // redraws only when a drawn input changes.
+        if (this._hudTargeted !== this._overlayTargeted ||
+                dead !== this._overlayDead) {
+            this._overlayTargeted = this._hudTargeted;
+            this._overlayDead = dead;
             this._drawOverlay(this._hudActive, this._hudTargeted, lowHp, dead, ready);
         }
     };
@@ -2707,7 +3019,8 @@
         this._lastFull = {};
         this._rowHeight = PARTY_ROW_H;
         this._rowSprites = [];
-        this._lastStateSig = '';
+        this._rowActorIds = [-1, -1, -1];
+        this._rowActorCount = -1;
         this._highlightedActor = null;
         this._manualPreviews = [];
         if (this._windowBackSprite) this._windowBackSprite.visible = false;
@@ -2716,46 +3029,53 @@
         this.refresh();
     };
 
-    Window_PartyStatus.prototype._formationSignature =
-            function(members, partyFacts) {
-        var parts = [];
-        for (var i = 0; i < members.length && i < PARTY_MAX_MEMBERS; i++) {
-            if (partyFacts && partyFacts[i] &&
-                    partyFacts[i].battler === members[i]) {
-                parts.push(partyFacts[i].actorId);
-            } else {
-                parts.push(members[i] ?
-                    battlerPresentation(members[i]).actorId : 0);
-            }
+    // Scalar formation identity (S24 item 24): actor ids in a
+    // preallocated row, compared in place. The former string
+    // signature allocated an array + join every frame, and the
+    // former HP/MP/state signature forced refresh() -- which
+    // reset status-icon and queue dirty state -- on any HP/MP
+    // change. Each segment now dirties independently: bars and
+    // stars self-update, status icons and queue pips carry
+    // their own scalar dirty fields, formation rebuilds rows.
+    Window_PartyStatus.prototype._memberActorId =
+            function(members, partyFacts, i) {
+        if (partyFacts && partyFacts[i] &&
+                partyFacts[i].battler === members[i]) {
+            return partyFacts[i].actorId;
         }
-        return parts.join(',');
+        return members[i] ?
+            battlerPresentation(members[i]).actorId : 0;
+    };
+
+    Window_PartyStatus.prototype._storeFormation =
+            function(members, partyFacts) {
+        var count = Math.min(members.length, PARTY_MAX_MEMBERS);
+        this._rowActorCount = count;
+        for (var i = 0; i < PARTY_MAX_MEMBERS; i++) {
+            this._rowActorIds[i] = i < count ?
+                this._memberActorId(members, partyFacts, i) : -1;
+        }
     };
 
     Window_PartyStatus.prototype._reconcileRows =
             function(members, partyFacts) {
         members = members || formationMembers();
-        var signature = this._formationSignature(members, partyFacts);
-        if (signature === this._rowFormationSignature) return;
-        this._rowFormationSignature = signature;
+        var count = Math.min(members.length, PARTY_MAX_MEMBERS);
+        if (count === this._rowActorCount) {
+            var same = true;
+            for (var i = 0; i < count; i++) {
+                if (this._memberActorId(members, partyFacts, i) !==
+                        this._rowActorIds[i]) {
+                    same = false;
+                    break;
+                }
+            }
+            if (same) return;
+        }
         this._initRowSprites();
     };
 
     Window_PartyStatus.prototype.standardPadding = function() { return 4; };
-
-    Window_PartyStatus.prototype._computeStatusSignature =
-            function(partyFacts) {
-        var parts = [];
-        for (var i = 0; i < partyFacts.length &&
-                i < PARTY_MAX_MEMBERS; i++) {
-            var facts = partyFacts[i];
-            var st = facts.states.map(function(state) {
-                return state.id;
-            }).join(',');
-            parts.push(facts.actorId + ':' + facts.hp + '/' +
-                facts.mhp + ':' + facts.mp + '/' + facts.mmp + ':' + st);
-        }
-        return parts.join('|');
-    };
 
     Window_PartyStatus.prototype._initRowSprites = function() {
         for (var i = 0; i < this._rowSprites.length; i++) {
@@ -2905,10 +3225,14 @@
                 slideTo: 0,
                 slideFrame: PARTY_ACTIVE_SLIDE_FRAMES,
                 lastQueueRank: -1,
-                lastStatusKey: ''
+                lastStatusPage: -1,
+                lastStatusPageCount: -1,
+                lastStatusIcons: [-1, -1, -1, -1],
+                lastStatusIconLen: -1,
+                statusIconBmp: null
             });
         }
-        this._rowFormationSignature = this._formationSignature(members);
+        this._storeFormation(members);
     };
 
     Window_PartyStatus.prototype.previewGauge = function(actor, kind, delta, frames) {
@@ -2919,46 +3243,67 @@
 
     Window_PartyStatus.prototype._applyPreviews =
             function(scene, presentation) {
+        // Idle gate (item 24): no manual previews, no submenu
+        // cost preview, no target-selection preview means no
+        // work and no closure/filter allocation this frame.
+        var submenuPreview = presentation ?
+            presentation.submenuPreview : null;
+        var targetSelection = presentation ?
+            presentation.targetSelection : null;
+        var hasSubmenu = !!(submenuPreview &&
+            submenuPreview.active && submenuPreview.actor);
+        var hasTarget = !!(targetSelection &&
+            targetSelection.active && targetSelection.action);
+        if (this._manualPreviews.length === 0 &&
+                !hasSubmenu && !hasTarget) return;
+
         var self = this;
         function preview(actor, kind, delta) {
             if (!actor || !delta) return;
             var actorFacts = battlerPresentation(actor);
-            self._rowSprites.forEach(function(row) {
-                if (row.actor !== actor) return;
+            for (var ri = 0; ri < self._rowSprites.length; ri++) {
+                var row = self._rowSprites[ri];
+                if (row.actor !== actor) continue;
                 var bar = kind === 'hp' ? row.hpBar : kind === 'mp' ? row.manaStars : row.actionBar;
                 var max = kind === 'hp' ? actorFacts.mhp :
                     kind === 'mp' ? actorFacts.mmp : 1;
                 if (bar && max > 0) bar.setPreview(delta / max, 8);
-            });
+            }
         }
 
-        this._manualPreviews = this._manualPreviews.filter(function(item) {
-            preview(item.actor, item.kind, item.delta);
-            item.frames--;
-            return item.frames > 0;
-        });
+        if (this._manualPreviews.length > 0) {
+            var kept = [];
+            for (var mi = 0; mi < this._manualPreviews.length; mi++) {
+                var item = this._manualPreviews[mi];
+                preview(item.actor, item.kind, item.delta);
+                item.frames--;
+                if (item.frames > 0) kept.push(item);
+            }
+            this._manualPreviews = kept;
+        }
 
         if (!scene) return;
         presentation = presentation || battlePresentation(scene);
         var actor = presentation.turnOwner;
-        var submenuPreview = presentation.submenuPreview;
-        if (submenuPreview.active && submenuPreview.actor) {
+        if (hasSubmenu) {
             preview(submenuPreview.actor, 'mp',
                 -submenuPreview.mpCost);
         }
 
-        var targetSelection = presentation.targetSelection;
-        var pending = targetSelection.action;
-        if (targetSelection.active && pending) {
+        if (hasTarget) {
+            var pending = targetSelection.action;
             var caster = targetSelection.caster || actor;
             if (pending.mpCost && caster) {
                 preview(caster, 'mp', -pending.mpCost);
             }
-            targetSelection.previews.forEach(function(item) {
-                if (!item.isActor) return;
-                preview(item.target, 'hp', item.hpDelta);
-                preview(item.target, 'mp', item.mpDelta);
-            });
+            var previews = targetSelection.previews;
+            for (var ti = 0; ti < previews.length; ti++) {
+                if (!previews[ti].isActor) continue;
+                preview(previews[ti].target, 'hp',
+                    previews[ti].hpDelta);
+                preview(previews[ti].target, 'mp',
+                    previews[ti].mpDelta);
+            }
         }
     };
 
@@ -2989,42 +3334,71 @@
                 pageCount
             : 0;
         row.statusPageCount = pageCount;
-        var iconStates = allIcons.slice(page * STATUS_MAX_ICONS,
-            (page + 1) * STATUS_MAX_ICONS);
-        var key = iconStates.join(',') + '|' + page + '/' + pageCount;
-        if (key === row.lastStatusKey) return;
-        var iconBmp = ImageManager.loadSystem('IconSet');
-        if (iconStates.length > 0 && !(iconBmp && iconBmp.isReady())) return;
-        row.lastStatusKey = key;
+        // Scalar dirty (item 24): compare visible page ids in
+        // place; no slice/join string per row per frame.
+        var pageStart = page * STATUS_MAX_ICONS;
+        var pageLen = Math.min(STATUS_MAX_ICONS,
+            allIcons.length - pageStart);
+        if (pageLen < 0) pageLen = 0;
+        var dirty = page !== row.lastStatusPage ||
+            pageCount !== row.lastStatusPageCount ||
+            pageLen !== row.lastStatusIconLen;
+        if (!dirty) {
+            for (var ci = 0; ci < pageLen; ci++) {
+                if (allIcons[pageStart + ci] !==
+                        row.lastStatusIcons[ci]) {
+                    dirty = true;
+                    break;
+                }
+            }
+        }
+        if (!dirty) return;
+        if (!row.statusIconBmp) {
+            row.statusIconBmp = ImageManager.loadSystem('IconSet');
+        }
+        var iconBmp = row.statusIconBmp;
+        if (pageLen > 0 && !(iconBmp && iconBmp.isReady())) return;
+        row.lastStatusPage = page;
+        row.lastStatusPageCount = pageCount;
+        row.lastStatusIconLen = pageLen;
+        for (var li = 0; li < pageLen; li++) {
+            row.lastStatusIcons[li] = allIcons[pageStart + li];
+        }
         var bmp = row.statusSprite.bitmap;
         bmp.clear();
         if (iconBmp && iconBmp.isReady()) {
-            iconStates.forEach(function(iconIndex, i) {
+            for (var i = 0; i < pageLen; i++) {
+                var iconIndex = allIcons[pageStart + i];
                 bmp.blt(iconBmp, (iconIndex % 16) * 32,
                     Math.floor(iconIndex / 16) * 32, 32, 32,
                     i * (STATUS_ICON_SIZE + STATUS_ICON_GAP), 0,
                     STATUS_ICON_SIZE, STATUS_ICON_SIZE);
-            });
+            }
         }
         bmp._setDirty();
     };
 
     Window_PartyStatus.prototype.update = function() {
         Window_Base.prototype.update.call(this);
-        this.opacity = 0;
-        this.backOpacity = 0;
-        if (this._windowBackSprite) this._windowBackSprite.visible = false;
-        if (this._windowFrameSprite) this._windowFrameSprite.visible = false;
+        if (this.opacity !== 0) this.opacity = 0;
+        if (this.backOpacity !== 0) this.backOpacity = 0;
+        if (this._windowBackSprite &&
+                this._windowBackSprite.visible) {
+            this._windowBackSprite.visible = false;
+        }
+        if (this._windowFrameSprite &&
+                this._windowFrameSprite.visible) {
+            this._windowFrameSprite.visible = false;
+        }
 
         var scene = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
         var presentation = battlePresentation(scene);
         var members = presentation.partyMembers;
         this._reconcileRows(members, presentation.party);
-        var sig = this._computeStatusSignature(presentation.party);
-        if (sig !== this._lastStateSig) {
-            this._lastStateSig = sig;
-            this.refresh();
-        }
+        // No HP/MP signature refresh (item 24): each segment
+        // (bars, stars, status icons, queue) dirties on its own
+        // inputs, so an HP/MP change no longer forces status
+        // and queue redraws.
 
         var current = presentation.turnOwner;
         var currentFacts = presentation.turnOwnerFacts;
@@ -3033,8 +3407,9 @@
         var targetActors = presentation.targetSelection.selectedTargets;
         var partyFactsByBattler = presentation.party;
 
-        var self = this;
-        this._rowSprites.forEach(function(row) {
+        for (var rowIdx = 0; rowIdx < this._rowSprites.length;
+                rowIdx++) {
+            var row = this._rowSprites[rowIdx];
             var actorFacts = null;
             for (var fi = 0; fi < partyFactsByBattler.length; fi++) {
                 if (partyFactsByBattler[fi].battler === row.actor) {
@@ -3061,23 +3436,28 @@
             } else {
                 row.slideAmount = row.slideTo;
             }
-            row.container.x = Math.round(row.baseX +
+            var containerX = Math.round(row.baseX +
                 row.slideAmount * PARTY_ACTIVE_SLIDE_X);
+            if (row.container.x !== containerX) {
+                row.container.x = containerX;
+            }
             var queueRank = actorFacts.queueRank;
             row.portrait.setHudState(active, targeted, queueRank);
-            self._drawQueuePip(row, queueRank);
-            self._drawStatusIcons(row, actorFacts);
+            this._drawQueuePip(row, queueRank);
+            this._drawStatusIcons(row, actorFacts);
             // Page-flip dip: fade out/in across the flip frame
             // when overflow pages exist (S1 ease, no hard cut).
+            var statusOpacity = 255;
             if (row.statusPageCount > 1) {
                 var flipPhase = Graphics.frameCount %
                     STATUS_PAGE_FRAMES;
                 var dip = Math.min(flipPhase,
                     STATUS_PAGE_FRAMES - flipPhase);
-                row.statusSprite.opacity = dip >= 8 ? 255
+                statusOpacity = dip >= 8 ? 255
                     : Math.round(40 + 215 * (dip / 8));
-            } else {
-                row.statusSprite.opacity = 255;
+            }
+            if (row.statusSprite.opacity !== statusOpacity) {
+                row.statusSprite.opacity = statusOpacity;
             }
 
             var dimCtx = presentation.participantDimming;
@@ -3096,15 +3476,19 @@
             // Opacity dim still covers the whole plate (fill
             // included); only desaturation exempts the action
             // fill (see _initRowSprites target list).
-            row.container.opacity += (targetAlpha - row.container.opacity) * ALLY_DIM_LERP_SPEED;
-            if (Math.abs(targetAlpha - row.container.opacity) < 0.5) {
-                row.container.opacity = targetAlpha;
+            if (row.container.opacity !== targetAlpha) {
+                row.container.opacity += (targetAlpha -
+                    row.container.opacity) * ALLY_DIM_LERP_SPEED;
+                if (Math.abs(targetAlpha -
+                        row.container.opacity) < 0.5) {
+                    row.container.opacity = targetAlpha;
+                }
             }
             for (var dti = 0; dti < row.desatTargets.length; dti++) {
                 applyDesaturation(row.desatTargets[dti],
                     row.desatCaches[dti], dimDesat);
             }
-        });
+        }
 
         this._applyPreviews(scene, presentation);
 
@@ -3129,10 +3513,13 @@
 
     Window_PartyStatus.prototype.refresh = function() {
         this.contents.clear();
-        this._rowSprites.forEach(function(row) {
-            row.lastStatusKey = '';
+        for (var i = 0; i < this._rowSprites.length; i++) {
+            var row = this._rowSprites[i];
+            row.lastStatusPage = -1;
+            row.lastStatusPageCount = -1;
+            row.lastStatusIconLen = -1;
             row.lastQueueRank = -1;
-        });
+        }
     };
 
     Window_PartyStatus.prototype.setHighlightedActor = function(actor) {
@@ -3161,7 +3548,10 @@
         this._flipSide = !!config.flipSide;
         this._enabled  = true;
         this._selected = false;
-        this._builtKey = '';
+        this._builtLabel = null;
+        this._builtEnabled = null;
+        this._builtRepeat = -1;
+        this._builtSheetReady = null;
 
         this._baseX = config.x || 0;
         this._baseY = config.y || 0;
@@ -3316,9 +3706,14 @@
         return !!(ACTION_MENU_SHEET_BMP && ACTION_MENU_SHEET_BMP.isReady());
     };
 
-    Sprite_DiamondActionNode.prototype._expectedBuiltKey = function(enabled, repeatCount) {
-        return this._label + ':' + !!enabled + ':' + repeatCount +
-            ':' + (this._sheetReady() ? 'sheet' : 'fallback');
+    // Scalar built-state comparison (item 26): the N45 key
+    // fields compared in place, no string built per call.
+    Sprite_DiamondActionNode.prototype._builtMatches =
+            function(enabled, repeatCount) {
+        return this._builtLabel === this._label &&
+            this._builtEnabled === !!enabled &&
+            this._builtRepeat === repeatCount &&
+            this._builtSheetReady === this._sheetReady();
     };
 
     Sprite_DiamondActionNode.prototype.setAttackSkill = function(skill) {
@@ -3338,7 +3733,9 @@
             this._skillIconSprite.setFrame(
                 (iconIndex % 16) * 32, Math.floor(iconIndex / 16) * 32,
                 32, 32);
-            this._skillIconSprite.visible = showIcon;
+            if (this._skillIconSprite.visible !== showIcon) {
+                this._skillIconSprite.visible = showIcon;
+            }
         }
         this._repeatCount = this._computeRepeatCount();
         this._rebuildBar();
@@ -3348,13 +3745,14 @@
         var flag = !!enabled;
         var repeatCount = this._repeatCount || this._computeRepeatCount();
         if (this._enabled === flag &&
-                this._builtKey === this._expectedBuiltKey(flag, repeatCount)) return;
+                this._builtMatches(flag, repeatCount)) return;
         this._enabled = flag;
         this._rebuildBar();
     };
 
     Sprite_DiamondActionNode.prototype.setSelected = function(selected) {
-        this._selected = !!selected;
+        var flag = !!selected;
+        if (this._selected !== flag) this._selected = flag;
     };
 
     Sprite_DiamondActionNode.prototype._clearParts = function() {
@@ -3366,7 +3764,7 @@
     Sprite_DiamondActionNode.prototype.setRepeatCount = function(count) {
         var safeCount = Math.max(1, count || 1);
         if (this._repeatCount === safeCount &&
-                this._builtKey === this._expectedBuiltKey(this._enabled, safeCount)) {
+                this._builtMatches(this._enabled, safeCount)) {
             return;
         }
         this._repeatCount = safeCount;
@@ -3402,7 +3800,10 @@
         this._clearParts();
         var repeatCount = this._repeatCount || this._computeRepeatCount();
         this._repeatCount = repeatCount;
-        this._builtKey = this._expectedBuiltKey(this._enabled, repeatCount);
+        this._builtLabel = this._label;
+        this._builtEnabled = !!this._enabled;
+        this._builtRepeat = repeatCount;
+        this._builtSheetReady = this._sheetReady();
 
         var totalBodyW = repeatCount * ACTION_BODY_W;
         var halfIcon = ACTION_SPRITE_H * 0.5;
@@ -3568,12 +3969,16 @@
 
         var selScale = 1.0 + (NODE_SELECTED_SCALE - 1.0) * selAmt;
         var finalScale = selScale * bounceScale * this._popScale;
-        this.scale.x = finalScale;
-        this.scale.y = finalScale;
+        if (this.scale.x !== finalScale) this.scale.x = finalScale;
+        if (this.scale.y !== finalScale) this.scale.y = finalScale;
 
         var totalRadial = radialOffset + kick;
-        this.x = Math.round(this._baseX + this._dirX * totalRadial + jx);
-        this.y = Math.round(this._baseY + this._dirY * totalRadial + floatY + bounceY + jy);
+        var nodeX = Math.round(this._baseX +
+            this._dirX * totalRadial + jx);
+        var nodeY = Math.round(this._baseY +
+            this._dirY * totalRadial + floatY + bounceY + jy);
+        if (this.x !== nodeX) this.x = nodeX;
+        if (this.y !== nodeY) this.y = nodeY;
 
         var targetOpacity;
         var baseTint;
@@ -3603,19 +4008,35 @@
                 Math.round(bb + (255 - bb) * selAmt);
         }
 
-        this.opacity += (targetOpacity - this.opacity) * 0.35;
-        this._partsContainer.tint = targetTint;
-        this._iconSprite.tint = targetTint;
-        if (this._skillIconSprite) this._skillIconSprite.tint = targetTint;
+        if (this.opacity !== targetOpacity) {
+            this.opacity += (targetOpacity - this.opacity) * 0.35;
+            if (Math.abs(targetOpacity - this.opacity) < 0.5) {
+                this.opacity = targetOpacity;
+            }
+        }
+        if (this._lastNodeTint !== targetTint) {
+            this._lastNodeTint = targetTint;
+            this._partsContainer.tint = targetTint;
+            this._iconSprite.tint = targetTint;
+            if (this._skillIconSprite) {
+                this._skillIconSprite.tint = targetTint;
+            }
+        }
         this._applySaturationFilter(targetDesat);
 
         if (this._flashSprite) {
             if (this._flashProgress > 0.01) {
-                this._flashSprite.visible = true;
+                if (!this._flashSprite.visible) {
+                    this._flashSprite.visible = true;
+                }
                 this._flashSprite.opacity = Math.round(this._flashProgress * 220);
             } else {
-                this._flashSprite.visible = false;
-                this._flashSprite.opacity = 0;
+                if (this._flashSprite.visible) {
+                    this._flashSprite.visible = false;
+                }
+                if (this._flashSprite.opacity !== 0) {
+                    this._flashSprite.opacity = 0;
+                }
             }
         }
     };
@@ -3783,13 +4204,20 @@
         if (this._tooltipSpr) this._tooltipSpr.hide();
     };
 
-    Window_BattleCommand.prototype._getCursorXY = function() {
+    // Cursor position in scalar fields (item 26): no object
+    // allocation per hover/tooltip call.
+    Window_BattleCommand.prototype._readCursor = function() {
         var pos = DoctrineCore.pointer.pos();
-        if (pos.x > -9999 && pos.y > -9999) return pos;
-        if (typeof TouchInput !== 'undefined' && TouchInput) {
-            return { x: TouchInput.x || 0, y: TouchInput.y || 0 };
+        if (pos.x > -9999 && pos.y > -9999) {
+            this._cursorX = pos.x;
+            this._cursorY = pos.y;
+        } else if (typeof TouchInput !== 'undefined' && TouchInput) {
+            this._cursorX = TouchInput.x || 0;
+            this._cursorY = TouchInput.y || 0;
+        } else {
+            this._cursorX = 0;
+            this._cursorY = 0;
         }
-        return { x: 0, y: 0 };
     };
 
     Window_BattleCommand.prototype._hideUnderlyingCursors = function() {
@@ -3883,34 +4311,60 @@
         var sym = node ? node._symbol : 'attack';
         var acc = NODE_ACCENTS[sym] || NODE_ACCENTS.attack;
         this._targetModeTint = acc.rgb;
-        this._currentModeTint[0] += (this._targetModeTint[0] - this._currentModeTint[0]) * MODE_TINT_LERP;
-        this._currentModeTint[1] += (this._targetModeTint[1] - this._currentModeTint[1]) * MODE_TINT_LERP;
-        this._currentModeTint[2] += (this._targetModeTint[2] - this._currentModeTint[2]) * MODE_TINT_LERP;
+        for (var ci = 0; ci < 3; ci++) {
+            var diff = this._targetModeTint[ci] -
+                this._currentModeTint[ci];
+            if (diff !== 0) {
+                this._currentModeTint[ci] += diff * MODE_TINT_LERP;
+                if (Math.abs(this._targetModeTint[ci] -
+                        this._currentModeTint[ci]) < 0.5) {
+                    this._currentModeTint[ci] =
+                        this._targetModeTint[ci];
+                }
+            }
+        }
     };
 
     Window_BattleCommand.prototype._applyOpenTransition = function() {
+        if (this._openProgress >= 1 && this._openSettled) return;
         if (this._openProgress < 1) {
             this._openProgress = Math.min(1, this._openProgress + PAGE_TRANS_SPEED);
         }
         var p = this._openProgress;
         var eased = DoctrineCore.motion.easeOutCubic(p);
-        this._nodesContainer.opacity = Math.round(255 * eased);
-        this._nodesContainer.x = Math.round(
-            (1 - eased) * PAGE_SLIDE_X);
+        var containerOpacity = Math.round(255 * eased);
+        var containerX = Math.round((1 - eased) * PAGE_SLIDE_X);
+        if (this._nodesContainer.opacity !== containerOpacity) {
+            this._nodesContainer.opacity = containerOpacity;
+        }
+        if (this._nodesContainer.x !== containerX) {
+            this._nodesContainer.x = containerX;
+        }
+        this._openSettled = this._openProgress >= 1;
     };
 
     Window_BattleCommand.prototype._updateCompassDial = function() {
         if (!this._compassSprite) return;
-        if (COMPASS_BMP && COMPASS_BMP.isReady() && COMPASS_BMP.width > 0 && COMPASS_BMP.height > 0) {
+        if (!this._compassScaleSet && COMPASS_BMP &&
+                COMPASS_BMP.isReady() && COMPASS_BMP.width > 0 &&
+                COMPASS_BMP.height > 0) {
+            this._compassScaleSet = true;
             this._compassSprite.scale.x = COMPASS_SIZE / COMPASS_BMP.width;
             this._compassSprite.scale.y = COMPASS_SIZE / COMPASS_BMP.height;
         }
-        this._compassSprite.rotation = (this._compassSprite.rotation + COMPASS_DRIFT_SPEED) % (Math.PI * 2);
+        if (COMPASS_DRIFT_SPEED !== 0) {
+            this._compassSprite.rotation =
+                (this._compassSprite.rotation +
+                    COMPASS_DRIFT_SPEED) % (Math.PI * 2);
+        }
         this._compassBreathePhase += COMPASS_BREATHE_SPEED;
         var wave = (Math.sin(this._compassBreathePhase) + 1) * 0.5;
-        this._compassSprite.opacity = Math.round(
+        var compassOpacity = Math.round(
             COMPASS_BREATHE_MIN_ALPHA + wave * (COMPASS_BREATHE_MAX_ALPHA - COMPASS_BREATHE_MIN_ALPHA)
         );
+        if (this._compassSprite.opacity !== compassOpacity) {
+            this._compassSprite.opacity = compassOpacity;
+        }
     };
 
     Window_BattleCommand.prototype._getFocusBounds = function() {
@@ -3955,7 +4409,16 @@
             this._pointerCurrentRot = targetAngle;
             this._pointerInitialized = true;
         } else {
-            this._pointerCurrentRot += this._normalizeAngleDiff(targetAngle, this._pointerCurrentRot) * POINTER_ROT_LERP;
+            var rotDiff = this._normalizeAngleDiff(
+                targetAngle, this._pointerCurrentRot);
+            if (rotDiff !== 0) {
+                this._pointerCurrentRot += rotDiff * POINTER_ROT_LERP;
+                if (Math.abs(this._normalizeAngleDiff(
+                        targetAngle, this._pointerCurrentRot)) <
+                        0.0005) {
+                    this._pointerCurrentRot = targetAngle;
+                }
+            }
         }
 
         // Pivot fixed at compass center; only rotation and the
@@ -3968,13 +4431,30 @@
             baseScaleY = COMPASS_POINTER_H / COMPASS_POINTER_BMP.height;
         }
         var pulseScale = 1 + scalePulse;
-        this._pointerSprite.scale.x = baseScaleX * pulseScale;
-        this._pointerSprite.scale.y = baseScaleY * pulseScale;
-        this._pointerSprite.x = this._diamondCenterX;
-        this._pointerSprite.y = this._diamondCenterY;
-        this._pointerSprite.rotation = this._pointerCurrentRot;
+        var pointerScaleX = baseScaleX * pulseScale;
+        var pointerScaleY = baseScaleY * pulseScale;
+        if (this._pointerSprite.scale.x !== pointerScaleX) {
+            this._pointerSprite.scale.x = pointerScaleX;
+        }
+        if (this._pointerSprite.scale.y !== pointerScaleY) {
+            this._pointerSprite.scale.y = pointerScaleY;
+        }
+        if (this._pointerSprite.x !== this._diamondCenterX) {
+            this._pointerSprite.x = this._diamondCenterX;
+        }
+        if (this._pointerSprite.y !== this._diamondCenterY) {
+            this._pointerSprite.y = this._diamondCenterY;
+        }
+        if (this._pointerSprite.rotation !==
+                this._pointerCurrentRot) {
+            this._pointerSprite.rotation = this._pointerCurrentRot;
+        }
     };
 
+    // Scalar hit test (item 26): returns the node index or
+    // -1 and stashes the node in _hitNode; bounds math is
+    // inlined from getFocusBounds so no bounds/result objects
+    // allocate per call (twice per active frame formerly).
     Window_BattleCommand.prototype._hitTestAt = function(px, py) {
         var ox = this._nodesContainer ? (this._nodesContainer.x || 0) : 0;
         var oy = this._nodesContainer ? (this._nodesContainer.y || 0) : 0;
@@ -3986,71 +4466,115 @@
             // Special/Items) at its current x/y/scale, so the
             // selected offset, wiggle and scale are honoured,
             // instead of a fixed 128x44 box on the anchor.
-            var b = nd.getFocusBounds();
-            var left = b.x + ox - NODE_HIT_PAD_X;
-            var top = b.y + oy - NODE_HIT_PAD_Y;
-            if (px >= left && px <= left + b.w + NODE_HIT_PAD_X * 2 &&
-                    py >= top && py <= top + b.h + NODE_HIT_PAD_Y * 2) {
-                return { index: n, node: nd };
+            var repeatCount = nd._repeatCount ||
+                nd._computeRepeatCount();
+            var bodyW = repeatCount * ACTION_BODY_W + ACTION_BORDER_W;
+            var halfIcon = ACTION_SPRITE_H * 0.5;
+            var sx = nd.scale ? nd.scale.x : 1.0;
+            var sy = nd.scale ? nd.scale.y : 1.0;
+            var leftLocal = nd._flipSide ?
+                (halfIcon - ACTION_SPRITE_H - bodyW) : -halfIcon;
+            var boundsX = nd.x + leftLocal * sx;
+            var boundsY = nd.y - halfIcon * sy;
+            var boundsW = (ACTION_SPRITE_H + bodyW) * sx;
+            var boundsH = ACTION_SPRITE_H * sy;
+            var left = boundsX + ox - NODE_HIT_PAD_X;
+            var top = boundsY + oy - NODE_HIT_PAD_Y;
+            if (px >= left && px <= left + boundsW + NODE_HIT_PAD_X * 2 &&
+                    py >= top && py <= top + boundsH + NODE_HIT_PAD_Y * 2) {
+                this._hitNode = nd;
+                return n;
             }
         }
-        return null;
+        this._hitNode = null;
+        return -1;
     };
 
     Window_BattleCommand.prototype._hitTestNodeAt = function(px, py) {
-        var hit = this._hitTestAt(px, py);
-        return hit ? hit.index : -1;
+        return this._hitTestAt(px, py);
     };
 
     Window_BattleCommand.prototype._formatTooltipText = function(node) {
         if (!node) return '';
         var acc = NODE_ACCENTS[node._symbol] || NODE_ACCENTS.attack;
-        var parts = [node._label];
-        if (acc.hint) parts.push(acc.hint);
-        if (!node._enabled) parts.push('Unavailable');
-        return parts.join(' — ');
+        var text = node._label;
+        if (acc.hint) text += ' \u2014 ' + acc.hint;
+        if (!node._enabled) text += ' \u2014 Unavailable';
+        return text;
     };
 
     Window_BattleCommand.prototype._updateHoverTooltip = function() {
         if (!this._active || !this._nodesContainer.visible || this._confirming) {
             this._resetHoverTooltip();
+            this._tooltipHoverIndex = -1;
             return;
         }
-        var pos = this._getCursorXY();
-        var hit = this._hitTestAt(pos.x, pos.y);
-        if (!hit || !hit.node) {
+        this._readCursor();
+        var hitIndex = this._hitTestAt(this._cursorX, this._cursorY);
+        if (hitIndex < 0 || !this._hitNode) {
             this._resetHoverTooltip();
+            this._tooltipHoverIndex = -1;
             return;
         }
         // Position in the hover key preserves the prior semantics:
         // any cursor movement restarts the dwell, so the tooltip
-        // appears only after the cursor rests on a node.
-        this._tooltipSpr._opts.border = rgbToHex(this._currentModeTint);
-        this._tooltipSpr.updateHover(
-            hit.node._symbol + '_' + hit.index + '|' + pos.x + ',' + pos.y,
-            this._formatTooltipText(hit.node), pos.x, pos.y);
+        // appears only after the cursor rests on a node. Key and
+        // text strings are cached and rebuilt only when the
+        // hovered node, cursor position, label or enabled state
+        // changes (item 26); updateHover still runs per frame
+        // for its dwell timing.
+        var node = this._hitNode;
+        if (hitIndex !== this._tooltipHoverIndex ||
+                this._cursorX !== this._tooltipHoverX ||
+                this._cursorY !== this._tooltipHoverY ||
+                node._label !== this._tooltipHoverLabel ||
+                node._enabled !== this._tooltipHoverEnabled) {
+            this._tooltipHoverIndex = hitIndex;
+            this._tooltipHoverX = this._cursorX;
+            this._tooltipHoverY = this._cursorY;
+            this._tooltipHoverLabel = node._label;
+            this._tooltipHoverEnabled = node._enabled;
+            this._tooltipHoverKey = node._symbol + '_' + hitIndex +
+                '|' + this._cursorX + ',' + this._cursorY;
+            this._tooltipHoverText = this._formatTooltipText(node);
+        }
+        var tintR = Math.round(this._currentModeTint[0]);
+        var tintG = Math.round(this._currentModeTint[1]);
+        var tintB = Math.round(this._currentModeTint[2]);
+        if (tintR !== this._tooltipBorderR ||
+                tintG !== this._tooltipBorderG ||
+                tintB !== this._tooltipBorderB) {
+            this._tooltipBorderR = tintR;
+            this._tooltipBorderG = tintG;
+            this._tooltipBorderB = tintB;
+            this._tooltipSpr._opts.border =
+                rgbToHex(this._currentModeTint);
+        }
+        this._tooltipSpr.updateHover(this._tooltipHoverKey,
+            this._tooltipHoverText, this._cursorX, this._cursorY);
     };
 
     Window_BattleCommand.prototype._updateHoverAndTouch = function() {
         if (!TouchInput) return;
-        var pos = this._getCursorXY();
-        var tx = pos.x;
-        var ty = pos.y;
+        this._readCursor();
+        var tx = this._cursorX;
+        var ty = this._cursorY;
         var moved = (tx !== this._lastHoverX || ty !== this._lastHoverY || (TouchInput.isMoved && TouchInput.isMoved()));
         this._lastHoverX = tx;
         this._lastHoverY = ty;
 
-        var hit = this._hitTestAt(tx, ty);
-        if (moved && hit && hit.index !== this._selectedIndex) {
-            this._selectedIndex = hit.index;
+        var hitIndex = this._hitTestAt(tx, ty);
+        if (moved && hitIndex >= 0 &&
+                hitIndex !== this._selectedIndex) {
+            this._selectedIndex = hitIndex;
             this._resetHoverTooltip();
             DoctrineCore.audio.hover();
         }
 
         if (TouchInput.isTriggered()) {
             this._resetHoverTooltip();
-            if (hit) {
-                this._selectedIndex = hit.index;
+            if (hitIndex >= 0) {
+                this._selectedIndex = hitIndex;
                 this._consumeTouchInput();
                 this._activateFocus(true);
             }
@@ -4085,20 +4609,45 @@
         var actor = this._actor;
         var actorFacts = battlerPresentation(actor);
         var canAtk = !actor || actorFacts.canAttack;
-        if (actor && this._nodes[0]) {
-            this._nodes[0].setAttackSkill(
-                actorFacts.basicAttackSkill);
-        }
         var itemLocked = actorFacts.itemUsedThisTurn;
+        var skill = actor ? actorFacts.basicAttackSkill : null;
+        var skillId = skill ? skill.id : 0;
+        var skillIcon = skill ? (skill.iconIndex || 0) : 0;
+        var scene = (typeof SceneManager !== 'undefined') ?
+            SceneManager._scene : null;
+        var canEscape = battlePresentation(scene).canEscape;
+        var sheetReady = this._nodes[0] ?
+            this._nodes[0]._sheetReady() : false;
+        // Dirty/event gate (item 26): node setters, attack-skill
+        // swap and escape-hint visibility run only when an input
+        // actually changed. Sheet readiness is an input so the
+        // fallback-to-sheet rebuild still fires on load (N45).
+        if (actor === this._nodeStateActor &&
+                canAtk === this._nodeStateCanAtk &&
+                itemLocked === this._nodeStateItemLocked &&
+                skillId === this._nodeStateSkillId &&
+                skillIcon === this._nodeStateSkillIcon &&
+                canEscape === this._nodeStateCanEscape &&
+                sheetReady === this._nodeStateSheetReady) {
+            return;
+        }
+        this._nodeStateActor = actor;
+        this._nodeStateCanAtk = canAtk;
+        this._nodeStateItemLocked = itemLocked;
+        this._nodeStateSkillId = skillId;
+        this._nodeStateSkillIcon = skillIcon;
+        this._nodeStateCanEscape = canEscape;
+        this._nodeStateSheetReady = sheetReady;
+        if (actor && this._nodes[0]) {
+            this._nodes[0].setAttackSkill(skill);
+        }
         if (this._nodes[0]) this._nodes[0].setEnabled(!!canAtk);
         if (this._nodes[1]) this._nodes[1].setEnabled(true);
         if (this._nodes[2]) this._nodes[2].setEnabled(true);
         if (this._nodes[3]) this._nodes[3].setEnabled(!itemLocked);
-        if (this._escapeHintSpr) {
-            var scene = (typeof SceneManager !== 'undefined') ?
-                SceneManager._scene : null;
-            this._escapeHintSpr.visible =
-                battlePresentation(scene).canEscape;
+        if (this._escapeHintSpr &&
+                this._escapeHintSpr.visible !== canEscape) {
+            this._escapeHintSpr.visible = canEscape;
         }
     };
 
@@ -4109,6 +4658,7 @@
         this._confirmFromTouch = false;
         this._pendingRightClickCancel = false;
         this._openProgress = 0;
+        this._openSettled = false;
         this._openness = 255;
         this._closing = false;
         this._opening = false;
@@ -4128,6 +4678,7 @@
         this._confirmTimer = 0;
         this._pendingRightClickCancel = false;
         this._openProgress = 0;
+        this._openSettled = false;
         this._openness = 0;
         this._closing = false;
         this._opening = false;
@@ -4192,9 +4743,18 @@
     };
 
     Window_BattleCommand.prototype.update = function() {
-        if (this._windowBackSprite)   this._windowBackSprite.visible   = false;
-        if (this._windowFrameSprite)  this._windowFrameSprite.visible  = false;
-        if (this._windowCursorSprite) this._windowCursorSprite.visible = false;
+        if (this._windowBackSprite &&
+                this._windowBackSprite.visible) {
+            this._windowBackSprite.visible = false;
+        }
+        if (this._windowFrameSprite &&
+                this._windowFrameSprite.visible) {
+            this._windowFrameSprite.visible = false;
+        }
+        if (this._windowCursorSprite &&
+                this._windowCursorSprite.visible) {
+            this._windowCursorSprite.visible = false;
+        }
 
         if (!this._nodesContainer.visible) {
             return;
@@ -4449,18 +5009,20 @@
         if (state.originalTint == null) {
             state.originalTint = sp.tint;
         }
-        if (factor < 1) {
-            sp.tint = tint;
-        } else if (state.originalTint != null) {
-            sp.tint = state.originalTint;
+        var targetTint = factor < 1 ? tint : state.originalTint;
+        if (targetTint != null && sp.tint !== targetTint) {
+            sp.tint = targetTint;
         }
         state.factor = factor;
         state.wasDimmed = factor < 1;
         if (sp.visible && sp._scanlinePhase !== 'hidden') {
             var targetOpacity = Math.round(255 * factor);
-            sp.opacity += (targetOpacity - sp.opacity) * ALLY_DIM_LERP_SPEED;
-            if (Math.abs(targetOpacity - sp.opacity) < 0.5) {
-                sp.opacity = targetOpacity;
+            if (sp.opacity !== targetOpacity) {
+                sp.opacity += (targetOpacity - sp.opacity) *
+                    ALLY_DIM_LERP_SPEED;
+                if (Math.abs(targetOpacity - sp.opacity) < 0.5) {
+                    sp.opacity = targetOpacity;
+                }
             }
         }
     };
@@ -4540,12 +5102,22 @@
 
         var targetSprite = (turnBattler && this._spriteFor) ? this._spriteFor(turnBattler) : null;
         if (!turnBattler || !targetSprite) {
-            this._turnEdgeSnake.visible = false;
-            this._turnEdgeSnake.resetTrail();
-            if (this._turnEdgeSnake.parent) {
-                this._turnEdgeSnake.parent.removeChild(this._turnEdgeSnake);
+            // Settled detach (items 28/38): hide/reset/remove
+            // once on the transition, not every frame while no
+            // turn battler is highlighted. The snake canvas
+            // itself lives in DoctrineCore; while attached it
+            // animates per frame by design (snake motion).
+            if (this._turnEdgeSnakeAttachedTo !== null ||
+                    this._turnEdgeSnake.parent) {
+                if (this._turnEdgeSnake.visible) {
+                    this._turnEdgeSnake.visible = false;
+                }
+                this._turnEdgeSnake.resetTrail();
+                if (this._turnEdgeSnake.parent) {
+                    this._turnEdgeSnake.parent.removeChild(this._turnEdgeSnake);
+                }
+                this._turnEdgeSnakeAttachedTo = null;
             }
-            this._turnEdgeSnakeAttachedTo = null;
             return;
         }
 
@@ -4558,7 +5130,9 @@
             this._turnEdgeSnake.resetTrail();
         }
 
-        this._turnEdgeSnake.setSnakeColors(EDGE_SNAKE_HEAD_RGB, EDGE_SNAKE_TAIL_RGB);
+        // Colors are set once at creation (item 38); the
+        // former per-frame setSnakeColors rewrote the same
+        // head/tail arrays every frame.
         this._turnEdgeSnake.updateSnake(targetSprite, true, true);
     };
 

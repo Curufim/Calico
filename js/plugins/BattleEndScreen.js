@@ -2,7 +2,7 @@
 // BattleEndScreen.js
 //=============================================================================
 /*:
- * @plugindesc v2.1 Requires DoctrineCore. Battle end screen: dynamic result frame, EXP slot phase, interactive loot, game over sequence.
+ * @plugindesc v2.1.1 Requires DoctrineCore. Battle end screen: dynamic result frame, EXP slot phase, interactive loot, game over sequence.
  * @author Calico
  *
  * @param Victory ME
@@ -349,10 +349,16 @@
     };
 
     EndScreen.prototype.syncFrameBitmap = function() {
+        // Settled: authored frame applied, or fallback applied
+        // after a load error; neither can change afterwards.
+        if (this._frameSettled) return;
         var bmp = this.frameBmp;
         var ready = bmp && bmp.isReady() && bmp.width >= 77 && bmp.height >= 48 &&
             !(bmp.isError && bmp.isError());
         var src = ready ? bmp : this.frameFallback;
+        if (ready || (bmp && bmp.isError && bmp.isError())) {
+            this._frameSettled = true;
+        }
         if (this._frameSrc === src) return;
         this._frameSrc = src;
         this.frameLeft.bitmap = src; this.frameLeft.setFrame(0, 0, 19, 48);
@@ -540,9 +546,22 @@
     EndScreen.prototype._syncCoinIcons = function() {
         var frame = this._coinAnimator ? this._coinAnimator.frame : 0;
         var icons = this._coinIcons || [];
+        // C3: settled frame + icon set already synced (and the
+        // bitmap was ready then) = no setFrame re-assert. A
+        // not-ready bitmap leaves _coinSynced false so late
+        // load still retries next frame.
+        if (this._coinSynced && this._coinSyncedFrame === frame &&
+                this._coinSyncedCount === icons.length) return;
+        var allReady = true;
         for (var i = 0; i < icons.length; i++) {
-            DC.coin.setFrame(icons[i], frame, COIN_DISPLAY_SIZE);
+            if (!DC.coin.setFrame(icons[i], frame,
+                    COIN_DISPLAY_SIZE)) {
+                allReady = false;
+            }
         }
+        this._coinSynced = allReady;
+        this._coinSyncedFrame = frame;
+        this._coinSyncedCount = icons.length;
     };
 
     EndScreen.prototype.playMe = function(name) {
@@ -609,8 +628,7 @@
             this._coinAnimator = DC.coin.createAnimator();
         }
         DC.coin.updateAnimator(this._coinAnimator);
-        // Sync every frame: covers late coin bitmap load as well
-        // as frame changes; one loot coin, negligible cost (S15).
+        // Gated sync: frame changes and late bitmap load only.
         this._syncCoinIcons();
         var input = this.frame > 6 &&
             (TouchInput.isTriggered() || Input.isTriggered('ok') ||
@@ -637,36 +655,90 @@
         return null;
     };
 
-    EndScreen.prototype.applyFade = function(dimT) {
+    // C2/C3: fade targets are collected once (rebuilt only
+    // when scene/battleField child counts change); per frame
+    // is a scalar compare-write per cached node, so settled
+    // dim re-asserts against battler opacity resets without
+    // re-traversing the display list or allocating list arrays.
+    EndScreen.prototype._collectFadeTargets = function() {
         var scene = this.scene;
-        var lists = [scene.children];
-        if (scene._battleField) lists.push(scene._battleField.children);
-        for (var li = 0; li < lists.length; li++) {
-            var list = lists[li];
-            for (var i = 0; i < list.length; i++) {
-                var child = list[i];
-                if (child === this.root || child === scene._battleField ||
-                    child === scene._back1Sprite || child === scene._back2Sprite ||
-                    child._bbKey) continue; // parallax layers never fade
-                this.fadeNode(child, dimT, 0);
+        var targets = [];
+        var self = this;
+        function walk(node, depth) {
+            if (!node || depth > 6 || node._bbKey) return;
+            var entry = { node: node, op: null, contentsOp: null };
+            if (!node._subMenuGrayHudLayer && node.opacity != null) {
+                if (node._besFadeOp == null) {
+                    node._besFadeOp = node.opacity;
+                }
+                entry.op = node._besFadeOp;
+            }
+            if (node.contentsOpacity != null) {
+                if (node._besFadeContentsOp == null) {
+                    node._besFadeContentsOp = node.contentsOpacity;
+                }
+                entry.contentsOp = node._besFadeContentsOp;
+            }
+            if (entry.op != null || entry.contentsOp != null) {
+                targets.push(entry);
+            }
+            var kids = node.children;
+            if (kids) {
+                for (var i = 0; i < kids.length; i++) {
+                    walk(kids[i], depth + 1);
+                }
             }
         }
+        var sceneKids = scene.children || [];
+        for (var i = 0; i < sceneKids.length; i++) {
+            var child = sceneKids[i];
+            if (child === self.root || child === scene._battleField ||
+                child === scene._back1Sprite ||
+                child === scene._back2Sprite ||
+                child._bbKey) continue;
+            walk(child, 0);
+        }
+        if (scene._battleField && scene._battleField.children) {
+            var fieldKids = scene._battleField.children;
+            for (var j = 0; j < fieldKids.length; j++) {
+                if (fieldKids[j]._bbKey) continue;
+                walk(fieldKids[j], 0);
+            }
+        }
+        this._fadeTargets = targets;
+        this._fadeSceneCount = sceneKids.length;
+        this._fadeFieldCount = scene._battleField &&
+            scene._battleField.children ?
+            scene._battleField.children.length : -1;
     };
-    EndScreen.prototype.fadeNode = function(node, dimT, depth) {
-        if (!node || depth > 6 || node._bbKey) return; // parallax layer
-        // Submenu-grayscale HUD layer is an identity grouping root:
-        // fade its children only, never double-fade through it.
-        if (!node._subMenuGrayHudLayer && node.opacity != null) {
-            if (node._besFadeOp == null) node._besFadeOp = node.opacity;
-            node.opacity = Math.round(node._besFadeOp * (1 - dimT));
+    EndScreen.prototype.applyFade = function(dimT) {
+        var scene = this.scene;
+        var sceneCount = scene.children ? scene.children.length : 0;
+        var fieldCount = scene._battleField &&
+            scene._battleField.children ?
+            scene._battleField.children.length : -1;
+        if (!this._fadeTargets ||
+                this._fadeSceneCount !== sceneCount ||
+                this._fadeFieldCount !== fieldCount) {
+            this._collectFadeTargets();
         }
-        if (node.contentsOpacity != null) {
-            if (node._besFadeContentsOp == null) node._besFadeContentsOp = node.contentsOpacity;
-            node.contentsOpacity = Math.round(node._besFadeContentsOp * (1 - dimT));
-        }
-        var kids = node.children;
-        if (kids) {
-            for (var i = 0; i < kids.length; i++) this.fadeNode(kids[i], dimT, depth + 1);
+        var keep = 1 - dimT;
+        var targets = this._fadeTargets;
+        for (var i = 0; i < targets.length; i++) {
+            var entry = targets[i];
+            if (entry.op != null) {
+                var nextOp = Math.round(entry.op * keep);
+                if (entry.node.opacity !== nextOp) {
+                    entry.node.opacity = nextOp;
+                }
+            }
+            if (entry.contentsOp != null) {
+                var nextContents = Math.round(
+                    entry.contentsOp * keep);
+                if (entry.node.contentsOpacity !== nextContents) {
+                    entry.node.contentsOpacity = nextContents;
+                }
+            }
         }
     };
 
@@ -674,46 +746,62 @@
         var f = this.frame;
         if (this.state === 'gameover') { this.renderGameover(f, final); return; }
         var dimT = easeOutCubic(f / DIM_FRAMES);
-        this.dim.setTarget(Math.round(DIM_ALPHA * dimT), true);
+        var dimTarget = Math.round(DIM_ALPHA * dimT);
+        if (this.dim.opacity !== dimTarget ||
+                this.dim._targetOpacity !== dimTarget) {
+            this.dim.setTarget(dimTarget, true);
+        }
         this.applyFade(dimT);
 
         // Fireflies run on the particle core clock behind the
         // windows; no per-frame work here.
 
         // Header frame segments slide together, title stamps in.
+        // C3: once both tweens complete and final values are
+        // applied, the section is settled and skipped.
         this.syncFrameBitmap();
-        var headT = clamp((f - DIM_FRAMES) / HEADER_FRAMES, 0, 1);
-        var he = easeOutCubic(headT);
-        var slide = (1 - he) * 90;
-        this.frameLeft.x = -this.frameW / 2 - slide;
-        this.frameMid.x = -this.frameMidW / 2;
-        this.frameMid.scale.x = (this.frameMidW / 39) * Math.max(0.02, he);
-        this.frameMid.x = -(this.frameMidW * he) / 2;
-        this.frameRight.x = this.frameW / 2 - 19 + slide;
-        this.frameLeft.opacity = this.frameMid.opacity = this.frameRight.opacity =
-            Math.round(255 * he);
-        var titleT = clamp((f - DIM_FRAMES - 10) / 22, 0, 1);
-        var ts = 1.7 - 0.7 * easeOutBack(titleT);
-        this.title.scale.x = ts; this.title.scale.y = ts;
-        this.title.opacity = Math.round(255 * easeOutCubic(titleT));
+        if (!this._headerSettled) {
+            var headT = clamp((f - DIM_FRAMES) / HEADER_FRAMES, 0, 1);
+            var he = easeOutCubic(headT);
+            var slide = (1 - he) * 90;
+            this.frameLeft.x = -this.frameW / 2 - slide;
+            this.frameMid.scale.x = (this.frameMidW / 39) *
+                Math.max(0.02, he);
+            this.frameMid.x = -(this.frameMidW * he) / 2;
+            this.frameRight.x = this.frameW / 2 - 19 + slide;
+            this.frameLeft.opacity = this.frameMid.opacity =
+                this.frameRight.opacity = Math.round(255 * he);
+            var titleT = clamp((f - DIM_FRAMES - 10) / 22, 0, 1);
+            var ts = 1.7 - 0.7 * easeOutBack(titleT);
+            this.title.scale.x = ts; this.title.scale.y = ts;
+            this.title.opacity = Math.round(255 * easeOutCubic(titleT));
+            if (headT >= 1 && titleT >= 1) this._headerSettled = true;
+        }
         if (!this.mePlayed && f >= DIM_FRAMES) {
             this.mePlayed = true;
             this.playMe(this.state === 'victory' ? VICTORY_ME : DEFEAT_ME);
         }
 
         // Status window expands in; rows slide staggered.
-        var winT = clamp((f - DIM_FRAMES - 6) / 30, 0, 1);
-        var we = easeOutBack(winT);
-        this.statusCont.scale.x = 0.94 + 0.06 * we;
-        this.statusCont.scale.y = 0.82 + 0.18 * we;
-        this.statusCont.opacity = Math.round(255 * easeOutCubic(winT));
-        for (var i = 0; i < this.rowSprites.length; i++) {
-            var row = this.rowSprites[i];
-            var rt = DC.motion.staggerT(f - DIM_FRAMES - 14, i * 3, 24);
-            row.cont.x = -46 * (1 - easeOutCubic(rt));
-            row.cont.opacity = Math.round(255 * easeOutCubic(rt));
-            var ps = 0.7 + 0.3 * easeOutBack(rt);
-            row.portrait.scale.x = ps; row.portrait.scale.y = ps;
+        if (!this._statusSettled) {
+            var winT = clamp((f - DIM_FRAMES - 6) / 30, 0, 1);
+            var we = easeOutBack(winT);
+            this.statusCont.scale.x = 0.94 + 0.06 * we;
+            this.statusCont.scale.y = 0.82 + 0.18 * we;
+            this.statusCont.opacity =
+                Math.round(255 * easeOutCubic(winT));
+            var rowsDone = winT >= 1;
+            for (var i = 0; i < this.rowSprites.length; i++) {
+                var row = this.rowSprites[i];
+                var rt = DC.motion.staggerT(f - DIM_FRAMES - 14,
+                    i * 3, 24);
+                if (rt < 1) rowsDone = false;
+                row.cont.x = -46 * (1 - easeOutCubic(rt));
+                row.cont.opacity = Math.round(255 * easeOutCubic(rt));
+                var ps = 0.7 + 0.3 * easeOutBack(rt);
+                row.portrait.scale.x = ps; row.portrait.scale.y = ps;
+            }
+            if (rowsDone) this._statusSettled = true;
         }
 
         // EXP phase.
@@ -725,24 +813,30 @@
             }
         }
 
-        // Loot window expands; cells pop in sequence.
-        if (this.hasLoot()) {
+        // Loot window expands; cells pop in sequence. After
+        // settling, updateHover owns cell scale/y (hover lift).
+        if (this.hasLoot() && !this._lootSettled) {
             var lootF = f - this.lootStart();
             var lwT = clamp(lootF / 30, 0, 1);
             var lwe = easeOutBack(lwT);
             this.lootCont.scale.x = 0.94 + 0.06 * lwe;
             this.lootCont.scale.y = 0.7 + 0.3 * lwe;
             this.lootCont.opacity = Math.round(255 * easeOutCubic(lwT));
+            var cellsDone = lwT >= 1;
             for (var j = 0; j < this.lootCells.length; j++) {
                 var cell = this.lootCells[j];
-                var ct = DC.motion.staggerT(lootF - 10, j * (LOOT_STAGGER / 3), 20);
+                var ct = DC.motion.staggerT(lootF - 10,
+                    j * (LOOT_STAGGER / 3), 20);
+                if (ct < 1) cellsDone = false;
                 var ce = easeOutBack(ct);
                 cell.opacity = Math.round(255 * easeOutCubic(ct));
                 cell._popScale = Math.max(0.01, ce);
-                cell.y = cell._baseY + 16 * (1 - easeOutCubic(ct)) - cell._hoverT * 4;
+                cell.y = cell._baseY + 16 * (1 - easeOutCubic(ct)) -
+                    cell._hoverT * 4;
                 var cs = cell._popScale * (1 + cell._hoverT * 0.14);
                 cell.scale.x = cs; cell.scale.y = cs;
             }
+            if (cellsDone) this._lootSettled = true;
         }
     };
 
@@ -753,44 +847,67 @@
         var fillT = easeOutCubic(clamp(expT / 0.22, 0, 1));
         var hpRatio = a.hpRate * fillT, mpRatio = a.mpRate * fillT;
         var shine = expT < 0.3 ? (expT / 0.3) * GAUGE_W : -1;
-        var miniKey = Math.round(hpRatio * 200) + '|' + Math.round(mpRatio * 200);
-        if (row._hpDrawn !== miniKey) { row._hpDrawn = miniKey; row._mpDrawn = miniKey;
-            row.miniGaugeSpr.refreshMini({
-                hp: Math.round(a.actor.mhp * hpRatio),
-                mp: Math.round(a.actor.mmp * mpRatio)
-            }); }
+        var miniKey = Math.round(hpRatio * 200) * 1000 +
+            Math.round(mpRatio * 200);
+        if (row._hpDrawn !== miniKey) {
+            row._hpDrawn = miniKey; row._mpDrawn = miniKey;
+            if (!row._miniOpts) row._miniOpts = { hp: 0, mp: 0 };
+            row._miniOpts.hp = Math.round(a.actor.mhp * hpRatio);
+            row._miniOpts.mp = Math.round(a.actor.mmp * mpRatio);
+            row.miniGaugeSpr.refreshMini(row._miniOpts);
+        }
 
-        var preProg = a.preLevel + expRatio(a.actor, a.preLevel, a.preExp);
-        var postProg = a.postLevel + expRatio(a.actor, a.postLevel, a.postExp);
+        // EXP endpoints are snapshot constants: compute once.
+        if (row._preProg == null) {
+            row._preProg = a.preLevel +
+                expRatio(a.actor, a.preLevel, a.preExp);
+            row._postProg = a.postLevel +
+                expRatio(a.actor, a.postLevel, a.postExp);
+            row._postRatio = expRatio(a.actor, a.postLevel,
+                a.postExp);
+        }
+        var preProg = row._preProg;
+        var postProg = row._postProg;
         var prog = preProg + (postProg - preProg) * e;
         var ratio = prog - Math.floor(prog);
-        if (expT >= 1) ratio = expRatio(a.actor, a.postLevel, a.postExp);
+        if (expT >= 1) ratio = row._postRatio;
         var hue = expT < 1 ? (frame * 1.2) % 360 : 0;
-        var expShine = expT < 1 ? ((frame * 3) % (EXP_GAUGE_W + 80)) - 40 : -1;
-        DC.gauge.draw(row.expBmp, { kind: 'exp', ratio: ratio,
-            rainbow: true, hue: hue,
-            shineX: expShine >= 0 ? expShine : null });
-
-        var settleAt = [0.72, 0.86, 1.0];
-        var chars = [];
-        for (var i = 0; i < 3; i++) {
-            var dt = clamp(expT / settleAt[i], 0, 1);
-            var steps = Math.floor(row.slotSteps[i] * (1 - Math.pow(1 - dt, 2)));
-            var digit = ((row.slotStart[i] + row.slotDir[i] * steps) % 10 + 10) % 10;
-            if (dt >= 1) digit = row.targetDigits[i];
-            chars.push(digit);
+        var expShine = expT < 1 ?
+            ((frame * 3) % (EXP_GAUGE_W + 80)) - 40 : -1;
+        if (!row._expDrawOpts) {
+            row._expDrawOpts = { kind: 'exp', ratio: 0,
+                rainbow: true, hue: 0, shineX: null };
         }
-        var digitText = '+' + chars.join('') + ' EXP';
-        if (row._digitText !== digitText) {
-            row._digitText = digitText;
-            setText(row.digits, digitText);
+        row._expDrawOpts.ratio = ratio;
+        row._expDrawOpts.hue = hue;
+        row._expDrawOpts.shineX = expShine >= 0 ? expShine : null;
+        DC.gauge.draw(row.expBmp, row._expDrawOpts);
+
+        var digitKey = 0;
+        for (var i = 0; i < 3; i++) {
+            var settleAt = i === 0 ? 0.72 : (i === 1 ? 0.86 : 1.0);
+            var dt = clamp(expT / settleAt, 0, 1);
+            var steps = Math.floor(row.slotSteps[i] *
+                (1 - Math.pow(1 - dt, 2)));
+            var digit = ((row.slotStart[i] +
+                row.slotDir[i] * steps) % 10 + 10) % 10;
+            if (dt >= 1) digit = row.targetDigits[i];
+            digitKey = digitKey * 10 + digit;
+        }
+        if (row._digitKey !== digitKey) {
+            row._digitKey = digitKey;
+            var d0 = Math.floor(digitKey / 100);
+            var d1 = Math.floor(digitKey / 10) % 10;
+            var d2 = digitKey % 10;
+            setText(row.digits, '+' + d0 + d1 + d2 + ' EXP');
             row._digitTick = 5;
         }
         if (row._digitTick > 0) {
             row._digitTick--;
             var ds = 1 + row._digitTick * 0.03;
             row.digits.scale.x = ds; row.digits.scale.y = ds;
-        } else {
+        } else if (row.digits.scale.x !== 1 ||
+                row.digits.scale.y !== 1) {
             row.digits.scale.x = 1; row.digits.scale.y = 1;
         }
 
@@ -814,14 +931,25 @@
         if (leveled && shownLevel === a.postLevel) {
             lvText += ' + ' + points + ' Grid Points';
         }
-        var lvColor = gold > 0.03 ? mixColor('#f7b643', '#fce2b3', gold) : '#f7b643';
-        row.lv._bmp.textColor = lvColor;
-        if (row._lvText !== lvText || row._lvColor !== lvColor) {
-            row._lvText = lvText; row._lvColor = lvColor;
+        // Quantized gold: mixColor string built only when the
+        // rendered color step changes.
+        var goldQ = gold > 0.03 ? Math.round(gold * 50) : 0;
+        if (row._lvGoldQ !== goldQ) {
+            row._lvGoldQ = goldQ;
+            row._lvColor = goldQ > 0 ?
+                mixColor('#f7b643', '#fce2b3', goldQ / 50) : '#f7b643';
+        }
+        var lvColor = row._lvColor;
+        if (row.lv._bmp.textColor !== lvColor) {
+            row.lv._bmp.textColor = lvColor;
+        }
+        if (row._lvText !== lvText || row._lvDrawnColor !== lvColor) {
+            row._lvText = lvText; row._lvDrawnColor = lvColor;
             setText(row.lv, lvText);
         }
         var lvScale = 1 + gold * 0.18;
-        row.lv.scale.x = lvScale; row.lv.scale.y = lvScale;
+        if (row.lv.scale.x !== lvScale) row.lv.scale.x = lvScale;
+        if (row.lv.scale.y !== lvScale) row.lv.scale.y = lvScale;
     };
 
     EndScreen.prototype.renderGameover = function(f, final) {
@@ -831,50 +959,87 @@
             this.playMe(GAMEOVER_ME);
         }
         var dimT = easeInOut(f / GAMEOVER_DIM_FRAMES);
-        this.dim.setTarget(Math.round(255 * dimT), true);
+        var dimTarget = Math.round(255 * dimT);
+        if (this.dim.opacity !== dimTarget ||
+                this.dim._targetOpacity !== dimTarget) {
+            this.dim.setTarget(dimTarget, true);
+        }
         this.applyFade(dimT);
-        var fadeT = clamp((f - GAMEOVER_DIM_FRAMES * 0.7) / GAMEOVER_FADE_FRAMES, 0, 1);
+        var fadeT = clamp((f - GAMEOVER_DIM_FRAMES * 0.7) /
+            GAMEOVER_FADE_FRAMES, 0, 1);
         var bmp = this.goImage.bitmap;
-        var hasImage = bmp && bmp.isReady() && bmp.width > 0 && !(bmp.isError && bmp.isError());
+        var hasImage = bmp && bmp.isReady() && bmp.width > 0 &&
+            !(bmp.isError && bmp.isError());
+        // C3: settled once fade completes with the image state
+        // resolved (ready or error); late load reopens the gate.
+        if (this._gameoverSettled &&
+                this._gameoverHasImage === hasImage) return;
         // Native size, never stretched.
-        this.goImage.scale.x = 1; this.goImage.scale.y = 1;
-        this.goImage.opacity = hasImage ? Math.round(255 * easeOutCubic(fadeT)) : 0;
-        this.goTitle.opacity = Math.round(255 * easeOutCubic(fadeT));
+        if (this.goImage.scale.x !== 1) this.goImage.scale.x = 1;
+        if (this.goImage.scale.y !== 1) this.goImage.scale.y = 1;
+        var goOpacity = hasImage ?
+            Math.round(255 * easeOutCubic(fadeT)) : 0;
+        if (this.goImage.opacity !== goOpacity) {
+            this.goImage.opacity = goOpacity;
+        }
+        var titleOpacity = Math.round(255 * easeOutCubic(fadeT));
+        if (this.goTitle.opacity !== titleOpacity) {
+            this.goTitle.opacity = titleOpacity;
+        }
         var ts = 1.35 - 0.35 * easeOutBack(fadeT);
-        this.goTitle.scale.x = ts; this.goTitle.scale.y = ts;
+        if (this.goTitle.scale.x !== ts) this.goTitle.scale.x = ts;
+        if (this.goTitle.scale.y !== ts) this.goTitle.scale.y = ts;
+        if (fadeT >= 1 && dimT >= 1 &&
+                (hasImage || (bmp && bmp.isError && bmp.isError()))) {
+            this._gameoverSettled = true;
+            this._gameoverHasImage = hasImage;
+        }
     };
 
     EndScreen.prototype.updateHover = function() {
-        if (!this.tooltip || !this.hasLoot() || this.frame < this.lootStart() + 16) {
+        if (!this.tooltip || !this.hasLoot() ||
+                this.frame < this.lootStart() + 16) {
             if (this.tooltip) this.tooltip.hide();
             return;
         }
-        var pos = DC.pointer.pos();
-        var px = pos.x, py = pos.y;
+        // C1: scalar pointer read, no pos object per frame.
+        var px = DC.pointer.x(), py = DC.pointer.y();
         var hovered = null;
         for (var i = 0; i < this.lootCells.length; i++) {
             var cell = this.lootCells[i];
             if (cell.opacity < 200) continue;
-            var gx = this.stage.x + (this.lootCont.x + cell.x) * this.lootCont.scale.x;
-            var gy = this.stage.y + this.lootCont.y + cell.y * this.lootCont.scale.y;
+            var gx = this.stage.x +
+                (this.lootCont.x + cell.x) * this.lootCont.scale.x;
+            var gy = this.stage.y + this.lootCont.y +
+                cell.y * this.lootCont.scale.y;
             var half = CELL_SIZE / 2 + 2;
-            if (px >= gx - half && px <= gx + half && py >= gy - half && py <= gy + half) {
+            if (px >= gx - half && px <= gx + half &&
+                    py >= gy - half && py <= gy + half) {
                 hovered = cell; break;
             }
         }
         for (var j = 0; j < this.lootCells.length; j++) {
             var c = this.lootCells[j];
             var target = (c === hovered) ? 1 : 0;
-            c._hoverT += (target - c._hoverT) * 0.35;
-            if (Math.abs(target - c._hoverT) < 0.02) c._hoverT = target;
+            if (c._hoverT !== target) {
+                c._hoverT += (target - c._hoverT) * 0.35;
+                if (Math.abs(target - c._hoverT) < 0.02) {
+                    c._hoverT = target;
+                }
+            }
             var cs = (c._popScale || 1) * (1 + c._hoverT * 0.14);
-            c.scale.x = cs; c.scale.y = cs;
-            c.y = c._baseY - c._hoverT * 4;
+            if (c.scale.x !== cs) c.scale.x = cs;
+            if (c.scale.y !== cs) c.scale.y = cs;
+            var cellY = c._baseY - c._hoverT * 4;
+            if (c.y !== cellY) c.y = cellY;
             if (c === hovered) {
+                // Snake phase advances per frame by design.
                 c._snakeSpr.showRect(-CELL_SIZE / 2, -CELL_SIZE / 2,
                     CELL_SIZE, CELL_SIZE, true, c._iconCell);
-            } else {
+                c._snakeShown = true;
+            } else if (c._snakeShown) {
                 c._snakeSpr.hide();
+                c._snakeShown = false;
             }
         }
         if (!hovered) {
@@ -883,9 +1048,13 @@
             return;
         }
         this.hoverKey = hovered._index;
+        if (this._hoverTextIndex !== hovered._index) {
+            this._hoverTextIndex = hovered._index;
+            this._hoverText = hovered._entry.item.name +
+                ' \u00b7 x' + hovered._entry.count;
+        }
         this.tooltip.updateHover(hovered._index,
-            hovered._entry.item.name + ' \u00b7 x' + hovered._entry.count,
-            px, py);
+            this._hoverText, px, py);
     };
 
     EndScreen.prototype.destroy = function() {

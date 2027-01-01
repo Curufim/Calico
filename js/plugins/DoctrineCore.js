@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.0 DoctrineCore: single-source visual primitives (snake, tooltip, gauge, skin, text, motion, pointer, cache, diamond, state, button, icon cell, dim, sparkle, audio pairing). HARD REQUIREMENT for visual consumers; load first.
+ * @plugindesc v1.0.2 DoctrineCore: single-source visual primitives (snake, tooltip, gauge, skin, text, motion, pointer, cache, diamond, state, button, icon cell, dim, sparkle, audio pairing). HARD REQUIREMENT for visual consumers; load first.
  * @author Calico
  *
  * @param Timing Fast Frames
@@ -316,27 +316,77 @@
     }
 
     // ---- cache (S15 bounded) ----
-    function makeCache(maxEntries) {
+    // C5: bounded LRU. Hits (get/peek) refresh recency so the
+    // hot set survives; eviction runs the optional onEvict
+    // disposal hook. Shared/skin bitmap caches pass no hook:
+    // their bitmaps are handed to live sprites, so eviction
+    // drops only the cache reference (disposing would blank
+    // sprites still displaying the bitmap).
+    function makeCache(maxEntries, onEvict) {
         var store = {}, order = [];
         var max = Math.max(8, maxEntries || CFG.cacheMax);
+        function touch(key) {
+            var idx = order.indexOf(key);
+            if (idx >= 0 && idx !== order.length - 1) {
+                order.splice(idx, 1);
+                order.push(key);
+            }
+        }
+        function evictOverflow() {
+            while (order.length > max) {
+                var old = order.shift();
+                var value = store[old];
+                delete store[old];
+                if (onEvict && value !== undefined) {
+                    onEvict(old, value);
+                }
+            }
+        }
         return {
             get: function(key, factory) {
-                if (store[key]) return store[key];
+                if (Object.prototype.hasOwnProperty.call(store, key)) {
+                    touch(key);
+                    return store[key];
+                }
                 var value = factory();
                 store[key] = value;
                 order.push(key);
-                while (order.length > max) {
-                    var old = order.shift();
-                    delete store[old];
+                evictOverflow();
+                return value;
+            },
+            has: function(key) {
+                return Object.prototype.hasOwnProperty.call(store, key);
+            },
+            peek: function(key) {
+                var value = store[key];
+                if (Object.prototype.hasOwnProperty.call(store, key)) {
+                    touch(key);
                 }
                 return value;
             },
-            has: function(key) { return !!store[key]; },
-            peek: function(key) { return store[key]; },
-            clear: function() { store = {}; order = []; },
+            clear: function() {
+                if (onEvict) {
+                    for (var i = 0; i < order.length; i++) {
+                        if (store[order[i]] !== undefined) {
+                            onEvict(order[i], store[order[i]]);
+                        }
+                    }
+                }
+                store = {}; order = [];
+            },
             size: function() { return order.length; },
             max: function() { return max; }
         };
+    }
+    // Dispose a bitmap solely owned by the caller (pool/cache
+    // eviction, sprite bitmap replacement). MV Bitmap has no
+    // dispose(); destroying the PIXI base texture releases the
+    // GPU upload. Never call on shared/handed-out bitmaps.
+    function disposeOwnedBitmap(bmp) {
+        if (bmp && bmp._baseTexture &&
+                typeof bmp._baseTexture.destroy === 'function') {
+            bmp._baseTexture.destroy();
+        }
     }
     var sharedCache = makeCache(CFG.cacheMax);
     function cachedBitmap(key, w, h, draw) {
@@ -1355,6 +1405,9 @@
             var evicted = false;
             for (var i = 0; i < rectSnakeBitmapPool.length; i++) {
                 if (!rectSnakeBitmapPool[i].owner) {
+                    // Unowned pool bitmap: solely pool-owned, safe
+                    // to release its GPU texture (C5 disposal).
+                    disposeOwnedBitmap(rectSnakeBitmapPool[i].bitmap);
                     rectSnakeBitmapPool.splice(i, 1);
                     evicted = true;
                     break;
@@ -1922,17 +1975,30 @@
             // extracting a partial skin would cache the wrong body
             // and force a second extraction when loading completes.
             owner._contourKey = null;
+            owner._contourHash = null;
             owner._contourPath = null;
             return null;
         }
         // 8px size buckets preserve nine-slice corner proportions
         // without re-extracting for hover/breathe size oscillation.
-        var key = hash + '|' + state.count + '|' +
-            Math.round(width / 8) + 'x' + Math.round(height / 8);
-        if (owner._contourKey === key) {
+        // C1: scalar signature compare first; the string cache key
+        // is built only when the signature actually changed.
+        var bucketW = Math.round(width / 8);
+        var bucketH = Math.round(height / 8);
+        if (owner._contourKey != null &&
+                owner._contourHash === hash &&
+                owner._contourCount === state.count &&
+                owner._contourBucketW === bucketW &&
+                owner._contourBucketH === bucketH) {
             menuContourStats.cacheHits++;
             return owner._contourPath;
         }
+        var key = hash + '|' + state.count + '|' +
+            bucketW + 'x' + bucketH;
+        owner._contourHash = hash;
+        owner._contourCount = state.count;
+        owner._contourBucketW = bucketW;
+        owner._contourBucketH = bucketH;
         for (var i = 0; i < menuContourCache.length; i++) {
             if (menuContourCache[i].key === key) {
                 var cached = menuContourCache.splice(i, 1)[0];
@@ -2052,19 +2118,31 @@
         for (var k in opts) o[k] = opts[k];
     };
     Sprite_DoctrineRectSnake.prototype.setColors = function(head, tail) {
+        // C4: settled same-value writes skip opts churn.
+        if (this._opts.headRgb === head &&
+                this._opts.tailRgb === tail &&
+                !this._opts.snakeColors && !this._opts.rainbow) return;
         this._opts.headRgb = head; this._opts.tailRgb = tail;
         delete this._opts.snakeColors;
         delete this._opts.rainbow;
     };
     Sprite_DoctrineRectSnake.prototype.setSnakeColors = function(colors) {
+        if (this._opts.snakeColors === colors &&
+                !this._opts.rainbow) return;
         this._opts.snakeColors = colors;
         delete this._opts.rainbow;
     };
     Sprite_DoctrineRectSnake.prototype.setRainbow = function(enabled) {
-        this._opts.rainbow = !!enabled;
+        var next = !!enabled;
+        if (this._opts.rainbow === next &&
+                (!next || !this._opts.snakeColors)) return;
+        this._opts.rainbow = next;
         if (enabled) delete this._opts.snakeColors;
     };
     Sprite_DoctrineRectSnake.prototype.setColor = function(name) {
+        if (this._opts.color === name && !this._opts.headRgb &&
+                !this._opts.tailRgb && !this._opts.snakeColors &&
+                !this._opts.rainbow) return;
         this._opts.color = name;
         delete this._opts.headRgb; delete this._opts.tailRgb;
         delete this._opts.snakeColors; delete this._opts.rainbow;
@@ -2085,33 +2163,48 @@
         var focusH = Math.max(12, Math.round(h));
         var tw = Math.max(12, Math.round(focusW + pad * 2));
         var th = Math.max(12, Math.round(focusH + pad * 2));
-        this._focusW = focusW;
-        this._focusH = focusH;
-        this._contourTarget = target || null;
+        if (this._focusW !== focusW) this._focusW = focusW;
+        if (this._focusH !== focusH) this._focusH = focusH;
+        var nextTarget = target || null;
+        if (this._contourTarget !== nextTarget) {
+            this._contourTarget = nextTarget;
+        }
         this._contourPath = target ?
             getMenuContour(this, target, focusW, focusH) : null;
-        if (!target) this._contourKey = null;
+        if (!target) {
+            this._contourKey = null;
+            this._contourHash = null;
+        }
         var thick = Math.max(1, Math.round(this._opts.thickness ||
             CFG.snakeThickness));
-        this._contourPad = this._contourPath ? thick + 2 : 0;
+        var contourPad = this._contourPath ? thick + 2 : 0;
+        if (this._contourPad !== contourPad) {
+            this._contourPad = contourPad;
+        }
         if (snap || target || !this.visible) {
-            this.x = tx - this._contourPad;
-            this.y = ty - this._contourPad;
-            this._rectW = tw; this._rectH = th;
+            var snapX = tx - contourPad, snapY = ty - contourPad;
+            if (this.x !== snapX) this.x = snapX;
+            if (this.y !== snapY) this.y = snapY;
+            if (this._rectW !== tw) this._rectW = tw;
+            if (this._rectH !== th) this._rectH = th;
         } else {
-            this.x += (tx - this._contourPad - this.x) * this._glide;
-            this.y += (ty - this._contourPad - this.y) * this._glide;
+            this.x += (tx - contourPad - this.x) * this._glide;
+            this.y += (ty - contourPad - this.y) * this._glide;
             this._rectW += (tw - this._rectW) * this._glide;
             this._rectH += (th - this._rectH) * this._glide;
         }
-        this._targetX = tx; this._targetY = ty;
-        this.visible = true;
+        if (this._targetX !== tx) this._targetX = tx;
+        if (this._targetY !== ty) this._targetY = ty;
+        if (!this.visible) this.visible = true;
         this._redraw();
     };
     Sprite_DoctrineRectSnake.prototype.hide = function() {
+        if (!this.visible && !this._contourTarget &&
+                !this._snakeBitmapEntry) return;
         this.visible = false;
         this._contourTarget = null;
         this._contourKey = null;
+        this._contourHash = null;
         this._contourPath = null;
         this._contourPad = 0;
         releaseRectSnakeBitmap(this);
@@ -2126,8 +2219,8 @@
         var contourPad = this._contourPath ? (this._contourPad || 0) : 0;
         var bw = Math.max(12, Math.round(this._rectW + contourPad * 2));
         var bh = Math.max(12, Math.round(this._rectH + contourPad * 2));
-        this.bitmap = acquireRectSnakeBitmap(this, bw, bh);
-        var bmp = this.bitmap;
+        var bmp = acquireRectSnakeBitmap(this, bw, bh);
+        if (this.bitmap !== bmp) this.bitmap = bmp;
         bmp.clear();
         var speed = this._opts.speed != null ? this._opts.speed : CFG.snakeSpeed;
         var thick = Math.max(1, Math.round(this._opts.thickness || CFG.snakeThickness));
@@ -2171,14 +2264,24 @@
     };
 
     Sprite_BattlerEdgeSnake.prototype.setSnakeColors = function(headRgb, tailRgb) {
+        if (this._headRgb === headRgb && this._tailRgb === tailRgb) return;
         this._headRgb = headRgb;
         this._tailRgb = tailRgb;
+        this._snakeDrawnHead = -1;
     };
 
     Sprite_BattlerEdgeSnake.prototype.setSnakeSize = function(thickness, length, speed) {
-        if (speed != null) this._snakeSpeed = speed;
-        this._snakeThickness = thickness || CFG.snakeThickness;
-        this._snakeLength = length || CFG.contourSnakeLength;
+        var nextThick = thickness || CFG.snakeThickness;
+        var nextLen = length || CFG.contourSnakeLength;
+        if (speed != null && this._snakeSpeed !== speed) {
+            this._snakeSpeed = speed;
+        }
+        if (this._snakeThickness !== nextThick ||
+                this._snakeLength !== nextLen) {
+            this._snakeThickness = nextThick;
+            this._snakeLength = nextLen;
+            this._snakeDrawnHead = -1;
+        }
     };
 
     Sprite_BattlerEdgeSnake.prototype._isSubmenuOpen = function() {
@@ -2216,8 +2319,8 @@
             this._boxH = h;
             // Reuse bitmaps per size: pooled target snakes alternate
             // thickness 2/3 and battler frame sizes (MAJOR-23).
-            // C5: bounded FIFO (16 sizes); evicting the in-use
-            // bitmap only drops the cache ref, sprite keeps it.
+            // C5: bounded LRU (16 sizes) with hit refresh; evicted
+            // bitmaps are disposed unless currently displayed.
             if (!this._bitmapCache) {
                 this._bitmapCache = {};
                 this._bitmapCacheOrder = [];
@@ -2227,11 +2330,24 @@
                 this._bitmapCache[cacheKey] = new Bitmap(w, h);
                 this._bitmapCacheOrder.push(cacheKey);
                 while (this._bitmapCacheOrder.length > 16) {
-                    delete this._bitmapCache[
-                        this._bitmapCacheOrder.shift()];
+                    var evictKey = this._bitmapCacheOrder.shift();
+                    var evictedBmp = this._bitmapCache[evictKey];
+                    delete this._bitmapCache[evictKey];
+                    if (evictedBmp && evictedBmp !== this.bitmap) {
+                        disposeOwnedBitmap(evictedBmp);
+                    }
+                }
+            } else {
+                var hitIdx = this._bitmapCacheOrder.indexOf(cacheKey);
+                if (hitIdx >= 0 &&
+                        hitIdx !== this._bitmapCacheOrder.length - 1) {
+                    this._bitmapCacheOrder.splice(hitIdx, 1);
+                    this._bitmapCacheOrder.push(cacheKey);
                 }
             }
-            this.bitmap = this._bitmapCache[cacheKey];
+            if (this.bitmap !== this._bitmapCache[cacheKey]) {
+                this.bitmap = this._bitmapCache[cacheKey];
+            }
         }
     };
 
@@ -2366,6 +2482,15 @@
         var pts;
         if (this._contourCache.hasOwnProperty(cacheKey)) {
             pts = this._contourCache[cacheKey];
+            // C5 LRU hit refresh (bounded at 64 below).
+            if (this._contourCacheOrder) {
+                var hitIdx = this._contourCacheOrder.indexOf(cacheKey);
+                if (hitIdx >= 0 &&
+                        hitIdx !== this._contourCacheOrder.length - 1) {
+                    this._contourCacheOrder.splice(hitIdx, 1);
+                    this._contourCacheOrder.push(cacheKey);
+                }
+            }
         } else {
             pts = this._traceContour(battlerSprite,
                 frameX, frameY, frameW, frameH);
@@ -2379,7 +2504,7 @@
                 for (y = fh; y > 0; y--) pts.push({ x: 0, y: y, nx: -1, ny: 0 });
             }
             this._contourCache[cacheKey] = pts;
-            // C5: bounded FIFO; pooled snakes reused across many
+            // C5: bounded LRU; pooled snakes reused across many
             // battlers/sheets cannot grow this without limit.
             if (!this._contourCacheOrder) this._contourCacheOrder = [];
             this._contourCacheOrder.push(cacheKey);
@@ -2445,6 +2570,7 @@
     Sprite_BattlerEdgeSnake.prototype.updateSnake = function(battlerSprite, active, showDuringSubmenu) {
         if ((!showDuringSubmenu && this._isSubmenuOpen()) || !active || !battlerSprite || !battlerSprite.visible || battlerSprite.opacity <= 0) {
             this.visible = false;
+            this._snakeDrawnHead = -1;
             return;
         }
         // Scalar frame read (no _frameRect object per frame, C1);
@@ -2472,6 +2598,16 @@
         var thick = Math.max(1, Math.round(this._snakeThickness || CFG.snakeThickness));
         this._headFrac = (this._headFrac + (this._snakeSpeed != null ? this._snakeSpeed : CFG.snakeSpeed) / perim) % 1;
         var headIndex = Math.floor(this._headFrac * perim);
+        // C3/C4: snake is animated, but redraw + full-canvas dirty
+        // only when the stamped image can differ: head index,
+        // contour identity, thickness, or box/bitmap changed.
+        if (this.visible && this._snakeDrawnHead === headIndex &&
+                this._snakeDrawnPts === pts &&
+                this._snakeDrawnThick === thick &&
+                this._snakeDrawnBitmap === this.bitmap) {
+            if (this.opacity !== 255) this.opacity = 255;
+            return;
+        }
         var bmp = this.bitmap;
         var ctx = bmp._context;
         bmp.clear();
@@ -2480,6 +2616,10 @@
         this._drawSingleSnake(ctx, pts, headIndex + Math.floor(perim * 0.5), thick);
         ctx.restore();
         bmp._setDirty();
+        this._snakeDrawnHead = headIndex;
+        this._snakeDrawnPts = pts;
+        this._snakeDrawnThick = thick;
+        this._snakeDrawnBitmap = bmp;
         if (!this.visible) this.visible = true;
         if (this.opacity !== 255) this.opacity = 255;
     };
@@ -2668,7 +2808,9 @@
         var bh = Math.max(1, Math.ceil(maxY - minY) + pad * 2);
         if (!this.bitmap || this.bitmap.width !== bw ||
                 this.bitmap.height !== bh) {
+            var oldNeonBmp = this.bitmap;
             this.bitmap = new Bitmap(bw, bh);
+            disposeOwnedBitmap(oldNeonBmp);
         }
         var bmp = this.bitmap;
         bmp.clear();
@@ -2808,7 +2950,9 @@
         }
         var boxW = Math.round(textW + padX * 2);
         if (!this.bitmap || this.bitmap.width !== boxW || this.bitmap.height !== boxH) {
+            var oldTipBmp = this.bitmap;
             this.bitmap = new Bitmap(boxW, boxH);
+            disposeOwnedBitmap(oldTipBmp);
             this._shownText = null;
         }
         // updateHover calls show every frame; redraw only when
@@ -2968,7 +3112,9 @@
         var h = o.height || BTN_RENDER_H; // S22 canonical
         this._btnW = w; this._btnH = h;
         if (!this.bitmap || this.bitmap.width !== w || this.bitmap.height !== h) {
+            var oldBtnBmp = this.bitmap;
             this.bitmap = new Bitmap(w, h);
+            disposeOwnedBitmap(oldBtnBmp);
         }
         var bmp = this.bitmap;
         bmp.clear();
@@ -3075,7 +3221,15 @@
     };
     Sprite_DoctrineIconCell.prototype.setIcon = function(bitmap, frame) {
         if (this._icon.bitmap !== bitmap) this._icon.bitmap = bitmap;
-        if (frame) this._icon.setFrame(frame.x, frame.y, frame.width, frame.height);
+        if (frame) {
+            var cur = this._icon._frame;
+            if (!cur || cur.x !== frame.x || cur.y !== frame.y ||
+                    cur.width !== frame.width ||
+                    cur.height !== frame.height) {
+                this._icon.setFrame(frame.x, frame.y,
+                    frame.width, frame.height);
+            }
+        }
     };
     Sprite_DoctrineIconCell.prototype.setQuantity = function(qty) {
         // C4: same quantity = same badge; no clear/redraw/upload.
@@ -3280,8 +3434,14 @@
                     sprite.bitmap.width <= 0) return false;
             var f = Math.max(0, Math.min(COIN_FRAME_COUNT - 1,
                 Math.floor(Number(frame) || 0)));
-            sprite.setFrame(f * COIN_FRAME_W, 0,
-                COIN_FRAME_W, COIN_FRAME_H);
+            var curFrame = sprite._frame;
+            if (!curFrame || curFrame.x !== f * COIN_FRAME_W ||
+                    curFrame.y !== 0 ||
+                    curFrame.width !== COIN_FRAME_W ||
+                    curFrame.height !== COIN_FRAME_H) {
+                sprite.setFrame(f * COIN_FRAME_W, 0,
+                    COIN_FRAME_W, COIN_FRAME_H);
+            }
             if (displaySize) {
                 var sc = displaySize / COIN_FRAME_W;
                 if (sprite.scale.x !== sc) sprite.scale.x = sc;
@@ -3299,34 +3459,46 @@
     // tips/stray pixels without materially moving feet or head.
     var _battlerBoundsCache = {};
     var _battlerBoundsOrder = [];
-    var _battlerBoundsLast = null;
-    function battlerContentLocal(sprite, frame) {
+    // C1: last-hit scalars (no signature object per lookup).
+    var _boundsLastBmp = null;
+    var _boundsLastX = 0, _boundsLastY = 0;
+    var _boundsLastW = 0, _boundsLastH = 0;
+    var _boundsLastOut = null;
+    function battlerContentLocal(sprite, frameX, frameY, frameW, frameH) {
         var bmp = sprite && sprite.bitmap;
         if (!bmp || !bmp.isReady || !bmp.isReady() || !bmp._context) {
             return null;
         }
-        var fw = Math.floor(frame.width), fh = Math.floor(frame.height);
+        var fw = Math.floor(frameW), fh = Math.floor(frameH);
         if (fw < 2 || fh < 2) return null;
         // C1/C2: last-hit identity check avoids the string key
         // for repeated anchors on the same battler frame.
-        var last = _battlerBoundsLast;
-        if (last && last.bmp === bmp && last.x === frame.x &&
-                last.y === frame.y && last.fw === fw &&
-                last.fh === fh) {
-            return last.out;
+        if (_boundsLastOut && _boundsLastBmp === bmp &&
+                _boundsLastX === frameX && _boundsLastY === frameY &&
+                _boundsLastW === fw && _boundsLastH === fh) {
+            return _boundsLastOut;
         }
         var url = bmp._url || bmp.url || '';
-        var key = url + '|' + frame.x + ',' + frame.y + ',' + fw + ',' + fh;
+        var key = url + '|' + frameX + ',' + frameY + ',' + fw + ',' + fh;
         if (_battlerBoundsCache.hasOwnProperty(key)) {
             var cachedOut = _battlerBoundsCache[key];
-            _battlerBoundsLast = { bmp: bmp, x: frame.x, y: frame.y,
-                fw: fw, fh: fh, out: cachedOut };
+            // C5 LRU hit refresh (bounded at 128 below).
+            var hitIdx = _battlerBoundsOrder.indexOf(key);
+            if (hitIdx >= 0 &&
+                    hitIdx !== _battlerBoundsOrder.length - 1) {
+                _battlerBoundsOrder.splice(hitIdx, 1);
+                _battlerBoundsOrder.push(key);
+            }
+            _boundsLastBmp = bmp;
+            _boundsLastX = frameX; _boundsLastY = frameY;
+            _boundsLastW = fw; _boundsLastH = fh;
+            _boundsLastOut = cachedOut;
             return cachedOut;
         }
         var data;
         try {
-            data = bmp._context.getImageData(Math.floor(frame.x),
-                Math.floor(frame.y), fw, fh).data;
+            data = bmp._context.getImageData(Math.floor(frameX),
+                Math.floor(frameY), fw, fh).data;
         } catch (e) { return null; }
         var cols = new Int32Array(fw), rows = new Int32Array(fh);
         var x, y, i;
@@ -3356,25 +3528,38 @@
             height:bottom - top + 1, alphaPixels:total,
             occupancy:total / (fw * fh)};
         _battlerBoundsCache[key] = out;
-        // C5: bounded FIFO (128 frames).
+        // C5: bounded LRU (128 frames).
         _battlerBoundsOrder.push(key);
         while (_battlerBoundsOrder.length > 128) {
             delete _battlerBoundsCache[_battlerBoundsOrder.shift()];
         }
-        _battlerBoundsLast = { bmp: bmp, x: frame.x, y: frame.y,
-            fw: fw, fh: fh, out: out };
+        _boundsLastBmp = bmp;
+        _boundsLastX = frameX; _boundsLastY = frameY;
+        _boundsLastW = fw; _boundsLastH = fh;
+        _boundsLastOut = out;
         return out;
     }
-    function battlerBounds(sprite) {
+    // Optional out object: hot callers pass a scratch object and
+    // read fields immediately, avoiding a result allocation per
+    // anchor resolution. Without out, a fresh object is returned
+    // (existing caller contract unchanged).
+    function battlerBounds(sprite, out) {
         if (!sprite) return null;
-        var frame = (sprite._frame && sprite._frame.width > 0 &&
-                sprite._frame.height > 0) ? sprite._frame :
-            {x:0, y:0, width:sprite.width || 128,
-             height:sprite.height || 128};
-        var local = battlerContentLocal(sprite, frame) ||
-            {left:0, right:frame.width, top:0, bottom:frame.height,
-             width:frame.width, height:frame.height,
-             alphaPixels:frame.width * frame.height, occupancy:1};
+        var frameX = 0, frameY = 0;
+        var frameW = sprite.width || 128;
+        var frameH = sprite.height || 128;
+        var frame = sprite._frame;
+        if (frame && frame.width > 0 && frame.height > 0) {
+            frameX = frame.x; frameY = frame.y;
+            frameW = frame.width; frameH = frame.height;
+        }
+        var local = battlerContentLocal(sprite,
+            frameX, frameY, frameW, frameH);
+        var localLeft = local ? local.left : 0;
+        var localRight = local ? local.right : frameW;
+        var localTop = local ? local.top : 0;
+        var localBottom = local ? local.bottom : frameH;
+        var occupancy = local ? local.occupancy : 1;
         var sx = (sprite.scale && isFinite(sprite.scale.x)) ?
             sprite.scale.x : 1;
         var sy = (sprite.scale && isFinite(sprite.scale.y)) ?
@@ -3383,36 +3568,41 @@
             sprite.anchor.x : 0.5;
         var ay = (sprite.anchor && isFinite(sprite.anchor.y)) ?
             sprite.anchor.y : 1;
-        var x1 = sprite.x + (local.left - ax * frame.width) * sx;
-        var x2 = sprite.x + (local.right - ax * frame.width) * sx;
-        var y1 = sprite.y + (local.top - ay * frame.height) * sy;
-        var y2 = sprite.y + (local.bottom - ay * frame.height) * sy;
+        var x1 = sprite.x + (localLeft - ax * frameW) * sx;
+        var x2 = sprite.x + (localRight - ax * frameW) * sx;
+        var y1 = sprite.y + (localTop - ay * frameH) * sy;
+        var y2 = sprite.y + (localBottom - ay * frameH) * sy;
         var left = Math.min(x1, x2), right = Math.max(x1, x2);
         var top = Math.min(y1, y2), bottom = Math.max(y1, y2);
         var width = Math.max(1, right - left);
         var height = Math.max(1, bottom - top);
-        return {
-            left:left, right:right, top:top, bottom:bottom,
-            width:width, height:height,
-            centerX:(left + right) * 0.5,
-            centerY:(top + bottom) * 0.5,
-            headY:top + height * 0.14,
-            chestY:top + height * 0.42,
-            waistY:top + height * 0.68,
-            feetY:bottom,
-            frameWidth:frame.width, frameHeight:frame.height,
-            frameDisplayWidth:Math.abs(frame.width * sx),
-            frameDisplayHeight:Math.abs(frame.height * sy),
-            occupancy:local.occupancy,
-            contentScale:Math.max(0.5, Math.min(1.35,
-                Math.sqrt(width * height) / 96))
-        };
+        var result = out || {};
+        result.left = left;
+        result.right = right;
+        result.top = top;
+        result.bottom = bottom;
+        result.width = width;
+        result.height = height;
+        result.centerX = (left + right) * 0.5;
+        result.centerY = (top + bottom) * 0.5;
+        result.headY = top + height * 0.14;
+        result.chestY = top + height * 0.42;
+        result.waistY = top + height * 0.68;
+        result.feetY = bottom;
+        result.frameWidth = frameW;
+        result.frameHeight = frameH;
+        result.frameDisplayWidth = Math.abs(frameW * sx);
+        result.frameDisplayHeight = Math.abs(frameH * sy);
+        result.occupancy = occupancy;
+        result.contentScale = Math.max(0.5, Math.min(1.35,
+            Math.sqrt(width * height) / 96));
+        return result;
     }
     var anchor = { battlerBounds:battlerBounds };
 
 
     window.DoctrineCore = {
-        version: '1.0',
+        version: '1.0.1',
         config: CFG,
         colors: COLORS,
         palette: PALETTE,

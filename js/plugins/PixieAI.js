@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.0 PixieAI: elemental ability decisioning, tier fallback, restrictions, per-ability cooldowns.
+ * @plugindesc v1.0.1 PixieAI: elemental ability decisioning, tier fallback, restrictions, per-ability cooldowns.
  * @author
  *
  * @param Fallback Skill ID
@@ -181,8 +181,85 @@
     var _cooldownFresh = {};
 
     function normalizeElement(element) {
+        if (element === 'water' || element === 'earth' ||
+                element === 'fire') {
+            return element;
+        }
         var key = String(element || '').toLowerCase();
-        return ELEMENTS.indexOf(key) >= 0 ? key : null;
+        return (key === 'water' || key === 'earth' ||
+            key === 'fire') ? key : null;
+    }
+
+    // Bounded parsed-note cache (audit item 31): cooldown tag,
+    // restrictions, and boss flag were regex-parsed on every
+    // ability evaluation / context build. Keyed by database
+    // object identity and validated against the exact current
+    // note value, so object replacement and in-place note
+    // mutation both invalidate. MP/TP cost fallback stays live.
+    var NOTE_CACHE_MAX = 64;
+    var _noteCache = [];
+    var _noteCacheStats = { hits: 0, misses: 0, evictions: 0 };
+    function noteEntry(obj) {
+        if (!obj || (typeof obj !== 'object' &&
+                typeof obj !== 'function')) {
+            return null;
+        }
+        var note = obj.note;
+        for (var i = 0; i < _noteCache.length; i++) {
+            var entry = _noteCache[i];
+            if (entry.obj !== obj) continue;
+            if (entry.note !== note) {
+                entry.note = note;
+                entry.cooldownReady = false;
+                entry.cooldownTag = null;
+                entry.restrictions = null;
+                entry.bossReady = false;
+                entry.boss = false;
+                _noteCacheStats.misses++;
+            } else {
+                _noteCacheStats.hits++;
+            }
+            if (i > 0) {
+                _noteCache.splice(i, 1);
+                _noteCache.unshift(entry);
+            }
+            return entry;
+        }
+        _noteCacheStats.misses++;
+        var created = {
+            obj: obj, note: note,
+            cooldownReady: false, cooldownTag: null,
+            restrictions: null,
+            bossReady: false, boss: false
+        };
+        _noteCache.unshift(created);
+        if (_noteCache.length > NOTE_CACHE_MAX) {
+            _noteCacheStats.evictions +=
+                _noteCache.length - NOTE_CACHE_MAX;
+            _noteCache.length = NOTE_CACHE_MAX;
+        }
+        return created;
+    }
+    function noteCacheStats() {
+        return {
+            hits: _noteCacheStats.hits,
+            misses: _noteCacheStats.misses,
+            evictions: _noteCacheStats.evictions,
+            entries: _noteCache.length,
+            capacity: NOTE_CACHE_MAX
+        };
+    }
+    function invalidateNoteCache(obj) {
+        if (!obj) {
+            _noteCache.length = 0;
+            return;
+        }
+        for (var i = 0; i < _noteCache.length; i++) {
+            if (_noteCache[i].obj === obj) {
+                _noteCache.splice(i, 1);
+                return;
+            }
+        }
     }
     function clampTier(tier) {
         var t = Math.floor(Number(tier) || 0);
@@ -203,11 +280,16 @@
     }
     function cooldownTurnsOf(skill) {
         if (!skill) return 0;
-        var note = String(skill.note || '');
-        var tagged = note.match(
-            /\$(?:pixie_)?cooldown\s*:\s*(-?\d+(?:\.\d+)?)/i);
-        if (tagged) {
-            return Math.max(0, Math.floor(Number(tagged[1]) || 0));
+        var entry = noteEntry(skill);
+        if (entry && !entry.cooldownReady) {
+            var tagged = String(skill.note || '').match(
+                /\$(?:pixie_)?cooldown\s*:\s*(-?\d+(?:\.\d+)?)/i);
+            entry.cooldownTag = tagged ? Math.max(0,
+                Math.floor(Number(tagged[1]) || 0)) : null;
+            entry.cooldownReady = true;
+        }
+        if (entry && entry.cooldownTag !== null) {
+            return entry.cooldownTag;
         }
         var mpCost = Math.max(0,
             Math.floor(Number(skill.mpCost) || 0));
@@ -218,28 +300,50 @@
         return Math.max(0, Math.floor(Number(_cooldowns[skillId]) || 0));
     }
 
-    function partyMembers() {
+    // Roster references: BattleEngine's cached party roster
+    // avoids the stock battleMembers() map/slice/filter per
+    // query. Returned context arrays remain caller-owned
+    // copies built in one scalar pass (audit item 21).
+    function partyRosterRef() {
+        if (typeof BattleEngine !== 'undefined' &&
+                BattleEngine &&
+                BattleEngine.battleMembersRef) {
+            return BattleEngine.battleMembersRef();
+        }
         if (typeof $gameParty === 'undefined' || !$gameParty ||
                 !$gameParty.battleMembers) return [];
-        return $gameParty.battleMembers().filter(function(m) {
-            return m && !m._isPixie;
-        });
+        return $gameParty.battleMembers();
     }
-    function alive(list) {
-        return list.filter(function(b) {
-            return b && b.isAlive && b.isAlive() &&
-                (!b.hasFled || !b.hasFled());
-        });
-    }
-    function aliveEnemies() {
+    function troopRosterRef() {
+        if (typeof BattleEngine !== 'undefined' &&
+                BattleEngine &&
+                BattleEngine.troopMembersRef) {
+            return BattleEngine.troopMembersRef();
+        }
         if (typeof $gameTroop === 'undefined' || !$gameTroop ||
                 !$gameTroop.members) return [];
-        return alive($gameTroop.members());
+        return $gameTroop.members();
+    }
+    function partyMembers() {
+        var roster = partyRosterRef();
+        var result = [];
+        for (var i = 0; i < roster.length; i++) {
+            var m = roster[i];
+            if (m && !m._isPixie) result.push(m);
+        }
+        return result;
     }
     function isBoss(enemy) {
-        var note = (enemy && enemy.enemy && enemy.enemy() &&
-            enemy.enemy().note) || '';
-        return /\$boss\b/i.test(note);
+        var data = (enemy && enemy.enemy) ?
+            enemy.enemy() : null;
+        if (!data) return false;
+        var entry = noteEntry(data);
+        if (!entry) return /\$boss\b/i.test(data.note || '');
+        if (!entry.bossReady) {
+            entry.boss = /\$boss\b/i.test(data.note || '');
+            entry.bossReady = true;
+        }
+        return entry.boss;
     }
     function hpPercent(battler) {
         if (!battler || !(battler.mhp > 0)) return 100;
@@ -261,19 +365,38 @@
     }
 
     function buildContext() {
-        var allies = partyMembers();
-        var livingAllies = alive(allies);
-        var enemies = aliveEnemies();
+        var allies = [];
+        var livingAllies = [];
+        var deadAllies = [];
+        var roster = partyRosterRef();
+        var i, m;
+        for (i = 0; i < roster.length; i++) {
+            m = roster[i];
+            if (!m || m._isPixie) continue;
+            allies.push(m);
+            if (m.isAlive && m.isAlive() &&
+                    (!m.hasFled || !m.hasFled())) {
+                livingAllies.push(m);
+            }
+            if (m.isDead && m.isDead()) deadAllies.push(m);
+        }
+        var enemies = [];
         var bossPresent = false;
-        for (var i = 0; i < enemies.length; i++) {
-            if (isBoss(enemies[i])) bossPresent = true;
+        var troop = troopRosterRef();
+        for (i = 0; i < troop.length; i++) {
+            m = troop[i];
+            if (m && m.isAlive && m.isAlive() &&
+                    (!m.hasFled || !m.hasFled())) {
+                enemies.push(m);
+                if (!bossPresent && isBoss(m)) {
+                    bossPresent = true;
+                }
+            }
         }
         return {
             allies: allies,
             livingAllies: livingAllies,
-            deadAllies: allies.filter(function(m) {
-                return m.isDead && m.isDead();
-            }),
+            deadAllies: deadAllies,
             enemies: enemies,
             bossPresent: bossPresent,
             charges: {
@@ -323,7 +446,13 @@
         pixie_prismatic_barrage: true
     };
 
+    // Returns the shared frozen cached array; callers must
+    // not mutate it.
     function parseRestrictions(skill) {
+        var entry = noteEntry(skill);
+        if (entry && entry.restrictions) {
+            return entry.restrictions;
+        }
         var note = (skill && skill.note) || '';
         var restrictions = [];
         var re = /\$(pixie_[a-z_]+)(?::(-?\d+(?:\.\d+)?))?/gi;
@@ -334,16 +463,20 @@
                     PRESENTATION_TAGS[tag]) {
                 continue; // authoring/presentation, not a restriction
             } else if (FLAG_TAGS[tag]) {
-                restrictions.push({ key: FLAG_TAGS[tag], value: true });
+                restrictions.push(Object.freeze(
+                    { key: FLAG_TAGS[tag], value: true }));
             } else if (RESTRICTION_TAGS[tag]) {
-                restrictions.push({
+                restrictions.push(Object.freeze({
                     key: RESTRICTION_TAGS[tag],
                     value: Number(match[2])
-                });
+                }));
             } else {
-                restrictions.push({ key: 'unknown', value: tag });
+                restrictions.push(Object.freeze(
+                    { key: 'unknown', value: tag }));
             }
         }
+        Object.freeze(restrictions);
+        if (entry) entry.restrictions = restrictions;
         return restrictions;
     }
 
@@ -399,22 +532,37 @@
     }
 
     function lowestMp(list) {
+        // Two scalar passes: no tied-array allocation or
+        // reallocation per new low. Exactly one Math.random()
+        // call, uniform among ties, as before.
         var lowest = null;
-        var tied = [];
-        for (var i = 0; i < list.length; i++) {
-            var b = list[i];
+        var tieCount = 0;
+        var i, b, mp;
+        for (i = 0; i < list.length; i++) {
+            b = list[i];
             if (!b || b._isPixie) continue;
-            var mp = Number(b.mp);
+            mp = Number(b.mp);
             if (!isFinite(mp)) mp = 0;
             if (lowest === null || mp < lowest) {
                 lowest = mp;
-                tied = [b];
+                tieCount = 1;
             } else if (mp === lowest) {
-                tied.push(b);
+                tieCount++;
             }
         }
-        if (!tied.length) return null;
-        return tied[Math.floor(Math.random() * tied.length)];
+        if (!tieCount) return null;
+        var pickIndex = Math.floor(Math.random() * tieCount);
+        for (i = 0; i < list.length; i++) {
+            b = list[i];
+            if (!b || b._isPixie) continue;
+            mp = Number(b.mp);
+            if (!isFinite(mp)) mp = 0;
+            if (mp === lowest) {
+                if (pickIndex === 0) return b;
+                pickIndex--;
+            }
+        }
+        return null;
     }
 
     // Target pool for one ability. Element decides the single-
@@ -644,8 +792,14 @@
         };
         if (decision.cooldownTurns > 0 && decision.skillId > 0 &&
                 (decision.element || decision.fallbackValid)) {
-            _cooldowns[decision.skillId] = decision.cooldownTurns;
-            _cooldownFresh[decision.skillId] = true;
+            if (_cooldowns[decision.skillId] !==
+                    decision.cooldownTurns) {
+                _cooldowns[decision.skillId] =
+                    decision.cooldownTurns;
+            }
+            if (!_cooldownFresh[decision.skillId]) {
+                _cooldownFresh[decision.skillId] = true;
+            }
         }
         if (decision.element) {
             return PixieCore.commitAction(decision.element, 0, options);
@@ -710,6 +864,8 @@
         },
         context: buildContext,
         restrictions: parseRestrictions,
+        noteCacheStats: noteCacheStats,
+        invalidateNoteCache: invalidateNoteCache,
         evaluate: function(element, tier, context) {
             var key = normalizeElement(element);
             return evaluateAbility(key, clampTier(tier),
@@ -729,13 +885,14 @@
                 }
             }
             var configuredCooldowns = {};
-            var allIds = [FALLBACK_SKILL_ID];
+            configuredCooldowns[FALLBACK_SKILL_ID] =
+                cooldownTurnsOf(skillById(FALLBACK_SKILL_ID));
             for (var e = 0; e < ELEMENTS.length; e++) {
-                allIds = allIds.concat(SKILL_IDS[ELEMENTS[e]]);
-            }
-            for (var i = 0; i < allIds.length; i++) {
-                configuredCooldowns[allIds[i]] =
-                    cooldownTurnsOf(skillById(allIds[i]));
+                var ids = SKILL_IDS[ELEMENTS[e]];
+                for (var i = 0; i < ids.length; i++) {
+                    configuredCooldowns[ids[i]] =
+                        cooldownTurnsOf(skillById(ids[i]));
+                }
             }
             return {
                 skillIds: SKILL_IDS,

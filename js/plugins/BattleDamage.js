@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.2 Custom battle damage, heal & status flying number popups, style rolls, and combo damage tracking.
+ * @plugindesc v1.2.1 Custom battle damage, heal & status flying number popups, style rolls, and combo damage tracking.
  * @author
  *
  * @param Numbers Sheet Name
@@ -32,7 +32,7 @@
  * @default 1000
  *
  * @help
- * BattleDamage.js (v1.2)
+ * BattleDamage.js (v1.2.1)
  * ======================
  * Sprite Sheet Format (img/battleui/numbers.png):
  *   Dimensions: 288 x 32 px
@@ -475,15 +475,10 @@
         return bmp;
     }
 
-    function getGlyphRect(char) {
-        var idx = GLYPH_ORDER.indexOf(char);
-        if (idx < 0) return null;
-        return {
-            x: idx * GLYPH_W,
-            y: 0,
-            w: GLYPH_W,
-            h: GLYPH_H
-        };
+    // C1: glyph frame is scalar (index * GLYPH_W, 0, GLYPH_W,
+    // GLYPH_H); no rect object per glyph per spawn.
+    function glyphIndexOf(char) {
+        return GLYPH_ORDER.indexOf(char);
     }
 
     function hexToNumberTint(hex) {
@@ -492,6 +487,29 @@
         if (clean.length !== 6) return 0xf4f4f4;
         return parseInt(clean, 16);
     }
+    // Style tints parsed once at load, not per popup spawn.
+    for (var styleKey in STYLE_CONFIGS) {
+        if (STYLE_CONFIGS.hasOwnProperty(styleKey)) {
+            STYLE_CONFIGS[styleKey].tintValue =
+                STYLE_CONFIGS[styleKey].tintHex ?
+                    hexToNumberTint(STYLE_CONFIGS[styleKey].tintHex) :
+                    null;
+        }
+    }
+    var ZERO_TONE = [0, 0, 0, 0];
+    function clearSpriteTone(spr) {
+        if (!spr.setColorTone) return;
+        var tone = spr._colorTone;
+        if (tone && tone[0] === 0 && tone[1] === 0 &&
+                tone[2] === 0 && tone[3] === 0) return;
+        spr.setColorTone(ZERO_TONE);
+    }
+    // C1 scratch results: anchor/cascade/spread are read
+    // immediately by the spawn callers, never retained.
+    var _anchorScratch = { x: 0, y: 0 };
+    var _cascadeScratch = { delay: 0, dx: 0, dy: 0 };
+    var _spreadScratch = { offsetX: 0, offsetY: 0, exitX: 0, exitUp: 0 };
+    var _validCharsScratch = [];
 
     // ================================================================
     // Smooth Easing & Weight Helpers
@@ -524,12 +542,11 @@
         var total = Math.max(1, Number(totalHits) || 1);
         var idx = Math.max(0, Number(hitIndex) || 0);
         if (total <= 1) {
-            return {
-                offsetX: 0,
-                offsetY: 0,
-                exitX: 0,
-                exitUp: 0
-            };
+            _spreadScratch.offsetX = 0;
+            _spreadScratch.offsetY = 0;
+            _spreadScratch.exitX = 0;
+            _spreadScratch.exitUp = 0;
+            return _spreadScratch;
         }
 
         // Fan across left/right and stagger vertically so sequential hits stay distinct
@@ -539,12 +556,15 @@
         var jitterX = (Math.random() - 0.5) * MULTIHIT_JITTER_X;
         var jitterY = (Math.random() - 0.5) * MULTIHIT_JITTER_Y;
 
-        return {
-            offsetX: centered * MULTIHIT_OFFSET_X_STEP + altSign * 8 + jitterX,
-            offsetY: idx * MULTIHIT_OFFSET_Y_STEP - tier * 4 + jitterY,
-            exitX: altSign * Math.min(14, tier * MULTIHIT_EXIT_X_STEP),
-            exitUp: Math.min(8, idx * MULTIHIT_EXIT_UP_STEP)
-        };
+        _spreadScratch.offsetX =
+            centered * MULTIHIT_OFFSET_X_STEP + altSign * 8 + jitterX;
+        _spreadScratch.offsetY =
+            idx * MULTIHIT_OFFSET_Y_STEP - tier * 4 + jitterY;
+        _spreadScratch.exitX =
+            altSign * Math.min(14, tier * MULTIHIT_EXIT_X_STEP);
+        _spreadScratch.exitUp =
+            Math.min(8, idx * MULTIHIT_EXIT_UP_STEP);
+        return _spreadScratch;
     }
 
     // ================================================================
@@ -660,10 +680,11 @@
         var sheetBmp = getNumbersBitmap();
         var spread = spreadBias || { offsetX: 0, offsetY: 0, exitX: 0, exitUp: 0 };
 
-        var validChars = [];
+        var validChars = _validCharsScratch;
+        validChars.length = 0;
         for (var i = 0; i < text.length; i++) {
             var ch = text.charAt(i);
-            if (getGlyphRect(ch)) {
+            if (glyphIndexOf(ch) >= 0) {
                 validChars.push(ch);
             }
         }
@@ -691,9 +712,9 @@
         // only plain damage styles take the element tint.
         var tintVal;
         if (normalizedStyle === 'heal') {
-            tintVal = hexToNumberTint(STYLE_CONFIGS.heal.tintHex);
-        } else if (cfg.tintHex) {
-            tintVal = hexToNumberTint(cfg.tintHex);
+            tintVal = STYLE_CONFIGS.heal.tintValue;
+        } else if (cfg.tintValue != null) {
+            tintVal = cfg.tintValue;
         } else {
             tintVal = elementTint != null ? elementTint : 0xFFFFFF;
         }
@@ -706,11 +727,16 @@
 
         for (var j = 0; j < validChars.length; j++) {
             var gSpr = this._glyphSprites[j];
-            var rect = getGlyphRect(validChars[j]);
-            gSpr.anchor.x = 0;
-            gSpr.anchor.y = 0.5;
-            gSpr.bitmap = sheetBmp;
-            gSpr.setFrame(rect.x, rect.y, rect.w, rect.h);
+            var glyphX = glyphIndexOf(validChars[j]) * GLYPH_W;
+            if (gSpr.anchor.x !== 0) gSpr.anchor.x = 0;
+            if (gSpr.anchor.y !== 0.5) gSpr.anchor.y = 0.5;
+            if (gSpr.bitmap !== sheetBmp) gSpr.bitmap = sheetBmp;
+            var curFrame = gSpr._frame;
+            if (!curFrame || curFrame.x !== glyphX ||
+                    curFrame.y !== 0 || curFrame.width !== GLYPH_W ||
+                    curFrame.height !== GLYPH_H) {
+                gSpr.setFrame(glyphX, 0, GLYPH_W, GLYPH_H);
+            }
             gSpr.x = startX + j * stepX;
             gSpr.y = 0;
             gSpr.opacity = 255;
@@ -721,30 +747,32 @@
             gSpr.scale.x = 1;
             gSpr.scale.y = 1;
 
-            if (gSpr.setColorTone) {
-                gSpr.setColorTone([0, 0, 0, 0]);
-            }
-            if (gSpr.tint != null) {
+            clearSpriteTone(gSpr);
+            if (gSpr.tint != null && gSpr.tint !== tintVal) {
                 gSpr.tint = tintVal;
             }
-            this._glyphParticles[j] = {
-                sprite: gSpr,
-                glowSprite: null,
-                startX: startX + j * stepX,
-                startY: 0,
-                delay: baseDelay + Math.round(j * 0.8 +
-                    Math.random() * 2),
-                frame: 0,
-                active: true,
-                arcAmp: (0.76 + Math.random() * 0.10) *
-                    compression,
-                gravity: 0,
-                fadeOffset: Math.random() * 0.045,
-                driftX: (Math.random() - 0.5) *
-                    (normalizedStyle === 'crit' ? 1.6 : 0.8),
-                hitIndex: hIdx,
-                totalHits: hTotal
-            };
+            // C1/C6: pooled popup reuses its glyph particle
+            // state objects; fields are overwritten in place.
+            var particle = this._glyphParticles[j];
+            if (!particle) {
+                particle = this._glyphParticles[j] = {};
+            }
+            particle.sprite = gSpr;
+            particle.glowSprite = null;
+            particle.startX = startX + j * stepX;
+            particle.startY = 0;
+            particle.delay = baseDelay + Math.round(j * 0.8 +
+                Math.random() * 2);
+            particle.frame = 0;
+            particle.active = true;
+            particle.arcAmp = (0.76 + Math.random() * 0.10) *
+                compression;
+            particle.gravity = 0;
+            particle.fadeOffset = Math.random() * 0.045;
+            particle.driftX = (Math.random() - 0.5) *
+                (normalizedStyle === 'crit' ? 1.6 : 0.8);
+            particle.hitIndex = hIdx;
+            particle.totalHits = hTotal;
         }
 
         this._style = normalizedStyle;
@@ -819,34 +847,51 @@
             var spr = this._glyphSprites[i];
             var glowSprite = null;
             var centerX;
-            spr.anchor.x = 0.5;
-            spr.anchor.y = 0.5;
+            if (spr.anchor.x !== 0.5) spr.anchor.x = 0.5;
+            if (spr.anchor.y !== 0.5) spr.anchor.y = 0.5;
             spr.rotation = 0;
             spr.opacity = 255;
             spr.visible = false;
             spr.blendMode = (window.PIXI && PIXI.BLEND_MODES)
                 ? PIXI.BLEND_MODES.NORMAL : 0;
-            if (spr.setColorTone) spr.setColorTone([0, 0, 0, 0]);
+            clearSpriteTone(spr);
 
             if (i < starCount) {
                 var unitsHere = Math.min(2, starUnits - i * 2);
                 var frame = unitsHere >= 2 ? 2 : 1;
                 centerX = cursorX + MP_STAR_RENDER * 0.5;
                 cursorX += MP_STAR_RENDER + MP_STAR_GAP;
-                spr.bitmap = starBmp;
-                spr.setFrame(frame * MP_STAR_CELL, 0,
-                    MP_STAR_CELL, MP_STAR_CELL);
+                if (spr.bitmap !== starBmp) spr.bitmap = starBmp;
+                var starFrame = spr._frame;
+                if (!starFrame ||
+                        starFrame.x !== frame * MP_STAR_CELL ||
+                        starFrame.y !== 0 ||
+                        starFrame.width !== MP_STAR_CELL ||
+                        starFrame.height !== MP_STAR_CELL) {
+                    spr.setFrame(frame * MP_STAR_CELL, 0,
+                        MP_STAR_CELL, MP_STAR_CELL);
+                }
                 spr.scale.x = MP_STAR_SCALE;
                 spr.scale.y = MP_STAR_SCALE;
-                if (spr.tint != null) spr.tint = 0xFFFFFF;
+                if (spr.tint != null && spr.tint !== 0xFFFFFF) {
+                    spr.tint = 0xFFFFFF;
+                }
                 glowSprite = this._glowSprites[i];
-                glowSprite.bitmap = glowBmp;
-                glowSprite.setFrame(0, 0, 48, 48);
+                if (glowSprite.bitmap !== glowBmp) {
+                    glowSprite.bitmap = glowBmp;
+                }
+                var glowFrame = glowSprite._frame;
+                if (!glowFrame || glowFrame.x !== 0 ||
+                        glowFrame.y !== 0 || glowFrame.width !== 48 ||
+                        glowFrame.height !== 48) {
+                    glowSprite.setFrame(0, 0, 48, 48);
+                }
                 glowSprite.scale.x = 1;
                 glowSprite.scale.y = 1;
                 glowSprite.opacity = 0;
                 glowSprite.visible = false;
-                if (glowSprite.tint != null) {
+                if (glowSprite.tint != null &&
+                        glowSprite.tint !== 0xFFFFFF) {
                     glowSprite.tint = 0xFFFFFF;
                 }
             } else {
@@ -856,32 +901,43 @@
                         MP_NUMBER_GAP + GLYPH_W * 0.5;
                 }
                 centerX = cursorX + glyphIndex * glyphStep;
-                var rect = getGlyphRect(numberText.charAt(glyphIndex));
-                spr.bitmap = sheetBmp;
-                spr.setFrame(rect.x, rect.y, rect.w, rect.h);
+                var mpGlyphX = glyphIndexOf(
+                    numberText.charAt(glyphIndex)) * GLYPH_W;
+                if (spr.bitmap !== sheetBmp) spr.bitmap = sheetBmp;
+                var mpFrame = spr._frame;
+                if (!mpFrame || mpFrame.x !== mpGlyphX ||
+                        mpFrame.y !== 0 ||
+                        mpFrame.width !== GLYPH_W ||
+                        mpFrame.height !== GLYPH_H) {
+                    spr.setFrame(mpGlyphX, 0, GLYPH_W, GLYPH_H);
+                }
                 spr.scale.x = 1;
                 spr.scale.y = 1;
-                if (spr.tint != null) spr.tint = 0x41a6f6;
+                if (spr.tint != null && spr.tint !== 0x41a6f6) {
+                    spr.tint = 0x41a6f6;
+                }
             }
 
             spr.x = centerX;
             spr.y = 0;
-            this._glyphParticles[i] = {
-                sprite: spr,
-                glowSprite: glowSprite,
-                startX: centerX,
-                startY: 0,
-                delay: baseDelay + i * 2,
-                frame: 0,
-                active: true,
-                arcAmp: (0.76 + Math.random() * 0.10) *
-                    compression,
-                gravity: 0,
-                fadeOffset: Math.random() * 0.045,
-                driftX: (Math.random() - 0.5) * 0.8,
-                hitIndex: hIdx,
-                totalHits: hTotal
-            };
+            var mpParticle = this._glyphParticles[i];
+            if (!mpParticle) {
+                mpParticle = this._glyphParticles[i] = {};
+            }
+            mpParticle.sprite = spr;
+            mpParticle.glowSprite = glowSprite;
+            mpParticle.startX = centerX;
+            mpParticle.startY = 0;
+            mpParticle.delay = baseDelay + i * 2;
+            mpParticle.frame = 0;
+            mpParticle.active = true;
+            mpParticle.arcAmp = (0.76 + Math.random() * 0.10) *
+                compression;
+            mpParticle.gravity = 0;
+            mpParticle.fadeOffset = Math.random() * 0.045;
+            mpParticle.driftX = (Math.random() - 0.5) * 0.8;
+            mpParticle.hitIndex = hIdx;
+            mpParticle.totalHits = hTotal;
         }
 
         this._style = 'mp';
@@ -995,7 +1051,9 @@
 
             particle.sprite.x = posX + shakeX;
             particle.sprite.y = posY + shakeY;
-            particle.sprite.rotation = 0;
+            if (particle.sprite.rotation !== 0) {
+                particle.sprite.rotation = 0;
+            }
 
             var alpha = 255;
             if (progress < JUMP_IN_END_RATIO) {
@@ -1011,9 +1069,13 @@
                         particle.fadeOffset));
                 alpha = Math.round(255 * (1 - easeInCubic(outT)));
             }
-            particle.sprite.opacity = Math.max(0,
-                Math.min(255, alpha));
-            particle.sprite.visible = true;
+            var nextOpacity = Math.max(0, Math.min(255, alpha));
+            if (particle.sprite.opacity !== nextOpacity) {
+                particle.sprite.opacity = nextOpacity;
+            }
+            if (!particle.sprite.visible) {
+                particle.sprite.visible = true;
+            }
             if (particle.glowSprite) {
                 var glowPulse = 0.82 +
                     Math.sin(particle.frame * 0.16) * 0.10;
@@ -1106,17 +1168,18 @@
     Scene_Battle.prototype._getTargetPopupAnchor = function(target) {
         var sp = this._spriteFor ? this._spriteFor(target) : null;
         if (!sp) {
-            return { x: Graphics.width * 0.5, y: Graphics.height * 0.4 };
+            _anchorScratch.x = Graphics.width * 0.5;
+            _anchorScratch.y = Graphics.height * 0.4;
+            return _anchorScratch;
         }
         var fh = (sp._frame && sp._frame.height) ? sp._frame.height : 64;
         var scaleY = Math.abs(sp.scale.y || 1);
         var topY = sp.y - fh * scaleY;
         var offsetY = (target && target.isEnemy && target.isEnemy())
             ? ENEMY_POPUP_OFFSET_Y : POPUP_OFFSET_Y;
-        return {
-            x: sp.x,
-            y: topY - offsetY
-        };
+        _anchorScratch.x = sp.x;
+        _anchorScratch.y = topY - offsetY;
+        return _anchorScratch;
     };
 
     Scene_Battle.prototype._computeCascadeOffsets = function(totalHits, targetKey) {
@@ -1125,7 +1188,25 @@
         var key = targetKey || 'global';
         var state = this._recentPopupByTarget[key];
         if (!state || nowFrame - state.frame > AOE_WINDOW_FRAMES) {
-            state = { frame: nowFrame, count: 0 };
+            if (!state) {
+                // C5: target keys are battler ids, but prune
+                // expired entries so the map stays bounded
+                // across long sessions with many actor ids.
+                var keys = Object.keys(this._recentPopupByTarget);
+                if (keys.length >= 64) {
+                    for (var k = 0; k < keys.length; k++) {
+                        var old = this._recentPopupByTarget[keys[k]];
+                        if (!old || nowFrame - old.frame >
+                                AOE_WINDOW_FRAMES) {
+                            delete this._recentPopupByTarget[keys[k]];
+                        }
+                    }
+                }
+                state = { frame: nowFrame, count: 0 };
+            } else {
+                state.frame = nowFrame;
+                state.count = 0;
+            }
             this._recentPopupByTarget[key] = state;
         } else {
             state.count++;
@@ -1133,18 +1214,22 @@
 
         var idx = state.count;
         if (idx === 0) {
-            return { delay: 0, dx: 0, dy: 0 };
+            _cascadeScratch.delay = 0;
+            _cascadeScratch.dx = 0;
+            _cascadeScratch.dy = 0;
+            return _cascadeScratch;
         }
 
         var sign = (idx % 2 === 1) ? 1 : -1;
         var tier = Math.ceil(idx / 2);
         var jitterX = (Math.random() - 0.5) * 10;
         var jitterY = (Math.random() - 0.5) * 8;
-        return {
-            delay: isMultiHit ? 0 : (idx * AOE_DELAY_STEP),
-            dx: isMultiHit ? 0 : (sign * tier * AOE_OFFSET_X_STEP + jitterX),
-            dy: isMultiHit ? 0 : (idx * AOE_OFFSET_Y_STEP * 0.5 + jitterY)
-        };
+        _cascadeScratch.delay = isMultiHit ? 0 : (idx * AOE_DELAY_STEP);
+        _cascadeScratch.dx = isMultiHit ? 0 :
+            (sign * tier * AOE_OFFSET_X_STEP + jitterX);
+        _cascadeScratch.dy = isMultiHit ? 0 :
+            (idx * AOE_OFFSET_Y_STEP * 0.5 + jitterY);
+        return _cascadeScratch;
     };
 
     Scene_Battle.prototype.spawnDamagePopup = function(target, amount, style,

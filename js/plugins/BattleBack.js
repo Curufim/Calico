@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.3 Layered parallax battle background (far/back/mid/near foreground).
+ * @plugindesc v1.3.1 Layered parallax battle background (far/back/mid/near foreground).
  * Optional battle fog uses a separate note tag. Requires BattleEngine;
  * ParticleAtmosphere and ParticlePresets optional.
  * @author
@@ -273,29 +273,158 @@
     // world layer and scene HUD added after battlers therefore stay above it.
     // Reasserted from update so a battler sprite added later (summon/re-add)
     // cannot end up covering the foreground band.
+    // C1: one pass over the display list per frame (battler sprites
+    // carry a flag refreshed only when the sprite roster identity
+    // or length changes) instead of one indexOf scan per battler.
+    // The settled fast path validates scalars only: near still at
+    // its cached index, roster/child counts unchanged, and no
+    // flagged battler above near in the tail scan.
+    function refreshBattlerFlags(scene, sprites) {
+        var prev = scene._bbFlaggedSprites || null;
+        var i;
+        if (prev) {
+            for (i = 0; i < prev.length; i++) {
+                if (prev[i]) prev[i]._bbIsBattler = false;
+            }
+        }
+        var snapshot = [];
+        for (i = 0; i < sprites.length; i++) {
+            if (sprites[i]) sprites[i]._bbIsBattler = true;
+            snapshot.push(sprites[i]);
+        }
+        scene._bbFlaggedSprites = snapshot;
+        scene._bbFlaggedSource = sprites;
+    }
     function placeNearAboveBattlers(scene) {
         var near = scene ? scene._bbNearLayer : null;
         var field = scene ? scene._battleField : null;
         if (!near || !field || !field.children) return;
         var sprites = scene._battlerSprites || [];
+        var rosterStale = scene._bbFlaggedSource !== sprites ||
+            !scene._bbFlaggedSprites ||
+            scene._bbFlaggedSprites.length !== sprites.length;
+        if (!rosterStale) {
+            // In-place roster replacement (same array/length)
+            // also invalidates flags: ~7 scalar compares.
+            for (var r = 0; r < sprites.length; r++) {
+                if (scene._bbFlaggedSprites[r] !== sprites[r]) {
+                    rosterStale = true;
+                    break;
+                }
+            }
+        }
+        if (rosterStale) {
+            refreshBattlerFlags(scene, sprites);
+            scene._bbNearIndex = -1;
+        }
+        var children = field.children;
+        var cached = scene._bbNearIndex;
+        if (near.parent === field && cached >= 0 &&
+                children[cached] === near &&
+                scene._bbNearChildCount === children.length) {
+            // Settled unless a battler was re-added above near
+            // without changing the child count (remove+add).
+            var settled = true;
+            for (var t = cached + 1; t < children.length; t++) {
+                if (children[t] && children[t]._bbIsBattler) {
+                    settled = false;
+                    break;
+                }
+            }
+            if (settled) return;
+        }
         var topBattlerIndex = -1;
-        for (var i = 0; i < sprites.length; i++) {
-            var index = field.children.indexOf(sprites[i]);
-            if (index > topBattlerIndex) topBattlerIndex = index;
+        var nearIndex = -1;
+        for (var i = 0; i < children.length; i++) {
+            var child = children[i];
+            if (child === near) nearIndex = i;
+            else if (child && child._bbIsBattler) {
+                topBattlerIndex = i;
+            }
         }
         if (topBattlerIndex < 0) {
             if (near.parent !== field) field.addChild(near);
+            scene._bbNearIndex = children.length - 1;
+            scene._bbNearChildCount = children.length;
             return;
         }
-        if (field.children.indexOf(near) === topBattlerIndex + 1) return;
-        if (near.parent) near.parent.removeChild(near);
-        // Removal above the battlers shifts their indices; recompute.
-        topBattlerIndex = -1;
-        for (var j = 0; j < sprites.length; j++) {
-            var battlerIndex = field.children.indexOf(sprites[j]);
-            if (battlerIndex > topBattlerIndex) topBattlerIndex = battlerIndex;
+        if (nearIndex === topBattlerIndex + 1) {
+            scene._bbNearIndex = nearIndex;
+            scene._bbNearChildCount = children.length;
+            return;
         }
-        field.addChildAt(near, Math.min(topBattlerIndex + 1, field.children.length));
+        if (near.parent) near.parent.removeChild(near);
+        // Removal above the battlers shifts their indices; recompute
+        // in one pass (placement changes are event-rate, not settled).
+        topBattlerIndex = -1;
+        for (var j = 0; j < children.length; j++) {
+            if (children[j] && children[j]._bbIsBattler) {
+                topBattlerIndex = j;
+            }
+        }
+        var insertAt = Math.min(topBattlerIndex + 1, children.length);
+        field.addChildAt(near, insertAt);
+        scene._bbNearIndex = insertAt;
+        scene._bbNearChildCount = children.length;
+    }
+
+    // C4 overdraw: authored layers are full-screen canvases whose
+    // visible alpha occupies one horizontal band (near clouds:
+    // bottom ~102px of 540). Once a layer bitmap is ready, crop
+    // the sprite frame to its alpha band exactly once (cached on
+    // the bitmap, shared across battles): rows outside the band
+    // are fully transparent, so the rendered image is identical
+    // while the GPU rasterizes only the band. Tiling layers are
+    // cropped only when the bitmap height equals the screen
+    // height, so vertical tiling repetition cannot change.
+    function alphaBandOf(bmp) {
+        if (bmp._bbAlphaBand !== undefined) return bmp._bbAlphaBand;
+        var band = null;
+        try {
+            var ctx = bmp._context;
+            if (ctx && bmp.width > 0 && bmp.height > 0) {
+                var data = ctx.getImageData(0, 0,
+                    bmp.width, bmp.height).data;
+                var top = -1, bottom = -1;
+                var rowBytes = bmp.width * 4;
+                for (var y = 0; y < bmp.height; y++) {
+                    var rowOff = y * rowBytes + 3;
+                    var any = false;
+                    for (var x = 0; x < bmp.width; x++) {
+                        if (data[rowOff + x * 4] > 0) {
+                            any = true;
+                            break;
+                        }
+                    }
+                    if (any) {
+                        if (top < 0) top = y;
+                        bottom = y;
+                    }
+                }
+                if (top >= 0) band = { top: top, height: bottom - top + 1 };
+            }
+        } catch (e) {
+            band = null;
+        }
+        bmp._bbAlphaBand = band;
+        return band;
+    }
+    function cropLayerToAlphaBand(layer) {
+        if (layer._bbBandCropped) return;
+        var bmp = layer.bitmap;
+        if (!bmp || !bmp.isReady || !bmp.isReady() ||
+                bmp.width <= 0 || bmp.height <= 0) return;
+        layer._bbBandCropped = true;
+        var band = alphaBandOf(bmp);
+        if (!band || band.height >= bmp.height) return;
+        if (layer instanceof TilingSprite) {
+            if (bmp.height !== Graphics.height) return;
+            layer.setFrame(0, band.top, bmp.width, band.height);
+            layer.move(layer.x, band.top, Graphics.width, band.height);
+        } else {
+            layer.setFrame(0, band.top, bmp.width, band.height);
+            layer.y = band.top;
+        }
     }
 
     var _BB_createBattleField = Scene_Battle.prototype.createBattleField;
@@ -306,6 +435,9 @@
         stopBattleBackFireflies(this);
         this._bbLayers = null;
         this._bbNearLayer = null;
+        this._bbNearIndex = -1;
+        this._bbNearChildCount = -1;
+        this._bbFlaggedSource = null;
         this._bbFogStarted = false;
         if (!preset) {
             if (_BB_createBattleField) _BB_createBattleField.call(this);
@@ -376,7 +508,20 @@
         var focusBattler = this._currentBattler ||
             (Array.isArray(this._targetPool) &&
              this._targetPool[this._targetIndex]) || null;
-        var spr = (focusBattler && this._spriteFor) ? this._spriteFor(focusBattler) : null;
+        // C2: _spriteFor is a roster scan; reuse the resolved
+        // sprite while the focus battler identity is unchanged.
+        var spr = null;
+        if (focusBattler) {
+            if (this._bbFocusBattler === focusBattler &&
+                    this._bbFocusSprite &&
+                    this._bbFocusSprite._battler === focusBattler) {
+                spr = this._bbFocusSprite;
+            } else if (this._spriteFor) {
+                spr = this._spriteFor(focusBattler);
+                this._bbFocusBattler = focusBattler;
+                this._bbFocusSprite = spr;
+            }
+        }
         var focusHomeX = spr
             ? (spr._targetX != null ? spr._targetX : spr.x)
             : Graphics.width * 0.5;
@@ -399,17 +544,21 @@
         for (var i = 0; i < this._bbLayers.length; i++) {
             var layer = this._bbLayers[i];
             var cfg = layer._bbCfg;
+            cropLayerToAlphaBand(layer);
             if (layer instanceof TilingSprite) {
-                layer.origin.x += cfg.drift || 0;
+                if (cfg.drift) layer.origin.x += cfg.drift;
                 var layerBmp = layer.bitmap;
-                if (layerBmp && layerBmp.isReady() &&
-                        layerBmp.width > 0) {
+                if (layerBmp && layerBmp.width > 0 &&
+                        (layer.origin.x >= layerBmp.width ||
+                         layer.origin.x <= -layerBmp.width)) {
                     // Bounded phase preserves fractional precision
                     // during long battles; drift speed is unchanged.
+                    // Wrap only out of range (identical result).
                     layer.origin.x %= layerBmp.width;
                 }
-                layer.x = -this._bbFocusX * FOCUS_SHIFT *
+                var layerX = -this._bbFocusX * FOCUS_SHIFT *
                     (cfg.depth || 0);
+                if (layer.x !== layerX) layer.x = layerX;
             }
         }
     };

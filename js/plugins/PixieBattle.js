@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.5 PixieBattle: untargetable fourth party member, hidden CTB gauge, PixieAI database skills, charge dots, glow/glitter, defeat/victory mote sequences.
+ * @plugindesc v1.5.1 PixieBattle: untargetable fourth party member, hidden CTB gauge, PixieAI database skills, charge dots, glow/glitter, defeat/victory mote sequences.
  * @author
  *
  *
@@ -149,21 +149,101 @@
     function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
     function dominant() { return PixieCore.dominantElement() || 'none'; }
 
-    function partyMembers() {
+    // Roster reference (audit items 19/21): BattleEngine's
+    // cached party roster avoids the stock battleMembers()
+    // map/slice/filter on every Pixie query. Pixie is never a
+    // party battle member; loops still skip her defensively.
+    // The returned array is an internal reference: never
+    // mutate or freeze it.
+    function partyMembersRef() {
+        if (typeof BattleEngine !== 'undefined' &&
+                BattleEngine &&
+                BattleEngine.battleMembersRef) {
+            return BattleEngine.battleMembersRef();
+        }
         if (typeof $gameParty === 'undefined' || !$gameParty ||
                 !$gameParty.battleMembers) return [];
-        return $gameParty.battleMembers().filter(function(m) {
-            return m && !m._isPixie;
-        });
+        return $gameParty.battleMembers();
     }
-    function averageStat(key) {
-        var members = partyMembers();
-        if (!members.length) return 1;
-        var total = 0;
+    function partyMemberCount() {
+        var members = partyMembersRef();
+        var count = 0;
         for (var i = 0; i < members.length; i++) {
-            total += Number(members[i][key]) || 0;
+            if (members[i] && !members[i]._isPixie) count++;
         }
-        return Math.max(1, Math.round(total / members.length));
+        return count;
+    }
+    // Average cache: CTB reads Pixie AGI every charge frame,
+    // which formerly filtered the party and re-ran every
+    // member's trait chain per frame. Entries validate against
+    // BattleEngine's scalar parameter signature per member
+    // (level/class/database objects, paramPlus, buffs, states,
+    // equipment trait objects, haste/slow, relic epochs), so
+    // any AGI/ATK/LUK/rate input change recomputes next read.
+    // Without BattleEngine's helper the average is computed
+    // scalarly per read (standalone fallback).
+    var _averageCache = {};
+    var _averageScratch = [];
+    var _averageMemberScratch = [];
+    var _averageStats = { hits: 0, misses: 0 };
+    function averageSignature(paramId) {
+        if (typeof BattleEngine === 'undefined' ||
+                !BattleEngine ||
+                !BattleEngine.paramSignatureInto ||
+                !BattleEngine.signatureEquals) {
+            return null;
+        }
+        var members = partyMembersRef();
+        var scratch = _averageScratch;
+        scratch.length = 0;
+        scratch.push(members, members.length);
+        for (var i = 0; i < members.length; i++) {
+            var member = members[i];
+            if (!member || member._isPixie) {
+                scratch.push(member || null);
+                continue;
+            }
+            var memberSig = BattleEngine.paramSignatureInto(
+                member, paramId, _averageMemberScratch);
+            for (var j = 0; j < memberSig.length; j++) {
+                scratch.push(memberSig[j]);
+            }
+        }
+        return scratch;
+    }
+    function cachedAverage(key, paramId, compute) {
+        var signature = averageSignature(paramId);
+        if (!signature) return compute();
+        var entry = _averageCache[key];
+        if (entry && BattleEngine.signatureEquals(
+                signature, entry.signature)) {
+            _averageStats.hits++;
+            return entry.value;
+        }
+        _averageStats.misses++;
+        var value = compute();
+        _averageCache[key] = {
+            signature: signature.slice(),
+            value: value
+        };
+        return value;
+    }
+    var STAT_PARAM_IDS = { atk: 2, agi: 6, luk: 7 };
+    function averageStat(key) {
+        return cachedAverage('stat:' + key,
+            STAT_PARAM_IDS[key] || 0, function() {
+                var members = partyMembersRef();
+                var count = 0;
+                var total = 0;
+                for (var i = 0; i < members.length; i++) {
+                    var member = members[i];
+                    if (!member || member._isPixie) continue;
+                    count++;
+                    total += Number(member[key]) || 0;
+                }
+                if (!count) return 1;
+                return Math.max(1, Math.round(total / count));
+            });
     }
     // Secondary rates are trait-derived on real battlers. Pixie
     // has no actor/class/equipment trait objects, so inherited
@@ -171,29 +251,66 @@
     // classified every non-critical Pixie hit as a 0.75x graze.
     // Average the party's live rates like ATK/AGI/LUK instead.
     function averageRate(method, id, fallback) {
-        var members = partyMembers();
-        if (!members.length) return fallback;
-        var total = 0;
-        for (var i = 0; i < members.length; i++) {
-            var value = members[i][method] ?
-                Number(members[i][method](id)) : NaN;
-            total += isFinite(value) ? value : fallback;
+        var paramId = (method === 'xparam' ? 100 : 200) +
+            (Number(id) || 0);
+        return cachedAverage(method + ':' + id + ':' + fallback,
+            paramId, function() {
+                var members = partyMembersRef();
+                var count = 0;
+                var total = 0;
+                for (var i = 0; i < members.length; i++) {
+                    var member = members[i];
+                    if (!member || member._isPixie) continue;
+                    count++;
+                    var value = member[method] ?
+                        Number(member[method](id)) : NaN;
+                    total += isFinite(value) ? value : fallback;
+                }
+                if (!count) return fallback;
+                return total / count;
+            });
+    }
+    // Speed epoch for BattleEngine CTB: increments only when
+    // the validated AGI average value actually changes, so the
+    // CTB charge rate stays cached across settled frames and
+    // recomputes the frame after any member AGI input change.
+    var _speedEpoch = 0;
+    var _speedValue = null;
+    function speedEpoch() {
+        var agi = averageStat('agi');
+        if (_speedValue !== agi) {
+            _speedValue = agi;
+            _speedEpoch++;
         }
-        return total / members.length;
+        return _speedEpoch;
     }
     function anyAllyAlive() {
-        var members = partyMembers();
+        var members = partyMembersRef();
         for (var i = 0; i < members.length; i++) {
-            if (members[i].isAlive && members[i].isAlive() &&
-                    (!members[i].hasFled || !members[i].hasFled())) {
+            var member = members[i];
+            if (member && !member._isPixie &&
+                    member.isAlive && member.isAlive() &&
+                    (!member.hasFled || !member.hasFled())) {
                 return true;
             }
         }
         return false;
     }
     function isActive() {
-        return PixieCore.isUnlocked() && partyMembers().length > 0 &&
-            anyAllyAlive();
+        if (!PixieCore.isUnlocked()) return false;
+        // One scalar pass proves both former conditions
+        // (party non-empty, some ally alive) instead of two
+        // filtered-array builds; isAlive() reaches here.
+        var members = partyMembersRef();
+        for (var i = 0; i < members.length; i++) {
+            var member = members[i];
+            if (!member || member._isPixie) continue;
+            if (member.isAlive && member.isAlive() &&
+                    (!member.hasFled || !member.hasFled())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     //-----------------------------------------------------------------
@@ -223,7 +340,7 @@
     Game_PixieBattler.prototype.isPixie = function() { return true; };
     Game_PixieBattler.prototype.actorId = function() { return 0; };
     Game_PixieBattler.prototype.index = function() {
-        return partyMembers().length;
+        return partyMemberCount();
     };
     Game_PixieBattler.prototype.name = function() { return 'Pixie'; };
     Game_PixieBattler.prototype.battlerName = function() {
@@ -266,10 +383,18 @@
     Game_PixieBattler.prototype.gainMp = function() {};
     Game_PixieBattler.prototype.gainTp = function() {};
     Game_PixieBattler.prototype.gainSilentTp = function() {};
-    Game_PixieBattler.prototype.setHp = function() { this._hp = 1; };
-    Game_PixieBattler.prototype.setMp = function() { this._mp = 0; };
-    Game_PixieBattler.prototype.setTp = function() { this._tp = 0; };
-    Game_PixieBattler.prototype.refresh = function() { this._hp = 1; };
+    Game_PixieBattler.prototype.setHp = function() {
+        if (this._hp !== 1) this._hp = 1;
+    };
+    Game_PixieBattler.prototype.setMp = function() {
+        if (this._mp !== 0) this._mp = 0;
+    };
+    Game_PixieBattler.prototype.setTp = function() {
+        if (this._tp !== 0) this._tp = 0;
+    };
+    Game_PixieBattler.prototype.refresh = function() {
+        if (this._hp !== 1) this._hp = 1;
+    };
     Game_PixieBattler.prototype.states = function() { return []; };
     Game_PixieBattler.prototype.isStateAffected = function() { return false; };
     Game_PixieBattler.prototype.addState = function() {};
@@ -1017,14 +1142,14 @@
                 'at_goal' : null;
         }
     };
+    var DOT_ELEMENTS = ['water', 'earth', 'fire'];
     Sprite_PixieBattle.prototype._updateDots = function() {
-        var elements = ['water', 'earth', 'fire'];
-        for (var i = 0; i < elements.length; i++) {
-            var el = elements[i];
+        for (var i = 0; i < DOT_ELEMENTS.length; i++) {
+            var el = DOT_ELEMENTS[i];
             var dot = this._dots[el];
             var charge = PixieCore.charge(el);
             var show = charge > 0 && this._moteMode === 0;
-            dot.visible = show;
+            if (dot.visible !== show) dot.visible = show;
             if (!show) continue;
             // Burning: flicker rate, size and brightness grow with
             // charge; embers rise off the dot.
@@ -1032,9 +1157,21 @@
                 Math.sin(this._tick * (0.35 + charge * 0.22) + i * 2.1) *
                 Math.sin(this._tick * 0.13 + i);
             var base = charge >= 2 ? 1.25 : 0.85;
-            dot.scale.x = dot.scale.y = base * flicker;
-            dot.opacity = Math.round((charge >= 2 ? 255 : 185) * flicker);
-            dot.y = DOT_POS[el].y + Math.sin(this._tick * 0.07 + i * 2.1) * 2;
+            var dotScale = base * flicker;
+            if (dot.scale.x !== dotScale) {
+                dot.scale.x = dotScale;
+            }
+            if (dot.scale.y !== dotScale) {
+                dot.scale.y = dotScale;
+            }
+            var dotOpacity = Math.round(
+                (charge >= 2 ? 255 : 185) * flicker);
+            if (dot.opacity !== dotOpacity) {
+                dot.opacity = dotOpacity;
+            }
+            var dotY = DOT_POS[el].y +
+                Math.sin(this._tick * 0.07 + i * 2.1) * 2;
+            if (dot.y !== dotY) dot.y = dotY;
             for (var e = 0; e < dot._embers.length; e++) {
                 var ember = dot._embers[e];
                 if (ember._life <= 0) {
@@ -1045,9 +1182,9 @@
                         ember.y = 0;
                         ember._vx = (Math.random() - 0.5) * 0.35;
                         ember._vy = -0.45 - Math.random() * 0.4;
-                        ember.visible = true;
+                        if (!ember.visible) ember.visible = true;
                     } else {
-                        ember.visible = false;
+                        if (ember.visible) ember.visible = false;
                         continue;
                     }
                 }
@@ -1055,11 +1192,20 @@
                 ember.x += ember._vx;
                 ember.y += ember._vy;
                 var lt = ember._life / ember._maxLife;
-                ember.scale.x = ember.scale.y = 0.32 * (1 - lt) + 0.05;
-                ember.opacity = Math.round(200 * (1 - lt));
+                var emberScale = 0.32 * (1 - lt) + 0.05;
+                if (ember.scale.x !== emberScale) {
+                    ember.scale.x = emberScale;
+                }
+                if (ember.scale.y !== emberScale) {
+                    ember.scale.y = emberScale;
+                }
+                var emberOpacity = Math.round(200 * (1 - lt));
+                if (ember.opacity !== emberOpacity) {
+                    ember.opacity = emberOpacity;
+                }
                 if (ember._life >= ember._maxLife) {
                     ember._life = 0;
-                    ember.visible = false;
+                    if (ember.visible) ember.visible = false;
                 }
             }
         }
@@ -1179,7 +1325,8 @@
             var s = this._glitter[i];
             if (s._age < GLITTER_LIFE) continue;
             var side = Math.random() < 0.5 ? -1 : 1;
-            s.bitmap = glitterBitmap(el);
+            var glitterBmp = glitterBitmap(el);
+            if (s.bitmap !== glitterBmp) s.bitmap = glitterBmp;
             s._age = 0;
             s._spawnX = this.x + side * (4 + Math.random() * 14);
             s._spawnY = this.y - 34 + bob +
@@ -1187,7 +1334,7 @@
             s._vx = side * (0.10 + Math.random() * 0.18);
             s._vy = 0.34 + Math.random() * 0.20;
             s._phase = Math.random() * Math.PI * 2;
-            s.visible = true;
+            if (!s.visible) s.visible = true;
             return;
         }
     };
@@ -1204,19 +1351,31 @@
         }
         for (var i = 0; i < this._glitter.length; i++) {
             var s = this._glitter[i];
-            if (s._age >= GLITTER_LIFE) { s.visible = false; continue; }
+            if (s._age >= GLITTER_LIFE) {
+                if (s.visible) s.visible = false;
+                continue;
+            }
             s._age++;
             var age = s._age;
             var fadeIn = clamp(age / 6, 0, 1);
             var fadeOut = clamp((GLITTER_LIFE - age) / 15, 0, 1);
             var twinkle = 0.72 + 0.28 *
                 Math.sin(age * 0.85 + s._phase);
-            s.x = s._spawnX - this.x + s._vx * age +
+            var glitterX = s._spawnX - this.x + s._vx * age +
                 Math.sin(age * 0.18 + s._phase) * 2.2;
-            s.y = s._spawnY - this.y + s._vy * age +
+            var glitterY = s._spawnY - this.y + s._vy * age +
                 age * age * 0.0035;
-            s.opacity = Math.round(235 * fadeIn * fadeOut * twinkle);
-            s.visible = age < GLITTER_LIFE;
+            if (s.x !== glitterX) s.x = glitterX;
+            if (s.y !== glitterY) s.y = glitterY;
+            var glitterOpacity = Math.round(
+                235 * fadeIn * fadeOut * twinkle);
+            if (s.opacity !== glitterOpacity) {
+                s.opacity = glitterOpacity;
+            }
+            var glitterVisible = age < GLITTER_LIFE;
+            if (s.visible !== glitterVisible) {
+                s.visible = glitterVisible;
+            }
         }
     };
 
@@ -1250,78 +1409,163 @@
 
         var art = resolveArt();
         if (art) {
-            this._fallback.visible = false;
-            this._body.visible = moteT < 1;
-            if (this._body.bitmap !== art.bitmap) this._body.bitmap = art.bitmap;
-            if (art.kind === 'sheet') {
-                this._body.setFrame(this._stateFrame * CELL,
-                    ROWS[this._state] * CELL, CELL, CELL);
-            } else if (art.kind === 'legacy') {
-                var fw = art.bitmap.width / 12;
-                var fh = art.bitmap.height / 8;
-                if (art.bitmap.width < 96 || art.bitmap.height < 128) {
-                    fw = art.bitmap.width / 3;
-                    fh = art.bitmap.height / 4;
-                }
-                this._body.setFrame(fw, 0, fw, fh);
-            } else {
-                this._body.setFrame(0, 0, art.bitmap.width, art.bitmap.height);
+            if (this._fallback.visible) {
+                this._fallback.visible = false;
             }
-            this._body.scale.x = bodyScale * this._castBodyScale *
+            var bodyVisible = moteT < 1;
+            if (this._body.visible !== bodyVisible) {
+                this._body.visible = bodyVisible;
+            }
+            if (this._body.bitmap !== art.bitmap) {
+                this._body.bitmap = art.bitmap;
+                this._lastFrameW = null;
+            }
+            var frameX, frameY, frameW, frameH;
+            if (art.kind === 'sheet') {
+                frameX = this._stateFrame * CELL;
+                frameY = ROWS[this._state] * CELL;
+                frameW = CELL;
+                frameH = CELL;
+            } else if (art.kind === 'legacy') {
+                frameW = art.bitmap.width / 12;
+                frameH = art.bitmap.height / 8;
+                if (art.bitmap.width < 96 ||
+                        art.bitmap.height < 128) {
+                    frameW = art.bitmap.width / 3;
+                    frameH = art.bitmap.height / 4;
+                }
+                frameX = frameW;
+                frameY = 0;
+            } else {
+                frameX = 0;
+                frameY = 0;
+                frameW = art.bitmap.width;
+                frameH = art.bitmap.height;
+            }
+            if (this._lastFrameX !== frameX ||
+                    this._lastFrameY !== frameY ||
+                    this._lastFrameW !== frameW ||
+                    this._lastFrameH !== frameH) {
+                this._lastFrameX = frameX;
+                this._lastFrameY = frameY;
+                this._lastFrameW = frameW;
+                this._lastFrameH = frameH;
+                this._body.setFrame(frameX, frameY,
+                    frameW, frameH);
+            }
+            var bodyScaleX = bodyScale * this._castBodyScale *
                 this._castFacing;
-            this._body.scale.y = bodyScale * this._castBodyScale;
-            this._body.y = -14 + bob;
-            this._body.opacity = Math.round(bodyOpacity *
+            var bodyScaleY = bodyScale * this._castBodyScale;
+            if (this._body.scale.x !== bodyScaleX) {
+                this._body.scale.x = bodyScaleX;
+            }
+            if (this._body.scale.y !== bodyScaleY) {
+                this._body.scale.y = bodyScaleY;
+            }
+            var bodyY = -14 + bob;
+            if (this._body.y !== bodyY) this._body.y = bodyY;
+            var bodyOpacityValue = Math.round(bodyOpacity *
                 this._castBodyOpacity / 255);
+            if (this._body.opacity !== bodyOpacityValue) {
+                this._body.opacity = bodyOpacityValue;
+            }
         } else {
-            this._body.visible = false;
-            this._fallback.visible = moteT < 1;
+            if (this._body.visible) this._body.visible = false;
+            var fallbackVisible = moteT < 1;
+            if (this._fallback.visible !== fallbackVisible) {
+                this._fallback.visible = fallbackVisible;
+            }
             drawProcedural(this._fallback.bitmap, el,
                 this._stateFrame, this._tick, action);
-            this._fallback.scale.x = bodyScale *
+            var fallbackScaleX = bodyScale *
                 this._castBodyScale * this._castFacing;
-            this._fallback.scale.y = bodyScale *
+            var fallbackScaleY = bodyScale *
                 this._castBodyScale;
-            this._fallback.y = -10 + bob;
-            this._fallback.opacity = Math.round(bodyOpacity *
+            if (this._fallback.scale.x !== fallbackScaleX) {
+                this._fallback.scale.x = fallbackScaleX;
+            }
+            if (this._fallback.scale.y !== fallbackScaleY) {
+                this._fallback.scale.y = fallbackScaleY;
+            }
+            var fallbackY = -10 + bob;
+            if (this._fallback.y !== fallbackY) {
+                this._fallback.y = fallbackY;
+            }
+            var fallbackOpacity = Math.round(bodyOpacity *
                 this._castBodyOpacity / 255);
+            if (this._fallback.opacity !== fallbackOpacity) {
+                this._fallback.opacity = fallbackOpacity;
+            }
         }
 
-        this._glow.bitmap = glowBitmap(el, 64);
-        this._glow.y = -34 + bob;
+        var glowBmp = glowBitmap(el, 64);
+        if (this._glow.bitmap !== glowBmp) {
+            this._glow.bitmap = glowBmp;
+        }
+        var glowY = -34 + bob;
+        if (this._glow.y !== glowY) this._glow.y = glowY;
         var glowPulse = 0.85 + 0.15 * Math.sin(this._tick * 0.09);
-        this._glow.scale.x = this._glow.scale.y = glowPulse;
-        this._glow.opacity = Math.round(120 * (1 - moteT * 0.5));
+        if (this._glow.scale.x !== glowPulse) {
+            this._glow.scale.x = glowPulse;
+        }
+        if (this._glow.scale.y !== glowPulse) {
+            this._glow.scale.y = glowPulse;
+        }
+        var glowOpacity = Math.round(120 * (1 - moteT * 0.5));
+        if (this._glow.opacity !== glowOpacity) {
+            this._glow.opacity = glowOpacity;
+        }
 
-        this._mote.visible = moteT > 0 || this._castMoteOpacity > 0;
-        if (this._mote.visible) {
-            this._mote.bitmap = glowBitmap(
+        var moteVisible = moteT > 0 ||
+            this._castMoteOpacity > 0;
+        if (this._mote.visible !== moteVisible) {
+            this._mote.visible = moteVisible;
+        }
+        if (moteVisible) {
+            var moteBmp = glowBitmap(
                 this._castMoteElement || el, 64);
+            if (this._mote.bitmap !== moteBmp) {
+                this._mote.bitmap = moteBmp;
+            }
             var moteScale = 0.35 + moteT * 0.75 +
                 Math.sin(this._tick * 0.3) * 0.06;
+            var moteOpacity, moteY;
             if (this._endState === 'defeat' &&
                     this._moteFrame > DEFEAT_WAIT_FRAMES + 30) {
                 var fadeT = clamp((this._moteFrame -
                     DEFEAT_WAIT_FRAMES - 30) / (EVAPORATE_FRAMES - 30),
                     0, 1);
                 moteScale *= 1 - fadeT * 0.8;
-                this._mote.opacity = Math.round(255 * (1 - fadeT));
-                this._mote.y = -34 - fadeT * 46;
+                moteOpacity = Math.round(255 * (1 - fadeT));
+                moteY = -34 - fadeT * 46;
             } else if (this._endState === 'victory' &&
                     this._moteFrame > FIREWORKS_FRAMES - 24) {
-                this._mote.opacity = Math.max(0, Math.round(255 *
+                moteOpacity = Math.max(0, Math.round(255 *
                     (FIREWORKS_FRAMES - this._moteFrame) / 24));
-                this._mote.y = -34 + bob;
+                moteY = -34 + bob;
             } else if (moteT <= 0) {
-                this._mote.opacity = this._castMoteOpacity;
-                this._mote.y = -34 + bob;
+                moteOpacity = this._castMoteOpacity;
+                moteY = -34 + bob;
             } else {
-                this._mote.opacity = 255;
-                this._mote.y = -34 + bob;
+                moteOpacity = 255;
+                moteY = -34 + bob;
             }
-            this._mote.scale.x = this._mote.scale.y = Math.max(0.05, moteScale);
+            if (this._mote.opacity !== moteOpacity) {
+                this._mote.opacity = moteOpacity;
+            }
+            if (this._mote.y !== moteY) this._mote.y = moteY;
+            var moteScaleValue = Math.max(0.05, moteScale);
+            if (this._mote.scale.x !== moteScaleValue) {
+                this._mote.scale.x = moteScaleValue;
+            }
+            if (this._mote.scale.y !== moteScaleValue) {
+                this._mote.scale.y = moteScaleValue;
+            }
         }
-        this._shadow.opacity = Math.round(70 * (1 - moteT));
+        var shadowOpacity = Math.round(70 * (1 - moteT));
+        if (this._shadow.opacity !== shadowOpacity) {
+            this._shadow.opacity = shadowOpacity;
+        }
 
         if (this._shakeTimer > 0) {
             this._shakeTimer--;
@@ -1330,7 +1574,8 @@
             var amp = this._shakeIntensity * progress;
             this._shakeOffsetX = Math.sin(this._shakeTimer * 2.4) * amp;
             this._shakeOffsetY = Math.cos(this._shakeTimer * 3.1) * amp * 0.35;
-        } else {
+        } else if (this._shakeOffsetX ||
+                this._shakeOffsetY) {
             this._shakeOffsetX = 0;
             this._shakeOffsetY = 0;
         }
@@ -1347,12 +1592,14 @@
                 this._recoilAmp = 0;
             }
         }
-        this.x = this._targetX + this._dashOffsetX +
+        var rootX = this._targetX + this._dashOffsetX +
             this._castOffsetX + this._shakeOffsetX +
             this._recoilOffsetX;
-        this.y = this._targetY + this._dashOffsetY +
+        var rootY = this._targetY + this._dashOffsetY +
             this._castOffsetY + this._shakeOffsetY +
             this._recoilOffsetY;
+        if (this.x !== rootX) this.x = rootX;
+        if (this.y !== rootY) this.y = rootY;
 
         // Participant dimming (BattleUI context): Pixie dims like
         // every non-participant; full when caster/target.
@@ -1369,9 +1616,15 @@
             this._flashTimer--;
             targetOpacity = this._flashTimer % 4 < 2 ? 128 : 255;
         }
-        this.opacity += (targetOpacity - this.opacity) * 0.25;
-        if (Math.abs(targetOpacity - this.opacity) < 0.5) {
-            this.opacity = targetOpacity;
+        if (this.opacity !== targetOpacity) {
+            var nextOpacity = this.opacity +
+                (targetOpacity - this.opacity) * 0.25;
+            if (Math.abs(targetOpacity - nextOpacity) < 0.5) {
+                nextOpacity = targetOpacity;
+            }
+            if (this.opacity !== nextOpacity) {
+                this.opacity = nextOpacity;
+            }
         }
         this._updateGlitter(this._castElement || el, bob);
         this._updateDots();
@@ -1506,50 +1759,66 @@
                     if (pixiePreset.name ===
                             'pixie_chain_heal') {
                         var seen = [];
-                        var eligible = (action.targets || [])
-                            .filter(function(target) {
-                                if (!target || target._isPixie ||
-                                        seen.indexOf(target) >= 0) {
-                                    return false;
-                                }
-                                seen.push(target);
-                                return target.isAlive &&
-                                    target.isAlive() &&
-                                    target.hp < target.mhp &&
-                                    !(target.hasFled &&
-                                    target.hasFled());
-                            }).sort(function(a, b) {
-                                return (a.hp - b.hp) ||
-                                    ((a.hp /
-                                        Math.max(1, a.mhp)) -
-                                    (b.hp /
-                                        Math.max(1, b.mhp)));
+                        var eligible = [];
+                        var chainTargets = action.targets || [];
+                        for (var cti = 0;
+                                cti < chainTargets.length; cti++) {
+                            var chainTarget = chainTargets[cti];
+                            if (!chainTarget ||
+                                    chainTarget._isPixie ||
+                                    seen.indexOf(chainTarget) >= 0) {
+                                continue;
+                            }
+                            seen.push(chainTarget);
+                            if (chainTarget.isAlive &&
+                                    chainTarget.isAlive() &&
+                                    chainTarget.hp <
+                                        chainTarget.mhp &&
+                                    !(chainTarget.hasFled &&
+                                    chainTarget.hasFled())) {
+                                eligible.push({
+                                    target: chainTarget,
+                                    order: eligible.length
+                                });
+                            }
+                        }
+                        eligible.sort(function(a, b) {
+                            var diff = (a.target.hp -
+                                b.target.hp) ||
+                                ((a.target.hp /
+                                    Math.max(1, a.target.mhp)) -
+                                (b.target.hp /
+                                    Math.max(1, b.target.mhp)));
+                            return diff !== 0 ? diff :
+                                a.order - b.order;
+                        });
+                        var chainPlan = [];
+                        var chainPoints = [];
+                        var chainHitFrames = [];
+                        for (var cpi = 0;
+                                cpi < eligible.length; cpi++) {
+                            var planTarget = eligible[cpi].target;
+                            chainPlan.push({
+                                target: planTarget,
+                                frame: 42 + cpi * 20,
+                                hitIndex: cpi
                             });
-                        action._pixieChainPlan =
-                            eligible.map(function(target, index) {
-                                return {
-                                    target: target,
-                                    frame: 42 + index * 20,
-                                    hitIndex: index
-                                };
-                            });
+                            chainPoints.push(
+                                targetPoint(planTarget));
+                            chainHitFrames.push(42 + cpi * 20);
+                        }
+                        action._pixieChainPlan = chainPlan;
                         action._pixiePresentationFrames =
                             eligible.length ?
                             42 + (eligible.length - 1) * 20 + 78 :
                             36;
                         if (eligible.length) {
-                            var chainPoints =
-                                eligible.map(targetPoint);
                             spr.startCastMotion(element,
                                 chainPoints[0].x,
                                 chainPoints[0].y + 34, {
                                     preset: pixiePreset.name,
                                     chainPoints: chainPoints,
-                                    chainHitFrames:
-                                        action._pixieChainPlan.map(
-                                            function(entry) {
-                                                return entry.frame;
-                                            })
+                                    chainHitFrames: chainHitFrames
                                 });
                         }
                     } else if (pixiePreset.name ===
@@ -1683,6 +1952,13 @@
         FALLBACK_SKILL_ID: PixieAI.FALLBACK_SKILL_ID,
         battler: battler,
         isActive: isActive,
+        speedEpoch: speedEpoch,
+        averageCacheStats: function() {
+            return {
+                hits: _averageStats.hits,
+                misses: _averageStats.misses
+            };
+        },
         skillId: function(element, tier) {
             return PixieAI.skillId(element,
                 tier || PixieCore.tier(element));

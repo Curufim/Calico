@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.0 Enemy stagger: elemental discovery, cracked action gauges, stun status, boss vulnerability.
+ * @plugindesc v1.0.1 Enemy stagger: elemental discovery, cracked action gauges, stun status, boss vulnerability.
  * @author Ozma
  *
  * @help
@@ -154,8 +154,12 @@
         return enemy._staggerBoss;
     }
     function isStunned(enemy) {
-        return !!(enemy && enemy.hasSvStatus &&
-            enemy.hasSvStatus('stun'));
+        // C1: scalar read from the authoritative status table;
+        // hasSvStatus() lowercases/allocates per gauge per frame.
+        if (!enemy) return false;
+        var turns = enemy._svStatusTurns;
+        if (turns) return turns.stun > 0;
+        return !!(enemy.hasSvStatus && enemy.hasSvStatus('stun'));
     }
     function baseThreshold(enemy) {
         var note = noteOf(enemyData(enemy));
@@ -187,7 +191,7 @@
     }
     function isDiscovered(enemy) {
         var e = enemyElement(enemy);
-        return !e || !!discovered[String(enemy._enemyId)];
+        return !e || !!discovered[enemy._enemyId];
     }
     function relation(enemy, attackElement) {
         var e = enemyElement(enemy);
@@ -313,21 +317,33 @@
         var staggered = kind === 'staggered';
         var vulnerable = kind === 'vulnerable';
         var breakText = isBreakPopupKind(kind);
-        p.sprite.bitmap = bmp(kind, CONFIG.assetDir,
+        var popupBmp = bmp(kind, CONFIG.assetDir,
             vulnerable ? CONFIG.vulnerableFile
                 : staggered ? CONFIG.staggeredFile
                 : weak ? CONFIG.weakFile : CONFIG.resistFile);
-        p.sprite.setFrame(0, 0,
-            vulnerable ? CONFIG.vulnerablePopupWidth
-                : staggered ? CONFIG.staggeredPopupWidth
-                : weak ? CONFIG.weakPopupWidth : CONFIG.resistPopupWidth,
-            vulnerable ? CONFIG.vulnerablePopupHeight
-                : staggered ? CONFIG.staggeredPopupHeight
-                : weak ? CONFIG.weakPopupHeight : CONFIG.resistPopupHeight);
+        if (p.sprite.bitmap !== popupBmp) {
+            p.sprite.bitmap = popupBmp;
+        }
+        var popupW = vulnerable ? CONFIG.vulnerablePopupWidth
+            : staggered ? CONFIG.staggeredPopupWidth
+            : weak ? CONFIG.weakPopupWidth : CONFIG.resistPopupWidth;
+        var popupH = vulnerable ? CONFIG.vulnerablePopupHeight
+            : staggered ? CONFIG.staggeredPopupHeight
+            : weak ? CONFIG.weakPopupHeight : CONFIG.resistPopupHeight;
+        var popupFrame = p.sprite._frame;
+        if (!popupFrame || popupFrame.x !== 0 ||
+                popupFrame.y !== 0 || popupFrame.width !== popupW ||
+                popupFrame.height !== popupH) {
+            p.sprite.setFrame(0, 0, popupW, popupH);
+        }
         var bounds = null;
         if (window.DoctrineCore && DoctrineCore.anchor &&
                 DoctrineCore.anchor.battlerBounds) {
-            bounds = DoctrineCore.anchor.battlerBounds(spr);
+            if (!spawnTextPopup._boundsScratch) {
+                spawnTextPopup._boundsScratch = {};
+            }
+            bounds = DoctrineCore.anchor.battlerBounds(spr,
+                spawnTextPopup._boundsScratch);
         }
         if (bounds && isFinite(bounds.right) && isFinite(bounds.top)) {
             p.baseX = Math.round(bounds.right - 8);
@@ -399,7 +415,10 @@
             }
             var fadeIn = Math.min(1, p.frame / 6);
             var fadeOut = t > 0.78 ? Math.max(0, (1 - t) / 0.22) : 1;
-            p.sprite.opacity = Math.round(255 * fadeIn * fadeOut);
+            var popupOpacity = Math.round(255 * fadeIn * fadeOut);
+            if (p.sprite.opacity !== popupOpacity) {
+                p.sprite.opacity = popupOpacity;
+            }
             if (isBreakPopupKind(p.kind)) {
                 var sPopFrames = Math.max(1, CONFIG.staggeredPopFrames);
                 var sPopT = Math.min(1, p.frame / sPopFrames);
@@ -727,13 +746,20 @@
             _BS_Gauge_update.call(this);
             var enemy = this._battler;
             if (!enemy || !this._staggerFx) return;
+            var fx = this._staggerFx;
             if (enemy.hp <= 0 || (enemy.isDead && enemy.isDead())) {
-                // Death owns the gauge fade; stagger presentation does
-                // not advance or change on a dead enemy.
-                this._staggerFx.flash = 0;
-                this._staggerFx.shake = 0;
-                this._staggerFx.spriteFlash = 0;
-                this._staggerFlash.visible = false;
+                // Death owns the gauge fade; stagger presentation
+                // does not advance or change on a dead enemy.
+                // C3: run the cleanup once, then settled exit
+                // (revive clears the flag via the alive path).
+                if (fx.deadSettled) return;
+                fx.deadSettled = true;
+                fx.flash = 0;
+                fx.shake = 0;
+                fx.spriteFlash = 0;
+                if (this._staggerFlash.visible) {
+                    this._staggerFlash.visible = false;
+                }
                 var deadSpr = this._battlerSprite;
                 if (deadSpr && deadSpr._staggerSpriteFlash &&
                         deadSpr.setBlendColor) {
@@ -741,12 +767,14 @@
                     deadSpr._staggerSpriteFlash = false;
                 }
                 if (deadSpr && deadSpr._staggerPulseTint) {
-                    deadSpr.tint = 0xffffff;
+                    if (deadSpr.tint !== 0xffffff) {
+                        deadSpr.tint = 0xffffff;
+                    }
                     deadSpr._staggerPulseTint = false;
                 }
                 return;
             }
-            var fx = this._staggerFx;
+            if (fx.deadSettled) fx.deadSettled = false;
             var st = ensureState(enemy);
             var element = enemyElement(enemy);
             var known = isDiscovered(enemy);
@@ -787,9 +815,15 @@
             }
 
             if (locked || fx.ending) {
-                this._fillSprite.visible = false;
-                this._prevFillSprite.visible = false;
-                if (this._ghostSprite) this._ghostSprite.visible = false;
+                if (this._fillSprite.visible) {
+                    this._fillSprite.visible = false;
+                }
+                if (this._prevFillSprite.visible) {
+                    this._prevFillSprite.visible = false;
+                }
+                if (this._ghostSprite && this._ghostSprite.visible) {
+                    this._ghostSprite.visible = false;
+                }
                 var drainRatio = locked
                     ? clamp01(1 - (enemy._charge || 0)) : 0;
                 var drainW = Math.ceil(CONFIG.gaugeWidth * drainRatio);
@@ -800,20 +834,28 @@
                             CONFIG.gaugeHeight);
                     }
                 }
-                this._staggerDrain.visible = drainW > 0;
+                var drainVisible = drainW > 0;
+                if (this._staggerDrain.visible !== drainVisible) {
+                    this._staggerDrain.visible = drainVisible;
+                }
             } else {
-                this._staggerDrain.visible = false;
-                fx.lastDrainW = -1;
+                if (this._staggerDrain.visible) {
+                    this._staggerDrain.visible = false;
+                }
+                if (fx.lastDrainW !== -1) fx.lastDrainW = -1;
             }
 
             // Crack: continuous left-to-right reveal.
             var targetRatio = st.active && boss ? 1
-                : clamp01(st.buildup / threshold(enemy));
+                : clamp01(st.buildup /
+                    Math.max(1, st.thresholdValue || 1));
             if (locked || fx.ending) targetRatio = 0;
-            st.displayRatio += (targetRatio - st.displayRatio) *
-                CONFIG.crackGrowLerp;
-            if (Math.abs(targetRatio - st.displayRatio) < 0.004) {
-                st.displayRatio = targetRatio;
+            if (st.displayRatio !== targetRatio) {
+                st.displayRatio += (targetRatio - st.displayRatio) *
+                    CONFIG.crackGrowLerp;
+                if (Math.abs(targetRatio - st.displayRatio) < 0.004) {
+                    st.displayRatio = targetRatio;
+                }
             }
             var crackW = Math.ceil(CONFIG.gaugeWidth * st.displayRatio);
             if (crackW !== fx.lastCrackW) {
@@ -825,14 +867,24 @@
             }
             if (fx.crackFade > 0) {
                 fx.crackFade--;
-                this._staggerCrack.visible = crackW > 0;
-                this._staggerCrack.opacity = Math.round(255 *
+                var fadeVisible = crackW > 0;
+                if (this._staggerCrack.visible !== fadeVisible) {
+                    this._staggerCrack.visible = fadeVisible;
+                }
+                var crackOpacity = Math.round(255 *
                     fx.crackFade / CONFIG.bossCrackFadeFrames);
+                if (this._staggerCrack.opacity !== crackOpacity) {
+                    this._staggerCrack.opacity = crackOpacity;
+                }
                 if (fx.crackFade === 0) st.displayRatio = 0;
             } else {
-                this._staggerCrack.opacity = 255;
-                this._staggerCrack.visible = crackW > 0 && !locked &&
-                    !fx.ending;
+                if (this._staggerCrack.opacity !== 255) {
+                    this._staggerCrack.opacity = 255;
+                }
+                var crackVisible = crackW > 0 && !locked && !fx.ending;
+                if (this._staggerCrack.visible !== crackVisible) {
+                    this._staggerCrack.visible = crackVisible;
+                }
             }
 
             // Sigil selection and animation.
@@ -848,22 +900,35 @@
                     this._staggerSigil.bitmap = sigilBitmap(sigilKind);
                 }
             }
-            this._staggerSigil.visible = !!sigilKind && this.visible;
+            var sigilVisible = !!sigilKind && this.visible;
+            if (this._staggerSigil.visible !== sigilVisible) {
+                this._staggerSigil.visible = sigilVisible;
+            }
             if (sigilKind === 'lock') {
                 var lockPhase = (Graphics.frameCount %
                     CONFIG.lockPulsePeriodFrames) /
                     CONFIG.lockPulsePeriodFrames;
                 var lockWave = 0.5 - 0.5 *
                     Math.cos(lockPhase * Math.PI * 2);
-                this._staggerSigil.opacity = Math.round(
+                var lockOpacity = Math.round(
                     CONFIG.lockPulseMinOpacity +
                     (255 - CONFIG.lockPulseMinOpacity) * lockWave);
+                if (this._staggerSigil.opacity !== lockOpacity) {
+                    this._staggerSigil.opacity = lockOpacity;
+                }
                 var lockGb = Math.round(255 - 42 * lockWave);
-                this._staggerSigil.tint = (255 << 16) |
-                    (lockGb << 8) | Math.round(255 - 90 * lockWave);
+                var lockTint = (255 << 16) | (lockGb << 8) |
+                    Math.round(255 - 90 * lockWave);
+                if (this._staggerSigil.tint !== lockTint) {
+                    this._staggerSigil.tint = lockTint;
+                }
             } else {
-                this._staggerSigil.opacity = 255;
-                this._staggerSigil.tint = 0xffffff;
+                if (this._staggerSigil.opacity !== 255) {
+                    this._staggerSigil.opacity = 255;
+                }
+                if (this._staggerSigil.tint !== 0xffffff) {
+                    this._staggerSigil.tint = 0xffffff;
+                }
             }
             if (sigilKind === 'lock') {
                 if (fx.lockMode) {
@@ -889,12 +954,14 @@
                         }
                     }
                 }
-                this._staggerSigil.setFrame(
-                    Math.max(0, fx.lockFrame) * CONFIG.lockFrameWidth, 0,
-                    CONFIG.lockFrameWidth, CONFIG.lockFrameHeight);
+                fx.sigilFrameX = Math.max(0, fx.lockFrame) *
+                    CONFIG.lockFrameWidth;
+                fx.sigilFrameW = CONFIG.lockFrameWidth;
+                fx.sigilFrameH = CONFIG.lockFrameHeight;
             } else if (sigilKind === 'question') {
-                this._staggerSigil.setFrame(0, 0,
-                    CONFIG.questionSize, CONFIG.questionSize);
+                fx.sigilFrameX = 0;
+                fx.sigilFrameW = CONFIG.questionSize;
+                fx.sigilFrameH = CONFIG.questionSize;
             } else if (sigilKind) {
                 if (!fx.sigilPlaying) {
                     fx.sigilTimer++;
@@ -915,18 +982,36 @@
                         fx.sigilFrame = 0;
                     }
                 }
-                this._staggerSigil.setFrame(
-                    fx.sigilFrame * CONFIG.sigilFrameWidth, 0,
-                    CONFIG.sigilFrameWidth, CONFIG.sigilFrameHeight);
+                fx.sigilFrameX = fx.sigilFrame *
+                    CONFIG.sigilFrameWidth;
+                fx.sigilFrameW = CONFIG.sigilFrameWidth;
+                fx.sigilFrameH = CONFIG.sigilFrameHeight;
+            }
+            if (sigilKind) {
+                var sigilFrame = this._staggerSigil._frame;
+                if (!sigilFrame || sigilFrame.x !== fx.sigilFrameX ||
+                        sigilFrame.y !== 0 ||
+                        sigilFrame.width !== fx.sigilFrameW ||
+                        sigilFrame.height !== fx.sigilFrameH) {
+                    this._staggerSigil.setFrame(fx.sigilFrameX, 0,
+                        fx.sigilFrameW, fx.sigilFrameH);
+                }
             }
 
             if (fx.flash > 0) {
                 fx.flash--;
-                this._staggerFlash.visible = true;
-                this._staggerFlash.opacity = Math.round(220 *
+                if (!this._staggerFlash.visible) {
+                    this._staggerFlash.visible = true;
+                }
+                var flashOpacity = Math.round(220 *
                     fx.flash / Math.max(CONFIG.breakFlashFrames,
                         CONFIG.discoveryFlashFrames));
-            } else this._staggerFlash.visible = false;
+                if (this._staggerFlash.opacity !== flashOpacity) {
+                    this._staggerFlash.opacity = flashOpacity;
+                }
+            } else if (this._staggerFlash.visible) {
+                this._staggerFlash.visible = false;
+            }
 
             if (fx.shake > 0) {
                 fx.shake--;
@@ -967,10 +1052,11 @@
                 var wave = 0.5 - 0.5 * Math.cos(phase * Math.PI * 2);
                 var gb = Math.round(255 - (255 -
                     CONFIG.bossPulseMinGreenBlue) * wave);
-                spr.tint = (255 << 16) | (gb << 8) | gb;
+                var pulseTint = (255 << 16) | (gb << 8) | gb;
+                if (spr.tint !== pulseTint) spr.tint = pulseTint;
                 spr._staggerPulseTint = true;
             } else if (spr && spr._staggerPulseTint) {
-                spr.tint = 0xffffff;
+                if (spr.tint !== 0xffffff) spr.tint = 0xffffff;
                 spr._staggerPulseTint = false;
             }
         };

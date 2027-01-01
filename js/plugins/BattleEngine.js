@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.9.6 Core battle engine: CTB turn flow, action/turn queue mini-phases, damage/heal/multi-hit execution, counter stance, non-turn-consuming items, hit-stop, $magical cast hold, Flee/Escape & DB animation FX bridge.
+ * @plugindesc v2.9.7 Core battle engine: CTB turn flow, action/turn queue mini-phases, damage/heal/multi-hit execution, counter stance, non-turn-consuming items, hit-stop, $magical cast hold, Flee/Escape & DB animation FX bridge.
  * @author
  *
  * @param Idle Frame Frames
@@ -481,20 +481,438 @@
     var HITSTOP_MAX_FRAMES      = 8;
 
     function normalizeNoteText(note) {
-        return note ? String(note).replace(/\r\n/g, '\n') : '';
+        if (!note) return '';
+        var text = typeof note === 'string' ? note : String(note);
+        return text.indexOf('\r\n') < 0 ? text :
+            text.replace(/\r\n/g, '\n');
+    }
+
+    // Parsed-note cache (audit item 31, C1/C2/C5): note metadata
+    // was reparsed per action/target/hit and per fact build.
+    // Entries are keyed by database-object identity and validated
+    // against the exact current note value, so replacing the
+    // object or mutating obj.note in place both invalidate.
+    // Fields parse lazily on first use; the cache is LRU-bounded.
+    // Callers must not mutate returned frozen arrays/objects.
+    var NOTE_CACHE_MAX = 128;
+    var _noteCache = [];
+    var _noteCacheStats = { hits: 0, misses: 0, evictions: 0 };
+    var _noteTagRegexCache = {};
+    var _noteTagRegexCount = 0;
+
+    function noteTagRegex(tag, isValue) {
+        var key = (isValue ? 'v:' : 'f:') + tag;
+        var re = _noteTagRegexCache[key];
+        if (re) return re;
+        re = isValue ?
+            new RegExp('\\$' + tag + ':([^\\s]+)', 'i') :
+            new RegExp('\\$' + tag + '(?![\\w:])', 'i');
+        if (_noteTagRegexCount < 64) {
+            _noteTagRegexCache[key] = re;
+            _noteTagRegexCount++;
+        }
+        return re;
     }
 
     function noteTagValue(note, tag) {
         if (!note) return null;
-        var re = new RegExp('\\$' + tag + ':([^\\s]+)', 'i');
-        var m = normalizeNoteText(note).match(re);
+        var m = normalizeNoteText(note).match(
+            noteTagRegex(tag, true));
         return m ? m[1] : null;
     }
 
     function noteTagFlag(note, tag) {
         if (!note) return false;
-        var re = new RegExp('\\$' + tag + '(?![\\w:])', 'i');
-        return re.test(normalizeNoteText(note));
+        return noteTagRegex(tag, false).test(
+            normalizeNoteText(note));
+    }
+
+    function resetParsedNoteEntry(entry, note) {
+        entry.note = note;
+        entry.normalized = null;
+        entry.flags = {};
+        entry.values = {};
+        entry.numbers = {};
+        entry.magicalReady = false;
+        entry.magical = false;
+        entry.elementNameReady = false;
+        entry.elementName = '';
+        entry.shorthandReady = false;
+        entry.shorthandElement = '';
+        entry.beamShorthandReady = false;
+        entry.beamElementKey = '';
+        entry.presetTags = null;
+        entry.pixieNames = null;
+        entry.pixieByElement = {};
+        entry.baseElements = null;
+        entry.elements = null;
+        entry.lbReady = false;
+        entry.lb = 0;
+        entry.specialReady = false;
+        entry.specialNote = false;
+        entry.hitStopReady = false;
+        entry.hitStop = undefined;
+        entry.counterStanceReady = false;
+        entry.counterStance = null;
+        entry.counterstanceReady = false;
+        entry.counterstance = null;
+        entry.counterAuraReady = false;
+        entry.counterAura = false;
+        entry.attackSkillReady = false;
+        entry.attackSkillId = 0;
+        entry.bossReady = false;
+        entry.boss = false;
+        entry.portraitReady = false;
+        entry.portraitName = '';
+        entry.fxSpecReady = false;
+        entry.fxSpec = null;
+        entry.multihitReady = false;
+        entry.multihit = null;
+        entry.svReady = false;
+        entry.sv = null;
+        return entry;
+    }
+
+    function parsedNoteEntry(obj) {
+        if (!obj || (typeof obj !== 'object' &&
+                typeof obj !== 'function')) {
+            return null;
+        }
+        var note = obj.note;
+        for (var i = 0; i < _noteCache.length; i++) {
+            var entry = _noteCache[i];
+            if (entry.obj !== obj) continue;
+            if (i > 0) {
+                _noteCache.splice(i, 1);
+                _noteCache.unshift(entry);
+            }
+            if (entry.note === note) {
+                _noteCacheStats.hits++;
+                return entry;
+            }
+            _noteCacheStats.misses++;
+            return resetParsedNoteEntry(entry, note);
+        }
+        _noteCacheStats.misses++;
+        var created = resetParsedNoteEntry({ obj: obj }, note);
+        _noteCache.unshift(created);
+        if (_noteCache.length > NOTE_CACHE_MAX) {
+            _noteCache.length = NOTE_CACHE_MAX;
+            _noteCacheStats.evictions++;
+        }
+        return created;
+    }
+
+    function parsedNoteText(entry) {
+        if (entry.normalized === null) {
+            entry.normalized = normalizeNoteText(entry.note);
+        }
+        return entry.normalized;
+    }
+
+    function noteObjectFlag(obj, tag) {
+        var entry = parsedNoteEntry(obj);
+        if (!entry) return false;
+        if (Object.prototype.hasOwnProperty.call(
+                entry.flags, tag)) {
+            return entry.flags[tag];
+        }
+        var value = noteTagFlag(parsedNoteText(entry), tag);
+        entry.flags[tag] = value;
+        return value;
+    }
+
+    function noteObjectValue(obj, tag) {
+        var entry = parsedNoteEntry(obj);
+        if (!entry) return null;
+        if (Object.prototype.hasOwnProperty.call(
+                entry.values, tag)) {
+            return entry.values[tag];
+        }
+        var value = noteTagValue(parsedNoteText(entry), tag);
+        entry.values[tag] = value;
+        return value;
+    }
+
+    function noteObjectNumber(obj, tag, defaultValue) {
+        var entry = parsedNoteEntry(obj);
+        if (!entry || !entry.note) return defaultValue;
+        if (Object.prototype.hasOwnProperty.call(
+                entry.numbers, tag)) {
+            var cached = entry.numbers[tag];
+            return cached === null ? defaultValue : cached;
+        }
+        var re = new RegExp('\\$' + tag +
+            ':(\\d+(?:\\.\\d+)?)', 'i');
+        var m = parsedNoteText(entry).match(re);
+        var value = m ? Number(m[1]) : null;
+        entry.numbers[tag] = value;
+        return value === null ? defaultValue : value;
+    }
+
+    function noteCacheStats() {
+        return Object.freeze({
+            hits: _noteCacheStats.hits,
+            misses: _noteCacheStats.misses,
+            evictions: _noteCacheStats.evictions,
+            entries: _noteCache.length,
+            capacity: NOTE_CACHE_MAX
+        });
+    }
+
+    function invalidateNoteCache(obj) {
+        if (!obj) {
+            _noteCache.length = 0;
+            return;
+        }
+        for (var i = 0; i < _noteCache.length; i++) {
+            if (_noteCache[i].obj === obj) {
+                _noteCache.splice(i, 1);
+                return;
+            }
+        }
+    }
+
+    // First $element:<name> in the note, lowercased, or ''.
+    function noteElementName(obj) {
+        var entry = parsedNoteEntry(obj);
+        if (!entry) return '';
+        if (!entry.elementNameReady) {
+            var m = parsedNoteText(entry).match(
+                /\$element:\s*([a-z]+)/i);
+            entry.elementName = m ? m[1].toLowerCase() : '';
+            entry.elementNameReady = true;
+        }
+        return entry.elementName;
+    }
+
+    var NOTE_SHORTHAND_ELEMENTS = ['fire', 'water', 'air',
+        'earth', 'physical'];
+    var NOTE_BEAM_SHORTHAND_ELEMENTS = ['fire', 'water',
+        'air', 'earth', 'physical', 'arcane'];
+    function noteShorthandElement(obj, beam) {
+        var entry = parsedNoteEntry(obj);
+        if (!entry) return '';
+        if (beam ? entry.beamShorthandReady :
+                entry.shorthandReady) {
+            return beam ? entry.beamElementKey :
+                entry.shorthandElement;
+        }
+        var names = beam ? NOTE_BEAM_SHORTHAND_ELEMENTS :
+            NOTE_SHORTHAND_ELEMENTS;
+        var note = parsedNoteText(entry);
+        var found = '';
+        for (var i = 0; i < names.length; i++) {
+            if (noteTagFlag(note, names[i])) {
+                found = names[i];
+                break;
+            }
+        }
+        if (beam) {
+            entry.beamElementKey = found;
+            entry.beamShorthandReady = true;
+        } else {
+            entry.shorthandElement = found;
+            entry.shorthandReady = true;
+        }
+        return found;
+    }
+
+    // Battle roster cache (audit items 19/20/21, C1/C2):
+    // stock battleMembers() maps/slices/filters on every call
+    // and was reached per CTB frame, per fact build, per Pixie
+    // query and per formation normalization. The cached member
+    // list is validated by scalar signature: party identity,
+    // _actors identity, candidate actor IDs/objects and hidden
+    // flags for the first maxBattleMembers slots. A wrapped
+    // battleMembers/isAppeared bypasses the cache entirely.
+    // Returned array is an internal reference: do not mutate
+    // or freeze it.
+    var EMPTY_BATTLER_LIST = Object.freeze([]);
+    var _battleMembersCache = {
+        party: null, actors: null, max: -1, count: 0,
+        ids: [], candidates: [], hidden: [], members: [],
+        hits: 0, rebuilds: 0
+    };
+    function cachedBattleMembers(party) {
+        if (!party) {
+            party = (typeof $gameParty !== 'undefined') ?
+                $gameParty : null;
+        }
+        if (!party || !party.battleMembers) {
+            return EMPTY_BATTLER_LIST;
+        }
+        if (typeof Game_Party !== 'undefined' &&
+                party.battleMembers !==
+                    Game_Party.prototype.battleMembers) {
+            return party.battleMembers();
+        }
+        var actors = party._actors;
+        if (!Array.isArray(actors) ||
+                typeof $gameActors === 'undefined' ||
+                !$gameActors) {
+            return party.battleMembers();
+        }
+        var max = party.maxBattleMembers ?
+            party.maxBattleMembers() : 4;
+        var count = Math.min(max, actors.length);
+        var cache = _battleMembersCache;
+        var i, id, actor;
+        if (cache.party === party && cache.actors === actors &&
+                cache.max === max && cache.count === count) {
+            var valid = true;
+            for (i = 0; i < count; i++) {
+                id = actors[i];
+                actor = cache.candidates[i];
+                if (cache.ids[i] !== id || !actor ||
+                        (Array.isArray($gameActors._data) &&
+                         $gameActors._data[id] !== actor) ||
+                        cache.hidden[i] !== !!actor._hidden) {
+                    valid = false;
+                    break;
+                }
+            }
+            if (valid) {
+                cache.hits++;
+                return cache.members;
+            }
+        }
+        var ids = [];
+        var candidates = [];
+        var hidden = [];
+        var members = [];
+        for (i = 0; i < count; i++) {
+            id = actors[i];
+            actor = Array.isArray($gameActors._data) ?
+                $gameActors._data[id] : null;
+            if (!actor) actor = $gameActors.actor(id);
+            if (!actor || (typeof Game_BattlerBase !==
+                    'undefined' && actor.isAppeared &&
+                    actor.isAppeared !==
+                        Game_BattlerBase.prototype.isAppeared)) {
+                return party.battleMembers();
+            }
+            ids.push(id);
+            candidates.push(actor);
+            hidden.push(!!actor._hidden);
+            if (!actor._hidden) members.push(actor);
+        }
+        cache.party = party;
+        cache.actors = actors;
+        cache.max = max;
+        cache.count = count;
+        cache.ids = ids;
+        cache.candidates = candidates;
+        cache.hidden = hidden;
+        cache.members = members;
+        cache.rebuilds++;
+        return members;
+    }
+    function battleMembersRef() {
+        return cachedBattleMembers(null);
+    }
+    function troopMembersRef() {
+        return (typeof $gameTroop !== 'undefined' && $gameTroop &&
+            $gameTroop.members) ? $gameTroop.members() :
+            EMPTY_BATTLER_LIST;
+    }
+    function rosterCacheStats() {
+        return Object.freeze({
+            hits: _battleMembersCache.hits,
+            rebuilds: _battleMembersCache.rebuilds,
+            size: _battleMembersCache.members.length
+        });
+    }
+
+    // Scalar signature of everything stock/plugin parameter
+    // derivation reads for one battler: identity, level/class,
+    // database objects, param-plus/buff for the parameter,
+    // state IDs+objects, equipment IDs+objects, haste/slow
+    // turns+order, and RelicGrid epochs (relic param bonuses
+    // and $attack override). Used to validate CTB speed,
+    // Pixie party averages and can-attack facts without
+    // re-running trait chains. In-place mutation of a database
+    // object's traits/params arrays is the documented residual;
+    // object replacement and note mutation are caught.
+    function battlerParamSignatureInto(battler, paramId, out) {
+        out.length = 0;
+        if (!battler) return out;
+        out.push(battler, battler._actorId || 0,
+            battler._enemyId || 0, battler._level || 0,
+            battler._classId || 0);
+        out.push((battler._actorId &&
+            typeof $dataActors !== 'undefined') ?
+            $dataActors[battler._actorId] : null);
+        out.push((battler._enemyId &&
+            typeof $dataEnemies !== 'undefined') ?
+            $dataEnemies[battler._enemyId] : null);
+        out.push((battler._classId &&
+            typeof $dataClasses !== 'undefined') ?
+            $dataClasses[battler._classId] : null);
+        out.push(Array.isArray(battler._paramPlus) ?
+            battler._paramPlus[paramId] : null);
+        out.push(Array.isArray(battler._buffs) ?
+            battler._buffs[paramId] : null);
+        var states = battler._states;
+        if (Array.isArray(states)) {
+            out.push(states.length);
+            for (var i = 0; i < states.length; i++) {
+                out.push(states[i]);
+                out.push(typeof $dataStates !== 'undefined' ?
+                    $dataStates[states[i]] : null);
+            }
+        } else {
+            out.push(-1);
+        }
+        var equips = battler._equips;
+        if (Array.isArray(equips)) {
+            out.push(equips.length);
+            for (var e = 0; e < equips.length; e++) {
+                var equip = equips[e];
+                out.push(equip ? equip._dataClass : null);
+                out.push(equip ? equip._itemId : null);
+                var item = null;
+                if (equip && equip._itemId > 0) {
+                    if (equip._dataClass === 'weapon' &&
+                            typeof $dataWeapons !== 'undefined') {
+                        item = $dataWeapons[equip._itemId];
+                    } else if (equip._dataClass === 'armor' &&
+                            typeof $dataArmors !== 'undefined') {
+                        item = $dataArmors[equip._itemId];
+                    } else if (equip._dataClass === 'item' &&
+                            typeof $dataItems !== 'undefined') {
+                        item = $dataItems[equip._itemId];
+                    }
+                }
+                out.push(item || null);
+            }
+        } else {
+            out.push(-1);
+        }
+        var turns = battler._svStatusTurns;
+        out.push(turns ? (turns.haste || 0) : 0);
+        out.push(turns ? (turns.slow || 0) : 0);
+        var order = battler._svStatusOrder;
+        out.push(Array.isArray(order) ?
+            order.indexOf('haste') : -1);
+        out.push(Array.isArray(order) ?
+            order.indexOf('slow') : -1);
+        if (window.RelicGridCore &&
+                RelicGridCore.stateEpoch &&
+                RelicGridCore.dataEpoch) {
+            out.push(RelicGridCore.stateEpoch(battler));
+            out.push(RelicGridCore.dataEpoch());
+        } else {
+            out.push(-1, -1);
+        }
+        return out;
+    }
+    function signatureEquals(a, b) {
+        if (!a || !b || a.length !== b.length) return false;
+        for (var i = 0; i < a.length; i++) {
+            if (a[i] !== b[i]) return false;
+        }
+        return true;
     }
 
     // Basic attack actions carry no skillId; resolve the attack
@@ -511,8 +929,13 @@
         var skillId = actionSkillId(action, attacker);
         if (!skillId) return false;
         if (typeof $dataSkills === 'undefined' || !$dataSkills[skillId]) return false;
-        var note = normalizeNoteText($dataSkills[skillId].note);
-        return /\$magical\b/i.test(note);
+        var entry = parsedNoteEntry($dataSkills[skillId]);
+        if (!entry.magicalReady) {
+            entry.magical = /\$magical\b/i.test(
+                parsedNoteText(entry));
+            entry.magicalReady = true;
+        }
+        return entry.magical;
     }
 
     // Element for the magical_cast shard ring on $magical skills.
@@ -522,22 +945,14 @@
         fire: true, water: true, air: true, earth: true, physical: true
     };
     function magicalCastElement(action, attacker) {
-        var note = '';
         var elSkillId = actionSkillId(action, attacker);
-        if (elSkillId && typeof $dataSkills !== 'undefined' &&
-            $dataSkills[elSkillId]) {
-            note = normalizeNoteText($dataSkills[elSkillId].note);
-        }
-        var m = note.match(/\$element:\s*([a-z]+)/i);
-        if (m && MAGICAL_ELEMENTS[m[1].toLowerCase()]) {
-            return m[1].toLowerCase();
-        }
-        var names = ['fire', 'water', 'air', 'earth', 'physical'];
-        for (var i = 0; i < names.length; i++) {
-            var re = new RegExp('\\$' + names[i] + '(?![\\w:])', 'i');
-            if (re.test(note)) return names[i];
-        }
-        return '';
+        var skill = (elSkillId &&
+            typeof $dataSkills !== 'undefined') ?
+            $dataSkills[elSkillId] : null;
+        if (!skill) return '';
+        var named = noteElementName(skill);
+        if (named && MAGICAL_ELEMENTS[named]) return named;
+        return noteShorthandElement(skill, false);
     }
 
     // Battler frame center in screen space, derived from the
@@ -604,10 +1019,20 @@
         return null;
     }
 
+    var EMPTY_PRESET_TAGS = Object.freeze({
+        dbObj: null, helix: false, beam: false, tri: false,
+        holy: false, pixieBeneficialDash: false,
+        pixieFireDash: false, pixieChainHeal: false,
+        pixieRevive: false, pixiePrismaticBarrage: false,
+        beamMalformed: false
+    });
     function actionPresetTags(action, attacker) {
         var dbObj = actionNoteDbObj(action, attacker);
-        var note = dbObj ? normalizeNoteText(dbObj.note) : '';
-        return {
+        if (!dbObj) return EMPTY_PRESET_TAGS;
+        var entry = parsedNoteEntry(dbObj);
+        if (entry.presetTags) return entry.presetTags;
+        var note = parsedNoteText(entry);
+        entry.presetTags = Object.freeze({
             dbObj: dbObj,
             helix: /\$helix_rise(?![\w])/i.test(note),
             beam: /\$beam_sequence(?![\w])/i.test(note),
@@ -626,7 +1051,8 @@
             // $beam_sequence takes no argument; a colon suffix is
             // an authoring error (warned once in _beginAction).
             beamMalformed: /\$beam_sequence\s*:/i.test(note)
-        };
+        });
+        return entry.presetTags;
     }
 
     // Pixie presentation tags are authoritative: an untagged Pixie
@@ -638,46 +1064,52 @@
     function pixieActionPreset(action, attacker) {
         if (!attacker || !attacker._isPixie || !action) return null;
         var tags = actionPresetTags(action, attacker);
-        var names = [];
-        if (tags.pixiePrismaticBarrage) {
-            names.push('pixie_prismatic_barrage');
-        }
-        if (tags.pixieRevive) names.push('pixie_revive');
-        if (tags.pixieChainHeal) names.push('pixie_chain_heal');
-        if (tags.pixieFireDash) names.push('pixie_fire_dash');
-        if (tags.pixieBeneficialDash) {
-            names.push('pixie_beneficial_dash');
-        }
-        if (!names.length) return null;
         var dbObj = tags.dbObj;
-        var note = dbObj ? normalizeNoteText(dbObj.note) : '';
-        var element = '';
-        var m = note.match(/\$element:\s*([a-z]+)/i);
-        if (m) {
-            var named = m[1].toLowerCase();
-            if (named === 'fire' || named === 'water' ||
-                    named === 'earth' || named === 'none') {
-                element = named;
+        if (!dbObj) return null;
+        var entry = parsedNoteEntry(dbObj);
+        if (!entry.pixieNames) {
+            var names = [];
+            if (tags.pixiePrismaticBarrage) {
+                names.push('pixie_prismatic_barrage');
             }
+            if (tags.pixieRevive) names.push('pixie_revive');
+            if (tags.pixieChainHeal) names.push('pixie_chain_heal');
+            if (tags.pixieFireDash) names.push('pixie_fire_dash');
+            if (tags.pixieBeneficialDash) {
+                names.push('pixie_beneficial_dash');
+            }
+            entry.pixieNames = Object.freeze(names);
         }
-        if (!element && (action._pixieElement === 'fire' ||
-                action._pixieElement === 'water' ||
-                action._pixieElement === 'earth')) {
-            element = action._pixieElement;
+        var presetNames = entry.pixieNames;
+        if (!presetNames.length) return null;
+        var actionElement = (action._pixieElement === 'fire' ||
+            action._pixieElement === 'water' ||
+            action._pixieElement === 'earth') ?
+            action._pixieElement : '';
+        var cached = entry.pixieByElement[actionElement];
+        if (cached) return cached;
+        var element = '';
+        var named = noteElementName(dbObj);
+        if (named === 'fire' || named === 'water' ||
+                named === 'earth' || named === 'none') {
+            element = named;
         }
+        if (!element && actionElement) element = actionElement;
         if (!element) {
-            element = names[0] === 'pixie_revive' ? 'earth' :
-                names[0] === 'pixie_chain_heal' ? 'water' :
-                names[0] === 'pixie_fire_dash' ||
-                names[0] === 'pixie_prismatic_barrage' ?
+            element = presetNames[0] === 'pixie_revive' ? 'earth' :
+                presetNames[0] === 'pixie_chain_heal' ? 'water' :
+                presetNames[0] === 'pixie_fire_dash' ||
+                presetNames[0] === 'pixie_prismatic_barrage' ?
                 'fire' : 'none';
         }
-        return {
-            name: names[0],
+        cached = Object.freeze({
+            name: presetNames[0],
             element: element,
-            tags: names,
+            tags: presetNames,
             dbObj: dbObj
-        };
+        });
+        entry.pixieByElement[actionElement] = cached;
+        return cached;
     }
 
     // Default $multihit splits synthesized in _beginAction when a
@@ -740,21 +1172,16 @@
     };
     function beamElementTint(action, attacker) {
         var dbObj = actionNoteDbObj(action, attacker);
-        var note = dbObj ? normalizeNoteText(dbObj.note) : '';
-        var m = note.match(/\$element:\s*([a-z]+)/i);
-        if (m) {
-            var named = m[1].toLowerCase();
+        var named = dbObj ? noteElementName(dbObj) : '';
+        if (named) {
             if (BEAM_ELEMENT_TINTS[named] != null)
                 return BEAM_ELEMENT_TINTS[named];
             if (BEAM_ELEMENT_ALIASES[named])
                 return BEAM_ELEMENT_TINTS[BEAM_ELEMENT_ALIASES[named]];
         }
-        var names = ['fire', 'water', 'air', 'earth', 'physical',
-                     'arcane'];
-        for (var i = 0; i < names.length; i++) {
-            var re = new RegExp('\\$' + names[i] + '(?![\\w:])', 'i');
-            if (re.test(note)) return BEAM_ELEMENT_TINTS[names[i]];
-        }
+        var shorthand = dbObj ?
+            noteShorthandElement(dbObj, true) : '';
+        if (shorthand) return BEAM_ELEMENT_TINTS[shorthand];
         var elementId = (dbObj && dbObj.damage)
             ? dbObj.damage.elementId : 0;
         if (elementId === -1) return BEAM_ELEMENT_TINTS.physical;
@@ -770,9 +1197,8 @@
     // physical reads white/yellow. Silent: existing SE pairing.
     function secondaryOptOut(action, attacker, tag) {
         var dbObj = actionNoteDbObj(action, attacker);
-        var note = dbObj ? normalizeNoteText(dbObj.note) : '';
-        return noteTagFlag(note, 'nosecondaryfx') ||
-            noteTagFlag(note, tag);
+        return noteObjectFlag(dbObj, 'nosecondaryfx') ||
+            noteObjectFlag(dbObj, tag);
     }
     function battlerChestPoint(scene, battler) {
         var spr = scene && scene._spriteFor ?
@@ -1015,15 +1441,21 @@
         }
     }
 
+    function getBattlerDataObj(battler) {
+        if (!battler) return null;
+        if (battler.isEnemy && battler.isEnemy() &&
+                typeof $dataEnemies !== 'undefined') {
+            return $dataEnemies[battler._enemyId] || null;
+        }
+        if (battler.isActor && battler.isActor() &&
+                typeof $dataActors !== 'undefined') {
+            return $dataActors[battler._actorId] || null;
+        }
+        return null;
+    }
     function getBattlerNoteRaw(battler) {
-        if (!battler) return '';
-        if (battler.isEnemy && battler.isEnemy() && typeof $dataEnemies !== 'undefined' && $dataEnemies[battler._enemyId]) {
-            return $dataEnemies[battler._enemyId].note || '';
-        }
-        if (battler.isActor && battler.isActor() && typeof $dataActors !== 'undefined' && $dataActors[battler._actorId]) {
-            return $dataActors[battler._actorId].note || '';
-        }
-        return '';
+        var data = getBattlerDataObj(battler);
+        return data ? (data.note || '') : '';
     }
 
     // $attack:<skillId>: basic attack command swap. Actor note sets
@@ -1048,7 +1480,18 @@
             var relicId = RelicGridCore.getAttackSkillOverride(actor);
             if (validSkillId(relicId)) return relicId;
         }
-        var actorId = parseAttackTagSkillId(getBattlerNoteRaw(actor));
+        var actorData = getBattlerDataObj(actor);
+        var actorEntry = parsedNoteEntry(actorData);
+        var actorId = 0;
+        if (actorEntry) {
+            if (!actorEntry.attackSkillReady) {
+                actorEntry.attackSkillId =
+                    parseAttackTagSkillId(
+                        parsedNoteText(actorEntry));
+                actorEntry.attackSkillReady = true;
+            }
+            actorId = actorEntry.attackSkillId;
+        }
         if (validSkillId(actorId)) return actorId;
         return 1;
     }
@@ -1056,8 +1499,9 @@
         var id = resolveBasicAttackSkillId(actor);
         return (typeof $dataSkills !== 'undefined' && $dataSkills[id]) || null;
     }
-    function isBasicAttackEnabled(actor) {
-        var skill = getBasicAttackSkill(actor);
+    function isBasicAttackEnabled(actor, knownSkill) {
+        var skill = knownSkill !== undefined ? knownSkill :
+            getBasicAttackSkill(actor);
         if (!actor || !skill) return false;
         if (!actor.isAlive || !actor.isAlive()) return false;
         if (actor.isSkillWtypeOk && !actor.isSkillWtypeOk(skill)) return false;
@@ -1087,31 +1531,46 @@
     }
 
     function getBattlerNoteValue(battler, tag, defaultValue) {
-        var note = getBattlerNoteRaw(battler);
-        if (!note) return defaultValue;
-        var re = new RegExp('\\$' + tag + ':(\\d+(?:\\.\\d+)?)', 'i');
-        var m = normalizeNoteText(note).match(re);
-        return m ? Number(m[1]) : defaultValue;
+        return noteObjectNumber(getBattlerDataObj(battler),
+            tag, defaultValue);
     }
 
+    function counterStanceOfState(st) {
+        if (!st || !st.note) return null;
+        var entry = parsedNoteEntry(st);
+        if (entry.counterStanceReady &&
+                (!entry.counterStance ||
+                 entry.counterStance.stateId === st.id)) {
+            return entry.counterStance;
+        }
+        var m = parsedNoteText(entry).match(
+            /\$counter:\s*(full|partial)(?:\s*,\s*(\d+))?/i);
+        entry.counterStance = m ? Object.freeze({
+            mode: String(m[1]).toLowerCase(),
+            skillId: (m[2] != null && Number(m[2]) > 0) ?
+                Number(m[2]) : null,
+            stateId: st.id
+        }) : null;
+        entry.counterStanceReady = true;
+        return entry.counterStance;
+    }
     function getCounterStanceForBattler(battler) {
-        if (!battler || typeof battler.states !== 'function') return null;
+        if (!battler) return null;
+        if (Array.isArray(battler._states) &&
+                typeof $dataStates !== 'undefined') {
+            for (var i = 0; i < battler._states.length; i++) {
+                var stance = counterStanceOfState(
+                    $dataStates[battler._states[i]]);
+                if (stance) return stance;
+            }
+            return null;
+        }
+        if (typeof battler.states !== 'function') return null;
         var states = battler.states();
         if (!Array.isArray(states)) return null;
-
-        for (var i = 0; i < states.length; i++) {
-            var st = states[i];
-            if (!st || !st.note) continue;
-            var m = normalizeNoteText(st.note).match(/\$counter:\s*(full|partial)(?:\s*,\s*(\d+))?/i);
-            if (m) {
-                var mode = String(m[1]).toLowerCase();
-                var skillId = (m[2] != null && Number(m[2]) > 0) ? Number(m[2]) : null;
-                return {
-                    mode: mode,
-                    skillId: skillId,
-                    stateId: st.id
-                };
-            }
+        for (var j = 0; j < states.length; j++) {
+            var fallback = counterStanceOfState(states[j]);
+            if (fallback) return fallback;
         }
         return null;
     }
@@ -1162,8 +1621,14 @@
     function getSkillTpCost(skill) {
         if (!skill) return 0;
         if (skill.note) {
-            var m = normalizeNoteText(skill.note).match(/\$lb:([123])(?![0-9])/i);
-            if (m) return Number(m[1]) * 333;
+            var entry = parsedNoteEntry(skill);
+            if (!entry.lbReady) {
+                var m = parsedNoteText(entry).match(
+                    /\$lb:([123])(?![0-9])/i);
+                entry.lb = m ? Number(m[1]) : 0;
+                entry.lbReady = true;
+            }
+            if (entry.lb) return entry.lb * 333;
         }
         return Math.max(0, Math.floor(Number(skill.tpCost) || 0));
     }
@@ -1226,28 +1691,51 @@
         }
         return out;
     }
+    var PHYSICAL_ELEMENTS = Object.freeze(['physical']);
+    function baseElementsOf(obj) {
+        var entry = parsedNoteEntry(obj);
+        if (!entry) return PHYSICAL_ELEMENTS;
+        if (!entry.baseElements) {
+            entry.baseElements = Object.freeze(
+                parseBaseElements(parsedNoteText(entry)));
+        }
+        return entry.baseElements;
+    }
     function getObjectElements(obj) {
-        return parseNoteElements(obj && obj.note ? obj.note : '');
+        var entry = parsedNoteEntry(obj);
+        if (!entry) return PHYSICAL_ELEMENTS;
+        if (!entry.elements) {
+            entry.elements = Object.freeze(
+                parseNoteElements(parsedNoteText(entry)));
+        }
+        return entry.elements;
     }
     function getSkillElements(skill) { return getObjectElements(skill); }
     function getItemElements(item) { return getObjectElements(item); }
     function getSkillElement(skill) {
-        return parseBaseElements(skill && skill.note)[0];
+        return baseElementsOf(skill)[0];
     }
     function getItemElement(item) {
-        return parseBaseElements(item && item.note)[0];
+        return baseElementsOf(item)[0];
     }
     function getBattlerAttackElement(battler) {
-        return parseBaseElements(getBattlerNoteRaw(battler))[0];
+        return baseElementsOf(getBattlerDataObj(battler))[0];
     }
 
     // MAJOR-18 authoritative Special classification (BattleSubMenu menu
     // grouping semantics): $special tag, $lb:N tag, or skill type 2.
     function isSpecialSkill(skill) {
         if (!skill) return false;
-        if (skill.note && (/\$special\b/i.test(normalizeNoteText(skill.note)) ||
-                /\$lb:[123](?![0-9])/i.test(normalizeNoteText(skill.note)))) {
-            return true;
+        if (skill.note) {
+            var entry = parsedNoteEntry(skill);
+            if (!entry.specialReady) {
+                var note = parsedNoteText(entry);
+                entry.specialNote =
+                    /\$special\b/i.test(note) ||
+                    /\$lb:[123](?![0-9])/i.test(note);
+                entry.specialReady = true;
+            }
+            if (entry.specialNote) return true;
         }
         return skill.stypeId === 2;
     }
@@ -1261,12 +1749,10 @@
         var scope = skill.scope != null ? skill.scope : 1;
         if (scope === 0 || scope === 11) return true;
         var isActor = !!(actor.isActor && actor.isActor());
-        var allies = isActor
-            ? ($gameParty && $gameParty.battleMembers ? $gameParty.battleMembers() : [])
-            : ($gameTroop && $gameTroop.members ? $gameTroop.members() : []);
-        var foes = isActor
-            ? ($gameTroop && $gameTroop.members ? $gameTroop.members() : [])
-            : ($gameParty && $gameParty.battleMembers ? $gameParty.battleMembers() : []);
+        var allies = isActor ? battleMembersRef() :
+            troopMembersRef();
+        var foes = isActor ? troopMembersRef() :
+            battleMembersRef();
         var i;
         if (scope === 9 || scope === 10) {
             for (i = 0; i < allies.length; i++) {
@@ -1355,13 +1841,20 @@
     function getActionHitStopOverride(action, attacker) {
         var dbObj = getActionDatabaseObject(action, attacker);
         if (!dbObj || !dbObj.note) return undefined;
-        var note = normalizeNoteText(dbObj.note);
-        if (/\$nohitstop\b/i.test(note)) return 0;
-        var m = note.match(/\$hitstop:\s*(\d+)/i);
-        if (m) {
-            return Math.max(0, Math.min(HITSTOP_MAX_FRAMES, Number(m[1])));
+        var entry = parsedNoteEntry(dbObj);
+        if (!entry.hitStopReady) {
+            var note = parsedNoteText(entry);
+            if (/\$nohitstop\b/i.test(note)) {
+                entry.hitStop = 0;
+            } else {
+                var m = note.match(/\$hitstop:\s*(\d+)/i);
+                entry.hitStop = m ? Math.max(0, Math.min(
+                    HITSTOP_MAX_FRAMES, Number(m[1]))) :
+                    undefined;
+            }
+            entry.hitStopReady = true;
         }
-        return undefined;
+        return entry.hitStop;
     }
 
     function restoreMapAudioAfterBattle() {
@@ -1388,8 +1881,7 @@
     }
 
     Game_BattlerBase.prototype.isUndead = function() {
-        var note = getBattlerNoteRaw(this);
-        return noteTagFlag(note, 'undead');
+        return noteObjectFlag(getBattlerDataObj(this), 'undead');
     };
 
     Game_BattlerBase.prototype.hasFled = function() {
@@ -1480,28 +1972,53 @@
         return _Game_Enemy_makeDropItems.call(this);
     };
 
-    Game_Enemy.prototype._ensureSvCache = function() {
-        if (this._svCache) return;
-        var note = (this.enemy && this.enemy().note) ? this.enemy().note : '';
-        var posStr = noteTagValue(note, 'svpos');
-        var pos = null;
-        if (posStr) {
-            var p = posStr.split(',');
-            if (p.length === 2 && !isNaN(Number(p[0])) && !isNaN(Number(p[1]))) {
-                pos = { x: Number(p[0]), y: Number(p[1]) };
-            }
+    function svNoteFacts(dataObj) {
+        var entry = parsedNoteEntry(dataObj);
+        if (!entry) {
+            return { svName: null, svScale: 1, svPos: null,
+                svMirror: false, svRows: null, svCols: null };
         }
-        this._svCache = {
-            svName:   noteTagValue(note, 'sv'),
-            svScale:  (function() {
-                var v = Number(noteTagValue(note, 'svscale'));
-                return (isFinite(v) && v > 0) ? v : 1;
-            })(),
-            svPos:    pos,
-            svMirror: noteTagFlag(note, 'svmirror'),
-            svRows:   Number(noteTagValue(note, 'svrows') || 0) || null,
-            svCols:   Number(noteTagValue(note, 'svcols') || 0) || null
-        };
+        if (!entry.svReady) {
+            var posStr = noteObjectValue(dataObj, 'svpos');
+            var pos = null;
+            if (posStr) {
+                var parts = posStr.split(',');
+                if (parts.length === 2 &&
+                        !isNaN(Number(parts[0])) &&
+                        !isNaN(Number(parts[1]))) {
+                    pos = Object.freeze({
+                        x: Number(parts[0]),
+                        y: Number(parts[1])
+                    });
+                }
+            }
+            var scale = Number(
+                noteObjectValue(dataObj, 'svscale'));
+            entry.sv = Object.freeze({
+                svName: noteObjectValue(dataObj, 'sv'),
+                svScale: (isFinite(scale) && scale > 0) ?
+                    scale : 1,
+                svPos: pos,
+                svMirror: noteObjectFlag(dataObj, 'svmirror'),
+                svRows: Number(noteObjectValue(
+                    dataObj, 'svrows') || 0) || null,
+                svCols: Number(noteObjectValue(
+                    dataObj, 'svcols') || 0) || null
+            });
+            entry.svReady = true;
+        }
+        return entry.sv;
+    }
+    Game_Enemy.prototype._ensureSvCache = function() {
+        var dataObj = this.enemy ? this.enemy() : null;
+        var note = dataObj ? dataObj.note : null;
+        if (this._svCache && this._svCacheObj === dataObj &&
+                this._svCacheNote === note) {
+            return;
+        }
+        this._svCacheObj = dataObj;
+        this._svCacheNote = note;
+        this._svCache = svNoteFacts(dataObj);
     };
     Game_Enemy.prototype.svSpriteName = function() { this._ensureSvCache(); return this._svCache.svName; };
     Game_Enemy.prototype.svScale      = function() { this._ensureSvCache(); return this._svCache.svScale; };
@@ -1511,14 +2028,16 @@
     Game_Enemy.prototype.svCols       = function() { this._ensureSvCache(); return this._svCache.svCols; };
 
     Game_Actor.prototype._ensureSvCache = function() {
-        if (this._svCache) return;
-        var note = (typeof $dataActors !== 'undefined' && $dataActors[this._actorId])
-            ? ($dataActors[this._actorId].note || '')
-            : '';
-        this._svCache = {
-            svRows: Number(noteTagValue(note, 'svrows') || 0) || null,
-            svCols: Number(noteTagValue(note, 'svcols') || 0) || null
-        };
+        var dataObj = (typeof $dataActors !== 'undefined') ?
+            $dataActors[this._actorId] : null;
+        var note = dataObj ? dataObj.note : null;
+        if (this._svCache && this._svCacheObj === dataObj &&
+                this._svCacheNote === note) {
+            return;
+        }
+        this._svCacheObj = dataObj;
+        this._svCacheNote = note;
+        this._svCache = svNoteFacts(dataObj);
     };
     Game_Actor.prototype.svRows = function() { this._ensureSvCache(); return this._svCache.svRows; };
     Game_Actor.prototype.svCols = function() { this._ensureSvCache(); return this._svCache.svCols; };
@@ -1533,10 +2052,45 @@
     // rearrange heroes without depending on party order. Slot #1 is the
     // rightmost battle position; higher slots move left. The default
     // three-hero assignment in battle-member order is therefore [3, 2, 1].
+    // Formation normalization cache (audit item 20, C2):
+    // normalization formerly rebuilt maps on every slot /
+    // presentation query, and formationMembers() re-normalized
+    // once per slot. The cache validates by member identity
+    // plus the source slot value for each member, so roster
+    // changes and in-place _formationByActorId edits both
+    // invalidate (the stored source becomes the normalized
+    // map, so validation compares against normalized values);
+    // setFormation replaces the source and is picked up by
+    // the same signature. formation() and
+    // formationMembers() return copies; internal readers use
+    // the cached arrays without mutating them.
+    Game_Party.prototype._formationCacheValid = function(
+            members, source) {
+        var cache = this._formationCache;
+        if (!cache || cache.members.length !== members.length) {
+            return false;
+        }
+        for (var i = 0; i < members.length; i++) {
+            if (cache.members[i] !== members[i] ||
+                    cache.normalized[members[i].actorId()] !==
+                        source[members[i].actorId()]) {
+                return false;
+            }
+        }
+        return true;
+    };
     Game_Party.prototype._normalizeFormation = function() {
-        var members = this.battleMembers ? this.battleMembers() : [];
+        var members = cachedBattleMembers(this);
         var total = members.length;
         var source = this._formationByActorId || {};
+        if (this._formationCacheValid(members, source)) {
+            if (this._formationByActorId !==
+                    this._formationCache.normalized) {
+                this._formationByActorId =
+                    this._formationCache.normalized;
+            }
+            return this._formationCache.normalized;
+        }
         var normalized = {};
         var usedSlots = {};
         var i;
@@ -1567,22 +2121,38 @@
             }
         }
 
+        var slots = [];
+        var ordered = [];
+        for (i = 0; i < members.length; i++) {
+            slots.push(normalized[members[i].actorId()]);
+        }
+        for (slot = 1; slot <= total; slot++) {
+            var found = null;
+            for (i = 0; i < members.length; i++) {
+                if (normalized[members[i].actorId()] === slot) {
+                    found = members[i];
+                    break;
+                }
+            }
+            ordered.push(found);
+        }
+        this._formationCache = {
+            members: members.slice(),
+            normalized: normalized,
+            slots: slots,
+            ordered: ordered
+        };
         this._formationByActorId = normalized;
         return normalized;
     };
 
     Game_Party.prototype.formation = function() {
-        var members = this.battleMembers ? this.battleMembers() : [];
-        var slotsByActorId = this._normalizeFormation();
-        var result = [];
-        for (var i = 0; i < members.length; i++) {
-            result.push(slotsByActorId[members[i].actorId()]);
-        }
-        return result;
+        this._normalizeFormation();
+        return this._formationCache.slots.slice();
     };
 
     Game_Party.prototype.setFormation = function(slots) {
-        var members = this.battleMembers ? this.battleMembers() : [];
+        var members = cachedBattleMembers(this);
         if (!Array.isArray(slots) || slots.length !== members.length) {
             return false;
         }
@@ -1609,23 +2179,22 @@
     };
 
     Game_Party.prototype.actorAtFormationSlot = function(slot) {
-        var members = this.battleMembers ? this.battleMembers() : [];
-        var slotsByActorId = this._normalizeFormation();
-        for (var i = 0; i < members.length; i++) {
-            if (slotsByActorId[members[i].actorId()] === Number(slot)) {
-                return members[i];
-            }
-        }
-        return null;
+        this._normalizeFormation();
+        var ordered = this._formationCache.ordered;
+        var index = Number(slot) - 1;
+        return (index >= 0 && index < ordered.length &&
+                Math.floor(index) === index) ?
+            ordered[index] : null;
     };
 
     Game_Party.prototype.formationMembers = function() {
-        var members = this.battleMembers ? this.battleMembers() : [];
-        var result = [];
-        for (var slot = 1; slot <= members.length; slot++) {
-            result.push(this.actorAtFormationSlot(slot));
-        }
-        return result;
+        this._normalizeFormation();
+        return this._formationCache.ordered.slice();
+    };
+    // Internal no-copy formation order for the selector.
+    Game_Party.prototype.formationMembersRef = function() {
+        this._normalizeFormation();
+        return this._formationCache.ordered;
     };
 
     var _Game_Actor_gainHp = Game_Actor.prototype.gainHp;
@@ -1670,6 +2239,27 @@
         return _cachedScreenScale;
     }
 
+    var _formationKeysCache = [];
+    function formationTableKeys(table) {
+        for (var i = 0; i < _formationKeysCache.length; i++) {
+            var entry = _formationKeysCache[i];
+            if (entry.table === table &&
+                    entry.keyCount ===
+                        Object.keys(table).length) {
+                return entry.keys;
+            }
+        }
+        var keys = Object.keys(table).map(Number)
+            .sort(function(a, b) { return a - b; });
+        _formationKeysCache.push({
+            table: table, keys: keys,
+            keyCount: Object.keys(table).length
+        });
+        if (_formationKeysCache.length > 4) {
+            _formationKeysCache.shift();
+        }
+        return keys;
+    }
     function formationPos(isActor, index, total, isPixie) {
         if (isActor && isPixie &&
                 PARTY_FORMATIONS.pixie) {
@@ -1683,7 +2273,7 @@
         var count = Math.max(1, total || 1);
         var row = table[count];
         if (!row) {
-            var keys = Object.keys(table).map(Number).sort(function(a, b) { return a - b; });
+            var keys = formationTableKeys(table);
             for (var k = keys.length - 1; k >= 0; k--) {
                 if (table[keys[k]] && index < table[keys[k]].length) {
                     row = table[keys[k]];
@@ -1708,10 +2298,18 @@
     BattleCTB.prototype.initialize = function() {
         this._battlers = [];
         this._active = null;
+        this._rateValues = [];
+        this._rateSignatures = [];
+        this._rateScratch = [];
+        this._rosterPartyRef = null;
+        this._rosterTroopRef = null;
+        this._rosterTroopSnapshot = [];
+        this._rosterPixie = null;
+        this._rosterReady = false;
     };
 
     function battleRoster() {
-        var roster = $gameParty.battleMembers().concat($gameTroop.members());
+        var roster = battleMembersRef().concat(troopMembersRef());
         if (window.PixieBattle && PixieBattle.isActive()) {
             roster.push(PixieBattle.battler());
         }
@@ -1720,34 +2318,123 @@
 
     BattleCTB.prototype.setup = function() {
         this._battlers = battleRoster();
-        this._battlers.forEach(function(b) {
+        for (var i = 0; i < this._battlers.length; i++) {
+            var b = this._battlers[i];
             b._charge = 0;
             b._fled = false;
             b._battleTurnCount = 0;
             b._itemUsedThisTurn = false;
             b._chargeJitter = 1 + (Math.random() - 0.5) * 0.3;
-        });
+        }
         this._active = null;
+        this._rateValues.length = 0;
+        this._rateSignatures.length = 0;
+        this._snapshotRoster();
         markQueueRankDirty();
     };
 
-    BattleCTB.prototype.chargeRate = function(battler) {
-        return (battler.agi / CTB_CHARGE_BASE) * (battler._chargeJitter || 1);
+    // Roster reconciliation (audit item 19, C1/C2/C3): the
+    // roster was rebuilt (battleMembers map/slice/filter +
+    // concat + Pixie filter checks) and indexOf-scanned every
+    // charge frame. Reconcile only when the party roster
+    // reference, troop identity/elements, or Pixie presence
+    // changes; validation is scalar identity comparison.
+    BattleCTB.prototype._snapshotRoster = function() {
+        this._rosterPartyRef = battleMembersRef();
+        this._rosterTroopRef = troopMembersRef();
+        this._rosterTroopSnapshot =
+            this._rosterTroopRef.slice();
+        this._rosterPixie = (window.PixieBattle &&
+            PixieBattle.isActive()) ?
+            PixieBattle.battler() : null;
+        this._rosterReady = true;
+    };
+    BattleCTB.prototype._reconcileRoster = function() {
+        var partyRef = battleMembersRef();
+        var troopRef = troopMembersRef();
+        var pixie = (window.PixieBattle &&
+            PixieBattle.isActive()) ?
+            PixieBattle.battler() : null;
+        if (this._rosterReady &&
+                this._rosterPartyRef === partyRef &&
+                this._rosterTroopRef === troopRef &&
+                this._rosterPixie === pixie &&
+                this._rosterTroopSnapshot.length ===
+                    troopRef.length) {
+            var same = true;
+            for (var i = 0; i < troopRef.length; i++) {
+                if (this._rosterTroopSnapshot[i] !==
+                        troopRef[i]) {
+                    same = false;
+                    break;
+                }
+            }
+            if (same) return;
+        }
+        var lists = [partyRef, troopRef];
+        for (var l = 0; l < lists.length; l++) {
+            for (var j = 0; j < lists[l].length; j++) {
+                this._registerBattler(lists[l][j]);
+            }
+        }
+        if (pixie) this._registerBattler(pixie);
+        this._rosterPartyRef = partyRef;
+        this._rosterTroopRef = troopRef;
+        this._rosterTroopSnapshot = troopRef.slice();
+        this._rosterPixie = pixie;
+        this._rosterReady = true;
+    };
+    BattleCTB.prototype._registerBattler = function(battler) {
+        if (!battler || this._battlers.indexOf(battler) >= 0) {
+            return;
+        }
+        battler._charge = battler._charge || 0;
+        battler._fled = !!battler._fled;
+        battler._battleTurnCount =
+            battler._battleTurnCount || 0;
+        battler._itemUsedThisTurn = false;
+        battler._chargeJitter = battler._chargeJitter || 1;
+        this._battlers.push(battler);
+        markQueueRankDirty();
+    };
+
+    // Charge rate cache (audit item 19): AGI trait chains (and
+    // Pixie's party-average filter/average) ran per battler
+    // per frame. Rate is cached per roster slot and validated
+    // by battlerParamSignatureInto scalars plus jitter; Pixie
+    // validates through PixieBattle's speed epoch. Any speed
+    // input change (buff, state, equipment, level, relic
+    // epoch, haste/slow) recomputes on the next frame.
+    BattleCTB.prototype.chargeRate = function(battler, index) {
+        if (index == null) {
+            index = this._battlers.indexOf(battler);
+        }
+        var jitter = battler._chargeJitter || 1;
+        if (index < 0) {
+            return (battler.agi / CTB_CHARGE_BASE) * jitter;
+        }
+        var scratch = this._rateScratch;
+        if (battler._isPixie && window.PixieBattle &&
+                PixieBattle.speedEpoch) {
+            scratch.length = 0;
+            scratch.push(battler, PixieBattle.speedEpoch(),
+                jitter);
+        } else {
+            battlerParamSignatureInto(battler, 6, scratch);
+            scratch.push(jitter);
+        }
+        if (signatureEquals(scratch,
+                this._rateSignatures[index])) {
+            return this._rateValues[index];
+        }
+        var rate = (battler.agi / CTB_CHARGE_BASE) * jitter;
+        this._rateSignatures[index] = scratch.slice();
+        this._rateValues[index] = rate;
+        return rate;
     };
 
     BattleCTB.prototype.update = function() {
-        var roster = battleRoster();
-        for (var ri = 0; ri < roster.length; ri++) {
-            if (this._battlers.indexOf(roster[ri]) < 0) {
-                roster[ri]._charge = roster[ri]._charge || 0;
-                roster[ri]._fled = !!roster[ri]._fled;
-                roster[ri]._battleTurnCount = roster[ri]._battleTurnCount || 0;
-                roster[ri]._itemUsedThisTurn = false;
-                roster[ri]._chargeJitter = roster[ri]._chargeJitter || 1;
-                this._battlers.push(roster[ri]);
-                markQueueRankDirty();
-            }
-        }
+        this._reconcileRoster();
         if (this._active) {
             if (!this._active.isActiveCombatant || !this._active.isActiveCombatant()) {
                 this.consume(this._active);
@@ -1759,17 +2446,22 @@
         for (var i = 0; i < this._battlers.length; i++) {
             var b = this._battlers[i];
             if (!b.isActiveCombatant || !b.isActiveCombatant()) {
-                if (b._charge) markQueueRankDirty();
-                b._charge = 0;
+                if (b._charge) {
+                    markQueueRankDirty();
+                    b._charge = 0;
+                }
                 continue;
             }
-            b._charge = Math.min(1.0, (b._charge || 0) + this.chargeRate(b));
+            b._charge = Math.min(1.0,
+                (b._charge || 0) + this.chargeRate(b, i));
             if (b._charge >= 1.0 && !ready) ready = b;
         }
         if (ready) {
             this._active = ready;
             markQueueRankDirty();
-            ready._itemUsedThisTurn = false;
+            if (ready._itemUsedThisTurn) {
+                ready._itemUsedThisTurn = false;
+            }
             if (ready.incrementBattleTurnCount) {
                 ready.incrementBattleTurnCount();
             }
@@ -1779,8 +2471,10 @@
 
     BattleCTB.prototype.consume = function(battler) {
         if (battler) {
-            battler._charge = 0;
-            battler._itemUsedThisTurn = false;
+            if (battler._charge) battler._charge = 0;
+            if (battler._itemUsedThisTurn) {
+                battler._itemUsedThisTurn = false;
+            }
             markQueueRankDirty();
         }
         if (this._active === battler) this._active = null;
@@ -1968,7 +2662,7 @@
         if (pos) { this.x = this._targetX = pos.x; this.y = this._targetY = pos.y; return; }
         var p;
         if (this._isEnemy) {
-            p = formationPos(false, this._battler.index(), $gameTroop.members().length);
+            p = formationPos(false, this._battler.index(), troopMembersRef().length);
         } else {
             var formationSlot = ($gameParty && $gameParty.formationSlotFor)
                 ? $gameParty.formationSlotFor(this._battler)
@@ -1979,7 +2673,7 @@
             p = formationPos(
                 true,
                 formationIndex,
-                $gameParty.battleMembers().length
+                battleMembersRef().length
             );
         }
         this.x = this._targetX = p.x;
@@ -2014,8 +2708,8 @@
     Sprite_BattlerSV.prototype.update = function() {
         Sprite.prototype.update.call(this);
         if (this._battler && this._battler.hasFled && this._battler.hasFled()) {
-            this.visible = false;
-            this.opacity = 0;
+            if (this.visible) this.visible = false;
+            if (this.opacity !== 0) this.opacity = 0;
             return;
         }
         if (!this._battler.isDead()) {
@@ -2028,8 +2722,12 @@
         }
 
         if (this._baseScaleX != null) {
-            this.scale.x = this._baseScaleX;
-            this.scale.y = this._baseScaleY;
+            if (this.scale.x !== this._baseScaleX) {
+                this.scale.x = this._baseScaleX;
+            }
+            if (this.scale.y !== this._baseScaleY) {
+                this.scale.y = this._baseScaleY;
+            }
         }
 
         var dashDone = this._updateDashFx ? this._updateDashFx() : false;
@@ -2043,7 +2741,7 @@
             var amp = this._shakeIntensity * progress;
             this._shakeOffsetX = Math.sin(this._shakeTimer * 2.4) * amp;
             this._shakeOffsetY = Math.cos(this._shakeTimer * 3.1) * (amp * 0.35);
-        } else {
+        } else if (this._shakeOffsetX || this._shakeOffsetY) {
             this._shakeOffsetX = 0;
             this._shakeOffsetY = 0;
         }
@@ -2065,29 +2763,39 @@
                 this._recoilOffsetY = 0;
                 this._recoilAmp = 0;
             }
-        } else {
+        } else if (this._recoilOffsetX ||
+                this._recoilOffsetY) {
             this._recoilOffsetX = 0;
             this._recoilOffsetY = 0;
         }
 
-        this.x = basePosX + this._shakeOffsetX + this._recoilOffsetX;
-        this.y = basePosY + this._shakeOffsetY + this._recoilOffsetY;
+        var nextX = basePosX + this._shakeOffsetX +
+            this._recoilOffsetX;
+        var nextY = basePosY + this._shakeOffsetY +
+            this._recoilOffsetY;
+        if (this.x !== nextX) this.x = nextX;
+        if (this.y !== nextY) this.y = nextY;
 
         if (this._updateDashEchoes) {
             this._updateDashEchoes(this.x, this.y);
         }
 
+        var nextOpacity = null;
         if (this._dashPhase === 'hidden') {
-            this.opacity = 0;
+            nextOpacity = 0;
         } else if (this._dashPhase === 'wipe_out' || this._dashPhase === 'wipe_in' || dashDone) {
-            this.opacity = 255;
+            nextOpacity = 255;
         } else if (this._flashTimer > 0) {
             this._flashTimer--;
-            this.opacity = (this._flashTimer % 4 < 2) ? 128 : 255;
+            nextOpacity = (this._flashTimer % 4 < 2) ? 128 : 255;
         } else if (this._battler.isDead()) {
-            this.opacity = 100;
+            nextOpacity = 100;
         } else if (!this._allyDimState || !this._allyDimState.wasDimmed) {
-            this.opacity = 255;
+            nextOpacity = 255;
+        }
+        if (nextOpacity !== null &&
+                this.opacity !== nextOpacity) {
+            this.opacity = nextOpacity;
         }
     };
 
@@ -2139,21 +2847,10 @@
 
     function battleHudQueueRank(battler) {
         // Pixie has no visible gauge and never appears in the
-        // upcoming-turn diamond queue.
-        if (!battler || battler._isPixie || !battler.isAlive ||
-                !battler.isAlive()) return 0;
-        var all = [];
-        if (typeof $gameParty !== 'undefined' && $gameParty.battleMembers) {
-            all = all.concat($gameParty.battleMembers());
-        }
-        if (typeof $gameTroop !== 'undefined' && $gameTroop.members) {
-            all = all.concat($gameTroop.members());
-        }
-        all = all.filter(function(b) {
-            return b && b.isAlive && b.isAlive() && (!b.hasFled || !b.hasFled());
-        }).sort(function(a, b) { return (b._charge || 0) - (a._charge || 0); });
-        var idx = all.indexOf(battler);
-        return idx >= 0 && idx < 3 && (battler._charge || 0) >= 0.5 ? idx + 1 : 0;
+        // upcoming-turn diamond queue. Shares the selector's
+        // event-dirty ranked cache instead of rebuilding and
+        // sorting the roster per call.
+        return selectorQueueRank(battler);
     }
 
     // Enemy action gauge: native sprite 110x13
@@ -2167,8 +2864,15 @@
     var ENEMY_ACTION_FULL_BMP = ImageManager.loadBitmap(
         ENEMY_ACTION_DIR, ENEMY_ACTION_FULL_FILE);
     var ENEMY_NUMERALS_BMP = ImageManager.loadBitmap('img/battleui/', 'numerals');
+    var _enemyTintCache = {};
     function enemyHexTint(hex) {
-        return parseInt(String(hex).replace('#', ''), 16);
+        var cached = _enemyTintCache[hex];
+        if (cached != null) return cached;
+        var tint = parseInt(String(hex).replace('#', ''), 16);
+        if (Object.keys(_enemyTintCache).length < 16) {
+            _enemyTintCache[hex] = tint;
+        }
+        return tint;
     }
     var _enemyGaugeBitmapCache = {};
 
@@ -2317,7 +3021,7 @@
         var battlerFacts = selectorEnemyGauge(this._battler,
             this._gaugeFacts);
         if (battlerFacts.fled) {
-            this.visible = false;
+            if (this.visible) this.visible = false;
             return;
         }
 
@@ -2344,30 +3048,54 @@
 
         var fillW = Math.round(ENEMY_ACTION_W * this._displayRatio);
         var actionFull = targetRatio >= 1.0;
-        if (fillW > 0) {
+        if (fillW > 0 && this._lastFillW !== fillW) {
+            this._lastFillW = fillW;
             this._fillSprite.setFrame(0, 0, fillW, ENEMY_ACTION_H);
         }
-        this._fillSprite.visible = fillW > 0;
+        if (this._fillSprite.visible !== (fillW > 0)) {
+            this._fillSprite.visible = fillW > 0;
+        }
         this._speedBlend = 1;
         if (this._speedTransition > 0) {
             this._speedTransition--;
             var speedBlend = 1 - this._speedTransition / 12;
             this._speedBlend = speedBlend;
-            if (fillW > 0) {
+            if (fillW > 0 && this._lastPrevFillW !== fillW) {
+                this._lastPrevFillW = fillW;
                 this._prevFillSprite.setFrame(0, 0, fillW, ENEMY_ACTION_H);
             }
-            this._prevFillSprite.opacity = Math.round(255 * (1 - speedBlend));
-            this._prevFillSprite.visible = fillW > 0;
-            this._fillSprite.opacity = Math.round(255 * speedBlend);
+            var prevOpacity =
+                Math.round(255 * (1 - speedBlend));
+            if (this._prevFillSprite.opacity !== prevOpacity) {
+                this._prevFillSprite.opacity = prevOpacity;
+            }
+            if (this._prevFillSprite.visible !== (fillW > 0)) {
+                this._prevFillSprite.visible = fillW > 0;
+            }
+            var fillOpacity = Math.round(255 * speedBlend);
+            if (this._fillSprite.opacity !== fillOpacity) {
+                this._fillSprite.opacity = fillOpacity;
+            }
         } else {
-            this._prevFillSprite.visible = false;
-            this._fillSprite.opacity = 255;
+            if (this._prevFillSprite.visible) {
+                this._prevFillSprite.visible = false;
+            }
+            if (this._fillSprite.opacity !== 255) {
+                this._fillSprite.opacity = 255;
+            }
         }
         var tint = enemyHexTint(enemyActionPalette(this._speedState)[1]);
-        this._bgSprite.tint = 0xffffff;
-        this._fillSprite.tint = tint;
-        this._prevFillSprite.tint = enemyHexTint(
+        if (this._bgSprite.tint !== 0xffffff) {
+            this._bgSprite.tint = 0xffffff;
+        }
+        if (this._fillSprite.tint !== tint) {
+            this._fillSprite.tint = tint;
+        }
+        var prevTint = enemyHexTint(
             enemyActionPalette(this._prevSpeedState)[1]);
+        if (this._prevFillSprite.tint !== prevTint) {
+            this._prevFillSprite.tint = prevTint;
+        }
 
         if (this._ghostTimer > 0) {
             this._ghostTimer--;
@@ -2378,9 +3106,15 @@
             this._ghostSprite.scale.x = Math.max(0, Math.round((b - a) * ENEMY_ACTION_W));
             this._ghostSprite.scale.y = ENEMY_ACTION_H - 2;
             this._ghostSprite.visible = this._ghostSprite.scale.x > 0;
-            this._ghostSprite.bitmap = enemySolidBitmap(enemyActionPalette(this._speedState)[0]);
+            var ghostBitmap = enemySolidBitmap(
+                enemyActionPalette(this._speedState)[0]);
+            if (this._ghostSprite.bitmap !== ghostBitmap) {
+                this._ghostSprite.bitmap = ghostBitmap;
+            }
             this._ghostSprite.opacity = Math.round(180 * this._ghostTimer / 12);
-        } else this._ghostSprite.visible = false;
+        } else if (this._ghostSprite.visible) {
+            this._ghostSprite.visible = false;
+        }
 
         var isFull = actionFull;
 
@@ -2392,12 +3126,22 @@
         this._wasFull = isFull;
         if (this._flashTimer > 0) {
             this._flashTimer--;
-            this._flashSprite.visible = true;
-            this._flashSprite.opacity = Math.round(180 * this._flashTimer / 12);
-        } else this._flashSprite.visible = false;
+            if (!this._flashSprite.visible) {
+                this._flashSprite.visible = true;
+            }
+            var flashOpacity =
+                Math.round(180 * this._flashTimer / 12);
+            if (this._flashSprite.opacity !== flashOpacity) {
+                this._flashSprite.opacity = flashOpacity;
+            }
+        } else if (this._flashSprite.visible) {
+            this._flashSprite.visible = false;
+        }
         this._drawQueuePip(battlerFacts.queueRank);
 
-        this._targetTicks.visible = false;
+        if (this._targetTicks.visible) {
+            this._targetTicks.visible = false;
+        }
 
         // OP order 2026-12-24: the enemy action gauge is never
         // participant-dimmed (target selection or another
@@ -2405,12 +3149,20 @@
         // Authored child fades (speed-state blend, ghost, flash)
         // and the BattleDeathAnim death fade are distinct
         // and retained.
-        this.opacity = 255;
+        if (this.opacity !== 255) this.opacity = 255;
 
         if (this._battlerSprite) {
-            this.x = Math.round(this._battlerSprite.x);
-            this.y = Math.round(this._battlerSprite.y + ENEMY_ACTION_OFFSET_Y);
-            this.visible = this._battlerSprite.visible && battlerFacts.alive;
+            var gaugeX = Math.round(this._battlerSprite.x);
+            var gaugeY = Math.round(
+                this._battlerSprite.y + ENEMY_ACTION_OFFSET_Y);
+            if (this.x !== gaugeX) this.x = gaugeX;
+            if (this.y !== gaugeY) this.y = gaugeY;
+            var gaugeVisible = !!(
+                this._battlerSprite.visible &&
+                battlerFacts.alive);
+            if (this.visible !== gaugeVisible) {
+                this.visible = gaugeVisible;
+            }
         }
     };
 
@@ -2973,8 +3725,8 @@
         }
         var party, troop;
         try {
-            party = $gameParty.battleMembers();
-            troop = $gameTroop.members();
+            party = battleMembersRef();
+            troop = troopMembersRef();
         } catch (e) {
             return null;
         }
@@ -4985,15 +5737,18 @@
 
     Scene_Battle.prototype.createBattlerSprites = function() {
         var self = this;
-        $gameParty.battleMembers().forEach(function(actor) {
-            var sprite = new Sprite_BattlerSV(actor, false);
+        var party = battleMembersRef();
+        for (var pi = 0; pi < party.length; pi++) {
+            self._battlerSprites.push(
+                new Sprite_BattlerSV(party[pi], false));
+        }
+        var troop = troopMembersRef();
+        for (var ti = 0; ti < troop.length; ti++) {
+            var sprite = new Sprite_BattlerSV(troop[ti], true);
             self._battlerSprites.push(sprite);
-        });
-        $gameTroop.members().forEach(function(enemy) {
-            var sprite = new Sprite_BattlerSV(enemy, true);
-            self._battlerSprites.push(sprite);
-            self._gaugeSprites.push(new Sprite_ChargeGauge(enemy, sprite));
-        });
+            self._gaugeSprites.push(
+                new Sprite_ChargeGauge(troop[ti], sprite));
+        }
         if (window.PixieBattle && PixieBattle.isActive()) {
             var pixiePos = formationPos(true, 3, 4, true);
             var pixieSprite = PixieBattle.createSprite(pixiePos);
@@ -5038,7 +5793,7 @@
     };
 
     Scene_Battle.prototype._hasActiveEnemies = function() {
-        var members = ($gameTroop && $gameTroop.members) ? $gameTroop.members() : [];
+        var members = troopMembersRef();
         for (var i = 0; i < members.length; i++) {
             var e = members[i];
             if (e && e.isActiveCombatant && e.isActiveCombatant()) return true;
@@ -5047,7 +5802,7 @@
     };
 
     Scene_Battle.prototype._hasActiveAllies = function() {
-        var members = ($gameParty && $gameParty.battleMembers) ? $gameParty.battleMembers() : [];
+        var members = battleMembersRef();
         for (var i = 0; i < members.length; i++) {
             var a = members[i];
             if (a && a.isActiveCombatant && a.isActiveCombatant()) return true;
@@ -5701,7 +6456,6 @@
 
     Scene_Battle.prototype._parseAnimationFxSpec = function(action, attacker, animId, animData) {
         var dbObj = getActionDatabaseObject(action, attacker);
-        var rawNote = (dbObj && dbObj.note) ? normalizeNoteText(dbObj.note) : '';
         var presetName = null;
         var fxFrame = 0;
         var hasFxFrameTag = false;
@@ -5709,40 +6463,86 @@
         var originAnchor = 'chest';
         var targetAnchor = 'chest';
 
-        if (rawNote) {
-            var fxMatch = rawNote.match(/\$fx:\s*([^\r\n]+)/i);
-            if (fxMatch) {
-                presetName = String(fxMatch[1]).trim().split(/[\s,;]/)[0] || null;
-            }
-
-            var frameMatch = rawNote.match(/\$fxframe:\s*([^\r\n]+)/i);
-            if (frameMatch) {
-                hasFxFrameTag = true;
-                var rawFrame = Number(String(frameMatch[1]).trim().split(/[\s,;]/)[0]);
-                if (isNaN(rawFrame) || rawFrame < 0) {
-                    console.warn('[BattleEngine] Invalid $fxframe value "' + frameMatch[1].trim() + '" in action #' + (dbObj ? dbObj.id : '?'));
-                    return null;
+        if (dbObj && dbObj.note) {
+            var entry = parsedNoteEntry(dbObj);
+            if (!entry.fxSpecReady) {
+                var rawNote = parsedNoteText(entry);
+                var spec = {
+                    presetName: null, fxFrame: 0,
+                    hasFxFrameTag: false, travelMode: false,
+                    originAnchor: 'chest',
+                    targetAnchor: 'chest',
+                    invalidFxFrame: null,
+                    unsupportedTravel: null
+                };
+                var fxMatch = rawNote.match(
+                    /\$fx:\s*([^\r\n]+)/i);
+                if (fxMatch) {
+                    spec.presetName = String(fxMatch[1]).trim()
+                        .split(/[\s,;]/)[0] || null;
                 }
-                fxFrame = Math.floor(rawFrame);
-            }
-
-            var travelMatch = rawNote.match(/\$fxtravel:\s*([^\r\n]+)/i);
-            if (travelMatch) {
-                var tToken = String(travelMatch[1]).trim().toLowerCase();
-                var cleanToken = tToken.replace(/^\[|\]$/g, '').replace(/\s+/g, '');
-                if (cleanToken === 'caster,target' || cleanToken === 'caster->target' || cleanToken === 'true' || cleanToken === '1') {
-                    travelMode = true;
-                } else {
-                    console.warn('[BattleEngine] Unsupported $fxtravel value "' + travelMatch[1].trim() + '" (expected [caster,target])');
+                var frameMatch = rawNote.match(
+                    /\$fxframe:\s*([^\r\n]+)/i);
+                if (frameMatch) {
+                    spec.hasFxFrameTag = true;
+                    var rawFrame = Number(String(frameMatch[1])
+                        .trim().split(/[\s,;]/)[0]);
+                    if (isNaN(rawFrame) || rawFrame < 0) {
+                        spec.invalidFxFrame =
+                            frameMatch[1].trim();
+                    } else {
+                        spec.fxFrame = Math.floor(rawFrame);
+                    }
                 }
+                var travelMatch = rawNote.match(
+                    /\$fxtravel:\s*([^\r\n]+)/i);
+                if (travelMatch) {
+                    var tToken = String(travelMatch[1]).trim()
+                        .toLowerCase();
+                    var cleanToken = tToken
+                        .replace(/^\[|\]$/g, '')
+                        .replace(/\s+/g, '');
+                    if (cleanToken === 'caster,target' ||
+                            cleanToken === 'caster->target' ||
+                            cleanToken === 'true' ||
+                            cleanToken === '1') {
+                        spec.travelMode = true;
+                    } else {
+                        spec.unsupportedTravel =
+                            travelMatch[1].trim();
+                    }
+                }
+                var anchorMatch = rawNote.match(
+                    /\$fxanchor:\s*([^\r\n]+)/i);
+                if (anchorMatch) {
+                    var aParts = String(anchorMatch[1]).trim()
+                        .split(/\s*(?:,|->)\s*/);
+                    if (aParts[0] && aParts[0].trim()) {
+                        spec.originAnchor =
+                            aParts[0].trim().toLowerCase();
+                    }
+                    if (aParts[1] && aParts[1].trim()) {
+                        spec.targetAnchor =
+                            aParts[1].trim().toLowerCase();
+                    }
+                }
+                entry.fxSpec = Object.freeze(spec);
+                entry.fxSpecReady = true;
             }
-
-            var anchorMatch = rawNote.match(/\$fxanchor:\s*([^\r\n]+)/i);
-            if (anchorMatch) {
-                var aParts = String(anchorMatch[1]).trim().split(/\s*(?:,|->)\s*/);
-                if (aParts[0] && aParts[0].trim()) originAnchor = aParts[0].trim().toLowerCase();
-                if (aParts[1] && aParts[1].trim()) targetAnchor = aParts[1].trim().toLowerCase();
+            var cachedSpec = entry.fxSpec;
+            if (cachedSpec.invalidFxFrame !== null) {
+                console.warn('[BattleEngine] Invalid $fxframe value "' + cachedSpec.invalidFxFrame + '" in action #' + (dbObj ? dbObj.id : '?'));
+                return null;
             }
+            if (cachedSpec.unsupportedTravel !== null) {
+                console.warn('[BattleEngine] Unsupported $fxtravel value "' + cachedSpec.unsupportedTravel + '" (expected [caster,target])');
+            }
+            presetName = cachedSpec.presetName;
+            fxFrame = cachedSpec.fxFrame;
+            hasFxFrameTag = cachedSpec.hasFxFrameTag;
+            travelMode = cachedSpec.travelMode;
+            originAnchor = cachedSpec.originAnchor;
+            targetAnchor = cachedSpec.targetAnchor;
         }
 
         if (!presetName && animId && ANIM_ID_PARTICLE_PRESETS[animId]) {
@@ -6691,61 +7491,90 @@
     Scene_Battle.prototype._parseMultiHitEntries = function(action, attacker) {
         var dbObj = actionNoteDbObj(action, attacker);
         if (!dbObj || !dbObj.note) return null;
-        var ownerLabel = ((action && action.type === 'item')
-            ? 'item #' : 'skill #') + (dbObj.id || '?');
-
-        var cleanNote = normalizeNoteText(dbObj.note);
-        var match = cleanNote.match(/\$multihit:\s*\[([\s\S]*?)\]/i);
-        if (!match) return null;
-
-        var parts = match[1].split(',');
-        var entries = [];
-        var baseElements = parseBaseElements(dbObj.note);
-        for (var i = 0; i < parts.length; i++) {
-            var token = parts[i].trim();
-            if (!token) continue;
-            var segs = token.split(':');
-            var frameText = segs[0].trim();
-            var animFrame = Number(frameText);
-            if (segs.length > 3 || frameText === '' ||
-                    !isFinite(animFrame) || animFrame < 0) {
-                console.warn('[BattleEngine] Invalid $multihit frame "' + segs[0] + '" in ' + ownerLabel);
-                return null;
-            }
-            var mult = 1.0;
-            if (segs.length > 1 && segs[1].trim() !== '') {
-                var parsedMult = Number(segs[1].trim());
-                if (!isFinite(parsedMult) || parsedMult < 0) {
-                    console.warn('[BattleEngine] Invalid $multihit multiplier "' + segs[1] + '" in ' + ownerLabel);
-                    return null;
+        var entry = parsedNoteEntry(dbObj);
+        if (!entry.multihitReady) {
+            var parsed = { entries: null, warnKind: null,
+                warnToken: null };
+            var match = parsedNoteText(entry).match(
+                /\$multihit:\s*\[([\s\S]*?)\]/i);
+            if (match) {
+                var parts = match[1].split(',');
+                var entries = [];
+                var baseElements = baseElementsOf(dbObj);
+                for (var i = 0; i < parts.length; i++) {
+                    var token = parts[i].trim();
+                    if (!token) continue;
+                    var segs = token.split(':');
+                    var frameText = segs[0].trim();
+                    var animFrame = Number(frameText);
+                    if (segs.length > 3 || frameText === '' ||
+                            !isFinite(animFrame) ||
+                            animFrame < 0) {
+                        parsed.warnKind = 'frame';
+                        parsed.warnToken = segs[0];
+                        entries = null;
+                        break;
+                    }
+                    var mult = 1.0;
+                    if (segs.length > 1 &&
+                            segs[1].trim() !== '') {
+                        var parsedMult = Number(segs[1].trim());
+                        if (!isFinite(parsedMult) ||
+                                parsedMult < 0) {
+                            parsed.warnKind = 'multiplier';
+                            parsed.warnToken = segs[1];
+                            entries = null;
+                            break;
+                        }
+                        mult = parsedMult;
+                    }
+                    var hitElement = '';
+                    if (segs.length > 2 &&
+                            segs[2].trim() !== '') {
+                        var rawElement =
+                            segs[2].trim().toLowerCase();
+                        if (!ELEMENT_GRADIENTS[rawElement]) {
+                            parsed.warnKind = 'element';
+                            parsed.warnToken = segs[2];
+                            entries = null;
+                            break;
+                        }
+                        hitElement = rawElement;
+                    } else if (baseElements.length > 1) {
+                        hitElement = baseElements[
+                            entries.length %
+                                baseElements.length];
+                    } else {
+                        hitElement = baseElements[0];
+                    }
+                    entries.push(Object.freeze({
+                        animFrame: animFrame,
+                        multiplier: mult,
+                        element: hitElement,
+                        hitIndex: entries.length
+                    }));
                 }
-                mult = parsedMult;
-            }
-            var hitElement = '';
-            if (segs.length > 2 && segs[2].trim() !== '') {
-                var rawElement = segs[2].trim().toLowerCase();
-                if (!ELEMENT_GRADIENTS[rawElement]) {
-                    console.warn('[BattleEngine] Invalid $multihit element "' + segs[2] + '" in ' + ownerLabel);
-                    return null;
+                if (entries && entries.length > 0) {
+                    if (entries.length > 20) {
+                        entries = entries.slice(0, 20);
+                    }
+                    parsed.entries = Object.freeze(entries);
                 }
-                hitElement = rawElement;
-            } else if (baseElements.length > 1) {
-                hitElement = baseElements[entries.length %
-                    baseElements.length];
-            } else {
-                hitElement = baseElements[0];
             }
-            entries.push({
-                animFrame: animFrame,
-                multiplier: mult,
-                element: hitElement,
-                hitIndex: entries.length
-            });
+            entry.multihit = Object.freeze(parsed);
+            entry.multihitReady = true;
         }
-
-        if (entries.length === 0) return null;
-        if (entries.length > 20) entries = entries.slice(0, 20);
-        return entries;
+        var cached = entry.multihit;
+        if (cached.warnKind) {
+            var ownerLabel = ((action &&
+                action.type === 'item') ? 'item #' :
+                'skill #') + (dbObj.id || '?');
+            console.warn('[BattleEngine] Invalid $multihit ' +
+                cached.warnKind + ' "' + cached.warnToken +
+                '" in ' + ownerLabel);
+            return null;
+        }
+        return cached.entries;
     };
 
     Scene_Battle.prototype._executeFleeAction = function(attacker, action) {
@@ -7115,10 +7944,20 @@
 
     function applyCounterStanceFromAction(dbObj, attacker, target, action) {
         if (!dbObj || !dbObj.note) return;
-        var m = normalizeNoteText(dbObj.note).match(/\$counterstance:\s*(\d+)(?:\s*,\s*(\d+))?/i);
-        if (!m) return;
-        var stateId = Number(m[1]);
-        var turns = Math.max(1, Math.floor(Number(m[2]) || 1));
+        var entry = parsedNoteEntry(dbObj);
+        if (!entry.counterstanceReady) {
+            var m = parsedNoteText(entry).match(
+                /\$counterstance:\s*(\d+)(?:\s*,\s*(\d+))?/i);
+            entry.counterstance = m ? Object.freeze({
+                stateId: Number(m[1]),
+                turns: Math.max(1,
+                    Math.floor(Number(m[2]) || 1))
+            }) : null;
+            entry.counterstanceReady = true;
+        }
+        if (!entry.counterstance) return;
+        var stateId = entry.counterstance.stateId;
+        var turns = entry.counterstance.turns;
         var recipient = target || attacker;
         if (!recipient || !recipient.isAlive || !recipient.isAlive()) return;
         if (typeof $dataStates === 'undefined' || !$dataStates[stateId]) return;
@@ -8266,6 +9105,8 @@
             var a = actors[i];
             if (!a) continue;
             delete a._svCache;
+            delete a._svCacheObj;
+            delete a._svCacheNote;
             var ch = Number(a._charge);
             a._charge = isFinite(ch) ? Math.max(0, Math.min(1, ch)) : 0;
             if (a._svStatusTurns && typeof a._svStatusTurns === 'object') {
@@ -8460,48 +9301,261 @@
 
     function selectorPartyMembers() {
         if (typeof $gameParty === 'undefined' || !$gameParty) return [];
-        if ($gameParty.formationMembers) {
-            return $gameParty.formationMembers().filter(function(member) {
-                return !!member;
-            });
+        var source = $gameParty.formationMembersRef ?
+            $gameParty.formationMembersRef() :
+            $gameParty.formationMembers ?
+                $gameParty.formationMembers() :
+                battleMembersRef();
+        var result = [];
+        for (var i = 0; i < source.length; i++) {
+            if (source[i]) result.push(source[i]);
         }
-        return $gameParty.battleMembers ?
-            $gameParty.battleMembers().slice() : [];
+        return result;
     }
 
     function selectorBattleMembers() {
-        if (typeof $gameParty === 'undefined' || !$gameParty ||
-                !$gameParty.battleMembers) {
-            return [];
-        }
-        return $gameParty.battleMembers().slice();
+        return battleMembersRef().slice();
     }
 
     function selectorTroopMembers() {
-        if (typeof $gameTroop === 'undefined' || !$gameTroop ||
-                !$gameTroop.members) {
-            return [];
+        return troopMembersRef().slice();
+    }
+
+    // Static battler fact cache (audit item 18, C2/C5):
+    // boss/portrait regex, basic-attack resolution and
+    // can-attack trait/target checks were recomputed on every
+    // fact build. Identity-keyed entries validate against
+    // data-object+note identity, relic epochs, skill-object
+    // identity and a scalar can-attack signature (states,
+    // equipment, MP/TP, group TP, skill fields, roster
+    // alive/dead/fled masks). Explicit invalidation:
+    // invalidateStaticBattlerFacts([battler]).
+    var STATIC_FACT_CACHE_MAX = 32;
+    var _staticFactCache = [];
+    var _staticFactStats = { hits: 0, misses: 0,
+        canAttackHits: 0, canAttackMisses: 0 };
+    var _canAttackScratch = [];
+
+    function staticFactEntry(battler) {
+        for (var i = 0; i < _staticFactCache.length; i++) {
+            if (_staticFactCache[i].battler === battler) {
+                var entry = _staticFactCache[i];
+                if (i > 0) {
+                    _staticFactCache.splice(i, 1);
+                    _staticFactCache.unshift(entry);
+                }
+                return entry;
+            }
         }
-        return $gameTroop.members().slice();
+        var created = {
+            battler: battler, dataObj: null, note: null,
+            isActorFn: null, isEnemyFn: null,
+            actorId: null, enemyId: null, isPixie: null,
+            isActor: false, isEnemy: false, isBoss: false,
+            portraitName: '', basicSkill: null,
+            basicSkillId: 0, basicFacts: null,
+            basicSignature: null, canAttack: false,
+            canSignature: null, stateFacts: null,
+            stateSignature: null, statusIcons: null,
+            partyStatusIcons: null, svFacts: null,
+            svSignature: null
+        };
+        _staticFactCache.unshift(created);
+        if (_staticFactCache.length > STATIC_FACT_CACHE_MAX) {
+            _staticFactCache.length = STATIC_FACT_CACHE_MAX;
+        }
+        return created;
+    }
+    function invalidateStaticBattlerFacts(battler) {
+        if (!battler) {
+            _staticFactCache.length = 0;
+            return;
+        }
+        for (var i = 0; i < _staticFactCache.length; i++) {
+            if (_staticFactCache[i].battler === battler) {
+                _staticFactCache.splice(i, 1);
+                return;
+            }
+        }
+    }
+    function staticFactCacheStats() {
+        return Object.freeze({
+            hits: _staticFactStats.hits,
+            misses: _staticFactStats.misses,
+            canAttackHits: _staticFactStats.canAttackHits,
+            canAttackMisses: _staticFactStats.canAttackMisses,
+            entries: _staticFactCache.length,
+            capacity: STATIC_FACT_CACHE_MAX
+        });
+    }
+    function relicEpochPair(battler, out) {
+        if (window.RelicGridCore &&
+                RelicGridCore.stateEpoch &&
+                RelicGridCore.dataEpoch) {
+            out.push(RelicGridCore.stateEpoch(battler));
+            out.push(RelicGridCore.dataEpoch());
+        } else {
+            out.push(-1, -1);
+        }
+    }
+    function staticBattlerFacts(battler) {
+        if (!battler) return null;
+        var entry = staticFactEntry(battler);
+        var dataObj = getBattlerDataObj(battler);
+        var note = dataObj ? dataObj.note : null;
+        if (entry.dataObj === dataObj && entry.note === note &&
+                entry.isActorFn === battler.isActor &&
+                entry.isEnemyFn === battler.isEnemy &&
+                entry.actorId === (battler._actorId || 0) &&
+                entry.enemyId === (battler._enemyId || 0) &&
+                entry.isPixie === !!battler._isPixie &&
+                entry.basicSignature) {
+            // Basic-attack source may change without a note
+            // change (relic equip, skill database replacement).
+            var scratch = _canAttackScratch;
+            scratch.length = 0;
+            relicEpochPair(battler, scratch);
+            scratch.push(typeof $dataSkills !== 'undefined' ?
+                $dataSkills : null);
+            scratch.push(entry.basicSkillId &&
+                typeof $dataSkills !== 'undefined' ?
+                $dataSkills[entry.basicSkillId] : null);
+            if (signatureEquals(scratch,
+                    entry.basicSignature)) {
+                _staticFactStats.hits++;
+                return entry;
+            }
+        }
+        _staticFactStats.misses++;
+        entry.dataObj = dataObj;
+        entry.note = note;
+        entry.isActorFn = battler.isActor;
+        entry.isEnemyFn = battler.isEnemy;
+        entry.actorId = battler._actorId || 0;
+        entry.enemyId = battler._enemyId || 0;
+        entry.isPixie = !!battler._isPixie;
+        entry.isActor = selectorIsActor(battler);
+        entry.isEnemy = selectorIsEnemy(battler);
+        var noteEntry = parsedNoteEntry(dataObj);
+        if (entry.isEnemy && noteEntry) {
+            if (!noteEntry.bossReady) {
+                noteEntry.boss = /\$boss\b/i.test(
+                    parsedNoteText(noteEntry));
+                noteEntry.bossReady = true;
+            }
+            entry.isBoss = noteEntry.boss;
+        } else {
+            entry.isBoss = false;
+        }
+        if (entry.isActor && battler._actorId && noteEntry) {
+            if (!noteEntry.portraitReady) {
+                var match = parsedNoteText(noteEntry).match(
+                    /\$portrait\s*:\s*([^\s\r\n<>,]+)/i);
+                noteEntry.portraitName = match ?
+                    match[1].replace(/\.png$/i, '') : '';
+                noteEntry.portraitReady = true;
+            }
+            entry.portraitName = noteEntry.portraitName;
+        } else {
+            entry.portraitName = '';
+        }
+        entry.basicSkill = entry.isActor ?
+            getBasicAttackSkill(battler) : null;
+        entry.basicSkillId = entry.basicSkill ?
+            entry.basicSkill.id : 0;
+        entry.basicFacts = entry.basicSkill ?
+            Object.freeze({
+                id: selectorNumber(entry.basicSkill.id),
+                iconIndex: selectorNumber(
+                    entry.basicSkill.iconIndex)
+            }) : null;
+        var signature = [];
+        relicEpochPair(battler, signature);
+        signature.push(typeof $dataSkills !== 'undefined' ?
+            $dataSkills : null);
+        signature.push(entry.basicSkill || null);
+        entry.basicSignature = signature;
+        entry.canSignature = null;
+        return entry;
+    }
+    function canAttackSignatureInto(battler, entry, out) {
+        battlerParamSignatureInto(battler, 6, out);
+        out.push(battler.isAlive && battler.isAlive() ? 1 : 0);
+        out.push(battler.isDead && battler.isDead() ? 1 : 0);
+        out.push(battler.hasFled && battler.hasFled() ? 1 : 0);
+        out.push(battler._hidden ? 1 : 0);
+        out.push(battler._mp || 0, battler._tp || 0);
+        out.push(typeof $gameParty !== 'undefined' &&
+            $gameParty ? ($gameParty._groupTp || 0) : 0);
+        out.push(typeof $gameParty !== 'undefined' &&
+            $gameParty && $gameParty._inBattle ? 1 : 0);
+        var skill = entry.isActor ? entry.basicSkill :
+            (battler.attackSkillId &&
+             typeof $dataSkills !== 'undefined' ?
+                $dataSkills[battler.attackSkillId()] : null);
+        out.push(skill || null);
+        if (skill) {
+            out.push(skill.id, skill.stypeId, skill.mpCost,
+                skill.tpCost, skill.note, skill.scope,
+                skill.requiredWtypeId1,
+                skill.requiredWtypeId2, skill.occasion);
+        }
+        var lists = [battleMembersRef(), troopMembersRef()];
+        for (var l = 0; l < lists.length; l++) {
+            out.push(lists[l]);
+            for (var i = 0; i < lists[l].length; i++) {
+                var member = lists[l][i];
+                out.push(member,
+                    member && member.isAlive &&
+                        member.isAlive() ? 1 : 0,
+                    member && member.isDead &&
+                        member.isDead() ? 1 : 0,
+                    member && member.hasFled &&
+                        member.hasFled() ? 1 : 0);
+            }
+        }
+        return out;
+    }
+    function selectorCanAttack(battler, entry) {
+        entry = entry || staticBattlerFacts(battler);
+        if (!entry) return false;
+        var scratch = canAttackSignatureInto(
+            battler, entry, _canAttackScratch);
+        if (signatureEquals(scratch, entry.canSignature)) {
+            _staticFactStats.canAttackHits++;
+            return entry.canAttack;
+        }
+        _staticFactStats.canAttackMisses++;
+        entry.canAttack = entry.isActor ?
+            isBasicAttackEnabled(battler, entry.basicSkill) :
+            !!(battler.canAttack && battler.canAttack());
+        entry.canSignature = scratch.slice();
+        return entry.canAttack;
     }
 
     function selectorIsBoss(battler) {
-        if (!selectorIsEnemy(battler)) return false;
-        var data = (typeof $dataEnemies !== 'undefined' &&
-            battler._enemyId) ? $dataEnemies[battler._enemyId] : null;
-        var note = data && data.note ? String(data.note) : '';
-        return /\$boss\b/i.test(note);
+        var entry = staticBattlerFacts(battler);
+        return entry ? entry.isBoss : false;
     }
 
     function selectorFindBoss() {
-        var members = selectorTroopMembers().filter(function(enemy) {
-            return enemy && enemy.isAlive && enemy.isAlive() &&
-                selectorIsBoss(enemy);
-        });
-        members.sort(function(a, b) {
-            return selectorNumber(b.mhp) - selectorNumber(a.mhp);
-        });
-        return members[0] || null;
+        var members = troopMembersRef();
+        var best = null;
+        var bestMhp = 0;
+        for (var i = 0; i < members.length; i++) {
+            var enemy = members[i];
+            if (!enemy || !enemy.isAlive ||
+                    !enemy.isAlive() ||
+                    !selectorIsBoss(enemy)) {
+                continue;
+            }
+            var mhp = selectorNumber(enemy.mhp);
+            if (!best || mhp > bestMhp) {
+                best = enemy;
+                bestMhp = mhp;
+            }
+        }
+        return best;
     }
 
     function selectorSpeedState(battler) {
@@ -8557,24 +9611,46 @@
         return true;
     }
 
+    var _rankPoolScratch = [];
     function selectorRankedBattlers(members) {
-        var pool = members || selectorBattleMembers()
-            .concat(selectorTroopMembers());
+        var pool = members;
+        if (!pool) {
+            pool = _rankPoolScratch;
+            pool.length = 0;
+            var party = battleMembersRef();
+            var troop = troopMembersRef();
+            for (var p = 0; p < party.length; p++) {
+                pool.push(party[p]);
+            }
+            for (var t = 0; t < troop.length; t++) {
+                pool.push(troop[t]);
+            }
+        }
         if (selectorQueueCacheValid(pool)) {
             _queueRankCache.hits++;
             return _queueRankCache.ranked;
         }
-        var ranked = pool.slice()
-            .filter(selectorQueueEligible)
-            .sort(function(a, b) {
-                return selectorNumber(b._charge) -
-                    selectorNumber(a._charge);
-            });
-        _queueRankCache.pool = pool.slice();
-        _queueRankCache.eligible = pool.map(selectorQueueEligible);
-        _queueRankCache.rankedPoolIndex = ranked.map(function(battler) {
-            return pool.indexOf(battler);
+        var eligible = [];
+        var order = [];
+        for (var i = 0; i < pool.length; i++) {
+            var isEligible = selectorQueueEligible(pool[i]);
+            eligible.push(isEligible);
+            if (isEligible) order.push(i);
+        }
+        order.sort(function(a, b) {
+            var diff = selectorNumber(pool[b]._charge) -
+                selectorNumber(pool[a]._charge);
+            return diff !== 0 ? diff : a - b;
         });
+        var ranked = [];
+        var rankedPoolIndex = [];
+        for (var j = 0; j < order.length; j++) {
+            ranked.push(pool[order[j]]);
+            rankedPoolIndex.push(order[j]);
+        }
+        _queueRankCache.pool = pool.slice();
+        _queueRankCache.eligible = eligible;
+        _queueRankCache.rankedPoolIndex = rankedPoolIndex;
         _queueRankCache.ranked = Object.freeze(ranked);
         _queueRankCache.dirty = false;
         _queueRankCache.rebuilds++;
@@ -8649,25 +9725,236 @@
     }
 
     function selectorPortraitName(battler) {
-        if (!selectorIsActor(battler) || !battler._actorId ||
-                typeof $dataActors === 'undefined') {
-            return '';
-        }
-        var dataActor = $dataActors[battler._actorId];
-        if (!dataActor || !dataActor.note) return '';
-        var match = String(dataActor.note).match(
-            /\$portrait\s*:\s*([^\s\r\n<>,]+)/i);
-        return match ? match[1].replace(/\.png$/i, '') : '';
+        var entry = staticBattlerFacts(battler);
+        return entry ? entry.portraitName : '';
     }
 
     function selectorBasicAttackFacts(battler) {
-        if (!selectorIsActor(battler)) return null;
-        var skill = getBasicAttackSkill(battler);
-        if (!skill) return null;
-        return Object.freeze({
-            id: selectorNumber(skill.id),
-            iconIndex: selectorNumber(skill.iconIndex)
-        });
+        var entry = staticBattlerFacts(battler);
+        return entry ? entry.basicFacts : null;
+    }
+
+    // State/status fact caches (audit item 37 support):
+    // reconciliation and fact builds formerly re-collected
+    // states/statuses and re-ran note regex on a cadence.
+    // Signatures are scalar (state IDs/objects/icon/name;
+    // sv order + tag/turn pairs) built into scratch without
+    // Object.keys/filter/map allocation.
+    var _stateFactScratch = [];
+    function selectorStateFacts(battler, entry) {
+        var scratch = _stateFactScratch;
+        scratch.length = 0;
+        var rawStates = null;
+        if (Array.isArray(battler._states) &&
+                typeof $dataStates !== 'undefined') {
+            for (var i = 0; i < battler._states.length; i++) {
+                var state = $dataStates[battler._states[i]];
+                scratch.push(battler._states[i], state || null,
+                    state ? state.id : null,
+                    state ? state.iconIndex : null,
+                    state ? state.name : null);
+            }
+        } else {
+            rawStates = battler.states ? battler.states() : [];
+            if (!Array.isArray(rawStates)) rawStates = [];
+            for (var j = 0; j < rawStates.length; j++) {
+                var raw = rawStates[j];
+                scratch.push(raw || null,
+                    raw ? raw.id : null,
+                    raw ? raw.iconIndex : null,
+                    raw ? raw.name : null);
+            }
+        }
+        if (signatureEquals(scratch, entry.stateSignature)) {
+            return entry;
+        }
+        var states = [];
+        var statusIcons = [];
+        var partyStatusIcons = [];
+        var list = rawStates;
+        if (!list) {
+            list = [];
+            for (var k = 0; k < battler._states.length; k++) {
+                list.push($dataStates[battler._states[k]]);
+            }
+        }
+        for (var m = 0; m < list.length; m++) {
+            var item = list[m];
+            if (!item) continue;
+            var fact = Object.freeze({
+                id: selectorNumber(item.id),
+                iconIndex: selectorNumber(item.iconIndex),
+                name: item.name ? String(item.name) : ''
+            });
+            states.push(fact);
+            if (fact.iconIndex > 0) {
+                statusIcons.push(fact.iconIndex);
+                if (fact.id !== 1) {
+                    partyStatusIcons.push(fact.iconIndex);
+                }
+            }
+        }
+        entry.stateFacts = Object.freeze(states);
+        entry.statusIcons = Object.freeze(statusIcons);
+        entry.partyStatusIcons =
+            Object.freeze(partyStatusIcons);
+        entry.stateSignature = scratch.slice();
+        return entry;
+    }
+    function selectorSvStatusFacts(battler, entry) {
+        var turns = battler._svStatusTurns || null;
+        var order = battler._svStatusOrder || null;
+        var scratch = _stateFactScratch;
+        scratch.length = 0;
+        scratch.push(turns, order);
+        if (Array.isArray(order)) {
+            for (var i = 0; i < order.length; i++) {
+                scratch.push(order[i],
+                    turns ? turns[order[i]] : null);
+            }
+        }
+        if (turns) {
+            for (var key in turns) {
+                if (Object.prototype.hasOwnProperty.call(
+                        turns, key)) {
+                    scratch.push(key, turns[key]);
+                }
+            }
+        }
+        if (signatureEquals(scratch, entry.svSignature)) {
+            return entry.svFacts;
+        }
+        var tags = [];
+        var i2, tag;
+        if (Array.isArray(order)) {
+            for (i2 = 0; i2 < order.length; i2++) {
+                tag = order[i2];
+                if (selectorNumber(turns ? turns[tag] : 0) > 0 &&
+                        tags.indexOf(tag) < 0) {
+                    tags.push(tag);
+                }
+            }
+        }
+        if (turns) {
+            for (tag in turns) {
+                if (Object.prototype.hasOwnProperty.call(
+                        turns, tag) &&
+                        selectorNumber(turns[tag]) > 0 &&
+                        tags.indexOf(tag) < 0) {
+                    tags.push(tag);
+                }
+            }
+        }
+        var facts = [];
+        for (i2 = 0; i2 < tags.length; i2++) {
+            facts.push(Object.freeze({
+                tag: String(tags[i2]),
+                turns: selectorNumber(turns[tags[i2]])
+            }));
+        }
+        entry.svFacts = Object.freeze(facts);
+        entry.svSignature = scratch.slice();
+        return entry.svFacts;
+    }
+    function battlerStateObjects(battler, out) {
+        out.length = 0;
+        if (Array.isArray(battler._states) &&
+                typeof $dataStates !== 'undefined') {
+            for (var i = 0; i < battler._states.length; i++) {
+                var state = $dataStates[battler._states[i]];
+                if (state) out.push(state);
+            }
+            return out;
+        }
+        var states = battler.states ? battler.states() : [];
+        if (Array.isArray(states)) {
+            for (var j = 0; j < states.length; j++) {
+                if (states[j]) out.push(states[j]);
+            }
+        }
+        return out;
+    }
+    var _reconcileStateScratch = [];
+    function hasCounterAuraStance(battler) {
+        if (!battler) return false;
+        var states = battlerStateObjects(
+            battler, _reconcileStateScratch);
+        var i;
+        for (i = 0; i < states.length; i++) {
+            if (noteObjectFlag(states[i], 'nocounteraura')) {
+                return false;
+            }
+        }
+        var turns = battler._svStatusTurns;
+        if (turns) {
+            for (var key in turns) {
+                if (Object.prototype.hasOwnProperty.call(
+                        turns, key) &&
+                        key.indexOf('counter_stance_') === 0 &&
+                        (turns[key] || 0) > 0) {
+                    return true;
+                }
+            }
+        }
+        for (i = 0; i < states.length; i++) {
+            var entry = parsedNoteEntry(states[i]);
+            if (!entry.counterAuraReady) {
+                entry.counterAura =
+                    /\$counter:\s*(?:full|partial)(?![\w])/i
+                        .test(parsedNoteText(entry));
+                entry.counterAuraReady = true;
+            }
+            if (entry.counterAura) return true;
+        }
+        return false;
+    }
+    function hasStunStatus(battler) {
+        if (!battler) return false;
+        var states = battlerStateObjects(
+            battler, _reconcileStateScratch);
+        var i;
+        for (i = 0; i < states.length; i++) {
+            if (noteObjectFlag(states[i], 'nostunstars')) {
+                return false;
+            }
+        }
+        if (battler.hasSvStatus &&
+                battler.hasSvStatus('stun')) {
+            return true;
+        }
+        for (i = 0; i < states.length; i++) {
+            if (noteObjectFlag(states[i], 'stun')) return true;
+        }
+        return false;
+    }
+    // Scalar reconciliation signature for aura/boss consumers:
+    // compare against a stored copy and skip collection/regex
+    // work while unchanged. Phase is the caller's to append.
+    function reconciliationSignatureInto(battler, out) {
+        out.length = 0;
+        if (!battler) return out;
+        var entry = staticBattlerFacts(battler);
+        out.push(battler,
+            battler.isAlive && battler.isAlive() ? 1 : 0,
+            battler.hasFled && battler.hasFled() ? 1 : 0,
+            entry && entry.isBoss ? 1 : 0,
+            hasCounterAuraStance(battler) ? 1 : 0,
+            hasStunStatus(battler) ? 1 : 0);
+        var turns = battler._svStatusTurns;
+        if (turns) {
+            for (var key in turns) {
+                if (Object.prototype.hasOwnProperty.call(
+                        turns, key)) {
+                    out.push(key, turns[key]);
+                }
+            }
+        }
+        if (Array.isArray(battler._states)) {
+            for (var i = 0; i < battler._states.length; i++) {
+                out.push(battler._states[i]);
+            }
+        }
+        return out;
     }
 
     function selectorBattlerFacts(battler, rankedBattlers, factCache) {
@@ -8724,50 +10011,19 @@
         var hpRatio = selectorRatio(hp, mhp);
         var dead = !!(battler.isDead && battler.isDead());
         var alive = !!(battler.isAlive && battler.isAlive());
-        var states = (battler.states ? battler.states() : [])
-            .filter(Boolean)
-            .map(function(state) {
-                return Object.freeze({
-                    id: selectorNumber(state.id),
-                    iconIndex: selectorNumber(state.iconIndex),
-                    name: state.name ? String(state.name) : ''
-                });
-            });
-        var svStatusTurns = battler._svStatusTurns || {};
-        var svStatusTags = [];
-        (battler._svStatusOrder || []).forEach(function(tag) {
-            if (selectorNumber(svStatusTurns[tag]) > 0 &&
-                    svStatusTags.indexOf(tag) < 0) {
-                svStatusTags.push(tag);
-            }
-        });
-        Object.keys(svStatusTurns).forEach(function(tag) {
-            if (selectorNumber(svStatusTurns[tag]) > 0 &&
-                    svStatusTags.indexOf(tag) < 0) {
-                svStatusTags.push(tag);
-            }
-        });
-        var svStatuses = svStatusTags.map(function(tag) {
-            return Object.freeze({
-                tag: String(tag),
-                turns: selectorNumber(svStatusTurns[tag])
-            });
-        });
-        var statusIcons = states.filter(function(state) {
-            return state.iconIndex > 0;
-        }).map(function(state) { return state.iconIndex; });
-        var partyStatusIcons = states.filter(function(state) {
-            return state.iconIndex > 0 && state.id !== 1;
-        }).map(function(state) { return state.iconIndex; });
+        var staticEntry = staticBattlerFacts(battler);
+        selectorStateFacts(battler, staticEntry);
+        var svStatuses = selectorSvStatusFacts(
+            battler, staticEntry);
         facts = Object.freeze({
             battler: battler,
             actorId: selectorNumber(battler._actorId),
             enemyId: selectorNumber(battler._enemyId),
             name: battler.name ? String(battler.name()) : '',
-            isActor: selectorIsActor(battler),
-            isEnemy: selectorIsEnemy(battler),
+            isActor: staticEntry.isActor,
+            isEnemy: staticEntry.isEnemy,
             isPixie: !!battler._isPixie,
-            isBoss: selectorIsBoss(battler),
+            isBoss: staticEntry.isBoss,
             alive: alive,
             dead: dead,
             fled: !!(battler.hasFled && battler.hasFled()),
@@ -8786,17 +10042,15 @@
             ready: !dead && charge >= 1,
             queueRank: selectorQueueRank(battler, rankedBattlers),
             speedState: selectorSpeedState(battler),
-            states: Object.freeze(states),
-            svStatuses: Object.freeze(svStatuses),
+            states: staticEntry.stateFacts,
+            svStatuses: svStatuses,
             silenced: !!(battler.hasSvStatus &&
                 battler.hasSvStatus('silence')),
-            statusIcons: Object.freeze(statusIcons),
-            partyStatusIcons: Object.freeze(partyStatusIcons),
-            portraitName: selectorPortraitName(battler),
-            canAttack: selectorIsActor(battler) ?
-                isBasicAttackEnabled(battler) :
-                !!(battler.canAttack && battler.canAttack()),
-            basicAttackSkill: selectorBasicAttackFacts(battler),
+            statusIcons: staticEntry.statusIcons,
+            partyStatusIcons: staticEntry.partyStatusIcons,
+            portraitName: staticEntry.portraitName,
+            canAttack: selectorCanAttack(battler, staticEntry),
+            basicAttackSkill: staticEntry.basicFacts,
             itemUsedThisTurn: !!(battler.hasUsedItemThisTurn &&
                 battler.hasUsedItemThisTurn())
         });
@@ -8815,13 +10069,15 @@
         if (troopFacts) {
             // Reuse the troop snapshot: boss identity, liveness and
             // max HP were already read for the troop fact list.
-            var bossFacts = troopFacts.filter(function(entry) {
-                return entry && entry.battler && entry.alive &&
-                    entry.isBoss;
-            }).sort(function(a, b) {
-                return b.mhp - a.mhp;
-            });
-            facts = bossFacts[0] || null;
+            facts = null;
+            for (var bi = 0; bi < troopFacts.length; bi++) {
+                var candidate = troopFacts[bi];
+                if (candidate && candidate.battler &&
+                        candidate.alive && candidate.isBoss &&
+                        (!facts || candidate.mhp > facts.mhp)) {
+                    facts = candidate;
+                }
+            }
             boss = facts ? facts.battler : null;
             if (!facts) {
                 facts = selectorBattlerFacts(
@@ -8859,10 +10115,12 @@
 
     function selectorBattlerFactList(members, rankedBattlers,
             factCache) {
-        return Object.freeze(members.map(function(member) {
-            return selectorBattlerFacts(
-                member, rankedBattlers, factCache);
-        }));
+        var result = [];
+        for (var i = 0; i < members.length; i++) {
+            result.push(selectorBattlerFacts(
+                members[i], rankedBattlers, factCache));
+        }
+        return Object.freeze(result);
     }
 
     function selectorInputBattler(scene) {
@@ -9368,8 +10626,7 @@
         var battleMembers = selectorBattleMembers();
         var troopMembers = selectorTroopMembers();
         if (!rankedBattlers) {
-            rankedBattlers = selectorRankedBattlers(
-                battleMembers.concat(troopMembers));
+            rankedBattlers = selectorRankedBattlers();
         }
         var partyFacts = selectorBattlerFactList(
             partyMembers, rankedBattlers, factCache);
@@ -9773,6 +11030,21 @@
         queueRank: battleHudQueueRank,
         queueRankCacheStats: queueRankCacheStats,
         previewCacheStats: previewCacheStats,
+        noteCacheStats: noteCacheStats,
+        invalidateNoteCache: invalidateNoteCache,
+        rosterCacheStats: rosterCacheStats,
+        battleMembersRef: battleMembersRef,
+        troopMembersRef: troopMembersRef,
+        paramSignatureInto: battlerParamSignatureInto,
+        signatureEquals: signatureEquals,
+        staticFactCacheStats: staticFactCacheStats,
+        invalidateStaticBattlerFacts:
+            invalidateStaticBattlerFacts,
+        isBossBattler: selectorIsBoss,
+        hasCounterAuraStance: hasCounterAuraStance,
+        hasStunStatus: hasStunStatus,
+        reconciliationSignatureInto:
+            reconciliationSignatureInto,
         presentationSelector: BattlePresentationSelector,
         selectPresentation: selectBattlePresentation,
         selectDimming: selectBattleDimming,

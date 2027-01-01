@@ -1,9 +1,9 @@
 /*:
- * @plugindesc v1.2.3 8-column state-based SV animation system (dash motion & echoes handled by BattleDashFX). Requires BattleEngine, BattleDashFX, BattleDeathAnim.
+ * @plugindesc v1.2.4 8-column state-based SV animation system (dash motion & echoes handled by BattleDashFX). Requires BattleEngine, BattleDashFX, BattleDeathAnim.
  * @author
  *
  * @help
- * BattleSprite.js v1.2.3
+ * BattleSprite.js v1.2.4
  * ======================
  * Load order (registered): BattleEngine -> BattleUI -> BattleDeathAnim
  * -> BattleDashFX -> BattleSprite (this file) -> BattleEnemyRule ->
@@ -224,7 +224,12 @@
         var maxRow = Math.floor(this.bitmap.height / fs.fh) - 1;
         if (row > maxRow) row = 0;
         var pattern = Math.min(this._spritePattern, frames - 1);
-        this.setFrame(pattern * fs.fw, row * fs.fh, fs.fw, fs.fh);
+        var frameX = pattern * fs.fw, frameY = row * fs.fh;
+        var cur = this._frame;
+        if (!cur || cur.x !== frameX || cur.y !== frameY ||
+                cur.width !== fs.fw || cur.height !== fs.fh) {
+            this.setFrame(frameX, frameY, fs.fw, fs.fh);
+        }
     };
 
     BattlerSV.prototype._stateFrameCount = function(stateName) {
@@ -257,16 +262,21 @@
 
     BattlerSV.prototype._applyDeathDesaturation = function(progress) {
         var p = Math.max(0, Math.min(1, Number(progress) || 0));
-        this.tint = 0xffffff;
+        if (this.tint !== 0xffffff) this.tint = 0xffffff;
+        var amount = DEATH_DESATURATION * p;
+        // C3/C4: settled amount already applied (DoctrineCore
+        // records it; an external clear resets it to 0 and is
+        // detected here) skips the filter/tone re-assert.
+        if (this._doctrineDesatAppliedAmount === amount) return;
         if (window.DoctrineCore && DoctrineCore.state &&
                 DoctrineCore.state.setDesaturation) {
-            DoctrineCore.state.setDesaturation(
-                this, DEATH_DESATURATION * p);
+            DoctrineCore.state.setDesaturation(this, amount);
         }
     };
 
     BattlerSV.prototype._clearDeathDesaturation = function() {
-        this.tint = 0xffffff;
+        if (this.tint !== 0xffffff) this.tint = 0xffffff;
+        if (!this._doctrineDesatAppliedAmount) return;
         if (window.DoctrineCore && DoctrineCore.state &&
                 DoctrineCore.state.clearDesaturation) {
             DoctrineCore.state.clearDesaturation(this);
@@ -435,10 +445,12 @@
         if (this._isLegacySheet()) return;
         if (this._frozen) {
             if (this._currentState === 'dead') {
-                this._spritePattern =
-                    this._stateFrameCount('dead') - 1;
-                this._spriteTimer = 0;
-                this._oneShotPlaying = false;
+                var deadLast = this._stateFrameCount('dead') - 1;
+                if (this._spritePattern !== deadLast) {
+                    this._spritePattern = deadLast;
+                }
+                if (this._spriteTimer !== 0) this._spriteTimer = 0;
+                if (this._oneShotPlaying) this._oneShotPlaying = false;
                 this._applyDeathDesaturation(1);
             }
             return;
@@ -541,28 +553,78 @@
         }
     };
 
+    // C1/C2: persistent state is a pure function of dead flag,
+    // the 11 tagged-status presence bits, and the low-HP band.
+    // Presence is read as scalars from the authoritative
+    // _svStatusTurns table (BattleStatus MAJOR-04) instead of
+    // 11 hasSvStatus() calls with per-call lowercase allocation
+    // per battler per frame; the resolved state is cached
+    // against the scalar signature + battler/tag-table identity.
+    // Any status/HP/death mutation flips a signature bit, so no
+    // mutation-boundary hook is required.
     BattlerSV.prototype.determinePersistentState = function() {
-        if (!this._battler) return 'idle';
-        if (this._battler.isDead()) return 'dead';
-
-        if (window.BattleStatus) {
-            var negTags = BattleStatus.NEGATIVE_STATUS_TAGS || [];
-            for (var i = 0; i < negTags.length; i++) {
-                if (this._battler.hasSvStatus && this._battler.hasSvStatus(negTags[i])) {
-                    return 'statusNegative';
+        var battler = this._battler;
+        if (!battler) return 'idle';
+        var negTags = window.BattleStatus ?
+            (BattleStatus.NEGATIVE_STATUS_TAGS || null) : null;
+        var turns = battler._svStatusTurns || null;
+        var sig = 0, i;
+        if (battler.isDead()) sig |= 1;
+        if (negTags && turns) {
+            for (i = 0; i < negTags.length; i++) {
+                if (turns[negTags[i]] > 0) sig |= (2 << i);
+            }
+            for (i = 0; i < POSITIVE_STATUS_TAGS.length; i++) {
+                if (turns[POSITIVE_STATUS_TAGS[i]] > 0) {
+                    sig |= (2 << (negTags.length + i));
                 }
             }
-            for (var j = 0; j < POSITIVE_STATUS_TAGS.length; j++) {
-                if (this._battler.hasSvStatus && this._battler.hasSvStatus(POSITIVE_STATUS_TAGS[j])) {
-                    return 'statusPositive';
+        } else if (negTags && battler.hasSvStatus) {
+            // Status table not initialized yet: fall back to the
+            // accessor (it initializes the table); next call
+            // takes the scalar path.
+            for (i = 0; i < negTags.length; i++) {
+                if (battler.hasSvStatus(negTags[i])) sig |= (2 << i);
+            }
+            for (i = 0; i < POSITIVE_STATUS_TAGS.length; i++) {
+                if (battler.hasSvStatus(POSITIVE_STATUS_TAGS[i])) {
+                    sig |= (2 << (negTags.length + i));
                 }
             }
         }
-
-        var hpRatio = this._battler.mhp > 0 ? this._battler.hp / this._battler.mhp : 0;
-        if (hpRatio > 0 && hpRatio <= LOW_HP_THRESHOLD) return 'lowHP';
-
-        return 'idle';
+        var hpRatio = battler.mhp > 0 ? battler.hp / battler.mhp : 0;
+        if (hpRatio > 0 && hpRatio <= LOW_HP_THRESHOLD) {
+            sig |= (2 << ((negTags ? negTags.length : 0) +
+                POSITIVE_STATUS_TAGS.length));
+        }
+        if (this._persistentSigBattler === battler &&
+                this._persistentSigTags === negTags &&
+                this._persistentSig === sig &&
+                this._persistentSigState) {
+            return this._persistentSigState;
+        }
+        var state;
+        if (sig & 1) {
+            state = 'dead';
+        } else {
+            state = 'idle';
+            if (negTags) {
+                var negMask = (1 << negTags.length) - 1;
+                var posMask = ((1 << POSITIVE_STATUS_TAGS.length) - 1) <<
+                    negTags.length;
+                if ((sig >> 1) & negMask) state = 'statusNegative';
+                else if ((sig >> 1) & posMask) state = 'statusPositive';
+                else if (sig & (2 << (negTags.length +
+                        POSITIVE_STATUS_TAGS.length))) state = 'lowHP';
+            } else if (sig & (2 << POSITIVE_STATUS_TAGS.length)) {
+                state = 'lowHP';
+            }
+        }
+        this._persistentSigBattler = battler;
+        this._persistentSigTags = negTags;
+        this._persistentSig = sig;
+        this._persistentSigState = state;
+        return state;
     };
 
     BattlerSV.prototype._onOneShotComplete = function(stateName) {
@@ -606,22 +668,28 @@
                 // but the frozen dead-row last frame remains the
                 // sprite frame throughout the effect.
                 if (this._currentState === 'dead') {
-                    this._spritePattern =
-                        this._stateFrameCount('dead') - 1;
-                    this._spriteTimer = 0;
-                    this._oneShotPlaying = false;
-                    this._frozen = true;
+                    var deadLast = this._stateFrameCount('dead') - 1;
+                    if (this._spritePattern !== deadLast) {
+                        this._spritePattern = deadLast;
+                    }
+                    if (this._spriteTimer !== 0) this._spriteTimer = 0;
+                    if (this._oneShotPlaying) {
+                        this._oneShotPlaying = false;
+                    }
+                    if (!this._frozen) this._frozen = true;
                 }
                 this._updateFrame();
                 return;
             }
 
             if (this._allyDeathHold) {
-                this._spritePattern =
-                    this._stateFrameCount('dead') - 1;
-                this._spriteTimer = 0;
-                this._oneShotPlaying = false;
-                this._frozen = true;
+                var allyLast = this._stateFrameCount('dead') - 1;
+                if (this._spritePattern !== allyLast) {
+                    this._spritePattern = allyLast;
+                }
+                if (this._spriteTimer !== 0) this._spriteTimer = 0;
+                if (this._oneShotPlaying) this._oneShotPlaying = false;
+                if (!this._frozen) this._frozen = true;
                 this._applyDeathDesaturation(1);
                 this._updateFrame();
                 return;
@@ -630,26 +698,38 @@
             this.updateSpriteAnimation();
             this._updateFrame();
             if (this._pendingShatter) {
-                this.visible = true;
-                this.opacity = 255;
-                this.tint = 0xffffff;
-                if (this._targetX != null) this.x = this._targetX;
-                if (this._targetY != null) this.y = this._targetY;
+                if (!this.visible) this.visible = true;
+                if (this.opacity !== 255) this.opacity = 255;
+                if (this.tint !== 0xffffff) this.tint = 0xffffff;
+                if (this._targetX != null && this.x !== this._targetX) {
+                    this.x = this._targetX;
+                }
+                if (this._targetY != null && this.y !== this._targetY) {
+                    this.y = this._targetY;
+                }
             }
         }
 
         if (this._dashPhase === 'at_goal') {
-            this.x = this._targetX + (this._dashOffsetX || 0) + (this._shakeOffsetX || 0);
-            this.y = this._targetY + (this._dashOffsetY || 0) + (this._shakeOffsetY || 0);
+            var goalX = this._targetX + (this._dashOffsetX || 0) +
+                (this._shakeOffsetX || 0);
+            var goalY = this._targetY + (this._dashOffsetY || 0) +
+                (this._shakeOffsetY || 0);
+            if (this.x !== goalX) this.x = goalX;
+            if (this.y !== goalY) this.y = goalY;
         }
 
-        if (this._dashFlipActive && this._baseScaleX != null) {
+        if (this._dashFlipActive && this._baseScaleX != null &&
+                this.scale.x !== -this._baseScaleX) {
             this.scale.x = -this._baseScaleX;
         }
 
         if (this._dashPhase && typeof this._dashFadeAlpha === 'number') {
-            this.opacity = this._dashFadeAlpha;
-            this.visible = this._dashFadeAlpha > 0;
+            if (this.opacity !== this._dashFadeAlpha) {
+                this.opacity = this._dashFadeAlpha;
+            }
+            var fadeVisible = this._dashFadeAlpha > 0;
+            if (this.visible !== fadeVisible) this.visible = fadeVisible;
         }
         // OP rule: default melee attacker never invisible and is
         // not participant-dimmed during dash/attack/return. This
@@ -658,8 +738,8 @@
         if (this._dashVisibleAttack && this._battler &&
                 !this._battler.isDead() &&
                 !(this._battler.hasFled && this._battler.hasFled())) {
-            this.opacity = 255;
-            this.visible = true;
+            if (this.opacity !== 255) this.opacity = 255;
+            if (!this.visible) this.visible = true;
         }
     };
 

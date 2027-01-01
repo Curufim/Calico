@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v4.0.0 Core particles: fields, collision, depth, map-ready presets, time, seeds, adaptive quality, audio, validation/debug.
+ * @plugindesc v4.0.1 Core particles: fields, collision, depth, map-ready presets, time, seeds, adaptive quality, audio, validation/debug.
  * @author
  *
  * @param Pool Size
@@ -19,7 +19,7 @@
  * @default true
  *
  * @help
- * ParticleCore.js v4.0.0
+ * ParticleCore.js v4.0.1
  * ===================================
  * Backward-compatible foundation for the RPG Maker MV particle system.
  * Existing image/texture, frames:1|3, emitter, tag, protected-particle,
@@ -257,6 +257,9 @@
     var HITSTOP_PAUSE_PARTICLES = String(params['Pause During HitStop'] || 'true').toLowerCase() !== 'false';
 
     var _bitmapCache = Object.create(null);
+    var _bitmapCacheCount = 0;
+    var _bitmapCacheSeq = 0;
+    var BITMAP_CACHE_MAX = 256;
     var _presets = Object.create(null);
     var _pool = [];
     var _freeParticles = [];
@@ -282,6 +285,7 @@
     var _paused = false;
     var _globalTimeScale = 1;
     var _tagTimeScales = Object.create(null);
+    var _tagTimeScaleCount = 0;
     var _qualityMode = 'auto';
     var _qualityLevel = 0;
     var _frameMsEma = 16.7;
@@ -299,18 +303,46 @@
     var _ambientBudget = 0; // 0 = default (half the pool)
     var _regionFieldMerged = null;
     var _timeScaleCache = Object.create(null);
+    var _timeScaleCacheCount = 0;
+    var _timeScaleCacheSeq = 0;
     var _rampCache = Object.create(null);
     var _rampCacheCount = 0;
+    var _rampCacheSeq = 0;
     // Spawn-path resolution caches (pure functions of their key;
-    // bounded, cleared wholesale when full). Rejected spawns never
-    // reach these: budget gates run before merge/parse (see
-    // spawnInternal).
+    // bounded LRU, hit refresh is a scalar sequence stamp so the
+    // spawn path never splices an order list). Rejected spawns
+    // never reach these: budget gates run before merge/parse.
     var _colorParseCache = Object.create(null);
     var _colorParseCacheCount = 0;
+    var _colorParseCacheSeq = 0;
     var _blendCache = Object.create(null);
     var _blendCacheCount = 0;
+    var _blendCacheSeq = 0;
     var _bitmapNameCache = Object.create(null);
     var _bitmapNameCacheCount = 0;
+    var _bitmapNameCacheSeq = 0;
+    var _variantStateSeq = 0;
+    var _audioStateCount = 0;
+    var _audioStateSeq = 0;
+    var _knownTextureCount = 0;
+    var _knownAudioCount = 0;
+    // Per-particle feature mask (computed at spawn, refreshed
+    // around onUpdate/onCollide callbacks that may mutate the
+    // particle): inactive features pay one bit test, not a
+    // function call / scan / pow / ramp evaluation per frame.
+    var F_ORBIT = 1, F_SWIRL = 2, F_FIELDS = 4, F_COLLIDE = 8;
+    var F_WAVE = 16, F_FACE_VELOCITY = 32, F_ON_UPDATE = 64;
+    var F_DEPTH_SCALE = 256, F_DEPTH_OPACITY = 512;
+    var F_DEPTH_SORT = 1024, F_SHADOW = 2048, F_TRAIL = 4096;
+    var F_AUDIO_TRAVEL = 8192, F_SUB_INTERVAL = 16384;
+    var F_SUB_LIFE = 32768, F_SKEW_DYNAMIC = 65536;
+    var F_SCALE_DYNAMIC = 131072, F_OPACITY_DYNAMIC = 262144;
+    var F_COLOR_DYNAMIC = 524288, F_FRAME_DYNAMIC = 1048576;
+    var F_ROTATION_DYNAMIC = 2097152;
+    var SUB_BIRTH = 1, SUB_INTERVAL = 2, SUB_LIFE = 4;
+    var SUB_DEATH = 8, SUB_COLLISION = 16;
+    var _particleStateScratch = {};
+    var _subDueScratch = [];
     // Maintained count of unprotected active particles per tag, the
     // exact recycle-candidate set acquireParticle scans for. Lets a
     // spawn facing an exhausted pool fail before merge/clone instead
@@ -334,6 +366,8 @@
     var _knownAudio = Object.create(null);
     ('beam beam_a beam_b laser_segment laser_cap bolt_a bolt_b bubble_a bubble_b cloud1 cloud2 cloud3 diamond_a diamond_b droplet_a droplet_b dust_a dust_b ember_a ember_b flame_a flame_b flame_flip flare_a flare_b footprint frost_a frost_b glow halo_a hexagram halo_b leaf leaf_a leaf_b leaf_c mote mote_a mote_b orb_a orb_b petal_a petal_b ray ring ring_a ring_b ring_flip rune_a rune_b rune_c rune_flip shaft shard_a shard_b shard_c shards slash_a slash_b slash_straight helix_segment claw_rake pierce_lance impact_star smoke smoke_a smoke_b smoke_c smoke_flip snow_a snow_b spark spark_a spark_b spark_c spark_flip splash_a splash_b splash_flip star star_a star_b stars vignette wave_a wave_b wing_left wing_right feather_ray cross_sparkle').split(' ').forEach(function(n){_knownTextures[n]=true;});
     ('Absorb1 Absorb2 Attack1 Attack2 Attack3 Bell1 Bell2 Bell3 Blind Blow1 Blow2 Blow3 Buzzer1 Cancel1 Close1 Coin Collapse1 Collapse2 Crash Cursor1 Cursor2 Damage1 Damage2 Damage3 Damage4 Damage5 Darkness1 Darkness2 Darkness3 Darkness4 Darkness5 Decision1 Decision2 Earth1 Earth2 Earth3 Earth4 Earth5 Equip1 Evasion1 Evasion2 Explosion1 Explosion2 Fall Fire1 Fire2 Fire3 Flash1 Flash2 Heal1 Heal2 Heal3 Ice1 Ice2 Ice3 Ice4 Ice5 Item1 Item2 Item3 Jump1 Jump2 Knock Laser1 Laser2 Laugh Magic1 Magic2 Magic3 Magic4 Miss Move1 Move2 Move3 Move4 Move5 Paralyze1 Paralyze2 Paralyze3 Parry Poison Pollen Powerup Raise1 Raise2 Recovery Reflection Run Saint1 Saint2 Saint3 Saint4 Saint5 Sand Save Scream Sheep Shop1 Shop2 Shot1 Shot2 Shot3 Silence Siren Skill1 Skill2 Skill3 Slash1 Slash2 Slash3 Slash4 Slash5 Sleep Sound1 Sound2 Sound3 Splash Stare Starlight Switch1 Switch2 Switch3 Sword1 Sword2 Sword3 Sword4 Sword5 Teleport Thunder1 Thunder2 Thunder3 Thunder4 Thunder5 Thunder6 Thunder7 Thunder8 Thunder9 Thunder10 Up1 Up2 Up3 Up4 Water1 Water2 Water3 Water4 Water5 Wind1 Wind2 Wind3 Wind4 Wind5 Wind6 Wind7').split(' ').forEach(function(n){_knownAudio[n]=true;});
+    _knownTextureCount = Object.keys(_knownTextures).length;
+    _knownAudioCount = Object.keys(_knownAudio).length;
     var REGION_FIELD_DEFAULTS = {
         240:{type:'wind',angle:0,strength:0.045},241:{type:'wind',angle:180,strength:0.045},
         242:{type:'vortex',strength:0.055},243:{type:'attractor',strength:0.045},
@@ -401,6 +435,15 @@
         return Math.round(randRange(minVal, maxVal, fallback));
     }
 
+    function easingCodeOf(mode) {
+        switch (String(mode || 'linear')) {
+            case 'easeIn': return 1;
+            case 'easeOut': return 2;
+            case 'easeInOut': return 3;
+            default: return 0;
+        }
+    }
+
     function applyEasing(t, mode) {
         var clamped = Math.max(0, Math.min(1, t));
         switch (String(mode || 'linear')) {
@@ -450,13 +493,37 @@
         return out;
     }
 
+    // Evict the least-recently-used entry (scalar last-use stamps;
+    // scan runs only on insert into a full cache). Returns true
+    // when an entry was removed. Values are pure/owned by the
+    // cache except bitmaps, whose eviction is reference-only
+    // (see loadParticleBitmap).
+    function evictLruEntry(cache) {
+        var lruKey = null;
+        var lruLast = Infinity;
+        for (var key in cache) {
+            if (!Object.prototype.hasOwnProperty.call(cache, key)) {
+                continue;
+            }
+            var entry = cache[key];
+            var last = entry && entry.lastUse != null ? entry.lastUse
+                : (entry && entry.last != null ? entry.last : 0);
+            if (last < lruLast) { lruLast = last; lruKey = key; }
+        }
+        if (lruKey == null) return false;
+        delete cache[lruKey];
+        return true;
+    }
+
     function parseColor(value) {
         if (typeof value === 'number' && isFinite(value)) {
             return Math.max(0, Math.min(0xffffff, Math.floor(value)));
         }
         if (typeof value !== 'string') return null;
         if (Object.prototype.hasOwnProperty.call(_colorParseCache, value)) {
-            return _colorParseCache[value];
+            var colorHit = _colorParseCache[value];
+            colorHit.last = ++_colorParseCacheSeq;
+            return colorHit.value;
         }
         var result = null;
         var text = value.replace(/^\s+|\s+$/g, '');
@@ -472,11 +539,13 @@
             }
             result = parseInt(hex, 16);
         }
-        if (_colorParseCacheCount >= 512) {
-            _colorParseCache = Object.create(null);
-            _colorParseCacheCount = 0;
+        if (_colorParseCacheCount >= 512 &&
+                evictLruEntry(_colorParseCache)) {
+            _colorParseCacheCount--;
         }
-        _colorParseCache[value] = result;
+        _colorParseCache[value] = {
+            value: result, last: ++_colorParseCacheSeq
+        };
         _colorParseCacheCount++;
         return result;
     }
@@ -528,16 +597,42 @@
         var easing = cfg.colorEasing || 'linear';
         var key = start + '|' + mid + '|' + end + '|' + midPoint + '|' + easing;
         var cached = _rampCache[key];
-        if (cached) return cached;
-        var ramp = {start:start, mid:mid, end:end, midPoint:midPoint, easing:easing};
-        if (_rampCacheCount < 256) { _rampCache[key] = ramp; _rampCacheCount++; }
+        if (cached) {
+            cached.last = ++_rampCacheSeq;
+            return cached;
+        }
+        var ramp = {start:start, mid:mid, end:end, midPoint:midPoint,
+            easing:easing, last:++_rampCacheSeq,
+            _easingCode:easingCodeOf(easing), _easingCached:easing};
+        if (_rampCacheCount >= 256 && evictLruEntry(_rampCache)) {
+            _rampCacheCount--;
+        }
+        _rampCache[key] = ramp;
+        _rampCacheCount++;
         return ramp;
     }
 
     function colorAtRamp(ramp, rawT) {
-        var t = applyEasing(rawT, ramp.easing);
-        if (t <= ramp.midPoint) return mixColor(ramp.start, ramp.mid, t / ramp.midPoint);
-        return mixColor(ramp.mid, ramp.end, (t - ramp.midPoint) / (1 - ramp.midPoint));
+        if (ramp.start === ramp.mid && ramp.mid === ramp.end) {
+            return ramp.start;
+        }
+        if (ramp._easingCached !== ramp.easing) {
+            ramp._easingCached = ramp.easing;
+            ramp._easingCode = easingCodeOf(ramp.easing);
+        }
+        var t = rawT < 0 ? 0 : (rawT > 1 ? 1 : rawT);
+        var code = ramp._easingCode || 0;
+        if (code === 1) t = t * t;
+        else if (code === 2) t = 1 - (1 - t) * (1 - t);
+        else if (code === 3) {
+            t = t < 0.5 ? 2 * t * t
+                : 1 - Math.pow(-2 * t + 2, 2) / 2;
+        }
+        if (t <= ramp.midPoint) {
+            return mixColor(ramp.start, ramp.mid, t / ramp.midPoint);
+        }
+        return mixColor(ramp.mid, ramp.end,
+            (t - ramp.midPoint) / (1 - ramp.midPoint));
     }
 
     // Exact equivalent of String(value).trim() !== '' without the
@@ -590,14 +685,15 @@
             state = _currentRng._variant[key];
         } else {
             if (!_variantState[key]) {
-                if (_variantStateCount >= 128) {
-                    _variantState = Object.create(null);
-                    _variantStateCount = 0;
+                if (_variantStateCount >= 128 &&
+                        evictLruEntry(_variantState)) {
+                    _variantStateCount--;
                 }
-                _variantState[key] = { last: -1, cycle: 0 };
+                _variantState[key] = { last: -1, cycle: 0, lastUse: 0 };
                 _variantStateCount++;
             }
             state = _variantState[key];
+            state.lastUse = ++_variantStateSeq;
         }
         var idx;
         if (mode === 'cycle') {
@@ -652,27 +748,88 @@
     // invisible; the game boots and every other preset is unaffected.
     // Any stale ImageManager cache entry for the same path (loaded by
     // other code before this fix) is evicted when it is in error state.
-    function cacheBitmapName(filename, bmp) {
+    function cacheBitmapName(filename, bmp, clean) {
         if (typeof filename !== 'string') return bmp;
-        if (_bitmapNameCacheCount >= 512) {
-            _bitmapNameCache = Object.create(null);
-            _bitmapNameCacheCount = 0;
+        var existing = _bitmapNameCache[filename];
+        if (existing) {
+            existing.bmp = bmp;
+            existing.clean = clean || null;
+            existing.last = ++_bitmapNameCacheSeq;
+            return bmp;
         }
-        _bitmapNameCache[filename] = bmp;
+        if (_bitmapNameCacheCount >= 512 &&
+                evictLruEntry(_bitmapNameCache)) {
+            _bitmapNameCacheCount--;
+        }
+        _bitmapNameCache[filename] = {
+            bmp: bmp, clean: clean || null,
+            last: ++_bitmapNameCacheSeq
+        };
         _bitmapNameCacheCount++;
         return bmp;
     }
+
+    function storeBitmapCache(clean, bmp) {
+        var existing = _bitmapCache[clean];
+        if (existing) {
+            existing.bmp = bmp;
+            existing.last = ++_bitmapCacheSeq;
+            return bmp;
+        }
+        if (_bitmapCacheCount >= BITMAP_CACHE_MAX) {
+            // LRU eviction is reference-only, with no disposal:
+            // loadBitmap is public and ParticleEffects/Decals/
+            // Presets retain returned bitmaps on their own
+            // sprites, so ParticleCore does not own the texture
+            // exclusively and destroying it could blank a live
+            // sprite. Eviction bounds this cache and purges raw
+            // name aliases; a later request reloads. Owned
+            // procedural caches elsewhere dispose on eviction.
+            var lruKey = null;
+            var lruLast = Infinity;
+            for (var key in _bitmapCache) {
+                if (_bitmapCache[key].last < lruLast) {
+                    lruLast = _bitmapCache[key].last;
+                    lruKey = key;
+                }
+            }
+            if (lruKey != null) {
+                var evicted = _bitmapCache[lruKey].bmp;
+                delete _bitmapCache[lruKey];
+                _bitmapCacheCount--;
+                for (var nameKey in _bitmapNameCache) {
+                    if (_bitmapNameCache[nameKey].bmp === evicted) {
+                        delete _bitmapNameCache[nameKey];
+                        _bitmapNameCacheCount--;
+                    }
+                }
+            }
+        }
+        _bitmapCache[clean] = { bmp: bmp, last: ++_bitmapCacheSeq };
+        _bitmapCacheCount++;
+        return bmp;
+    }
+
     function loadParticleBitmap(filename) {
         if (!filename) return null;
-        // Raw-name hit skips trim/extension-strip on every spawn;
-        // _bitmapCache itself is never invalidated, so neither is this.
+        // Raw-name hit skips trim/extension-strip on every spawn.
         if (typeof filename === 'string' &&
-                Object.prototype.hasOwnProperty.call(_bitmapNameCache, filename)) {
-            return _bitmapNameCache[filename];
+                Object.prototype.hasOwnProperty.call(
+                    _bitmapNameCache, filename)) {
+            var nameHit = _bitmapNameCache[filename];
+            nameHit.last = ++_bitmapNameCacheSeq;
+            if (nameHit.clean && _bitmapCache[nameHit.clean]) {
+                _bitmapCache[nameHit.clean].last = ++_bitmapCacheSeq;
+            }
+            return nameHit.bmp;
         }
         var clean = String(filename).trim().replace(/\.(png|jpg|jpeg)$/i, '');
-        if (!clean) return cacheBitmapName(filename, null);
-        if (_bitmapCache[clean]) return cacheBitmapName(filename, _bitmapCache[clean]);
+        if (!clean) return cacheBitmapName(filename, null, null);
+        if (_bitmapCache[clean]) {
+            var hit = _bitmapCache[clean];
+            hit.last = ++_bitmapCacheSeq;
+            return cacheBitmapName(filename, hit.bmp, clean);
+        }
         if (clean === 'pixel') {
             // Procedural exact 1x1 white particle. Tint supplies
             // color; no git-ignored texture is required.
@@ -683,8 +840,8 @@
                 pixel._context.fillRect(0, 0, 1, 1);
             }
             if (pixel._setDirty) pixel._setDirty();
-            _bitmapCache[clean] = pixel;
-            return cacheBitmapName(filename, pixel);
+            storeBitmapCache(clean, pixel);
+            return cacheBitmapName(filename, pixel, clean);
         }
 
         var path = IMAGE_FOLDER + encodeURIComponent(clean) + '.png';
@@ -716,8 +873,8 @@
                 }
             };
         }
-        _bitmapCache[clean] = bmp;
-        return cacheBitmapName(filename, bmp);
+        storeBitmapCache(clean, bmp);
+        return cacheBitmapName(filename, bmp, clean);
     }
 
     function normalizeBlendMode(blend) {
@@ -725,7 +882,9 @@
         if (typeof blend === 'number') return blend;
         var key = String(blend || 'normal');
         if (Object.prototype.hasOwnProperty.call(_blendCache, key)) {
-            return _blendCache[key];
+            var blendHit = _blendCache[key];
+            blendHit.last = ++_blendCacheSeq;
+            return blendHit.value;
         }
         var mode;
         switch (key.toLowerCase().trim()) {
@@ -743,11 +902,10 @@
                 mode = PIXI.BLEND_MODES.NORMAL;
                 break;
         }
-        if (_blendCacheCount >= 64) {
-            _blendCache = Object.create(null);
-            _blendCacheCount = 0;
+        if (_blendCacheCount >= 64 && evictLruEntry(_blendCache)) {
+            _blendCacheCount--;
         }
-        _blendCache[key] = mode;
+        _blendCache[key] = { value: mode, last: ++_blendCacheSeq };
         _blendCacheCount++;
         return mode;
     }
@@ -841,7 +999,14 @@
         var idx = start + local;
         var fw = w / cols;
         var fh = h / rows;
-        this.setFrame((idx % cols) * fw, Math.floor(idx / cols) * fh, fw, fh);
+        var fx = (idx % cols) * fw;
+        var fy = Math.floor(idx / cols) * fh;
+        var frame = this._frame;
+        if (frame && frame.x === fx && frame.y === fy &&
+                frame.width === fw && frame.height === fh) {
+            return;
+        }
+        this.setFrame(fx, fy, fw, fh);
     };
 
     function createPoolEntry() {
@@ -952,6 +1117,17 @@
             _recyclableTag: null,
             _recyclableEmitter: null,
             _subEmitterConfig: null,
+            _subGroups: null,
+            _subTriggerMask: 0,
+            _features: 0,
+            _easingCode: 0,
+            _frameBitmap: null,
+            _frameBitmapWidth: 0,
+            _frameBitmapHeight: 0,
+            _frameRectX: 0,
+            _frameRectY: 0,
+            _frameRectWidth: 0,
+            _frameRectHeight: 0,
             _dormantUntil: 0,
             _dormant: false,
             _soulCore: false
@@ -1021,16 +1197,26 @@
         } else if (spr.setColorTone) {
             spr.setColorTone([0, 0, 0, 0]);
         }
-        spr.visible = false;
-        spr.bitmap = null;
-        spr.opacity = 255;
-        spr.rotation = 0;
-        if (spr.scale) { spr.scale.x = 1; spr.scale.y = 1; }
-        if (spr.anchor) { spr.anchor.x = 0.5; spr.anchor.y = 0.5; }
-        if (spr.skew) { spr.skew.x = 0; spr.skew.y = 0; }
-        spr.blendMode = normalizeBlendMode('normal');
-        spr.tint = 0xffffff;
-        if (spr.zIndex !== undefined) spr.zIndex = 0;
+        if (spr.visible) spr.visible = false;
+        if (spr.bitmap) spr.bitmap = null;
+        if (spr.opacity !== 255) spr.opacity = 255;
+        if (spr.rotation !== 0) spr.rotation = 0;
+        if (spr.scale) {
+            if (spr.scale.x !== 1) spr.scale.x = 1;
+            if (spr.scale.y !== 1) spr.scale.y = 1;
+        }
+        if (spr.anchor) {
+            if (spr.anchor.x !== 0.5) spr.anchor.x = 0.5;
+            if (spr.anchor.y !== 0.5) spr.anchor.y = 0.5;
+        }
+        if (spr.skew) {
+            if (spr.skew.x !== 0) spr.skew.x = 0;
+            if (spr.skew.y !== 0) spr.skew.y = 0;
+        }
+        var normalBlend = normalizeBlendMode('normal');
+        if (spr.blendMode !== normalBlend) spr.blendMode = normalBlend;
+        if (spr.tint !== 0xffffff) spr.tint = 0xffffff;
+        if (spr.zIndex !== undefined && spr.zIndex !== 0) spr.zIndex = 0;
         if (spr.parent) spr.parent.removeChild(spr);
     }
 
@@ -1075,6 +1261,13 @@
         p.trailToken = null;
         p.subEmitters = null;
         p._subEmitterConfig = null;
+        p._subGroups = null;
+        p._subTriggerMask = 0;
+        p._features = 0;
+        p._easingCode = 0;
+        p._frameBitmap = null;
+        p._frameBitmapWidth = 0;
+        p._frameBitmapHeight = 0;
         p.onUpdate = null;
         p.data = null;
         p.fieldResponse = 1;
@@ -1093,8 +1286,8 @@
         p._lastTrailStep = 0;
         p._lastTravelStep = 0;
         if (p.shadowSprite) {
-            p.shadowSprite.visible = false;
-            p.shadowSprite.bitmap = null;
+            if (p.shadowSprite.visible) p.shadowSprite.visible = false;
+            if (p.shadowSprite.bitmap) p.shadowSprite.bitmap = null;
             if (p.shadowSprite.parent) p.shadowSprite.parent.removeChild(p.shadowSprite);
         }
         resetParticleSprite(p);
@@ -1552,17 +1745,34 @@
     }
     function setTimeScale(scale, tag) {
         var value = clampNumber(scale, 0, 8, 1);
-        if (tag) _tagTimeScales[String(tag)] = value;
-        else _globalTimeScale = value;
+        if (tag) {
+            var key = String(tag);
+            if (!Object.prototype.hasOwnProperty.call(
+                    _tagTimeScales, key)) {
+                _tagTimeScaleCount++;
+            }
+            _tagTimeScales[key] = value;
+        } else _globalTimeScale = value;
         _timeScaleCache = Object.create(null);
+        _timeScaleCacheCount = 0;
         return value;
     }
     function getTimeScale(tag) {
-        if (!tag) return _globalTimeScale;
+        if (!tag || _tagTimeScaleCount === 0) return _globalTimeScale;
         var cachedScale = _timeScaleCache[tag];
-        if (cachedScale != null) return cachedScale;
+        if (cachedScale) {
+            cachedScale.last = ++_timeScaleCacheSeq;
+            return cachedScale.value;
+        }
         var result = computeTimeScale(tag);
-        _timeScaleCache[tag] = result;
+        if (_timeScaleCacheCount >= 256 &&
+                evictLruEntry(_timeScaleCache)) {
+            _timeScaleCacheCount--;
+        }
+        _timeScaleCache[tag] = {
+            value: result, last: ++_timeScaleCacheSeq
+        };
+        _timeScaleCacheCount++;
         return result;
     }
     function computeTimeScale(tag) {
@@ -1581,12 +1791,26 @@
     function isPaused() { return _paused; }
     function registerTextureNames(names) {
         var list = Object.prototype.toString.call(names) === '[object Array]' ? names : [names], n = 0;
-        for (var i = 0; i < list.length; i++) if (list[i]) { _knownTextures[String(list[i]).replace(/\.(png|jpg|jpeg)$/i,'')] = true; n++; }
+        for (var i = 0; i < list.length; i++) if (list[i]) {
+            var name = String(list[i]).replace(/\.(png|jpg|jpeg)$/i,'');
+            if (!_knownTextures[name] && _knownTextureCount < 2048) {
+                _knownTextures[name] = true;
+                _knownTextureCount++;
+            }
+            n++;
+        }
         return n;
     }
     function registerAudioNames(names) {
         var list = Object.prototype.toString.call(names) === '[object Array]' ? names : [names], n = 0;
-        for (var i = 0; i < list.length; i++) if (list[i]) { _knownAudio[String(list[i]).replace(/\.(ogg|m4a)$/i,'')] = true; n++; }
+        for (var i = 0; i < list.length; i++) if (list[i]) {
+            var name = String(list[i]).replace(/\.(ogg|m4a)$/i,'');
+            if (!_knownAudio[name] && _knownAudioCount < 2048) {
+                _knownAudio[name] = true;
+                _knownAudioCount++;
+            }
+            n++;
+        }
         return n;
     }
     function audioCueSpec(audio, phase) {
@@ -1609,8 +1833,17 @@
         var spec = phase ? audioCueSpec(cueOrAudio, phase) :
             audioCueSpec({cue:cueOrAudio}, 'cue');
         if (!spec || typeof AudioManager === 'undefined' || !AudioManager.playSe) return false;
-        var state = _audioState[spec.name] || {last:-9999, stamps:[]};
-        _audioState[spec.name] = state;
+        var state = _audioState[spec.name];
+        if (!state) {
+            if (_audioStateCount >= 128 &&
+                    evictLruEntry(_audioState)) {
+                _audioStateCount--;
+            }
+            state = {last:-9999, stamps:[], lastUse:0};
+            _audioState[spec.name] = state;
+            _audioStateCount++;
+        }
+        state.lastUse = ++_audioStateSeq;
         if (_frame - state.last < Math.max(0, spec.cooldown)) return false;
         state.stamps = state.stamps.filter(function(f){ return _frame - f < 30; });
         if (state.stamps.length >= Math.max(1, spec.maxConcurrent)) return false;
@@ -1843,23 +2076,177 @@
         return true;
     }
 
+    function captureParticleStateInto(p, state) {
+        state.x = p.x; state.y = p.y;
+        state.vx = p.vx; state.vy = p.vy;
+        state.rotation = p.rotation;
+        state.scaleX = p.sprite && p.sprite.scale
+            ? p.sprite.scale.x : p.startScaleX;
+        state.scaleY = p.sprite && p.sprite.scale
+            ? p.sprite.scale.y : p.startScaleY;
+        state.opacity = p.sprite ? p.sprite.opacity : p.startOpacity;
+        state.tint = p.currentTint;
+        state.desaturation = p.desaturation;
+        state.image = p.image;
+        state.blend = p.blend;
+        state.layer = p.layer;
+        state.space = p.space;
+        state.tag = p.tag;
+        state.depth = p.depth;
+        state.zIndex = p.sprite && p.sprite.zIndex !== undefined
+            ? p.sprite.zIndex : 0;
+        return state;
+    }
+
     function captureParticleState(p) {
-        return {
-            x: p.x, y: p.y, vx: p.vx, vy: p.vy,
-            rotation: p.rotation,
-            scaleX: p.sprite && p.sprite.scale ? p.sprite.scale.x : p.startScaleX,
-            scaleY: p.sprite && p.sprite.scale ? p.sprite.scale.y : p.startScaleY,
-            opacity: p.sprite ? p.sprite.opacity : p.startOpacity,
-            tint: p.currentTint,
-            desaturation: p.desaturation,
-            image: p.image,
-            blend: p.blend,
-            layer: p.layer,
-            space: p.space,
-            tag: p.tag,
-            depth: p.depth,
-            zIndex: p.sprite && p.sprite.zIndex !== undefined ? p.sprite.zIndex : 0
+        return captureParticleStateInto(p, {});
+    }
+
+    function subTriggerBit(trigger) {
+        switch (trigger) {
+            case 'birth': return SUB_BIRTH;
+            case 'interval': return SUB_INTERVAL;
+            case 'lifeFraction': return SUB_LIFE;
+            case 'death': return SUB_DEATH;
+            case 'collision': return SUB_COLLISION;
+            default: return 0;
+        }
+    }
+
+    function normalizeSubEntry(entry) {
+        entry._trigger = String(entry.trigger || 'death');
+        entry._interval = Math.max(1, Math.floor(
+            clampNumber(entry.interval, 1, 36000, 10)));
+        entry._at = clampNumber(entry.at, 0, 1, 0.5);
+        entry._nextDueAge = ((entry._lastStep || 0) + 1) *
+            entry._interval;
+        return entry;
+    }
+
+    // Group once at spawn by trigger, with normalized due scalars.
+    // The per-frame path then touches only the interval/life
+    // groups, due-checks with scalar compares, and captures state
+    // into scratch only when at least one entry is actually due.
+    // (Previously interval+lifeFraction each allocated a captured
+    // state object per particle per frame before any due check.)
+    function buildSubEmitterGroups(p) {
+        p._subGroups = null;
+        p._subTriggerMask = 0;
+        if (!p.subEmitters || !p.subEmitters.length) return;
+        var groups = {
+            birth: [], interval: [], lifeFraction: [],
+            death: [], collision: []
         };
+        for (var i = 0; i < p.subEmitters.length; i++) {
+            var entry = p.subEmitters[i];
+            if (!entry || typeof entry !== 'object') continue;
+            normalizeSubEntry(entry);
+            var bit = subTriggerBit(entry._trigger);
+            if (!bit) continue;
+            groups[entry._trigger].push(entry);
+            p._subTriggerMask |= bit;
+        }
+        p._subGroups = groups;
+    }
+
+    function computeParticleFeatures(p) {
+        var mask = 0;
+        if (p.orbitEnabled) mask |= F_ORBIT;
+        if (p.swirl !== 0) mask |= F_SWIRL;
+        if (p.fieldResponse) mask |= F_FIELDS;
+        if (p.collide) mask |= F_COLLIDE;
+        if (p.waveAmp !== 0 && p.waveFreq !== 0) mask |= F_WAVE;
+        if (p.faceVelocity) mask |= F_FACE_VELOCITY;
+        if (p.onUpdate) mask |= F_ON_UPDATE;
+        if (p.depthScale && p.depthScale.length >= 2) {
+            mask |= F_DEPTH_SCALE;
+        }
+        if (p.depthOpacity && p.depthOpacity.length >= 2) {
+            mask |= F_DEPTH_OPACITY;
+        }
+        if (p.depthSort) mask |= F_DEPTH_SORT;
+        if (p.shadow && p.shadowSprite) mask |= F_SHADOW;
+        if (p.trail) mask |= F_TRAIL;
+        if (p.audio && p.audio.travel) mask |= F_AUDIO_TRAVEL;
+        if (p.onUpdate && p.subEmitters) {
+            // onUpdate may mutate the entry list; scan trigger
+            // names so the mask never suppresses a live entry.
+            for (var i = 0; i < p.subEmitters.length; i++) {
+                var entry = p.subEmitters[i];
+                if (!entry) continue;
+                var trigger = String(entry.trigger || 'death');
+                if (trigger === 'interval') mask |= F_SUB_INTERVAL;
+                else if (trigger === 'lifeFraction') {
+                    mask |= F_SUB_LIFE;
+                }
+            }
+        } else {
+            if (p._subTriggerMask & SUB_INTERVAL) {
+                mask |= F_SUB_INTERVAL;
+            }
+            if (p._subTriggerMask & SUB_LIFE) mask |= F_SUB_LIFE;
+        }
+        if (p.skewXStart !== p.skewXEnd ||
+                p.skewYStart !== p.skewYEnd) {
+            mask |= F_SKEW_DYNAMIC;
+        }
+        if (p.startScaleX !== p.endScaleX ||
+                p.startScaleY !== p.endScaleY ||
+                p.scalePulseAmp !== 0 || (mask & F_DEPTH_SCALE)) {
+            mask |= F_SCALE_DYNAMIC;
+        }
+        if (p.opacity != null ||
+                p.startOpacity !== p.endOpacity ||
+                p.opacityPulseAmp !== 0 || (mask & F_DEPTH_OPACITY)) {
+            mask |= F_OPACITY_DYNAMIC;
+        }
+        var ramp = p.colorRamp;
+        if (p.tint != null || !ramp ||
+                ramp.start !== ramp.mid || ramp.mid !== ramp.end ||
+                p.currentTint !== ramp.start) {
+            mask |= F_COLOR_DYNAMIC;
+        }
+        var frameLength = (p.frameEnd - p.frameStart + 1);
+        if (p.frameIndex == null && frameLength > 1) {
+            mask |= F_FRAME_DYNAMIC;
+        }
+        if (p.vRot !== 0 || p.faceVelocity) {
+            mask |= F_ROTATION_DYNAMIC;
+        }
+        p._features = mask;
+        p._easingCode = easingCodeOf(p.easing);
+        return mask;
+    }
+
+    function cacheParticleFrame(p) {
+        var spr = p.sprite;
+        p._frameBitmap = spr ? spr.bitmap : null;
+        p._frameBitmapWidth = spr && spr.bitmap ? spr.bitmap.width : 0;
+        p._frameBitmapHeight = spr && spr.bitmap ? spr.bitmap.height : 0;
+        var frame = spr && spr._frame;
+        p._frameRectX = frame ? frame.x : 0;
+        p._frameRectY = frame ? frame.y : 0;
+        p._frameRectWidth = frame ? frame.width : 0;
+        p._frameRectHeight = frame ? frame.height : 0;
+    }
+
+    function applyParticleFrame(p) {
+        var spr = p.sprite;
+        if (!(p._features & F_FRAME_DYNAMIC) &&
+                spr.bitmap === p._frameBitmap &&
+                (spr.bitmap ? spr.bitmap.width : 0) ===
+                    p._frameBitmapWidth &&
+                (spr.bitmap ? spr.bitmap.height : 0) ===
+                    p._frameBitmapHeight &&
+                p._frameBitmapWidth > 0 && spr._frame &&
+                spr._frame.x === p._frameRectX &&
+                spr._frame.y === p._frameRectY &&
+                spr._frame.width === p._frameRectWidth &&
+                spr._frame.height === p._frameRectHeight) {
+            return;
+        }
+        spr.applyFrame(p);
+        cacheParticleFrame(p);
     }
 
     function queueTrailGhost(p) {
@@ -1872,7 +2259,7 @@
         if (p.depth + 1 > maxDepth) return;
 
         _statsTrails++;
-        var state = captureParticleState(p);
+        var state = captureParticleStateInto(p, _particleStateScratch);
         var velocityFactor = inheritanceFactor(trail.inheritVelocity, 0);
         var cfg = {
             image: trail.image || trail.texture || null,
@@ -1996,28 +2383,68 @@
         }
     }
 
-    function fireSubEmitters(p, trigger) {
-        if (!p.subEmitters) return;
-        var state = captureParticleState(p);
-        for (var i = 0; i < p.subEmitters.length; i++) {
-            var entry = p.subEmitters[i];
-            if (!entry || String(entry.trigger || 'death') !== trigger) continue;
-            if (trigger === 'lifeFraction') {
-                if (entry._fired) continue;
-                var at = clampNumber(entry.at, 0, 1, 0.5);
-                if (p.age / Math.max(1, p.maxLife) < at) continue;
-                entry._fired = true;
-            } else if (trigger === 'interval') {
-                var interval = Math.max(1, Math.floor(clampNumber(entry.interval, 1, 36000, 10)));
-                var step = Math.floor(p.age / interval);
-                if (p.age <= 0 || step <= (entry._lastStep || 0)) continue;
-                entry._lastStep = step;
-            } else if (trigger === 'birth') {
-                if (entry._fired) continue;
-                entry._fired = true;
+    function subEntryDue(p, entry, trigger, dynamic) {
+        if (dynamic) normalizeSubEntry(entry);
+        if (trigger === 'lifeFraction') {
+            if (entry._fired) return false;
+            if (p.age < entry._at * Math.max(1, p.maxLife)) {
+                return false;
             }
-            queueSubEmitter(p, entry, state);
+            entry._fired = true;
+            return true;
         }
+        if (trigger === 'interval') {
+            if (p.age <= 0 || p.age < entry._nextDueAge) return false;
+            entry._lastStep = Math.floor(p.age / entry._interval);
+            entry._nextDueAge = (entry._lastStep + 1) *
+                entry._interval;
+            return true;
+        }
+        if (trigger === 'birth') {
+            if (entry._fired) return false;
+            entry._fired = true;
+            return true;
+        }
+        return true; // death / collision
+    }
+
+    function fireSubEmitterMask(p, triggerMask) {
+        if (!p.subEmitters || !triggerMask) return;
+        var dynamic = !p._subGroups || !!p.onUpdate ||
+            ((triggerMask & SUB_COLLISION) && p.collide &&
+                typeof p.collide.onCollide === 'function');
+        var dueCount = 0;
+        var triggers = ['birth', 'interval', 'lifeFraction',
+            'death', 'collision'];
+        for (var ti = 0; ti < triggers.length; ti++) {
+            var trigger = triggers[ti];
+            if (!(triggerMask & subTriggerBit(trigger))) continue;
+            var list = dynamic ? p.subEmitters
+                : p._subGroups[trigger];
+            if (!list) continue;
+            for (var i = 0; i < list.length; i++) {
+                var entry = list[i];
+                if (!entry || typeof entry !== 'object') continue;
+                if (dynamic &&
+                        String(entry.trigger || 'death') !== trigger) {
+                    continue;
+                }
+                if (subEntryDue(p, entry, trigger, dynamic)) {
+                    _subDueScratch[dueCount++] = entry;
+                }
+            }
+        }
+        if (dueCount === 0) return;
+        var state = captureParticleStateInto(
+            p, _particleStateScratch);
+        for (var di = 0; di < dueCount; di++) {
+            queueSubEmitter(p, _subDueScratch[di], state);
+            _subDueScratch[di] = null;
+        }
+    }
+
+    function fireSubEmitters(p, trigger) {
+        fireSubEmitterMask(p, subTriggerBit(trigger));
     }
 
     function processSpawnQueue() {
@@ -2129,7 +2556,7 @@
             var f=_fields[i];
             if((f.ownerEmitter&&!f.ownerEmitter.active)||(f.ownerParticle&&!f.ownerParticle.active)){_fields[i]=_fields[_fields.length-1];_fields.length--;continue;}
             var pos=fieldFollowPos(f);
-            if(pos){f.x=pos.x+f.followOffsetX;f.y=pos.y+f.followOffsetY;}
+            if(pos){var fx=pos.x+f.followOffsetX,fy=pos.y+f.followOffsetY;if(f.x!==fx)f.x=fx;if(f.y!==fy)f.y=fy;}
             f.age += getTimeScale(f.tags && f.tags[0]);
             if(f.life>0&&f.age>=f.life){_fields[i]=_fields[_fields.length-1];_fields.length--;}
         }
@@ -2301,7 +2728,7 @@
         p._collideCooldown=Math.max(0,Math.floor(Number(c.cooldown||0)));
         if(c.once)p._collidedOnce=true;
         if(typeof c.onCollide==='function')c.onCollide(p,info);
-        fireSubEmitters(p,'collision');
+        fireSubEmitterMask(p, SUB_COLLISION);
         var response=String(c.response||'bounce').toLowerCase();
         var rest=clampNumber(c.restitution,0,2,0.45),friction=clampNumber(c.friction,0,1,0.82);
         if(response==='kill'||response==='splash'){releaseParticle(p,true);return false;}
@@ -2443,11 +2870,14 @@
         resetParticleSprite(p);
         p.image = cfg.image || cfg.texture || chooseVariantImage(cfg);
         var bmp = loadParticleBitmap(p.image);
-        spr.bitmap = bmp;
+        if (spr.bitmap !== bmp) spr.bitmap = bmp;
         p.blend = cfg.blend || cfg.blendMode || 'normal';
-        spr.blendMode = normalizeBlendMode(p.blend);
-        spr.anchor.x = cfg.anchorX != null ? Number(cfg.anchorX) : 0.5;
-        spr.anchor.y = cfg.anchorY != null ? Number(cfg.anchorY) : 0.5;
+        var blendMode = normalizeBlendMode(p.blend);
+        if (spr.blendMode !== blendMode) spr.blendMode = blendMode;
+        var anchorX = cfg.anchorX != null ? Number(cfg.anchorX) : 0.5;
+        var anchorY = cfg.anchorY != null ? Number(cfg.anchorY) : 0.5;
+        if (spr.anchor.x !== anchorX) spr.anchor.x = anchorX;
+        if (spr.anchor.y !== anchorY) spr.anchor.y = anchorY;
 
         p.emitter = ownerEmitter || null;
         p.tag = spawnTag;
@@ -2475,6 +2905,7 @@
         // live entries accumulate _fired/_lastStep flags.
         p._subEmitterConfig = (p.subEmitters && p.trail && p.trail.allowSubEmitters) ?
             cloneNested(cfg.subEmitters) : null;
+        buildSubEmitterGroups(p);
         p.space = cfg.space || (layerName === 'overlay' ? 'screen' : 'world');
         p.layer = layerName;
         p.age = 0;
@@ -2621,43 +3052,71 @@
         if (p._dormant) p.opacity = 0;
 
         p.active = true;
-        spr.visible = !p._dormant;
-        spr.opacity = p._dormant ? 0 :
+        var spawnVisible = !p._dormant;
+        if (spr.visible !== spawnVisible) spr.visible = spawnVisible;
+        var spawnOpacity = p._dormant ? 0 :
             Math.max(0, Math.min(255, Math.round(p.startOpacity)));
-        spr.rotation = p.rotation;
-        spr.scale.x = p.startScaleX;
-        spr.scale.y = p.startScaleY;
+        if (spr.opacity !== spawnOpacity) spr.opacity = spawnOpacity;
+        if (spr.rotation !== p.rotation) spr.rotation = p.rotation;
+        if (spr.scale.x !== p.startScaleX) spr.scale.x = p.startScaleX;
+        if (spr.scale.y !== p.startScaleY) spr.scale.y = p.startScaleY;
         if (spr.skew) {
-            spr.skew.x = p.skewXStart;
-            spr.skew.y = p.skewYStart;
+            if (spr.skew.x !== p.skewXStart) spr.skew.x = p.skewXStart;
+            if (spr.skew.y !== p.skewYStart) spr.skew.y = p.skewYStart;
         }
-        spr.tint = p.currentTint;
-        applyParticleDesaturation(p, true);
+        if (spr.tint !== p.currentTint) spr.tint = p.currentTint;
+        if (p.desaturation) applyParticleDesaturation(p, true);
         if (spr.zIndex !== undefined) {
-            spr.zIndex = cfg.zIndex != null ? Number(cfg.zIndex) : 0;
+            var spawnZ = cfg.zIndex != null ? Number(cfg.zIndex) : 0;
+            if (spr.zIndex !== spawnZ) spr.zIndex = spawnZ;
         }
 
         var pos = _posScratch;
         if (p.space === 'world') worldToLayerPixels(p.x, p.y, p.layer, pos);
         else { pos.x = p.x; pos.y = p.y; }
-        spr.x = pos.x;
-        spr.y = pos.y;
+        if (spr.x !== pos.x) spr.x = pos.x;
+        if (spr.y !== pos.y) spr.y = pos.y;
         spr.applyFrame(p);
+        cacheParticleFrame(p);
 
-        if (container.sortableChildren !== undefined) container.sortableChildren = true;
+        if (container.sortableChildren !== undefined &&
+                !container.sortableChildren) {
+            container.sortableChildren = true;
+        }
         container.addChild(spr);
         if (p.shadow) {
             if (!p.shadowSprite) p.shadowSprite = new Sprite();
             var shadowLayer = p.shadow.layer || (p.layer === 'overlay' ? 'overlay' : 'ground');
             var shadowContainer = getLayerContainer(shadowLayer);
-            p.shadowSprite.bitmap = loadParticleBitmap(p.shadow.image || 'glow');
-            p.shadowSprite.anchor.x = 0.5; p.shadowSprite.anchor.y = 0.5;
+            var shadowBitmap = loadParticleBitmap(p.shadow.image || 'glow');
+            if (p.shadowSprite.bitmap !== shadowBitmap) {
+                p.shadowSprite.bitmap = shadowBitmap;
+            }
+            if (p.shadowSprite.anchor.x !== 0.5) {
+                p.shadowSprite.anchor.x = 0.5;
+            }
+            if (p.shadowSprite.anchor.y !== 0.5) {
+                p.shadowSprite.anchor.y = 0.5;
+            }
             var shadowTint = parseColor(p.shadow.tint);
-            p.shadowSprite.tint = shadowTint != null ? shadowTint : 0x000000;
-            p.shadowSprite.blendMode = normalizeBlendMode(p.shadow.blend || 'normal');
-            p.shadowSprite.visible = !p._dormant;
+            var shadowTintValue = shadowTint != null
+                ? shadowTint : 0x000000;
+            if (p.shadowSprite.tint !== shadowTintValue) {
+                p.shadowSprite.tint = shadowTintValue;
+            }
+            var shadowBlend = normalizeBlendMode(
+                p.shadow.blend || 'normal');
+            if (p.shadowSprite.blendMode !== shadowBlend) {
+                p.shadowSprite.blendMode = shadowBlend;
+            }
+            if (p.shadowSprite.visible !== spawnVisible) {
+                p.shadowSprite.visible = spawnVisible;
+            }
             if (shadowContainer) {
-                if (shadowContainer.sortableChildren !== undefined) shadowContainer.sortableChildren = true;
+                if (shadowContainer.sortableChildren !== undefined &&
+                        !shadowContainer.sortableChildren) {
+                    shadowContainer.sortableChildren = true;
+                }
                 shadowContainer.addChild(p.shadowSprite);
             }
         }
@@ -2687,10 +3146,12 @@
         _statsSpawned++;
         if (p.audio) playAudioCue(p.audio, p, 'spawn');
 
+        computeParticleFeatures(p);
         if (typeof cfg.onSpawn === 'function') {
             cfg.onSpawn(p, ownerEmitter || null);
+            if (p.active) computeParticleFeatures(p);
         }
-        if (p.active) fireSubEmitters(p, 'birth');
+        if (p.active) fireSubEmitterMask(p, SUB_BIRTH);
 
         return p;
     }
@@ -2812,8 +3273,10 @@
         var layerName = emitter.config.layer || 'overlay';
         var followed = resolveFollowTarget(emitter.follow, layerName);
         if (followed) {
-            emitter.x = followed.x + emitter.followOffsetX;
-            emitter.y = followed.y + emitter.followOffsetY;
+            var followedX = followed.x + emitter.followOffsetX;
+            var followedY = followed.y + emitter.followOffsetY;
+            if (emitter.x !== followedX) emitter.x = followedX;
+            if (emitter.y !== followedY) emitter.y = followedY;
             return;
         }
         if (emitter._hasTravel) {
@@ -2831,12 +3294,12 @@
                 bx += nx * arc;
                 by += ny * arc;
             }
-            emitter.x = bx;
-            emitter.y = by;
+            if (emitter.x !== bx) emitter.x = bx;
+            if (emitter.y !== by) emitter.y = by;
             return;
         }
-        emitter.x += emitter.vx * (dt == null ? 1 : dt);
-        emitter.y += emitter.vy * (dt == null ? 1 : dt);
+        if (emitter.vx) emitter.x += emitter.vx * (dt == null ? 1 : dt);
+        if (emitter.vy) emitter.y += emitter.vy * (dt == null ? 1 : dt);
     }
 
     function emitCount(emitter, count) {
@@ -2970,6 +3433,7 @@
         _regionFieldMerged = null;
         _variantState = Object.create(null);
         _variantStateCount = 0;
+        _variantStateSeq = 0;
         _tagCounts = Object.create(null);
         _tagRecyclableCounts = Object.create(null);
         _priorityCounts = {critical:0, high:0, normal:0, low:0, ambient:0, residue:0};
@@ -3008,6 +3472,10 @@
         if (_paused || isBattleHitStopBlocking(scene)) { updateDebugOverlay(); return; }
 
         updateFields();
+        var frameBattleScene = isBattleSceneNow();
+        var frameRegionFields = !frameBattleScene &&
+            typeof $gameMap !== 'undefined' && $gameMap &&
+            typeof $gameMap.regionId === 'function';
         for (var eIdx = _activeEmitters.length - 1; eIdx >= 0; eIdx--) {
             var em = _activeEmitters[eIdx];
             if (!em || !em.active) {
@@ -3056,7 +3524,8 @@
                 continue;
             }
 
-            var dt = getTimeScale(p.tag);
+            var dt = _tagTimeScaleCount === 0
+                ? _globalTimeScale : getTimeScale(p.tag);
             if (dt <= 0) continue;
             p.age += dt;
             if (p.age >= p.maxLife) {
@@ -3073,8 +3542,7 @@
                 }
                 // Natural death only. Capture/fire before pool release so
                 // descendants retain position, velocity, color, layer, tag.
-                fireSubEmitters(p, 'lifeFraction');
-                fireSubEmitters(p, 'death');
+                fireSubEmitterMask(p, SUB_LIFE | SUB_DEATH);
                 if (p.audio) {
                     playAudioCue(p.audio, p, String(p.tag || '').indexOf('residue') >= 0 ? 'residue' : 'expire');
                 }
@@ -3093,78 +3561,126 @@
                 if (p.age < p._dormantUntil - 0.000001) continue;
                 p._dormant = false;
                 p.opacity = null;
-                if (p.sprite) p.sprite.visible = true;
+                if (p.sprite && !p.sprite.visible) {
+                    p.sprite.visible = true;
+                }
             }
 
-            var rawT = Math.max(0, Math.min(1, p.age / p.maxLife));
-            var t = applyEasing(rawT, p.easing);
+            // Callbacks may have mutated feature fields last
+            // frame; refresh the mask only for those particles.
+            if (p.onUpdate || (p.collide &&
+                    typeof p.collide.onCollide === 'function')) {
+                computeParticleFeatures(p);
+            }
+            var features = p._features;
+            var rawT = p.age / p.maxLife;
+            if (rawT < 0) rawT = 0;
+            else if (rawT > 1) rawT = 1;
+            var t = rawT;
+            if (p._easingCode === 1) t = rawT * rawT;
+            else if (p._easingCode === 2) {
+                t = 1 - (1 - rawT) * (1 - rawT);
+            } else if (p._easingCode === 3) {
+                t = rawT < 0.5 ? 2 * rawT * rawT
+                    : 1 - Math.pow(-2 * rawT + 2, 2) / 2;
+            }
 
-            if (p.orbitEnabled) {
+            if (features & F_ORBIT) {
                 p.orbitAngle += p.orbitSpeed * dt;
                 p.orbitRadius = Math.max(0, p.orbitRadius + p.orbitRadiusRate * dt);
                 p.x = p.orbitCx + Math.cos(p.orbitAngle) * p.orbitRadius;
                 p.y = p.orbitCy + Math.sin(p.orbitAngle) * p.orbitRadius;
             } else {
-                if (p.swirl !== 0) {
+                if (features & F_SWIRL) {
                     var spd = Math.sqrt(p.vx * p.vx + p.vy * p.vy);
                     if (spd > 0.0001) {
                         p.vx += (-p.vy / spd) * p.swirl * dt;
                         p.vy += (p.vx / spd) * p.swirl * dt;
                     }
                 }
-                applyFields(p, dt);
-                var damp = Math.pow(Math.max(0, p.damping), dt);
-                p.vx = (p.vx + p.ax * dt) * damp;
-                p.vy = (p.vy + p.ay * dt) * damp;
-                p.x += p.vx * dt;
-                p.y += p.vy * dt;
+                if ((features & F_FIELDS) &&
+                        (_fields.length > 0 || frameRegionFields)) {
+                    applyFields(p, dt);
+                }
+                if (p.damping === 1) {
+                    if (p.ax) p.vx += p.ax * dt;
+                    if (p.ay) p.vy += p.ay * dt;
+                } else {
+                    var damp = dt === 1
+                        ? Math.max(0, p.damping)
+                        : Math.pow(Math.max(0, p.damping), dt);
+                    p.vx = (p.vx + p.ax * dt) * damp;
+                    p.vy = (p.vy + p.ay * dt) * damp;
+                }
+                if (p.vx) p.x += p.vx * dt;
+                if (p.vy) p.y += p.vy * dt;
                 if (p._collideCooldown > 0) p._collideCooldown = Math.max(0, p._collideCooldown - dt);
-                if (!applyCollision(p)) continue;
+                if ((features & F_COLLIDE) && !applyCollision(p)) {
+                    continue;
+                }
             }
 
             var drawX = p.x;
             var drawY = p.y;
-            if (p.waveAmp !== 0 && p.waveFreq !== 0) {
+            if (features & F_WAVE) {
                 var waveOffset = Math.sin(p.age * p.waveFreq + p.wavePhase) * p.waveAmp;
                 drawX += p.perpX * waveOffset;
                 drawY += p.perpY * waveOffset;
             }
 
-            if (p.faceVelocity && !p.orbitEnabled && (Math.abs(p.vx) > 0.0001 || Math.abs(p.vy) > 0.0001)) {
+            if ((features & F_FACE_VELOCITY) &&
+                    !(features & F_ORBIT) &&
+                    (Math.abs(p.vx) > 0.0001 || Math.abs(p.vy) > 0.0001)) {
                 p.rotation = Math.atan2(p.vy, p.vx);
-            } else {
+            } else if (p.vRot) {
                 p.rotation += p.vRot * dt;
             }
 
-            if (p.onUpdate) {
+            if (features & F_ON_UPDATE) {
                 p.onUpdate(p, t);
-            }
-            if (!p.active) continue;
-            applyParticleDesaturation(p, false);
-            // N20: onUpdate is authoritative for position (laser
-            // segments, tracked endpoints, cast runes). Recompute the
-            // draw point after it runs; previously the sprite rendered
-            // the pre-update position, one frame behind, which stacked
-            // freshly spawned segments on the origin for a frame.
-            if (isFinite(p.x) && isFinite(p.y)) {
-                drawX = p.x;
-                drawY = p.y;
-                if (p.waveAmp !== 0 && p.waveFreq !== 0) {
-                    var waveOffset2 = Math.sin(p.age * p.waveFreq + p.wavePhase) * p.waveAmp;
-                    drawX += p.perpX * waveOffset2;
-                    drawY += p.perpY * waveOffset2;
+                if (!p.active) continue;
+                features = computeParticleFeatures(p);
+                // N20: onUpdate is authoritative for position
+                // (laser segments, tracked endpoints, cast
+                // runes). Recompute the draw point after it runs;
+                // previously the sprite rendered the pre-update
+                // position, one frame behind, which stacked
+                // freshly spawned segments on the origin.
+                if (isFinite(p.x) && isFinite(p.y)) {
+                    drawX = p.x;
+                    drawY = p.y;
+                    if (features & F_WAVE) {
+                        var waveOffset2 = Math.sin(p.age * p.waveFreq + p.wavePhase) * p.waveAmp;
+                        drawX += p.perpX * waveOffset2;
+                        drawY += p.perpY * waveOffset2;
+                    }
                 }
+            }
+            if (p.desaturation !== p._desaturationApplied) {
+                applyParticleDesaturation(p, false);
             }
 
             var spr = p.sprite;
             var pos = _posScratch;
-            if (p.space === 'world') worldToLayerPixels(drawX, drawY, p.layer, pos);
-            else { pos.x = drawX; pos.y = drawY; }
+            if (p.space === 'world' &&
+                    !(frameBattleScene &&
+                        (p.layer === 'ground' || p.layer === 'world'))) {
+                worldToLayerPixels(drawX, drawY, p.layer, pos);
+            } else { pos.x = drawX; pos.y = drawY; }
 
-            var sx = p.startScaleX + (p.endScaleX - p.startScaleX) * t;
-            var sy = p.startScaleY + (p.endScaleY - p.startScaleY) * t;
-            var dFactor = depthFactor(p);
-            if (p.depthScale && p.depthScale.length >= 2) {
+            var sx, sy;
+            if (features & F_SCALE_DYNAMIC) {
+                sx = p.startScaleX + (p.endScaleX - p.startScaleX) * t;
+                sy = p.startScaleY + (p.endScaleY - p.startScaleY) * t;
+            } else {
+                sx = p.startScaleX;
+                sy = p.startScaleY;
+            }
+            var dFactor = 0;
+            if (features & (F_DEPTH_SCALE | F_DEPTH_OPACITY)) {
+                dFactor = depthFactor(p);
+            }
+            if (features & F_DEPTH_SCALE) {
                 var dScale = Number(p.depthScale[0]) + (Number(p.depthScale[1]) - Number(p.depthScale[0])) * dFactor;
                 sx *= dScale; sy *= dScale;
             }
@@ -3174,68 +3690,121 @@
                 sy *= sPulse;
             }
 
-            var op = p.startOpacity + (p.endOpacity - p.startOpacity) * t;
-            if (p.opacityPulseAmp !== 0) {
-                op += Math.sin(p.age * p.opacityPulseFreq) * p.opacityPulseAmp;
-            }
-            // M19: onUpdate may set p.opacity as an explicit override
-            // (god rays / foliage bell curves); honor it.
-            if (p.opacity != null) op = p.opacity;
-            if (p.depthOpacity && p.depthOpacity.length >= 2) {
-                op *= Number(p.depthOpacity[0]) + (Number(p.depthOpacity[1]) - Number(p.depthOpacity[0])) * dFactor;
+            var op;
+            if (features & F_OPACITY_DYNAMIC) {
+                op = p.startOpacity + (p.endOpacity - p.startOpacity) * t;
+                if (p.opacityPulseAmp !== 0) {
+                    op += Math.sin(p.age * p.opacityPulseFreq) * p.opacityPulseAmp;
+                }
+                // M19: onUpdate may set p.opacity as an explicit
+                // override (god rays / foliage bell curves).
+                if (p.opacity != null) op = p.opacity;
+                if (features & F_DEPTH_OPACITY) {
+                    op *= Number(p.depthOpacity[0]) + (Number(p.depthOpacity[1]) - Number(p.depthOpacity[0])) * dFactor;
+                }
+            } else {
+                op = p.startOpacity;
             }
             if (spr.zIndex !== undefined) {
-                spr.zIndex = p.depthSort ? p.depthBase + p.baseZIndex + (p.y + p.depthOffset) * 0.001 : p.baseZIndex;
+                var desiredZ = (features & F_DEPTH_SORT)
+                    ? p.depthBase + p.baseZIndex +
+                        (p.y + p.depthOffset) * 0.001
+                    : p.baseZIndex;
+                if (spr.zIndex !== desiredZ) spr.zIndex = desiredZ;
             }
-            if (p.shadow && p.shadowSprite) {
+            if (features & F_SHADOW) {
                 var sh = p.shadow;
                 var shadowPos = _shadowScratch;
-                if (p.space === 'world') {
-                    worldToLayerPixels(p.x + Number(sh.offsetX || 0),
-                        p.y + Number(sh.offsetY != null ? sh.offsetY : 18),
-                        sh.layer || 'ground', shadowPos);
+                var shadowLayer = sh.layer || 'ground';
+                var shadowWorldX = p.x + Number(sh.offsetX || 0);
+                var shadowWorldY = p.y +
+                    Number(sh.offsetY != null ? sh.offsetY : 18);
+                if (p.space === 'world' &&
+                        !(frameBattleScene &&
+                            (shadowLayer === 'ground' ||
+                                shadowLayer === 'world'))) {
+                    worldToLayerPixels(shadowWorldX, shadowWorldY,
+                        shadowLayer, shadowPos);
                 } else {
-                    shadowPos.x = p.x + Number(sh.offsetX || 0);
-                    shadowPos.y = p.y + Number(sh.offsetY != null ? sh.offsetY : 18);
+                    shadowPos.x = shadowWorldX;
+                    shadowPos.y = shadowWorldY;
                 }
-                p.shadowSprite.x = shadowPos.x;
-                p.shadowSprite.y = shadowPos.y;
-                p.shadowSprite.scale.x = Math.abs(sx) * Number(sh.scaleX != null ? sh.scaleX : 1);
-                p.shadowSprite.scale.y = Math.abs(sy) * Number(sh.scaleY != null ? sh.scaleY : 0.35);
-                p.shadowSprite.opacity = Math.max(0, Math.min(255, Math.round(
-                    (sh.opacity != null ? Number(sh.opacity) : 90) * (spr.opacity / 255))));
-                if (p.shadowSprite.zIndex !== undefined) p.shadowSprite.zIndex = spr.zIndex - 0.0005;
-                p.shadowSprite.visible = true;
+                var shadowSprite = p.shadowSprite;
+                if (shadowSprite.x !== shadowPos.x) {
+                    shadowSprite.x = shadowPos.x;
+                }
+                if (shadowSprite.y !== shadowPos.y) {
+                    shadowSprite.y = shadowPos.y;
+                }
+                var shadowScaleX = Math.abs(sx) *
+                    Number(sh.scaleX != null ? sh.scaleX : 1);
+                var shadowScaleY = Math.abs(sy) *
+                    Number(sh.scaleY != null ? sh.scaleY : 0.35);
+                if (shadowSprite.scale.x !== shadowScaleX) {
+                    shadowSprite.scale.x = shadowScaleX;
+                }
+                if (shadowSprite.scale.y !== shadowScaleY) {
+                    shadowSprite.scale.y = shadowScaleY;
+                }
+                var shadowOpacity = Math.max(0, Math.min(255,
+                    Math.round((sh.opacity != null
+                        ? Number(sh.opacity) : 90) *
+                        (spr.opacity / 255))));
+                if (shadowSprite.opacity !== shadowOpacity) {
+                    shadowSprite.opacity = shadowOpacity;
+                }
+                if (shadowSprite.zIndex !== undefined) {
+                    var shadowZ = spr.zIndex - 0.0005;
+                    if (shadowSprite.zIndex !== shadowZ) {
+                        shadowSprite.zIndex = shadowZ;
+                    }
+                }
+                if (!shadowSprite.visible) shadowSprite.visible = true;
             }
 
-            var tintOverride = p.tint != null ? parseColor(p.tint) : null;
-            p.currentTint = tintOverride != null ? tintOverride :
-                colorAtRamp(p.colorRamp || resolveColorRamp({}), rawT);
+            if (features & F_COLOR_DYNAMIC) {
+                var tintOverride = p.tint != null
+                    ? parseColor(p.tint) : null;
+                p.currentTint = tintOverride != null ? tintOverride :
+                    colorAtRamp(p.colorRamp || resolveColorRamp({}), rawT);
+            }
 
-            spr.x = pos.x;
-            spr.y = pos.y;
-            spr.rotation = p.rotation;
-            spr.scale.x = sx;
-            spr.scale.y = sy;
-            spr.opacity = Math.max(0, Math.min(255, Math.round(op)));
-            spr.tint = p.currentTint;
+            if (spr.x !== pos.x) spr.x = pos.x;
+            if (spr.y !== pos.y) spr.y = pos.y;
+            if (spr.rotation !== p.rotation) spr.rotation = p.rotation;
+            if (spr.scale.x !== sx) spr.scale.x = sx;
+            if (spr.scale.y !== sy) spr.scale.y = sy;
+            var spriteOpacity = op < 0 ? 0
+                : (op > 255 ? 255 : Math.round(op));
+            if (spr.opacity !== spriteOpacity) {
+                spr.opacity = spriteOpacity;
+            }
+            if (spr.tint !== p.currentTint) spr.tint = p.currentTint;
             if (spr.skew) {
-                spr.skew.x = p.skewXStart + (p.skewXEnd - p.skewXStart) * t;
-                spr.skew.y = p.skewYStart + (p.skewYEnd - p.skewYStart) * t;
+                var skewX = (features & F_SKEW_DYNAMIC)
+                    ? p.skewXStart + (p.skewXEnd - p.skewXStart) * t
+                    : p.skewXStart;
+                var skewY = (features & F_SKEW_DYNAMIC)
+                    ? p.skewYStart + (p.skewYEnd - p.skewYStart) * t
+                    : p.skewYStart;
+                if (spr.skew.x !== skewX) spr.skew.x = skewX;
+                if (spr.skew.y !== skewY) spr.skew.y = skewY;
             }
-            spr.applyFrame(p);
+            applyParticleFrame(p);
 
-            var trailFactor = p.trail ? qualityFactor('trail', p.priority) : 0;
-            if (p.trail && trailFactor > 0) {
-                var trailInterval = Math.max(1, Math.floor(clampNumber(p.trail.interval, 1, 36000, 2) /
-                    Math.max(0.05, trailFactor)));
-                var trailStep = Math.floor(p.age / trailInterval);
-                if (trailStep > p._lastTrailStep) {
-                    p._lastTrailStep = trailStep;
-                    queueTrailGhost(p);
+            if (features & F_TRAIL) {
+                var trailFactor = qualityFactor('trail', p.priority);
+                if (trailFactor > 0) {
+                    var trailInterval = Math.max(1, Math.floor(clampNumber(p.trail.interval, 1, 36000, 2) /
+                        Math.max(0.05, trailFactor)));
+                    var trailStep = Math.floor(p.age / trailInterval);
+                    if (trailStep > p._lastTrailStep) {
+                        p._lastTrailStep = trailStep;
+                        queueTrailGhost(p);
+                    }
                 }
             }
-            if (p.audio && p.audio.travel) {
+            if (features & F_AUDIO_TRAVEL) {
                 var travelInterval = Math.max(1, Number(p.audio.travelInterval || 30));
                 var travelStep = Math.floor(p.age / travelInterval);
                 if (travelStep > p._lastTravelStep) {
@@ -3243,8 +3812,9 @@
                     playAudioCue(p.audio, p, 'travel');
                 }
             }
-            fireSubEmitters(p, 'interval');
-            fireSubEmitters(p, 'lifeFraction');
+            if (features & (F_SUB_INTERVAL | F_SUB_LIFE)) {
+                fireSubEmitterMask(p, SUB_INTERVAL | SUB_LIFE);
+            }
         }
 
         processSpawnQueue();
