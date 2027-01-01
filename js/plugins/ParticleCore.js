@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v4.0.1 Core particles: fields, collision, depth, map-ready presets, time, seeds, adaptive quality, audio, validation/debug.
+ * @plugindesc v4.1.0 Core particles: fields, collision, depth, map-ready presets, time, seeds, adaptive quality, audio, validation/debug.
  * @author
  *
  * @param Pool Size
@@ -235,9 +235,12 @@
  *     (setAmbientBudget), residue 35%, low 75%, critical 90% plus tag
  *     budgets; ambient/residue/low yield the last 96 pool slots and
  *     normal the last 48 to high/critical. Generic continuous
- *     ambient/low emitters persist in save data and across scene
- *     push/pop with deterministic re-seed (MAJOR-24);
- *     cfg.persistAmbient true/false overrides eligibility.
+ *     ambient/low/normal emitters persist in save data (versioned,
+ *     bounded envelope; legacy raw-list saves still read) and across
+ *     scene push/pop with deterministic re-seed (MAJOR-24/M17/M24);
+ *     cfg.persistAmbient true/false overrides eligibility. Unknown
+ *     preset identities and malformed/over-version save entries are
+ *     rejected with a warning instead of spawning a substitute.
  *   audio:{spawn:'Wind1',travel:'Magic1',collision:'Splash',
  *     impact:'Explosion1',residue:'Fire1',expire:'Heal1',volume:70,
  *     pitch:100,pitchVar:8,cooldown:12,maxConcurrent:2,distance:700,
@@ -1157,7 +1160,7 @@
         // Otherwise the new spawn degrades (dropped) before frame rate.
         for (var a = 0; a < _activeParticles.length; a++) {
             var cand = _activeParticles[a];
-            if (!cand || cand.protected) continue;
+            if (!cand || cand.protected || cand._updating) continue;
             var sameOwner = ownerEmitter && cand.emitter === ownerEmitter;
             var sameTag = tag && cand.tag === tag;
             if (sameOwner || sameTag) {
@@ -2727,7 +2730,7 @@
         if (p.audio) playAudioCue(p.audio, p, 'collision');
         p._collideCooldown=Math.max(0,Math.floor(Number(c.cooldown||0)));
         if(c.once)p._collidedOnce=true;
-        if(typeof c.onCollide==='function')c.onCollide(p,info);
+        if(typeof c.onCollide==='function'){p._updating=true;try{c.onCollide(p,info);}finally{p._updating=false;}}
         fireSubEmitterMask(p, SUB_COLLISION);
         var response=String(c.response||'bounce').toLowerCase();
         var rest=clampNumber(c.restitution,0,2,0.45),friction=clampNumber(c.friction,0,1,0.82);
@@ -3425,6 +3428,9 @@
             releaseParticle(_activeParticles[i], false);
         }
         _activeParticles = [];
+        for (var ei = 0; ei < _activeEmitters.length; ei++) {
+            if (_activeEmitters[ei]) _activeEmitters[ei].active = false;
+        }
         _activeEmitters = [];
         _spawnQueue = [];
         _spawnQueueHead = 0;
@@ -3501,6 +3507,7 @@
                 }
             }
 
+            if (_activeEmitters[eIdx] !== em) continue;
             if (em.duration >= 0 && em.age >= em.duration) {
                 em.active = false;
                 _activeEmitters[eIdx] = _activeEmitters[_activeEmitters.length - 1];
@@ -3537,7 +3544,8 @@
                 // release. The callback may kill this particle (or
                 // its whole tag) reentrantly; honor that release.
                 if (p.protected && p.onUpdate) {
-                    p.onUpdate(p, 1);
+                    p._updating = true;
+                    try { p.onUpdate(p, 1); } finally { p._updating = false; }
                     if (!p.active) continue;
                 }
                 // Natural death only. Capture/fire before pool release so
@@ -3637,7 +3645,8 @@
             }
 
             if (features & F_ON_UPDATE) {
-                p.onUpdate(p, t);
+                p._updating = true;
+                try { p.onUpdate(p, t); } finally { p._updating = false; }
                 if (!p.active) continue;
                 features = computeParticleFeatures(p);
                 // N20: onUpdate is authoritative for position
@@ -3822,45 +3831,109 @@
     }
 
     // ================================================================
-    // MAJOR-24: generic ambient emitter persistence.
-    // Continuous (duration<0) ambient/low emitters created directly
-    // through ParticleCore / ParticlePresets.start are captured into
-    // save data and across scene push/pop, then restored on return
-    // to the same map with a deterministic re-seed (stored seed, or
-    // hash of tag+map+index). Systems with their own snapshot
-    // (ParticleMap, ParticleEffects, ParticleAtmosphere, decals,
-    // battle, beams, god rays, swarm, mist) are excluded by tag to
-    // avoid double restore. cfg.persistAmbient:true forces capture
-    // of a finite emitter; false opts out. Transient single spawns
-    // are never persisted.
+    // MAJOR-24 / M17 / M24: generic ambient emitter persistence.
+    // Continuous (duration<0) ambient/low/normal emitters created
+    // directly through ParticleCore / ParticlePresets.start are
+    // captured into a versioned, bounded save envelope and across
+    // scene push/pop, then recreated on return to the captured
+    // scene (map after load) with a deterministic re-seed (stored
+    // seed, or hash of tag+map+index). Remaining delay/duration and
+    // emitter position/velocity/travel are preserved; particle age
+    // phase is not. Systems with their own snapshot (ParticleMap,
+    // ParticleEffects, ParticleAtmosphere, decals, battle, beams,
+    // god rays, swarm, mist, menu glyph glow) are excluded by tag
+    // to avoid double restore/orphans. cfg.persistAmbient:true
+    // forces capture of a finite/high emitter; false opts out.
+    // Transient single spawns are never persisted. Unknown preset
+    // identities, malformed entries, and over-version envelopes
+    // fail closed with a warning (C9); legacy raw-list saves read.
+    // A27: owner=this module; cleanup=scene clear/terminate/load;
+    // caps=32 emitters, 16 stack entries, bounded config nodes.
     // ================================================================
-    function sanitizeForSave(value, depth) {
-        if (value == null || depth > 6) return null;
-        var t = typeof value;
-        if (t === 'number' || t === 'string' || t === 'boolean') return value;
-        if (t !== 'object') return null;
+    var AMBIENT_SAVE_VERSION = 1;
+    var MAX_AMBIENT_EMITTERS = 32;
+    var MAX_AMBIENT_STACK = 16;
+    var MAX_AMBIENT_CONFIG_NODES = 512;
+
+    function isPlainSaveObject(value) {
+        if (!value || typeof value !== 'object') return false;
+        if (Object.prototype.toString.call(value) === '[object Array]') {
+            return false;
+        }
         var proto = Object.getPrototypeOf ? Object.getPrototypeOf(value) : null;
+        // Realm-tolerant plain check: a plain object's prototype is
+        // some realm's Object.prototype (itself proto-less); class
+        // instances sit one level deeper.
+        return proto === null ||
+            (proto && Object.getPrototypeOf(proto) === null);
+    }
+    function sanitizeForSave(value, depth, budget) {
+        if (value == null || depth > 6 || budget.nodes <= 0) return null;
+        budget.nodes--;
+        var t = typeof value;
+        if (t === 'number') return isFinite(value) ? value : null;
+        if (t === 'string') return value.length <= 256 ? value : null;
+        if (t === 'boolean') return value;
+        if (t !== 'object') return null;
         var isArray = Object.prototype.toString.call(value) === '[object Array]';
-        if (!isArray && proto !== Object.prototype && proto !== null) return null;
+        if (!isArray && !isPlainSaveObject(value)) return null;
         var out = isArray ? [] : {};
+        var count = 0;
         if (isArray) {
-            for (var i = 0; i < value.length; i++) out.push(sanitizeForSave(value[i], depth + 1));
+            var limit = Math.min(value.length, 64);
+            for (var i = 0; i < limit; i++) {
+                out.push(sanitizeForSave(value[i], depth + 1, budget));
+            }
         } else {
             for (var k in value) {
                 if (!Object.prototype.hasOwnProperty.call(value, k)) continue;
-                if (k === 'onUpdate' || k === 'onSpawn' || k === 'onCollide' ||
-                    k === 'ownerEmitter' || k === 'ownerParticle') continue;
-                if (k === 'follow' && typeof value[k] !== 'string') continue;
-                var clean = sanitizeForSave(value[k], depth + 1);
-                if (clean != null) out[k] = clean;
+                if (count >= 96) break;
+                if (k === '__proto__' || k === 'constructor' ||
+                        k === 'prototype' || k === 'onUpdate' ||
+                        k === 'onSpawn' || k === 'onCollide' ||
+                        k === 'ownerEmitter' || k === 'ownerParticle') {
+                    continue;
+                }
+                if (k === 'follow') {
+                    var follow = sanitizeFollowForSave(value[k]);
+                    if (follow != null) { out[k] = follow; count++; }
+                    continue;
+                }
+                var clean = sanitizeForSave(value[k], depth + 1, budget);
+                if (clean != null) { out[k] = clean; count++; }
             }
         }
         return out;
+    }
+    function sanitizeFollowForSave(follow) {
+        if (follow === 'player' || follow === 'camera') return follow;
+        if (!follow || typeof follow !== 'object') return null;
+        var eventId = null;
+        if (typeof follow.eventId === 'function') {
+            try { eventId = follow.eventId(); } catch (e) { eventId = null; }
+        } else if (follow._eventId != null) {
+            eventId = follow._eventId;
+        } else if (follow.eventId != null &&
+                typeof follow.eventId === 'number') {
+            eventId = follow.eventId;
+        }
+        if (eventId != null && isFinite(Number(eventId)) &&
+                Number(eventId) > 0) {
+            return {eventId: Math.floor(Number(eventId))};
+        }
+        if (isFinite(Number(follow.x)) && isFinite(Number(follow.y)) &&
+                follow.x != null && follow.y != null) {
+            return {x: Number(follow.x), y: Number(follow.y)};
+        }
+        return null;
     }
     function ambientEmitterOwnedElsewhere(tag) {
         if (!tag) return false;
         return tag.indexOf('particlemap:') === 0 ||
             tag.indexOf('particlebattle:') === 0 ||
+            tag.indexOf('battleback:') === 0 ||
+            tag.indexOf('battleendscreen:') === 0 ||
+            tag.indexOf('pixie_glyph_glow') === 0 ||
             tag === 'godrays' || tag === 'swarm' || tag === 'mist' ||
             tag === 'ripple' || tag === 'beam' || tag === 'spotlight' ||
             tag === 'foliage' ||
@@ -3872,29 +3945,61 @@
         return (typeof $gameMap !== 'undefined' && $gameMap && $gameMap.mapId)
             ? $gameMap.mapId() : null;
     }
+    function isMapSceneSafe(scene) {
+        return !!scene && ((typeof Scene_Map === 'function' &&
+            scene instanceof Scene_Map) ||
+            !!(scene._spriteset && scene._spriteset._tilemap));
+    }
     function captureAmbientEmitters() {
         var list = [];
         if (isBattleSceneNow()) return list;
         var mapId = currentMapIdSafe();
-        for (var i = 0; i < _activeEmitters.length; i++) {
+        for (var i = 0; i < _activeEmitters.length &&
+                list.length < MAX_AMBIENT_EMITTERS; i++) {
             var em = _activeEmitters[i];
             if (!em || !em.active || !em.config) continue;
             var cfg = em.config;
             if (cfg.persistAmbient === false) continue;
             var tag = cfg.tag || cfg.owner || null;
+            if (tag != null && typeof tag !== 'string') tag = String(tag);
             if (ambientEmitterOwnedElsewhere(tag)) continue;
             var continuous = em.duration < 0;
             var eligible = cfg.persistAmbient === true ||
                 (continuous && em.priority !== 'critical' &&
                     em.priority !== 'high');
             if (!eligible) continue;
-            var clean = sanitizeForSave(cfg, 0) || {};
+            var remaining = continuous ? -1 :
+                Math.max(0, em.duration - em.age);
+            if (!continuous && remaining <= 0) continue;
+            var clean = sanitizeForSave(cfg, 0,
+                {nodes: MAX_AMBIENT_CONFIG_NODES}) || {};
             clean.x = em.x;
             clean.y = em.y;
+            clean.emitterVx = em.vx || 0;
+            clean.emitterVy = em.vy || 0;
+            clean.duration = remaining;
+            clean.delay = Math.max(0, em.delay - em.age);
+            if (em._hasTravel) {
+                var travelLeft = Math.max(0,
+                    em._travelDuration - Math.max(0, em.age - em.delay));
+                if (travelLeft > 0) {
+                    clean.targetX = em._targetX;
+                    clean.targetY = em._targetY;
+                    clean.travelDuration = travelLeft;
+                    clean.travelArc = em._travelArc || 0;
+                } else {
+                    delete clean.targetX;
+                    delete clean.targetY;
+                    delete clean.travelDuration;
+                    delete clean.travelArc;
+                }
+            }
             if (em.fields && em.fields.length > 0) {
                 var fields = [];
-                for (var f = 0; f < em.fields.length; f++) {
-                    var fc = sanitizeForSave(em.fields[f], 0);
+                var fieldLimit = Math.min(em.fields.length, 8);
+                for (var f = 0; f < fieldLimit; f++) {
+                    var fc = sanitizeForSave(em.fields[f], 0,
+                        {nodes: 128});
                     if (fc) { delete fc.follow; fields.push(fc); }
                 }
                 if (fields.length > 0) clean.fields = fields;
@@ -3908,48 +4013,154 @@
         }
         return list;
     }
+    function normalizeAmbientEntries(raw) {
+        var entries = null;
+        if (Object.prototype.toString.call(raw) === '[object Array]') {
+            entries = raw; // legacy pre-envelope save
+        } else if (isPlainSaveObject(raw)) {
+            if (raw.version !== AMBIENT_SAVE_VERSION) {
+                if (raw.version != null) {
+                    console.warn('[ParticleCore] Unsupported ambient ' +
+                        'emitter save version "' + raw.version +
+                        '"; restore skipped.');
+                }
+                return null;
+            }
+            entries = raw.emitters;
+        }
+        if (!entries ||
+                Object.prototype.toString.call(entries) !== '[object Array]') {
+            return null;
+        }
+        var out = [];
+        var limit = Math.min(entries.length, MAX_AMBIENT_EMITTERS);
+        for (var i = 0; i < limit; i++) {
+            var entry = entries[i];
+            if (!isPlainSaveObject(entry) ||
+                    !isPlainSaveObject(entry.config)) {
+                console.warn('[ParticleCore] Malformed ambient ' +
+                    'emitter save entry; entry skipped.');
+                continue;
+            }
+            var cfg = sanitizeForSave(entry.config, 0,
+                {nodes: MAX_AMBIENT_CONFIG_NODES});
+            if (!cfg || cfg.persistAmbient === false) continue;
+            var preset = typeof entry.preset === 'string' &&
+                entry.preset.length <= 128 ? entry.preset : null;
+            var tag = typeof entry.tag === 'string' &&
+                entry.tag.length <= 128 ? entry.tag :
+                (typeof cfg.tag === 'string' ? cfg.tag : null);
+            if (ambientEmitterOwnedElsewhere(tag)) continue;
+            if (preset && !hasPreset(preset)) {
+                console.warn('[ParticleCore] Unknown ambient preset "' +
+                    preset + '"; restore skipped.');
+                continue;
+            }
+            var mapId = entry.mapId != null &&
+                isFinite(Number(entry.mapId)) ?
+                Math.floor(Number(entry.mapId)) : null;
+            out.push({config: cfg, preset: preset, tag: tag,
+                mapId: mapId});
+        }
+        return out;
+    }
     function restorePendingAmbientEmitters(scene) {
-        if (!_pendingAmbientEmitters || _pendingAmbientEmitters.length === 0) {
+        if (!_pendingAmbientEmitters ||
+                !_pendingAmbientEmitters.entries ||
+                _pendingAmbientEmitters.entries.length === 0) {
             _pendingAmbientEmitters = null;
             return;
         }
         if (!scene || isBattleSceneNow()) return;
-        var isMap = (typeof Scene_Map === 'function' && scene instanceof Scene_Map) ||
-            !!(scene._spriteset && scene._spriteset._tilemap);
-        if (!isMap) return;
-        var pending = _pendingAmbientEmitters;
+        var targetClass = _pendingAmbientEmitters.sceneClass;
+        if (targetClass) {
+            if (scene.constructor !== targetClass) return;
+        } else if (!isMapSceneSafe(scene)) {
+            return;
+        }
+        var pending = _pendingAmbientEmitters.entries;
         _pendingAmbientEmitters = null;
         var mapId = currentMapIdSafe();
+        // An autorun/map system may already have restarted the same
+        // tagged emitter before this first update; restore only the
+        // captured surplus per tag instead of duplicating it.
+        var existingByTag = Object.create(null);
+        for (var e = 0; e < _activeEmitters.length; e++) {
+            var active = _activeEmitters[e];
+            var activeTag = active && active.config ?
+                active.config.tag : null;
+            if (active && active.active && activeTag) {
+                existingByTag[activeTag] =
+                    (existingByTag[activeTag] || 0) + 1;
+            }
+        }
         for (var i = 0; i < pending.length; i++) {
             var entry = pending[i];
-            if (!entry || !entry.config) continue;
-            if (entry.mapId != null && mapId != null && entry.mapId !== mapId) continue;
+            if (entry.mapId != null && mapId != null &&
+                    entry.mapId !== mapId && isMapSceneSafe(scene)) {
+                continue;
+            }
+            if (entry.tag && existingByTag[entry.tag] > 0) {
+                existingByTag[entry.tag]--;
+                continue;
+            }
             var cfg = entry.config;
-            // Deterministic re-seed: same tag+map+index every load.
+            if (cfg.follow && typeof cfg.follow === 'object' &&
+                    cfg.follow.eventId != null) {
+                var ev = (typeof $gameMap !== 'undefined' && $gameMap &&
+                    $gameMap.event) ? $gameMap.event(cfg.follow.eventId) :
+                    null;
+                if (!ev) {
+                    console.warn('[ParticleCore] Ambient emitter ' +
+                        'follow event ' + cfg.follow.eventId +
+                        ' not on map; restore skipped.');
+                    continue;
+                }
+                cfg.follow = ev;
+            }
             if (cfg.seed == null) {
                 cfg.seed = hashSeed(String(entry.tag || entry.preset || 'ambient') +
                     '|' + mapId + '|' + i);
             }
-            createEmitter(cfg, {x: cfg.x, y: cfg.y, tag: entry.tag || cfg.tag});
+            createEmitter(cfg, {x: cfg.x, y: cfg.y,
+                tag: entry.tag || cfg.tag});
         }
     }
     if (typeof DataManager !== 'undefined' && DataManager.makeSaveContents) {
         var _PC_makeSaveContents = DataManager.makeSaveContents;
         DataManager.makeSaveContents = function() {
             var contents = _PC_makeSaveContents.call(this);
-            var list = captureAmbientEmitters();
-            if (list.length === 0 && _ambientEmitterStack.length > 0) {
-                list = _ambientEmitterStack[_ambientEmitterStack.length - 1].data;
+            var list;
+            if (!isMapSceneSafe(SceneManager._scene) &&
+                    _ambientEmitterStack.length > 0) {
+                // Saving from a pushed menu: the map snapshot under
+                // the menu is the ambient state to resume, not any
+                // menu-local emitters.
+                list = _ambientEmitterStack[
+                    _ambientEmitterStack.length - 1].data;
+            } else {
+                list = captureAmbientEmitters();
+                if (list.length === 0 &&
+                        _ambientEmitterStack.length > 0) {
+                    list = _ambientEmitterStack[
+                        _ambientEmitterStack.length - 1].data;
+                }
             }
-            contents.particleCoreAmbientEmitters = list;
+            contents.particleCoreAmbientEmitters = {
+                version: AMBIENT_SAVE_VERSION,
+                emitters: list
+            };
             return contents;
         };
         var _PC_extractSaveContents = DataManager.extractSaveContents;
         DataManager.extractSaveContents = function(contents) {
             _PC_extractSaveContents.call(this, contents);
             _ambientEmitterStack = [];
-            _pendingAmbientEmitters = contents
-                ? contents.particleCoreAmbientEmitters : null;
+            clearAllParticlesAndEmitters();
+            var entries = normalizeAmbientEntries(contents ?
+                contents.particleCoreAmbientEmitters : null);
+            _pendingAmbientEmitters = entries && entries.length > 0 ?
+                {entries: entries, sceneClass: null} : null;
         };
     }
 
@@ -3963,10 +4174,23 @@
         var top = _ambientEmitterInPush ? null
             : _ambientEmitterStack[_ambientEmitterStack.length - 1];
         if (top && top.sceneClass === sceneClass && top.mapId === currentMapIdSafe()) {
-            _pendingAmbientEmitters = top.data;
+            _pendingAmbientEmitters = {entries: top.data,
+                sceneClass: top.sceneClass};
             _ambientEmitterStack.pop();
         } else if (top) {
             _ambientEmitterStack = [];
+            _pendingAmbientEmitters = null;
+        } else if (!_ambientEmitterInPush && sceneClass &&
+                ((typeof Scene_Title === 'function' &&
+                    sceneClass === Scene_Title) ||
+                 (typeof Scene_Boot === 'function' &&
+                    sceneClass === Scene_Boot) ||
+                 (typeof Scene_Gameover === 'function' &&
+                    sceneClass === Scene_Gameover))) {
+            // Load-to-map keeps its pending restore; abandoning to
+            // title/boot/gameover drops it instead of resurrecting
+            // ambient state in a later unrelated game.
+            _pendingAmbientEmitters = null;
         }
         clearAllParticlesAndEmitters();
         _SceneManager_goto.call(this, sceneClass);
@@ -3979,6 +4203,9 @@
             mapId: currentMapIdSafe(),
             data: captureAmbientEmitters()
         });
+        while (_ambientEmitterStack.length > MAX_AMBIENT_STACK) {
+            _ambientEmitterStack.shift();
+        }
         clearAllParticlesAndEmitters();
         _ambientEmitterInPush = true;
         _SceneManager_push.call(this, sceneClass);

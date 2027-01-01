@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.9.6 Battle UI: TP gauge, integrated actor plates, boss HP gauge, announcement banner, combo counter, diamond action menu, hover tooltips, and ally highlight/dimming.
+ * @plugindesc v1.9.8 Battle UI: TP gauge, integrated actor plates, boss HP gauge, announcement banner, combo counter, diamond action menu, hover tooltips, and ally highlight/dimming.
  * @author
  *
  * @param Ally Ready SE
@@ -52,6 +52,11 @@
  * when present, otherwise the normal portrait remains.
  * Boss HP reveal duration/SE are top-of-code vars
  * BOSS_HP_REVEAL_SECONDS and BOSS_HP_REVEAL_SE.
+ * Layout is authored at 960x540 and derived from the active
+ * Graphics size (see battleLayout): top gauges center, party
+ * plates anchor bottom-left, the diamond menu anchors
+ * bottom-right, and every component repositions (the TP gauge
+ * rebuilds) only when the active size changes.
  * The announcement banner shows "choose target" for the full duration of
  * party target selection. Pairs with BattleSubMenu.js and requires
  * BattleEngine.js. Requires DoctrineCore.js loaded before it;
@@ -88,12 +93,27 @@
     // ================================================================
     // Customization — Layout, Dimensions, Offsets, Colors & Effects
     // ================================================================
+    // N56: layout derives from the active Graphics size, never
+    // from a size captured at plugin load. BattleUI loads before
+    // CustomResolution in plugins.js, so at load time Graphics
+    // still holds the MV default (816x624); CustomResolution
+    // applies its target in SceneManager.initGraphics, before
+    // any battle scene constructs HUD components. Every HUD
+    // component therefore reads the live size through the
+    // cached battleLayout() derivation below (defined after
+    // the geometry constants it consumes) and repositions or
+    // rebuilds only when that size actually changes.
+    // AUTHORED_W/H is the 960x540 space every constant in this
+    // file was tuned in; derivation reproduces it exactly.
+    var AUTHORED_W = 960;
+    var AUTHORED_H = 540;
+
     function screenWidth() {
-        return Graphics.width || 960;
+        return Graphics.width || AUTHORED_W;
     }
 
     function screenHeight() {
-        return Graphics.height || 540;
+        return Graphics.height || AUTHORED_H;
     }
     var BATTLE_SPRITE_DIR = 'img/battleui/';
     var SHARED_SPRITE_DIR = 'img/shared/';
@@ -110,8 +130,19 @@
         pan: 0
     };
 
-    // Top HUD layout (960x540 base)
-    var TP_X = 72,   TP_Y = 8,   TP_W = 816, TP_H = 24;
+    // Top HUD layout (960x540 authored base). TP_Y/TP_H only
+    // anchor the announcement row below the TP/boss stack.
+    // The TP bar is procedural, so its width derives from the
+    // active size up to the authored maximum (880 = 960 - 80,
+    // 40px side margins); it is redrawn at the derived width,
+    // never stretched (S23). The boss gauge is an authored
+    // 816x15 sprite pair and always renders native (S23),
+    // centered; below 816px screen width its ends crop
+    // symmetrically instead of scaling.
+    var TP_Y = 8,   TP_H = 24;
+    var TP_BAR_MAX_W = 880;
+    var TP_SIDE_MARGIN = 40;
+    var BOSS_BAR_W = 816;
 
     var ANN_SLICE_H        = 32;
     var ANN_LEFT_W         = 10;
@@ -154,10 +185,14 @@
     // rearrangement screenshot (Attack top, Magic left, Special
     // right, Items bottom). Actions retain their original places
     // on the compass cardinals; the compass is a layer behind
-    // them and the long needle is a layer above them. With the
-    // shipped params the ring center is 700,437 with radii
-    // 64x56: Attack anchor 700,381, Magic 636,437, Special
-    // 764,437, Items 700,493.
+    // them and the long needle is a layer above them. The
+    // params plus offsets name the ring center in authored
+    // 960x540 space: shipped 480+240, 450-13 = 720,437 with
+    // radii 64x56 (Attack anchor 720,381, Magic 656,437,
+    // Special 784,437, Items 720,493). battleLayout re-anchors
+    // that center to the active screen's bottom-right corner,
+    // preserving its authored distances from the right and
+    // bottom edges (240 and 103) at any other size.
     var DIAMOND_CENTER_X = Number(params['Diamond Center X'] || 480);
     var DIAMOND_CENTER_Y = Number(params['Diamond Center Y'] || 450);
     var DIAMOND_RADIUS_X = Number(params['Diamond Radius X'] || 64);
@@ -267,6 +302,104 @@
         PARTY_ROW_CONTENT_H + 4;
     var PARTY_ACTIVE_SLIDE_X = 18;
     var PARTY_ACTIVE_SLIDE_FRAMES = 16;
+
+    // ================================================================
+    // N56 active-size layout derivation (C1/C2/C3).
+    //
+    // One cached scalar record, recomputed only when the live
+    // Graphics size differs from the cached key; the steady
+    // state is two scalar reads and two compares per caller,
+    // no allocation. Components compare their applied fields
+    // against the record and reposition/rebuild only on a
+    // change, so a mid-battle size change (CustomResolution
+    // re-apply, another plugin resizing Graphics) settles in
+    // one frame and then costs nothing.
+    //
+    // Anchoring rules, all exact at the authored 960x540:
+    // - TP bar: centered, width = min(880, w - 80) so the
+    //   authored 40px side margins hold on narrower screens
+    //   and the bar stops growing past its authored width on
+    //   wider ones (keeping its +64px relationship to the
+    //   native 816px boss gauge).
+    // - Boss gauge: native 816px sprite, centered (x may go
+    //   negative below 816px wide: symmetric crop, no stretch).
+    // - Announcement: centered; max width capped to w - 16 so
+    //   the banner never clips on narrow screens.
+    // - Combo counter: right-anchored (w - 30), top row fixed.
+    // - Party plates: left edge fixed at PARTY_X, bottom edge
+    //   anchored 6px above the active height. Plate count and
+    //   row geometry are size-independent (max 3 heroes).
+    // - Diamond menu: center keeps its authored distances
+    //   from the right/bottom edges, then clamps so the full
+    //   ring (node labels included) stays on screen at small
+    //   sizes; the clamp is inactive at 960x540 and 816x624.
+    // ================================================================
+    var _layout = {
+        w: 0, h: 0,
+        tpW: TP_BAR_MAX_W, tpX: TP_SIDE_MARGIN,
+        bossX: 72, centerX: 480, annMaxW: ANN_MAX_W,
+        comboX: 930, partyY: 307,
+        diamondCx: 720, diamondCy: 437
+    };
+
+    function battleLayout() {
+        var w = screenWidth();
+        var h = screenHeight();
+        if (w === _layout.w && h === _layout.h) return _layout;
+        _layout.w = w;
+        _layout.h = h;
+
+        _layout.tpW = Math.min(TP_BAR_MAX_W,
+            Math.max(120, w - TP_SIDE_MARGIN * 2));
+        _layout.tpX = Math.max(0,
+            Math.floor((w - _layout.tpW) / 2));
+        _layout.bossX = Math.floor((w - BOSS_BAR_W) / 2);
+        _layout.centerX = Math.floor(w / 2);
+        _layout.annMaxW = Math.min(ANN_MAX_W, Math.max(
+            ANN_LEFT_W + ANN_MIN_MID_W + ANN_RIGHT_W, w - 16));
+        _layout.comboX = w - 30;
+        _layout.partyY = Math.max(0, h - PARTY_H - 6);
+
+        // Authored center distances from the right/bottom
+        // edges, preserved at the active size.
+        var cx = w - (AUTHORED_W -
+            (DIAMOND_CENTER_X + DIAMOND_OFFSET_X));
+        var cy = h - (AUTHORED_H -
+            (DIAMOND_CENTER_Y + DIAMOND_OFFSET_Y));
+        // Ring extents: label body is at most 3 tiles + border
+        // past the icon half-width (equalized node lengths for
+        // the four fixed labels); bottom extent includes the
+        // escape hint below the Items node. 4px pad matches
+        // the node hit pad.
+        var sideExtent = DIAMOND_RADIUS_X + ACTION_SPRITE_H / 2 +
+            3 * ACTION_BODY_W + ACTION_BORDER_W + 4;
+        var topExtent = DIAMOND_RADIUS_Y + ACTION_SPRITE_H / 2 + 4;
+        var bottomExtent = DIAMOND_RADIUS_Y +
+            ESCAPE_HINT_OFFSET_Y + ESCAPE_HINT_H + 4;
+        _layout.diamondCx = w < sideExtent * 2
+            ? Math.floor(w / 2)
+            : Math.max(sideExtent, Math.min(w - sideExtent, cx));
+        _layout.diamondCy = h < topExtent + bottomExtent
+            ? Math.floor(h / 2)
+            : Math.max(topExtent,
+                Math.min(h - bottomExtent, cy));
+        return _layout;
+    }
+
+    // Diagnostic surface (playtest console: BattleHUDLayout()).
+    // Returns the live cache record; read-only by convention.
+    window.BattleHUDLayout = battleLayout;
+
+    // Release a bitmap solely owned by the caller (layout
+    // rebuild replacement). MV Bitmap has no dispose();
+    // destroying the PIXI base texture releases the GPU
+    // upload. Never call on shared/handed-out bitmaps.
+    function disposeOwnedBitmap(bmp) {
+        if (bmp && bmp._baseTexture &&
+                typeof bmp._baseTexture.destroy === 'function') {
+            bmp._baseTexture.destroy();
+        }
+    }
 
     var HUD_REVEAL_FADE_SPEED = 12;
     var _hudRevealAlpha = 0;
@@ -827,15 +960,16 @@
     window.BattleHUDActionSpeedPalettes = ACTION_SPEED_PALETTES;
 
     // ================================================================
-    // Window_TPGauge - fully rendered 880x11 gauge, wider than the
-    // 816px boss HP bar and thinner than its height (15px), same
-    // top-center position. Drawn in the shared gauge language
-    // (skewed polygon, #262b44 track, banded fill, #5c3021 outline)
-    // with a premium gold palette, segment diamonds, specular line
+    // Window_TPGauge - fully rendered gauge, 880x11 at the
+    // authored 960x540 (wider than the 816px boss HP bar and
+    // thinner than its height (15px), same top-center
+    // position), narrower on narrower screens per battleLayout.
+    // Drawn in the shared gauge language (skewed polygon,
+    // #262b44 track, banded fill, #5c3021 outline) with a
+    // premium gold palette, segment diamonds, specular line
     // and procedural shimmer marking TP as a special resource.
     // No tp_empty / tp_full / flowshader sprite dependency.
     // ================================================================
-    var TP_BAR_W = 880;
     var TP_BAR_H = 11;
     var TP_TOP_MARGIN = 4;
     var TP_PALETTE = DoctrineCore.gauge.palettes.tp;
@@ -846,21 +980,17 @@
     Window_TPGauge.prototype.constructor = Window_TPGauge;
 
     Window_TPGauge.prototype.initialize = function() {
-        var x = Math.floor((screenWidth() - TP_BAR_W) / 2);
-        Window_Base.prototype.initialize.call(this, x, TP_TOP_MARGIN, TP_BAR_W, TP_BAR_H);
+        var layout = battleLayout();
+        this._barW = layout.tpW;
+        Window_Base.prototype.initialize.call(this, layout.tpX,
+            TP_TOP_MARGIN, layout.tpW, TP_BAR_H);
         this.padding = 0;
         this.opacity = 0;
         this.backOpacity = 0;
         this.contentsOpacity = 255;
         this.openness = 255;
         this.visible = true;
-
-        if (this._windowBackSprite)   this._windowBackSprite.visible   = false;
-        if (this._windowFrameSprite)  this._windowFrameSprite.visible  = false;
-        if (this._windowContentsSprite) {
-            this._windowContentsSprite.visible = true;
-            this._windowContentsSprite.alpha = 1;
-        }
+        this._hideWindowChrome();
 
         this._lastTp = -1;
         this._lastSegmentLevel = 0;
@@ -889,7 +1019,7 @@
         this._lastSparkFrame = -2;
         this._fillWidth = 0;
 
-        this._gaugeSprite = new Sprite(new Bitmap(TP_BAR_W, TP_BAR_H));
+        this._gaugeSprite = new Sprite();
         this._gaugeSprite.x = 0;
         this._gaugeSprite.y = 0;
         this.addChild(this._gaugeSprite);
@@ -898,31 +1028,14 @@
         // former rgba pulse value; frame width carries the
         // completed-segment span (its right edge sits under the
         // segment divider drawn in the top layer).
-        var pulseBmp = new Bitmap(TP_BAR_W, TP_BAR_H);
-        pulseBmp.fillRect(0, 0, TP_BAR_W, TP_BAR_H, '#fef4e2');
-        this._pulseSprite = new Sprite(pulseBmp);
+        this._pulseSprite = new Sprite();
         this._pulseSprite.visible = false;
         this.addChild(this._pulseSprite);
 
         // Shimmer: pre-rendered diagonal band pattern one period
         // wider than the bar; the sprite translates by the
         // bucketed shimmer phase instead of redrawing bands.
-        var shimmerBmp = new Bitmap(TP_BAR_W + 72, TP_BAR_H);
-        var sctx = shimmerBmp._context;
-        sctx.save();
-        sctx.fillStyle = 'rgba(244,244,244,0.16)';
-        for (var sx0 = 0; sx0 < TP_BAR_W + 72; sx0 += 72) {
-            sctx.beginPath();
-            sctx.moveTo(sx0, TP_BAR_H);
-            sctx.lineTo(sx0 + 10, 0);
-            sctx.lineTo(sx0 + 26, 0);
-            sctx.lineTo(sx0 + 16, TP_BAR_H);
-            sctx.closePath();
-            sctx.fill();
-        }
-        sctx.restore();
-        shimmerBmp._setDirty();
-        this._shimmerSprite = new Sprite(shimmerBmp);
+        this._shimmerSprite = new Sprite();
         this._shimmerSprite.x = -72;
         this._shimmerSprite.visible = false;
         this.addChild(this._shimmerSprite);
@@ -941,9 +1054,9 @@
         // Static top layer: specular line, dividers, diamonds,
         // outlines -- above pulse/shimmer exactly as the former
         // single-canvas draw order.
-        this._gaugeTopSprite = new Sprite(
-            new Bitmap(TP_BAR_W, TP_BAR_H));
+        this._gaugeTopSprite = new Sprite();
         this.addChild(this._gaugeTopSprite);
+        this._buildBarBitmaps(this._barW);
 
         // Segment-complete sparks on their own small overlay,
         // redrawn only while the 20f animation runs.
@@ -957,6 +1070,85 @@
         this._drawGauge(true);
     };
 
+    Window_TPGauge.prototype._hideWindowChrome = function() {
+        if (this._windowBackSprite)   this._windowBackSprite.visible   = false;
+        if (this._windowFrameSprite)  this._windowFrameSprite.visible  = false;
+        if (this._windowContentsSprite) {
+            this._windowContentsSprite.visible = true;
+            this._windowContentsSprite.alpha = 1;
+        }
+    };
+
+    // (Re)build the four width-dependent bitmaps at barW.
+    // Runs at construction and on active-size change only;
+    // replaced bitmaps are solely owned here, so their GPU
+    // uploads are released (C5). The pulse frame is reset to
+    // the full bitmap: _drawGauge re-frames it to the
+    // completed-segment span on the same frame via the dirty
+    // fields _syncLayout resets.
+    Window_TPGauge.prototype._buildBarBitmaps = function(barW) {
+        var oldGauge = this._gaugeSprite.bitmap;
+        var oldPulse = this._pulseSprite.bitmap;
+        var oldShimmer = this._shimmerSprite.bitmap;
+        var oldTop = this._gaugeTopSprite.bitmap;
+
+        this._gaugeSprite.bitmap = new Bitmap(barW, TP_BAR_H);
+
+        var pulseBmp = new Bitmap(barW, TP_BAR_H);
+        pulseBmp.fillRect(0, 0, barW, TP_BAR_H, '#fef4e2');
+        this._pulseSprite.bitmap = pulseBmp;
+        this._pulseSprite.setFrame(0, 0, barW, TP_BAR_H);
+
+        var shimmerBmp = new Bitmap(barW + 72, TP_BAR_H);
+        var sctx = shimmerBmp._context;
+        sctx.save();
+        sctx.fillStyle = 'rgba(244,244,244,0.16)';
+        for (var sx0 = 0; sx0 < barW + 72; sx0 += 72) {
+            sctx.beginPath();
+            sctx.moveTo(sx0, TP_BAR_H);
+            sctx.lineTo(sx0 + 10, 0);
+            sctx.lineTo(sx0 + 26, 0);
+            sctx.lineTo(sx0 + 16, TP_BAR_H);
+            sctx.closePath();
+            sctx.fill();
+        }
+        sctx.restore();
+        shimmerBmp._setDirty();
+        this._shimmerSprite.bitmap = shimmerBmp;
+
+        this._gaugeTopSprite.bitmap = new Bitmap(barW, TP_BAR_H);
+
+        disposeOwnedBitmap(oldGauge);
+        disposeOwnedBitmap(oldPulse);
+        disposeOwnedBitmap(oldShimmer);
+        disposeOwnedBitmap(oldTop);
+    };
+
+    // N56: apply the active-size layout. Steady state is one
+    // scalar compare; a width change rebuilds bitmaps and
+    // resets every draw-dirty field so base/top/mask/pulse/
+    // shimmer repaint at the new width on this frame. The
+    // window width setter refreshes window parts, so chrome
+    // hiding is reapplied after it.
+    Window_TPGauge.prototype._syncLayout = function(layout) {
+        if (layout.tpW !== this._barW) {
+            this._barW = layout.tpW;
+            this.width = layout.tpW;
+            this._hideWindowChrome();
+            this._buildBarBitmaps(layout.tpW);
+            this._baseFillW = -1;
+            this._baseTrailW = -1;
+            this._topFillW = -1;
+            this._topSegLevel = -1;
+            this._maskFillW = -1;
+            this._lastPhaseBucket = -1;
+            this._phaseSegLevel = -1;
+            this._lastSparkFrame = -2;
+        }
+        if (this.x !== layout.tpX) this.x = layout.tpX;
+        if (this.y !== TP_TOP_MARGIN) this.y = TP_TOP_MARGIN;
+    };
+
     Window_TPGauge.prototype.update = function() {
         Window_Base.prototype.update.call(this);
         if (this.alpha !== 1) this.alpha = 1;
@@ -968,6 +1160,11 @@
         if (this.contentsOpacity !== hudAlpha) {
             this.contentsOpacity = hudAlpha;
         }
+        // Layout sync runs even while hidden so a size change
+        // during the intro reveal is already settled when the
+        // gauge fades in; steady state is scalar compares.
+        var layout = battleLayout();
+        this._syncLayout(layout);
         if (!this.visible) return;
 
         var partyTp = requireBattlePresentationSelector().partyTp();
@@ -1017,10 +1214,8 @@
             var t = this._animFrame / this._animDuration;
             shakeX = Math.sin(this._animFrame * 0.7) * 3 * (1 - t);
         }
-        var gaugeX = Math.floor((screenWidth() - TP_BAR_W) / 2) +
-            shakeX;
+        var gaugeX = layout.tpX + shakeX;
         if (this.x !== gaugeX) this.x = gaugeX;
-        if (this.y !== TP_TOP_MARGIN) this.y = TP_TOP_MARGIN;
 
         this._drawGauge(false);
     };
@@ -1067,8 +1262,9 @@
     // _pulseFrame/_shimmerX samples.
     Window_TPGauge.prototype._drawGauge = function(force) {
         if (!this._gaugeSprite || !this._gaugeSprite.bitmap) return;
-        var fillW = Math.floor((TP_BAR_W - 5) * this._displayRatio);
-        var trailW = Math.floor((TP_BAR_W - 5) * this._trailRatio);
+        var barW = this._barW;
+        var fillW = Math.floor((barW - 5) * this._displayRatio);
+        var trailW = Math.floor((barW - 5) * this._trailRatio);
         var segLevel = this._lastSegmentLevel;
         this._fillWidth = fillW;
 
@@ -1111,7 +1307,7 @@
                     (Math.sin(this._pulseFrame * 0.09) + 1) * 0.5;
                 this._pulseSprite.alpha = pulse;
                 this._pulseSprite.setFrame(0, 0,
-                    Math.floor((TP_BAR_W / 3) * segLevel), TP_BAR_H);
+                    Math.floor((barW / 3) * segLevel), TP_BAR_H);
             }
             if (shimmerVisible) {
                 this._shimmerSprite.x = -72 + this._shimmerX;
@@ -1137,21 +1333,22 @@
     };
 
     Window_TPGauge.prototype._drawGaugeBase = function(fillW, trailW) {
+        var barW = this._barW;
         var bmp = this._gaugeSprite.bitmap;
         var ctx = bmp._context;
         bmp.clear();
         ctx.save();
 
         // Track, identical treatment to hudGaugeBitmap empty state.
-        DoctrineCore.gauge.polygon(ctx, 0, 0, TP_BAR_W, TP_BAR_H, 4);
+        DoctrineCore.gauge.polygon(ctx, 0, 0, barW, TP_BAR_H, 4);
         ctx.fillStyle = '#262b44';
         ctx.fill();
         ctx.save();
         ctx.clip();
         ctx.fillStyle = 'rgba(92,48,33,0.55)';
-        ctx.fillRect(0, TP_BAR_H - 2, TP_BAR_W, 2);
+        ctx.fillRect(0, TP_BAR_H - 2, barW, 2);
         ctx.fillStyle = 'rgba(252,228,187,0.10)';
-        ctx.fillRect(0, 1, TP_BAR_W, 1);
+        ctx.fillRect(0, 1, barW, 1);
         ctx.restore();
 
         // Trail (recent loss) under the fill.
@@ -1160,9 +1357,9 @@
             ctx.save();
             ctx.clip();
             ctx.fillStyle = 'rgba(252,228,187,0.40)';
-            ctx.fillRect(0, 0, TP_BAR_W, TP_BAR_H);
+            ctx.fillRect(0, 0, barW, TP_BAR_H);
             ctx.fillStyle = 'rgba(120,36,8,0.45)';
-            ctx.fillRect(0, TP_BAR_H - Math.max(2, Math.floor(TP_BAR_H * 0.28)), TP_BAR_W, TP_BAR_H);
+            ctx.fillRect(0, TP_BAR_H - Math.max(2, Math.floor(TP_BAR_H * 0.28)), barW, TP_BAR_H);
             ctx.restore();
         }
 
@@ -1174,11 +1371,11 @@
             ctx.save();
             ctx.clip();
             ctx.fillStyle = TP_PALETTE[1];
-            ctx.fillRect(0, 0, TP_BAR_W, TP_BAR_H);
+            ctx.fillRect(0, 0, barW, TP_BAR_H);
             ctx.fillStyle = TP_PALETTE[0];
-            ctx.fillRect(0, 0, TP_BAR_W, Math.max(2, Math.floor(TP_BAR_H * 0.34)));
+            ctx.fillRect(0, 0, barW, Math.max(2, Math.floor(TP_BAR_H * 0.34)));
             ctx.fillStyle = TP_PALETTE[2];
-            ctx.fillRect(0, TP_BAR_H - Math.max(2, Math.floor(TP_BAR_H * 0.28)), TP_BAR_W, TP_BAR_H);
+            ctx.fillRect(0, TP_BAR_H - Math.max(2, Math.floor(TP_BAR_H * 0.28)), barW, TP_BAR_H);
             ctx.restore();
         }
 
@@ -1187,6 +1384,7 @@
     };
 
     Window_TPGauge.prototype._drawGaugeTop = function(fillW, segLevel) {
+        var barW = this._barW;
         var bmp = this._gaugeTopSprite.bitmap;
         var ctx = bmp._context;
         bmp.clear();
@@ -1207,7 +1405,7 @@
         // gold once that segment is complete, dark with gold edge
         // before, so state reads without color alone.
         for (var seg = 1; seg <= 2; seg++) {
-            var segX = Math.round((TP_BAR_W / 3) * seg);
+            var segX = Math.round((barW / 3) * seg);
             ctx.fillStyle = 'rgba(38,43,68,0.78)';
             ctx.fillRect(segX - 1, 1, 2, TP_BAR_H - 2);
             ctx.fillStyle = 'rgba(252,228,187,0.40)';
@@ -1216,15 +1414,15 @@
         }
         // End caps with terminal diamonds (left origin, right full).
         this._drawSegmentDiamond(ctx, 9, true);
-        this._drawSegmentDiamond(ctx, TP_BAR_W - 9, segLevel >= 3);
+        this._drawSegmentDiamond(ctx, barW - 9, segLevel >= 3);
 
         // Outline identical to the other gauges, plus a gold
         // pinstripe along the top edge for weight.
-        DoctrineCore.gauge.polygon(ctx, 0.5, 0.5, TP_BAR_W - 1, TP_BAR_H - 1, 4);
+        DoctrineCore.gauge.polygon(ctx, 0.5, 0.5, barW - 1, TP_BAR_H - 1, 4);
         ctx.strokeStyle = '#5c3021';
         ctx.lineWidth = 2;
         ctx.stroke();
-        DoctrineCore.gauge.polygon(ctx, 1.5, 1.5, TP_BAR_W - 3, TP_BAR_H - 3, 3);
+        DoctrineCore.gauge.polygon(ctx, 1.5, 1.5, barW - 3, TP_BAR_H - 3, 3);
         ctx.strokeStyle = 'rgba(38,43,68,0.9)';
         ctx.lineWidth = 1;
         ctx.stroke();
@@ -1232,7 +1430,7 @@
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(4.5, 1.5);
-        ctx.lineTo(TP_BAR_W - 1.5, 1.5);
+        ctx.lineTo(barW - 1.5, 1.5);
         ctx.stroke();
 
         ctx.restore();
@@ -1246,7 +1444,7 @@
             return;
         }
         var doneSeg = Math.max(1, Math.min(3, this._lastNewSegment)) - 1;
-        var sparkX = (TP_BAR_W / 3) * (doneSeg + 0.5);
+        var sparkX = (this._barW / 3) * (doneSeg + 0.5);
         spr.x = Math.round(sparkX - 48);
         spr.y = 0;
         var bmp = spr.bitmap;
@@ -1328,7 +1526,7 @@
 
     Sprite_BossHpGauge.prototype.initialize = function() {
         Sprite.prototype.initialize.call(this);
-        this.x = Math.floor((screenWidth() - 816) / 2);
+        this.x = battleLayout().bossX;
         this.y = TP_TOP_MARGIN + TP_BAR_H + 2;
         this.visible = false;
         this._boss = null;
@@ -1341,7 +1539,7 @@
         this._entranceFrame = 0;
         this._entranceSePlayed = false;
 
-        this._fallbackSprite = new Sprite(new Bitmap(816, 15));
+        this._fallbackSprite = new Sprite(new Bitmap(BOSS_BAR_W, 15));
         this._fallbackSprite.visible = false;
         this.addChild(this._fallbackSprite);
 
@@ -1356,7 +1554,7 @@
         this._fullSprite = new Sprite(BOSS_HP_FULL_BMP);
         this.addChild(this._fullSprite);
 
-        this._nameSprite = new Sprite(new Bitmap(220, 15));
+        this._nameSprite = new Sprite(new Bitmap(360, 15));
         this._nameSprite.visible = false;
         this.addChild(this._nameSprite);
         this._nameTextW = 0;
@@ -1370,7 +1568,7 @@
 
         // Dramatic-entrance overlay: center diamond flash, hairline,
         // fill-sweep leading edge. Cleared when the entrance ends.
-        this._entranceFxSprite = new Sprite(new Bitmap(816, 15));
+        this._entranceFxSprite = new Sprite(new Bitmap(BOSS_BAR_W, 15));
         this._entranceFxSprite.visible = false;
         this.addChild(this._entranceFxSprite);
     };
@@ -1400,9 +1598,9 @@
             bmp.textColor = '#f4f4f4';
             bmp.outlineColor = 'rgba(38,43,68,0.95)';
             bmp.outlineWidth = 3;
-            this._nameTextW = Math.min(220,
+            this._nameTextW = Math.min(360,
                 Math.ceil(bmp.measureTextWidth(name)));
-            bmp.drawText(name, 0, 0, 220, 15, 'center');
+            bmp.drawText(name, 0, 0, 360, 15, 'center');
             bmp._setDirty();
         }
         var numeric = bossFacts ? bossFacts.numericLabel : '';
@@ -1495,6 +1693,11 @@
         // is unchanged.
         if (!this.visible) this.visible = true;
         if (this.opacity !== hudAlpha) this.opacity = hudAlpha;
+        // N56: native-width gauge recenters on the active
+        // size; the name group below offsets from this.x, so
+        // sync before it is computed.
+        var bossX = battleLayout().bossX;
+        if (this.x !== bossX) this.x = bossX;
         var bossGaugeY = TP_TOP_MARGIN + TP_BAR_H + 2;
         if (this.y !== bossGaugeY) this.y = bossGaugeY;
 
@@ -1512,23 +1715,24 @@
             this._trailRatio -= (this._trailRatio - this._displayRatio) * 0.06;
         }
 
-        var clipW = Math.max(0, Math.min(816, Math.round(816 * frameEase)));
-        var clipLeft = Math.floor((816 - clipW) / 2);
+        var clipW = Math.max(0, Math.min(BOSS_BAR_W,
+            Math.round(BOSS_BAR_W * frameEase)));
+        var clipLeft = Math.floor((BOSS_BAR_W - clipW) / 2);
         var clipRight = clipLeft + clipW;
         this._emptySprite.x = clipLeft;
         this._emptySprite.setFrame(clipLeft, 0, clipW, 15);
         this._emptySprite.visible = clipW > 0;
         this._clipWidth = clipW;
-        var sweepW = Math.round(816 * sweepEase);
+        var sweepW = Math.round(BOSS_BAR_W * sweepEase);
         this._sweepWidth = sweepW;
-        var fillW = Math.floor(816 * this._displayRatio);
+        var fillW = Math.floor(BOSS_BAR_W * this._displayRatio);
         var fillRight = Math.min(fillW, clipRight, sweepW);
         if (fillRight > clipLeft) {
             this._fullSprite.x = clipLeft;
             this._fullSprite.setFrame(clipLeft, 0, fillRight - clipLeft, 15);
             this._fullSprite.visible = true;
         } else this._fullSprite.visible = false;
-        var trailW = Math.floor(816 * this._trailRatio);
+        var trailW = Math.floor(BOSS_BAR_W * this._trailRatio);
         var trailRight = Math.min(trailW, clipRight, sweepW);
         if (trailW > fillW && trailRight > clipLeft) {
             this._trailSprite.x = clipLeft;
@@ -1539,8 +1743,8 @@
         // failed to load (git-ignored asset not extracted), draw the
         // frame/fill directly so the gauge is never absent.
         var bitmapsReady = BOSS_HP_EMPTY_BMP && BOSS_HP_EMPTY_BMP.isReady() &&
-            BOSS_HP_EMPTY_BMP.width >= 816 && BOSS_HP_FULL_BMP &&
-            BOSS_HP_FULL_BMP.isReady() && BOSS_HP_FULL_BMP.width >= 816;
+            BOSS_HP_EMPTY_BMP.width >= BOSS_BAR_W && BOSS_HP_FULL_BMP &&
+            BOSS_HP_FULL_BMP.isReady() && BOSS_HP_FULL_BMP.width >= BOSS_BAR_W;
         if (!bitmapsReady && clipW > 0) {
             // Fallback canvas redraws only when its geometry
             // changes (entrance sweep / fill step), not per
@@ -1586,7 +1790,7 @@
                 this._numericTextW;
             var groupLeft = Math.round(bossSprite.x - groupW / 2);
             groupLeft = Math.max(4,
-                Math.min(screenWidth() - groupW - 4, groupLeft));
+                Math.min(battleLayout().w - groupW - 4, groupLeft));
             // Entrance slide is limited to the 1px clearance
             // above the settled name row so it never overlaps
             // the status row or action gauge while fading in.
@@ -1594,10 +1798,10 @@
                 BOSS_NAME_Y_OFFSET - this.y - (1 - nameEase));
             this._nameSprite.visible = nameEase > 0;
             this._nameSprite.opacity = Math.round(255 * nameEase);
-            // Name text is centered in its 220px bitmap; offset
+            // Name text is centered in its 360px bitmap; offset
             // so the measured text starts at the group left edge.
             this._nameSprite.x = Math.round(groupLeft - this.x -
-                (220 - this._nameTextW) / 2);
+                (360 - this._nameTextW) / 2);
             this._nameSprite.y = nameY;
             this._numericSprite.visible = nameEase > 0;
             this._numericSprite.opacity = Math.round(255 * nameEase);
@@ -1627,12 +1831,12 @@
         var ctx = bmp._context;
         bmp.clear();
         ctx.save();
-        var cx = 408;
+        var cx = BOSS_BAR_W / 2;
         var cy = 7.5;
         // Hairline shoots out from center ahead of the frame.
         var lineT = Math.min(1, ef / 18);
         var lineEase = DoctrineCore.motion.easeOutCubic(lineT);
-        var lineHalf = 408 * lineEase;
+        var lineHalf = (BOSS_BAR_W / 2) * lineEase;
         var lineAlpha = ef < 30 ? 0.85 : Math.max(0, 0.85 * (1 - (ef - 30) / 14));
         if (lineAlpha > 0) {
             ctx.fillStyle = 'rgba(254,242,221,' + lineAlpha.toFixed(3) + ')';
@@ -1657,7 +1861,7 @@
             }
         }
         // Bright leading edge on the fill sweep.
-        if (ef >= 24 && ef < 50 && sweepW > 0 && sweepW < 816) {
+        if (ef >= 24 && ef < 50 && sweepW > 0 && sweepW < BOSS_BAR_W) {
             var sweepAlpha = ef < 44 ? 0.95 : 0.95 * (1 - (ef - 44) / 6);
             ctx.fillStyle = 'rgba(254,244,226,' + sweepAlpha.toFixed(3) + ')';
             ctx.fillRect(sweepW - 1, 1, 2, 13);
@@ -1682,7 +1886,9 @@
         Sprite.prototype.initialize.call(this);
         this.anchor.x = 0.5;
         this.anchor.y = 0;
-        this.x = Math.floor(screenWidth() / 2);
+        var layout = battleLayout();
+        this.x = layout.centerX;
+        this._annMaxW = layout.annMaxW;
         this.y = ANN_TOP_Y - 5;
         this.opacity = 0;
         this.visible = false;
@@ -1777,11 +1983,11 @@
             return;
         }
 
-        var maxTextW = ANN_MAX_W - (ANN_LEFT_W + ANN_RIGHT_W) - ANN_PAD_X * 2;
+        var maxTextW = this._annMaxW - (ANN_LEFT_W + ANN_RIGHT_W) - ANN_PAD_X * 2;
         var displayText = DoctrineCore.text.truncate(actionText, 14, maxTextW);
         var textW = DoctrineCore.text.width(displayText, 14);
         var desiredW = ANN_LEFT_W + Math.max(ANN_MIN_MID_W, textW + ANN_PAD_X * 2) + ANN_RIGHT_W;
-        desiredW = Math.max(minW, Math.min(ANN_MAX_W, Math.round(desiredW)));
+        desiredW = Math.max(minW, Math.min(this._annMaxW, Math.round(desiredW)));
         if (displayText === this._renderedText &&
                 desiredW === this._renderedWidth) return;
 
@@ -1795,6 +2001,15 @@
 
     Sprite_AnnouncementBanner.prototype.update = function() {
         Sprite.prototype.update.call(this);
+        // N56: recenter on the active size; a changed width
+        // cap forces one text/slice refresh through the
+        // _lastAction gate below (null never equals a string).
+        var layout = battleLayout();
+        if (this.x !== layout.centerX) this.x = layout.centerX;
+        if (this._annMaxW !== layout.annMaxW) {
+            this._annMaxW = layout.annMaxW;
+            this._lastAction = null;
+        }
         var scene = (typeof SceneManager !== 'undefined') ? SceneManager._scene : null;
         var presentation = battlePresentation(scene);
         var ann = presentation.announcement;
@@ -1806,7 +2021,7 @@
             (partyChoosingTarget || (ann && ann.timer > 0 && ann.action)));
         var nextAction = partyChoosingTarget
             ? ANN_CHOOSE_TARGET_TEXT
-            : (shouldShow ? String(ann.action) : '');
+            : (shouldShow ? (ann.name ? String(ann.name) + ': ' + String(ann.action) : String(ann.action)) : '');
 
         // Refresh only when displayed text changes. The timer
         // decrements every frame and must not key layout/text
@@ -1854,7 +2069,7 @@
 
     Sprite_ComboFloating.prototype.initialize = function() {
         Sprite.prototype.initialize.call(this);
-        this.x = screenWidth() - 30;
+        this.x = battleLayout().comboX;
         this.y = COMBO_FLOAT_Y;
         this.visible = false;
         this._lastTotal = -1;
@@ -1905,6 +2120,10 @@
     };
 
     Sprite_ComboFloating.prototype.update = function() {
+        // N56: right anchor follows the active size in every
+        // branch (intro hold, fade-out, active).
+        var comboX = battleLayout().comboX;
+        if (this.x !== comboX) this.x = comboX;
         var scene = (typeof SceneManager !== 'undefined') ?
             SceneManager._scene : null;
         if (!battlePresentation(scene).introRevealDone) {
@@ -1962,7 +2181,6 @@
             popBoost = 0.20 * (this._popTimer / COMBO_POP_FRAMES);
         }
 
-        this.x = screenWidth() - 30;
         this.y = COMBO_FLOAT_Y + bobY;
         var activeScale = COMBO_FLOAT_SCALE + popBoost;
         for (var i = 0; i < this._digitSprites.length; i++) {
@@ -3009,8 +3227,8 @@
     Window_PartyStatus.prototype.constructor = Window_PartyStatus;
 
     Window_PartyStatus.prototype.initialize = function() {
-        var partyY = screenHeight() - PARTY_H - 6;
-        Window_Base.prototype.initialize.call(this, PARTY_X, partyY, PARTY_W, PARTY_H);
+        Window_Base.prototype.initialize.call(this, PARTY_X,
+            battleLayout().partyY, PARTY_W, PARTY_H);
         this.padding = 4;
         this.createContents();
         this.openness = 255;
@@ -3380,6 +3598,10 @@
 
     Window_PartyStatus.prototype.update = function() {
         Window_Base.prototype.update.call(this);
+        // N56: bottom anchor follows the active height; row
+        // geometry and the 3-hero cap are size-independent.
+        var partyY = battleLayout().partyY;
+        if (this.y !== partyY) this.y = partyY;
         if (this.opacity !== 0) this.opacity = 0;
         if (this.backOpacity !== 0) this.backOpacity = 0;
         if (this._windowBackSprite &&
@@ -4049,8 +4271,11 @@
     Window_BattleCommand.prototype.constructor = Window_BattleCommand;
 
     Window_BattleCommand.prototype.initialize = function() {
+        var layout = battleLayout();
+        this._layoutW = layout.w;
+        this._layoutH = layout.h;
         Window_Selectable.prototype.initialize.call(this, 0, 0,
-            screenWidth(), screenHeight());
+            layout.w, layout.h);
         this.padding = 0;
         this.opacity = 0;
         this.backOpacity = 0;
@@ -4089,8 +4314,11 @@
         this._nodesContainer.visible = false;
         this.addChild(this._nodesContainer);
 
-        var cx = DIAMOND_CENTER_X + DIAMOND_OFFSET_X;
-        var cy = DIAMOND_CENTER_Y + DIAMOND_OFFSET_Y;
+        // N56: center derives from the active size (authored
+        // bottom-right anchoring in battleLayout); radii are
+        // size-independent authored geometry.
+        var cx = layout.diamondCx;
+        var cy = layout.diamondCy;
         var rx = DIAMOND_RADIUS_X;
         var ry = DIAMOND_RADIUS_Y;
         this._diamondCenterX = cx;
@@ -4267,10 +4495,14 @@
         }
     };
 
-    // Original ring placement. No needle-driven radius floor
-    // and no screen clamp: configured center/radii are used
-    // verbatim so actions stay on the compass cardinals.
-    // Runs once at init: no per-frame cost (S24).
+    // Ring placement on the compass cardinals around the
+    // layout-derived center; radii are the configured authored
+    // values verbatim (no needle-driven radius floor). The
+    // small-screen clamp lives in battleLayout, not here.
+    // Runs at init and on active-size change only (S24):
+    // scalar writes, no allocation. Node x/y snap to the new
+    // bases; updateVisual re-derives them from _baseX/_baseY
+    // plus selection/float offsets on the next active frame.
     Window_BattleCommand.prototype._layoutDiamondMenu =
             function(cx, cy, rx, ry) {
         this._diamondCenterX = cx;
@@ -4283,20 +4515,45 @@
         this._compassSprite.y = cy;
         this._pointerSprite.x = cx;
         this._pointerSprite.y = cy;
-        var anchors = [
-            [cx, cy - ry, ry], [cx - rx, cy, rx],
-            [cx + rx, cy, rx], [cx, cy + ry, ry]
-        ];
-        for (var n = 0; n < this._nodes.length; n++) {
-            var node = this._nodes[n];
-            node._baseX = anchors[n][0];
-            node._baseY = anchors[n][1];
-            node.x = node._baseX;
-            node.y = node._baseY;
-            node._pointerRadius = anchors[n][2];
+        var nodes = this._nodes;
+        nodes[0]._baseX = cx;      nodes[0]._baseY = cy - ry;
+        nodes[1]._baseX = cx - rx; nodes[1]._baseY = cy;
+        nodes[2]._baseX = cx + rx; nodes[2]._baseY = cy;
+        nodes[3]._baseX = cx;      nodes[3]._baseY = cy + ry;
+        nodes[0]._pointerRadius = ry;
+        nodes[1]._pointerRadius = rx;
+        nodes[2]._pointerRadius = rx;
+        nodes[3]._pointerRadius = ry;
+        for (var n = 0; n < nodes.length; n++) {
+            nodes[n].x = nodes[n]._baseX;
+            nodes[n].y = nodes[n]._baseY;
         }
         this._escapeHintSpr.x = cx;
         this._escapeHintSpr.y = cy + ry + ESCAPE_HINT_OFFSET_Y;
+    };
+
+    // N56: follow active-size changes. Steady state is two
+    // scalar compares; on change the full-screen window
+    // resizes (move refreshes window parts, so chrome hiding
+    // is reapplied; contents are never drawn), the ring
+    // re-anchors, and any hover tooltip at the old geometry
+    // is dropped. Called from update (before the closed-menu
+    // early return) and open, so the menu is never shown at
+    // stale geometry.
+    Window_BattleCommand.prototype._syncLayout = function() {
+        var layout = battleLayout();
+        if (layout.w === this._layoutW &&
+                layout.h === this._layoutH) return;
+        this._layoutW = layout.w;
+        this._layoutH = layout.h;
+        this.move(0, 0, layout.w, layout.h);
+        if (this._windowBackSprite)   this._windowBackSprite.visible   = false;
+        if (this._windowFrameSprite)  this._windowFrameSprite.visible  = false;
+        if (this._windowCursorSprite) this._windowCursorSprite.visible = false;
+        this._layoutDiamondMenu(layout.diamondCx,
+            layout.diamondCy,
+            this._diamondRadiusX, this._diamondRadiusY);
+        this._resetHoverTooltip();
     };
 
     Window_BattleCommand.prototype._normalizeAngleDiff = function(target, current) {
@@ -4652,6 +4909,7 @@
     };
 
     Window_BattleCommand.prototype.open = function() {
+        this._syncLayout();
         this._refreshNodeStates();
         this._confirming = false;
         this._confirmTimer = 0;
@@ -4743,6 +5001,7 @@
     };
 
     Window_BattleCommand.prototype.update = function() {
+        this._syncLayout();
         if (this._windowBackSprite &&
                 this._windowBackSprite.visible) {
             this._windowBackSprite.visible = false;

@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.5.2 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.
+ * @plugindesc v2.5.3 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.
  * @help
  * ParticlePresets registers reusable ParticleCore presets and provides
  * start/stop handles for continuous effects.
@@ -1868,7 +1868,7 @@
                     if (boltOk[idx]) laserAudio(L, 125);
                 }
                 while (impacted < count &&
-                        pp.age >= impacted * interval + travel) {
+                        pp.age >= impacted * interval + travel + 1) {
                     var j = impacted;
                     impacted++;
                     if (boltOk[j]) laserSplash(L, 14, 1, pp.age);
@@ -2612,6 +2612,14 @@
         });
         if (conductor) handle.particles.push(conductor);
         handle.conductor = conductor;
+        if (!conductor) {
+            // Spawn refusal must not strand the sprite hidden:
+            // midpoint/arrival are lost, departure completes and
+            // the sprite is restored immediately.
+            handle.midpointFired = true;
+            teleportRestoreSprite(out._tpState);
+            laserWarn('teleport midpoint conductor dropped; sprite restored, arrival skipped.');
+        }
         // Combined cancel restores the sprite and kills both phases
         // plus the midpoint conductor under the shared unique tag.
         // Registered after the out phase so kill-guard iteration

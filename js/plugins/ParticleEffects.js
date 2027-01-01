@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.0.0 Phase 5 effects: God Rays & Spotlights, Swaying Foliage & Wind Drift, Pulse Vignette, and Swarm/Flock Physics.
+ * @plugindesc v1.1.0 Phase 5 effects: God Rays & Spotlights, Swaying Foliage & Wind Drift, Pulse Vignette, and Swarm/Flock Physics.
  * @author
  *
  * @help
@@ -658,8 +658,16 @@
     }
 
     // ================================================================
-    // M17/M24: ambient snapshot across scene push/pop and save/load
+    // M17/M24: ambient snapshot across scene push/pop and save/load.
+    // Versioned, bounded envelope; legacy unversioned saves read.
+    // Opts are whitelisted/finite; point and event targets keep
+    // their identity, function/other targets fail closed with a
+    // warning instead of silently retargeting to the player (C9).
+    // A27: owner=this module; cleanup=terminate/load/stopAll;
+    // caps=one instance per effect, 16 stack entries.
     // ================================================================
+    var AMBIENT_SAVE_VERSION = 1;
+    var MAX_AMBIENT_STACK = 16;
     var _ambientStack = [];
     var _pendingAmbient = null;
     var _suspendingAmbient = false;
@@ -670,72 +678,264 @@
             window.ParticleCore.killByTag(tag);
         }
     }
-
-    function serializableTarget(target) {
-        if (typeof target === 'string' || typeof target === 'number') return target;
-        return 'player';
-    }
-
-    function cloneOpts(opts) {
-        if (!opts) return {};
-        try {
-            return JSON.parse(JSON.stringify(opts));
-        } catch (e) {
-            return {};
+    function isPlainObject(value) {
+        if (!value || typeof value !== 'object') return false;
+        if (Object.prototype.toString.call(value) === '[object Array]') {
+            return false;
         }
+        var proto = Object.getPrototypeOf ? Object.getPrototypeOf(value) : null;
+        // Realm-tolerant plain check: a plain object's prototype is
+        // some realm's Object.prototype (itself proto-less); class
+        // instances sit one level deeper.
+        return proto === null ||
+            (proto && Object.getPrototypeOf(proto) === null);
     }
-
+    function cleanString(value, allowed) {
+        if (typeof value !== 'string' || value.length > 64) return null;
+        var text = value.replace(/^\s+|\s+$/g, '');
+        if (allowed && allowed.indexOf(text) < 0) return null;
+        return text || null;
+    }
+    function cleanNumber(value, min, max) {
+        if (value == null || value === '') return null;
+        var n = Number(value);
+        if (!isFinite(n)) return null;
+        return Math.max(min, Math.min(max, n));
+    }
+    function sanitizeOpts(opts, numericKeys, stringKeys) {
+        var out = {};
+        if (!isPlainObject(opts)) return out;
+        var i, key, value;
+        for (i = 0; i < numericKeys.length; i++) {
+            key = numericKeys[i];
+            value = cleanNumber(opts[key], -100000, 100000);
+            if (value != null) out[key] = value;
+        }
+        for (i = 0; i < stringKeys.length; i++) {
+            key = stringKeys[i];
+            var allowed = null;
+            if (key === 'layer') allowed = ['ground', 'world', 'overlay'];
+            else if (key === 'space') allowed = ['screen', 'world'];
+            else if (key === 'blend') {
+                allowed = ['normal', 'add', 'additive', 'multiply', 'screen'];
+            } else if (key === 'easing') {
+                allowed = ['linear', 'easeIn', 'easeOut', 'easeInOut'];
+            }
+            value = cleanString(opts[key], allowed);
+            if (value) out[key] = value;
+        }
+        if (Object.prototype.toString.call(opts.images) === '[object Array]') {
+            var images = [];
+            var limit = Math.min(opts.images.length, 8);
+            for (i = 0; i < limit; i++) {
+                value = cleanString(opts.images[i]);
+                if (value) images.push(value);
+            }
+            if (images.length > 0) out.images = images;
+        }
+        return out;
+    }
+    function serializableTarget(target) {
+        if (target === 'player') return 'player';
+        if (typeof target === 'number' && isFinite(target) && target > 0) {
+            return Math.floor(target);
+        }
+        if (target && typeof target === 'object') {
+            if (typeof $gamePlayer !== 'undefined' && target === $gamePlayer) {
+                return 'player';
+            }
+            var eventId = null;
+            if (typeof target.eventId === 'function') {
+                try { eventId = target.eventId(); } catch (e) { eventId = null; }
+            } else if (target._eventId != null) {
+                eventId = target._eventId;
+            } else if (target.eventId != null &&
+                    typeof target.eventId === 'number') {
+                eventId = target.eventId;
+            }
+            if (eventId != null && isFinite(Number(eventId)) &&
+                    Number(eventId) > 0) {
+                return {eventId: Math.floor(Number(eventId))};
+            }
+            if (target.x != null && target.y != null &&
+                    isFinite(Number(target.x)) &&
+                    isFinite(Number(target.y))) {
+                return {x: Number(target.x), y: Number(target.y)};
+            }
+        }
+        return {unsupported: true};
+    }
+    function restoreTarget(raw, effectName) {
+        if (raw === 'player') return 'player';
+        if (typeof raw === 'number' && isFinite(raw) && raw > 0) {
+            return Math.floor(raw);
+        }
+        if (isPlainObject(raw)) {
+            if (raw.eventId != null && isFinite(Number(raw.eventId)) &&
+                    Number(raw.eventId) > 0) {
+                return Math.floor(Number(raw.eventId));
+            }
+            if (raw.x != null && raw.y != null &&
+                    isFinite(Number(raw.x)) && isFinite(Number(raw.y))) {
+                return {x: Number(raw.x), y: Number(raw.y)};
+            }
+        }
+        console.warn('[ParticleEffects] Unsupported ' + effectName +
+            ' target in ambient snapshot; effect skipped.');
+        return null;
+    }
+    function currentMapId() {
+        return (typeof $gameMap !== 'undefined' && $gameMap && $gameMap.mapId)
+            ? $gameMap.mapId() : null;
+    }
     function captureAmbient() {
         return {
-            godRays: _rayState.active ? cloneOpts(_rayState.opts) : null,
+            version: AMBIENT_SAVE_VERSION,
+            mapId: currentMapId(),
+            godRays: _rayState.active ? sanitizeOpts(_rayState.opts,
+                ['x','y','vx','vy','rotation','life','scaleStart',
+                 'scaleEnd','opacityStart','opacityEnd','peakOpacity',
+                 'interval'],
+                ['image','layer','space','blend','easing']) : null,
             spotlight: _spotState.active
-                ? { target: serializableTarget(_spotState.target), opts: cloneOpts(_spotState.opts) } : null,
-            foliage: _foliageState.active ? cloneOpts(_foliageState.opts) : null,
-            vignette: _vigState.active ? cloneOpts(_vigState.opts) : null,
+                ? { target: serializableTarget(_spotState.target),
+                    opts: sanitizeOpts(_spotState.opts,
+                        ['interval','scale','pulseAmp','opacity',
+                         'opacityAmp','offsetX','offsetY','life'],
+                        ['image','layer','space','blend']) } : null,
+            foliage: _foliageState.active ? sanitizeOpts(_foliageState.opts,
+                ['windX','driftY','swayAmp','swayFreq','rotSpeed','life',
+                 'opacity','scaleStart','scaleEnd','interval','burstCount'],
+                ['image','layer','space','blend']) : null,
+            vignette: _vigState.active ? sanitizeOpts(_vigState.opts,
+                ['pulseSpeed','opacityMin','opacityMax','scaleMin',
+                 'scaleMax'],
+                ['image']) : null,
             swarm: _swarmState.active
-                ? { target: serializableTarget(_swarmState.target), opts: cloneOpts(_swarmState.opts) } : null
+                ? { target: serializableTarget(_swarmState.target),
+                    opts: sanitizeOpts(_swarmState.opts,
+                        ['count','orbitRadius','budget','life','maxSpeed',
+                         'cohesion','separation','separationDist',
+                         'alignment','targetPull','wander','scale',
+                         'opacity'],
+                        ['image','layer','space']) } : null
         };
     }
-
+    function normalizeAmbient(raw) {
+        if (!isPlainObject(raw)) return null;
+        if (raw.version != null && raw.version !== AMBIENT_SAVE_VERSION) {
+            console.warn('[ParticleEffects] Unsupported ambient ' +
+                'save version "' + raw.version + '"; restore skipped.');
+            return null;
+        }
+        // Re-run capture sanitizers over untrusted save data by
+        // shaping it like live state, without touching live state.
+        var data = {
+            version: AMBIENT_SAVE_VERSION,
+            mapId: raw.mapId != null && isFinite(Number(raw.mapId)) ?
+                Math.floor(Number(raw.mapId)) : null,
+            godRays: isPlainObject(raw.godRays) ? sanitizeOpts(raw.godRays,
+                ['x','y','vx','vy','rotation','life','scaleStart',
+                 'scaleEnd','opacityStart','opacityEnd','peakOpacity',
+                 'interval'],
+                ['image','layer','space','blend','easing']) : null,
+            spotlight: null,
+            foliage: isPlainObject(raw.foliage) ?
+                sanitizeOpts(raw.foliage,
+                    ['windX','driftY','swayAmp','swayFreq','rotSpeed',
+                     'life','opacity','scaleStart','scaleEnd','interval',
+                     'burstCount'],
+                    ['image','layer','space','blend']) : null,
+            vignette: isPlainObject(raw.vignette) ?
+                sanitizeOpts(raw.vignette,
+                    ['pulseSpeed','opacityMin','opacityMax','scaleMin',
+                     'scaleMax'],
+                    ['image']) : null,
+            swarm: null
+        };
+        if (isPlainObject(raw.spotlight)) {
+            data.spotlight = {
+                target: raw.spotlight.target,
+                opts: sanitizeOpts(raw.spotlight.opts,
+                    ['interval','scale','pulseAmp','opacity',
+                     'opacityAmp','offsetX','offsetY','life'],
+                    ['image','layer','space','blend'])
+            };
+        }
+        if (isPlainObject(raw.swarm)) {
+            data.swarm = {
+                target: raw.swarm.target,
+                opts: sanitizeOpts(raw.swarm.opts,
+                    ['count','orbitRadius','budget','life','maxSpeed',
+                     'cohesion','separation','separationDist','alignment',
+                     'targetPull','wander','scale','opacity'],
+                    ['image','layer','space'])
+            };
+        }
+        return data;
+    }
     function ambientIsActive(data) {
         return !!(data && (data.godRays || data.spotlight || data.foliage ||
             data.vignette || data.swarm));
     }
-
     function applyAmbient(data) {
         if (!ambientIsActive(data)) return;
         if (data.godRays) startGodRays(data.godRays);
-        if (data.spotlight) startSpotlight(data.spotlight.target, data.spotlight.opts);
+        if (data.spotlight) {
+            var spotTarget = restoreTarget(data.spotlight.target,
+                'spotlight');
+            if (spotTarget != null) {
+                startSpotlight(spotTarget, data.spotlight.opts);
+            }
+        }
         if (data.foliage) startWindFoliage(data.foliage);
         if (data.vignette) startVignette(data.vignette);
-        if (data.swarm) startSwarm(data.swarm.target, data.swarm.opts);
+        if (data.swarm) {
+            var swarmTarget = restoreTarget(data.swarm.target, 'swarm');
+            if (swarmTarget != null) {
+                startSwarm(swarmTarget, data.swarm.opts);
+            }
+        }
     }
-
     function syncAmbientSaveState() {
         if (_suspendingAmbient) return;
         if (typeof $gameSystem !== 'undefined' && $gameSystem) {
             $gameSystem._particleAmbientEffects = captureAmbient();
         }
     }
-
     function suspendAmbient() {
         _suspendingAmbient = true;
         stopAll();
         _suspendingAmbient = false;
     }
-
-    function currentMapId() {
-        return (typeof $gameMap !== 'undefined' && $gameMap && $gameMap.mapId)
-            ? $gameMap.mapId() : null;
+    function isMapScene(scene) {
+        return !!scene && ((typeof Scene_Map === 'function' &&
+            scene instanceof Scene_Map) ||
+            !!(scene._spriteset && scene._spriteset._tilemap));
+    }
+    function isDeferredScene(scene) {
+        if (!scene) return true;
+        var cls = scene.constructor;
+        return (typeof Scene_Boot === 'function' && cls === Scene_Boot) ||
+            (typeof Scene_Title === 'function' && cls === Scene_Title) ||
+            (typeof Scene_Load === 'function' && cls === Scene_Load) ||
+            (typeof Scene_Gameover === 'function' &&
+                cls === Scene_Gameover);
     }
 
     if (typeof DataManager !== 'undefined') {
         var _PE_makeSaveContents = DataManager.makeSaveContents;
         DataManager.makeSaveContents = function() {
             var contents = _PE_makeSaveContents.call(this);
-            var data = captureAmbient();
-            if (!ambientIsActive(data) && _ambientStack.length > 0) {
+            var data;
+            if (!isMapScene(SceneManager._scene) &&
+                    _ambientStack.length > 0) {
                 data = _ambientStack[_ambientStack.length - 1].data;
+            } else {
+                data = captureAmbient();
+                if (!ambientIsActive(data) && _ambientStack.length > 0) {
+                    data = _ambientStack[_ambientStack.length - 1].data;
+                }
             }
             contents.particleAmbientEffects = data;
             return contents;
@@ -744,7 +944,10 @@
         DataManager.extractSaveContents = function(contents) {
             _PE_extractSaveContents.call(this, contents);
             _ambientStack = [];
-            _pendingAmbient = contents ? contents.particleAmbientEffects : null;
+            suspendAmbient();
+            _pendingAmbient = normalizeAmbient(contents ?
+                contents.particleAmbientEffects : null);
+            if (!ambientIsActive(_pendingAmbient)) _pendingAmbient = null;
         };
     }
 
@@ -756,10 +959,14 @@
         Scene_Base.prototype.update = function() {
             _PE_update.call(this);
             if (SceneManager._scene === this) {
-                if (_pendingAmbient) {
+                if (_pendingAmbient && !isDeferredScene(this)) {
                     var pending = _pendingAmbient;
                     _pendingAmbient = null;
-                    applyAmbient(pending);
+                    if (!(pending.mapId != null && isMapScene(this) &&
+                            currentMapId() != null &&
+                            pending.mapId !== currentMapId())) {
+                        applyAmbient(pending);
+                    }
                 }
                 updateGodRays();
                 updateSpotlight();
@@ -789,6 +996,15 @@
             _ambientStack.pop();
         } else if (top) {
             _ambientStack = [];
+            _pendingAmbient = null;
+        } else if (sceneClass &&
+                ((typeof Scene_Title === 'function' &&
+                    sceneClass === Scene_Title) ||
+                 (typeof Scene_Boot === 'function' &&
+                    sceneClass === Scene_Boot) ||
+                 (typeof Scene_Gameover === 'function' &&
+                    sceneClass === Scene_Gameover))) {
+            _pendingAmbient = null;
         }
         suspendAmbient();
         _PE_goto.call(this, sceneClass);
@@ -801,6 +1017,9 @@
             mapId: currentMapId(),
             data: captureAmbient()
         });
+        while (_ambientStack.length > MAX_AMBIENT_STACK) {
+            _ambientStack.shift();
+        }
         suspendAmbient();
         _ambientInPush = true;
         _PE_push.call(this, sceneClass);

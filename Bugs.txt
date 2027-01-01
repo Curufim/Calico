@@ -3,10 +3,10 @@ CALICO - BUGS (UNRESOLVED)
 Split 2026-12-24 from Bugs.txt at pulled commit e26148e.
 Current unresolved issues only. Partial, design-held, conditional, and open entries retained here.
 Resolved, fixed, accepted/wontfix, and historical archive: bugs[FIXED].txt.
-Unresolved entries (29): C10, M9, M15, M17, M24, m1, m2, m4, m5, m6, m9, m16, m17, N8, N13, N49, N50, N52, N55, N56, N57, N58, N64, N72, N79, N84, N97, N98, N99.
+Reconciled 2027-01-01 against pushed head f51b55d, then OP commit 3b9f0d7 preserved. Fixed in code: M9 summon presentation, m1 announcement name, m2 silent tags, m5 pool steal, N52 boss name, N57 formation 4, N64 conductor refusal, N84 first bolt, M17/M24 particle persistence, m16 integer viewport/resize settle, N56 BattleUI active-resolution layout. OP decisions: C10 manual pre-release disable/delete; m17 Save/Config authored later; N55 max 3 heroes, fourth test-only and never displayed; N57 formation 5 manual. Remaining below: design-held/conditional/native-confirmation.
 
 C10. DevTools enabled with destructive defaults
-  STATUS: DESIGN-HELD 2026-12-21: DevMode gate fixed (defaults false, explicit false disables); registered DevMode:true is intentional dev posture, flip/remove before release.
+  STATUS: DESIGN-HELD; OP 2027-01-01: DevTools will be disabled/deleted manually before release.
   Location: js/plugins.js; DevTools.js.
   Mechanism: SkipTitle + AutoGameOver + AutoNewGameAfterGameOver all true. No title/load/options;
              game over instantly starts fresh new game. Header says testing only. Release blocker,
@@ -17,7 +17,7 @@ C10. DevTools enabled with destructive defaults
   Confidence: confirmed by reading.
 
 M9. CTB roster snapshot; AoE FX N² jobs
-  STATUS: RESOLVED (partial) in 09bbc6d, 2026-12-18. Remaining: Mid-battle summon sprite/HUD creation not implemented. In-game verification pending.
+  STATUS: FIXED-IN-CODE 2027-01-01: roster sprite/gauge/hearts reconciliation creates and disposes presentation for mid-battle additions/removals. Native summon verification pending.
   Location: BattleEngine.js:600-642; :1869-1923, :2842-2859. Confirmed.
   Mechanism: Summoned/added battlers never charge, likely no sprite/HUD/hearts. Tie favors party
              order. 4-target AoE with $fxtravel schedules up to 16 particle jobs instead of 4.
@@ -41,7 +41,7 @@ M15. Relic state no save migration/validation; unlock-point farming
   Confidence: mixed - see mechanism (confirmed parts + suspected stock-core parts).
 
 M17. Scene push destroys ambient state, no pop restore
-  STATUS: RESOLVED (partial) in 09bbc6d, 2026-12-18. Remaining: Generic ParticleCore/beam emitters not restored (transient by design). In-game verification pending.
+  STATUS: FIXED-IN-CODE 2027-01-01: versioned bounded ambient descriptors for ParticleCore, beams, atmosphere, effects, decals; scene push/pop and save/load recreate. Native confirmation pending.
   Location: ParticleCore.js:981-986; ParticleBeams.js:1335-1340; ParticleAtmosphere.js:479-496;
             ParticleEffects.js:627-644; ParticleDecals.js:452-458. Confirmed.
   Repro: Mist+vignette+swarm on map → menu/battle → return. Actual: gone until event re-runs start
@@ -51,7 +51,7 @@ M17. Scene push destroys ambient state, no pop restore
   Confidence: confirmed by reading.
 
 M24. Particle state not persisted; unknown preset silent
-  STATUS: RESOLVED (partial) in 09bbc6d, 2026-12-18. Remaining: Generic ParticleCore emitters not persisted. In-game verification pending.
+  STATUS: FIXED-IN-CODE 2027-01-01: generic ambient emitters persist with identity/settings; unknown preset/malformed state warns and skips. Native confirmation pending.
   Location: No DataManager hooks in particle files; ParticleCore.js:505-556. Confirmed.
   Mechanism: Presets/emitters/ambient/decals runtime-only; typo preset spawns invisible null-bitmap
              particle 30 frames, no warning. Save/load loses ambient unless map event restarts.
@@ -61,7 +61,7 @@ M24. Particle state not persisted; unknown preset silent
   Confidence: confirmed by reading.
 
 m1. Hot loops
-  STATUS: FIXED-IN-CODE 2026-12-21: caches added (BattleSprite regex, beam anchors/crosshair, menu/relic dirty checks); announcement rebuild residual optimized 2026-12-26 (pooled slices, fixed text Bitmap, text-change-only refresh), OP native confirmation pending.
+  STATUS: FIXED-IN-CODE; announcement attacker name now rendered 2027-01-01. OP native confirmation pending.
   Mechanism: BattleUI diamond rebuild + probe Bitmaps/frame (BattleUI.js:1537-1593, :1805-1815,
              :2047); announcement rebuild/frame, attacker name never shown (:741-813); note regex
              scans, TP gauge redraw, HUD signature/frame (BattleSprite.js:169-279,
@@ -79,7 +79,7 @@ m1. Hot loops
   Confidence: confirmed by reading.
 
 m2. Note-tag parsing
-  STATUS: FIXED-IN-CODE 2026-12-26: tag parsing hardened, malformed tags warn; percent relic params implemented as additive percentage points through paramRate. OP native confirmation pending.
+  STATUS: FIXED-IN-CODE; invalid $lb and $svscale now warn 2027-01-01. OP native confirmation pending.
   Mechanism: $lb:10 → tier 1 (BattleEngine :247-251, SkillsSubView :222-228); $svscale:abc NaN
              invisible sprite (:465-483); $fxanchor:hand->chest split breaks anchor (:1751-1756);
              relic blank shape rows compress, empty tokens shift, >6×6 truncates, all-zero → phantom
@@ -95,7 +95,7 @@ m2. Note-tag parsing
   Confidence: confirmed by reading.
 
 m4. Teardown/state leaks
-  STATUS: FIXED-IN-CODE 2026-12-21; residuals A+B+C fixed locally unpushed 2026-12-26 (ParticleCore layer detach/reparent validation, ParticleDecals layer detach/reparent validation, BattleUI HUD reveal alpha reset), OP native confirmation pending. Residual D remains: ParticleCore bitmap cache unbounded by distinct authored/dynamic names.
+  STATUS: FIXED-IN-CODE including residual D: ParticleCore bitmap/name caches LRU-bounded. OP native confirmation pending.
   Mechanism: battle terminate leaves _activeBattleAnims, announcement, combo, HUD alpha, bound
              emitters; unbounded bitmap caches; save-serialized
              _svCache/_svStatusTurns/_charge/_groupTp unversioned (BattleEngine.js:3106-3126 etc.).
@@ -108,7 +108,7 @@ m4. Teardown/state leaks
   Confidence: mixed - see mechanism (confirmed parts + suspected stock-core parts).
 
 m5. Update-loop reentrancy
-  STATUS: FIXED-IN-CODE 2026-12-21 (see correction summary at end; residuals noted there).
+  STATUS: FIXED-IN-CODE 2027-01-01: updating particle exempt from pool steal; emitter stale-index guard; cleared emitters deactivated. Native confirmation pending.
   Mechanism: particle onUpdate spawn/stop/clear mid-iteration, steal recycles updating particle
              (ParticleCore.js:888-969; ParticleBeams.js:1014-1036). Suspected severity.
   Repro: Particle onUpdate that spawns/stops/clears during iteration.
@@ -136,7 +136,7 @@ m9. Load-order guards
   Confidence: suspected.
 
 m16. Resolution box behind windows; resize/fullscreen timing; 960×540 fractional tile view
-  STATUS: RESOLVED (partial) in 09bbc6d, 2026-12-18. Remaining: Resolution box z-order fixed; fractional tile view and resize timing remain. In-game verification pending.
+  STATUS: FIXED-IN-CODE 2027-01-01: integer physical viewport/camera render origin; resize/fullscreen layout deferred until viewport signature settles. Native confirmation pending.
   Mechanism: (CustomResolution.js:100-284; TopMessageStrip.js:452-456). Confirmed z-order; suspected
              NW.js timing.
   Repro: Resize/fullscreen; message strip near windows; 960x540 view.
@@ -145,7 +145,7 @@ m16. Resolution box behind windows; resize/fullscreen timing; 960×540 fractiona
   Confidence: mixed - see mechanism (confirmed parts + suspected stock-core parts).
 
 m17. Formation/Save menu stubs
-  STATUS: FIXED-IN-CODE 2026-12-21: Formation drag block implemented; Save/Config push stock Scene_Save/Scene_Options. Custom sub-view styling design-held.
+  STATUS: DESIGN-HELD; OP 2027-01-01: custom Save/Config authored later. Stock scenes remain meanwhile.
   Mechanism: banner only, Esc exits (Scene_PartyMenu.js:940-941, :1068-1072, :1329-1367). Known
              placeholder, not soft-lock. Confirmed.
   Repro: Party Menu > Formation / Save.
@@ -182,6 +182,7 @@ N13. Fixed relic cells exempt from equip-mode grayscale
           unlocked 4 colored.
 
 N49. Action fill half-pixel rim, enemy gauge border asymmetry [Minor]
+  STATUS: OBSOLETE 2027-01-01: authored gauge sprites replaced procedural fill; queue numeral outside gauge.
   Mechanism: Ally action fill path inset 0.5px every side (DoctrineCore.js:695-724,
              borderless suppresses stroke only); at full charge fill edges 0.5px
              inside track, darkened AA row at gauge top in screenshot probe. Enemy
@@ -199,6 +200,7 @@ N50. Enemy status strip clips, exact HP and cast icon overlap [Minor]
              state count and casting; geometry verified, live state not probed.
 
 N52. Numeric and name condensation at scale [Minor]
+  STATUS: FIXED-IN-CODE 2027-01-01: party numerics removed; boss name bitmap widened 220 to 360px.
   Mechanism: Numeric bitmap 76px font 11; 999/999 measures 77, 9999/9999 99,
              12345/12345 121; canvas drawText maxWidth condenses, three-digit max
              already squeezes, four-digit ~77% horizontal scale. Authored 9 HP /
@@ -207,6 +209,7 @@ N52. Numeric and name condensation at scale [Minor]
              no descender name in authored party.
 
 N55. Party size and row staleness [Conditional]
+  STATUS: ACCEPTED CONSTRAINT; OP 2027-01-01: maximum 3 heroes; fourth is test-only and authored menus/plates/displays must never show 4.
   Mechanism: Party window fixed 188 high, rows pitch 62 top-anchored. One member ends
              screen 406, 128px empty below; two members 66px empty; plates read
              bottom-left only at three. PARTY_MAX_MEMBERS 3 (BattleUI.js:130) vs
@@ -215,6 +218,7 @@ N55. Party size and row staleness [Conditional]
              portrait change leaves stale rows. Authored party exactly 3.
 
 N56. Resolution fixed at 960x540 in BattleUI [Conditional]
+  STATUS: FIXED-IN-CODE 2027-01-01: cached layout derives from live Graphics size, exact at 960x540, reposition/rebuild only on size change. Native confirmation pending.
   Mechanism: BattleUI captures SCREEN_W/SCREEN_H at plugin load before
              CustomResolution applies, fallback 960x540 (BattleUI.js:91-92). Shipped
              960x540 clean. Changing CustomResolution scales battler formation but
@@ -223,6 +227,7 @@ N56. Resolution fixed at 960x540 in BattleUI [Conditional]
              blurs/shimmers (S11/S12).
 
 N57. Enemy formation and sprite size extremes [Conditional]
+  STATUS: PARTIAL 2027-01-01: formation 4 placeholder/duplicate coordinates replaced; boss status row retained. OP: formation 5/menu overlap fixed manually.
   Mechanism: Hearts/gauge fixed 110 wide regardless sprite size. Boss hearts, status
              icons, exact HP suppressed as children of hidden hearts sprite; boss
              states no readout anywhere. Formations 4/5 battlers y375/396 enter
@@ -246,7 +251,7 @@ N58. Canvas renderer and shared snake bitmap [Conditional]
              renderer WebGL.
 
 N64. Midpoint conductor unprotected, non-critical [Major, audit M4]
-  STATUS: FIXED-IN-CODE locally unpushed overnight 2026-12-23: midpoint conductor critical+protected. Spawn refusal residual remains.
+  STATUS: FIXED-IN-CODE 2027-01-01: critical+protected; spawn refusal restores sprite instead of stranding it.
   Mechanism: phase conductor protected/critical (:1958); combined
              midpoint conductor priority high, unprotected (:2055).
              Auto-quality rejection, pool steal, caller low priority
@@ -270,7 +275,7 @@ N79. Action resolve tail double-counts trigger, beam magnitudes [Major, audit MA
              overlap next action ~76f. Counter/victory/next action wait.
 
 N84. First-bolt asymmetry and stale documentation [Minor, audit MINOR-04]
-  STATUS: PARTIAL overnight 2026-12-23: stale docs fixed; first-bolt asymmetry OPEN (multihit clock consequence).
+  STATUS: FIXED-IN-CODE 2027-01-01: splash delayed one frame to match bolt spawn lag; docs already fixed. Native timing confirmation pending.
   Mechanism: first bolt fires conductor age 1, splash ~1% beam length ahead
              of tip. ParticlePresets header still "no skill hookup";
              tutorial tint default 0x9fd8ff vs code 0xa3d4fb.

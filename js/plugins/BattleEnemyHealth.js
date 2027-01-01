@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.2.5 Enemy HP hearts, layer pips, exact target HP & status icon strip. Requires BattleEngine.
+ * @plugindesc v1.2.6 Enemy HP hearts, layer pips, exact target HP & status icon strip. Requires BattleEngine.
  * @author
  *
  * @param Heart Directory
@@ -1368,6 +1368,40 @@
         });
     };
 
+    var _BEH_Scene_Battle_update = Scene_Battle.prototype.update;
+    Scene_Battle.prototype.update = function() {
+        if (typeof _BEH_Scene_Battle_update === 'function') {
+            _BEH_Scene_Battle_update.call(this);
+        }
+        if (!this._battleField || !Array.isArray(this._enemyHeartsSprites)) return;
+        var troop = BattlePresentationSelector.troopMembers();
+        for (var i = this._enemyHeartsSprites.length - 1; i >= 0; i--) {
+            var hearts = this._enemyHeartsSprites[i];
+            if (troop.indexOf(hearts._battler) < 0) {
+                if (hearts.disposeHearts) hearts.disposeHearts();
+                if (hearts.parent) hearts.parent.removeChild(hearts);
+                this._enemyHeartsSprites.splice(i, 1);
+            }
+        }
+        var self = this;
+        troop.forEach(function(enemy) {
+            var exists = false;
+            for (var j = 0; j < self._enemyHeartsSprites.length; j++) {
+                if (self._enemyHeartsSprites[j]._battler === enemy) {
+                    exists = true; break;
+                }
+            }
+            if (!exists) {
+                var sp = self._spriteFor ? self._spriteFor(enemy) : null;
+                if (sp) {
+                    var created = new Sprite_EnemyHearts(enemy, sp);
+                    self._battleField.addChild(created);
+                    self._enemyHeartsSprites.push(created);
+                }
+            }
+        });
+    };
+
     var _BEH_Scene_Battle_terminate = Scene_Battle.prototype.terminate;
     Scene_Battle.prototype.terminate = function() {
         if (Array.isArray(this._enemyHeartsSprites)) {
@@ -1380,39 +1414,6 @@
         }
         if (typeof _BEH_Scene_Battle_terminate === 'function') _BEH_Scene_Battle_terminate.call(this);
     };
-
-    // Pre-warm grayscale heart normalization during map idle so the
-    // first battle does not run getImageData while BattleTransition animates.
-    var _heartsPrewarmed = false;
-    var _heartsPrewarmScheduled = false;
-    function prewarmHearts() {
-        if (_heartsPrewarmed) return;
-        if (!heartsBitmapsReady()) {
-            _heartsPrewarmScheduled = false;
-            return;
-        }
-        _heartsPrewarmed = true;
-        normalizeToGrayscale(BASE_FULL, 'full');
-        normalizeToGrayscale(BASE_HALF, 'half');
-        normalizeToGrayscale(BASE_EMPTY, 'empty');
-        if (LAYER_COLORS.length > 0) {
-            getHeartBitmap(LAYER_COLORS[0], 'full');
-            getHeartBitmap(LAYER_COLORS[0], 'half');
-            getHeartBitmap(LAYER_COLORS[0], 'empty');
-        }
-    }
-    if (typeof Scene_Map !== 'undefined' && Scene_Map.prototype &&
-            typeof Scene_Map.prototype.start === 'function') {
-        var _BEH_Scene_Map_start = Scene_Map.prototype.start;
-        Scene_Map.prototype.start = function() {
-            _BEH_Scene_Map_start.call(this);
-            if (!_heartsPrewarmed && !_heartsPrewarmScheduled &&
-                    typeof setTimeout === 'function') {
-                _heartsPrewarmScheduled = true;
-                setTimeout(prewarmHearts, 180);
-            }
-        };
-    }
 
     window.Sprite_EnemyHearts = Sprite_EnemyHearts;
 })();

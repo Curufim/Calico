@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.4.2 Magic beams, battler anchors ($anchor), bright green anchor crosshairs, and $beamFile scripts.
+ * @plugindesc v1.5.0 Magic beams, battler anchors ($anchor), bright green anchor crosshairs, and $beamFile scripts.
  * @author
  *
  * @param Beam Scripts Folder
@@ -72,6 +72,14 @@
  *   getBattlerAnchors(battler, scene)
  *   setShowAnchors(enabled)
  *   getBeamStats()
+ *   captureAmbientBeamEmitters()
+ *
+ * Ambient persistence (M17/M24): long-lived ambient/low beam
+ * emitters (duration>0), or spec.persistAmbient===true, persist
+ * in a versioned bounded save envelope and across scene push/pop
+ * with remaining delay/duration; persistAmbient===false opts out.
+ * Serializable providers only ('player', event id/object, fixed
+ * point); function/battler providers are not persisted.
  *
  * Demand budgets (bounded visual degradation only): at most 24
  * concurrent beam emitters, 288 segment spawns per frame, and an
@@ -1656,6 +1664,347 @@
         };
     }
 
+
+    // ================================================================
+    // M17/M24: ambient beam emitter persistence.
+    // Long-lived (duration>0) ambient/low beam emitters, or any
+    // emitter with spec.persistAmbient===true, are captured into a
+    // versioned, bounded save envelope and across scene push/pop,
+    // then recreated with remaining delay/duration on return to
+    // the captured scene (map after load). spec.persistAmbient
+    // ===false opts out. Battle action beams (normal/high, finite)
+    // stay transient. Providers keep identity only when
+    // serializable ('player', event id/object, fixed point);
+    // function/battler providers and unknown spec keys fail
+    // closed with a warning instead of retargeting (C9).
+    // A27: owner=this module; cleanup=goto/push/terminate/load;
+    // caps=MAX_BEAM_EMITTERS entries, 16 stack entries.
+    // ================================================================
+    var BEAM_SAVE_VERSION = 1;
+    var MAX_BEAM_STACK = 16;
+    var _beamAmbientStack = [];
+    var _pendingBeamAmbient = null;
+    var _beamInPush = false;
+
+    function beamIsPlainObject(value) {
+        if (!value || typeof value !== 'object') return false;
+        if (Object.prototype.toString.call(value) === '[object Array]') {
+            return false;
+        }
+        var proto = Object.getPrototypeOf ? Object.getPrototypeOf(value) : null;
+        // Realm-tolerant plain check: a plain object's prototype is
+        // some realm's Object.prototype (itself proto-less); class
+        // instances sit one level deeper.
+        return proto === null ||
+            (proto && Object.getPrototypeOf(proto) === null);
+    }
+    function beamCleanNumber(value, min, max) {
+        if (value == null || value === '') return null;
+        var n = Number(value);
+        if (!isFinite(n)) return null;
+        return Math.max(min, Math.min(max, n));
+    }
+    function beamCleanString(value, allowed) {
+        if (typeof value !== 'string' || value.length > 128) return null;
+        var text = value.replace(/^\s+|\s+$/g, '');
+        if (allowed && allowed.indexOf(text) < 0) return null;
+        return text || null;
+    }
+    function sanitizeBeamSpec(spec) {
+        var out = {};
+        if (!beamIsPlainObject(spec)) return out;
+        var numeric = {
+            count: [2, 120], life: [1, 600], waveAmp: [-1000, 1000],
+            waveFreq: [-100, 100], wavePhase: [-100000, 100000],
+            scaleStart: [0, 100], scaleEnd: [0, 100],
+            opacityStart: [0, 255], opacityEnd: [0, 255],
+            frameIndex: [0, 1024], animSpeed: [-100, 100],
+            offsetX1: [-100000, 100000], offsetY1: [-100000, 100000],
+            offsetX2: [-100000, 100000], offsetY2: [-100000, 100000],
+            delay: [0, 360000], duration: [0, 3600000],
+            interval: [1, 36000]
+        };
+        var known = {image: true, ribbon: true, taper: true,
+            frames: true, layer: true, space: true, blend: true,
+            faceVelocity: true, priority: true, tag: true,
+            persistAmbient: true};
+        var key;
+        for (key in numeric) {
+            if (!Object.prototype.hasOwnProperty.call(numeric, key)) {
+                continue;
+            }
+            known[key] = true;
+            var value = beamCleanNumber(spec[key],
+                numeric[key][0], numeric[key][1]);
+            if (value != null) out[key] = value;
+        }
+        var image = beamCleanString(spec.image);
+        if (image) out.image = image;
+        var layer = beamCleanString(spec.layer,
+            ['ground', 'world', 'overlay']);
+        if (layer) out.layer = layer;
+        var space = beamCleanString(spec.space, ['screen', 'world']);
+        if (space) out.space = space;
+        var blend = beamCleanString(spec.blend,
+            ['normal', 'add', 'additive', 'multiply', 'screen']);
+        if (blend) out.blend = blend;
+        var priority = beamCleanString(spec.priority,
+            ['critical', 'high', 'normal', 'low', 'ambient', 'residue']);
+        if (priority) out.priority = priority;
+        var tag = beamCleanString(spec.tag);
+        if (tag) out.tag = tag;
+        if (spec.ribbon != null) out.ribbon = !!spec.ribbon;
+        if (spec.taper != null) out.taper = !!spec.taper;
+        if (spec.faceVelocity != null) {
+            out.faceVelocity = !!spec.faceVelocity;
+        }
+        if (spec.frames === 3 || spec.frames === 1) {
+            out.frames = spec.frames;
+        }
+        if (spec.persistAmbient != null) {
+            out.persistAmbient = !!spec.persistAmbient;
+        }
+        for (key in spec) {
+            if (Object.prototype.hasOwnProperty.call(spec, key) &&
+                    !known[key]) {
+                console.warn('[ParticleBeams] Unknown beam spec key "' +
+                    key + '"; key dropped from ambient snapshot.');
+            }
+        }
+        return out;
+    }
+    function serializableBeamProvider(provider) {
+        if (provider === 'player') return 'player';
+        if (typeof provider === 'number' && isFinite(provider) &&
+                provider > 0) {
+            return Math.floor(provider);
+        }
+        if (provider && typeof provider === 'object') {
+            if (typeof $gamePlayer !== 'undefined' &&
+                    provider === $gamePlayer) {
+                return 'player';
+            }
+            var eventId = null;
+            if (typeof provider.eventId === 'function') {
+                try { eventId = provider.eventId(); }
+                catch (e) { eventId = null; }
+            } else if (provider._eventId != null) {
+                eventId = provider._eventId;
+            } else if (provider.eventId != null &&
+                    typeof provider.eventId === 'number') {
+                eventId = provider.eventId;
+            }
+            if (eventId != null && isFinite(Number(eventId)) &&
+                    Number(eventId) > 0) {
+                return {eventId: Math.floor(Number(eventId))};
+            }
+            if (provider.x != null && provider.y != null &&
+                    isFinite(Number(provider.x)) &&
+                    isFinite(Number(provider.y))) {
+                return {x: Number(provider.x), y: Number(provider.y)};
+            }
+        }
+        return null;
+    }
+    function restoreBeamProvider(raw) {
+        if (raw === 'player') return 'player';
+        if (typeof raw === 'number' && isFinite(raw) && raw > 0) {
+            return Math.floor(raw);
+        }
+        if (beamIsPlainObject(raw)) {
+            if (raw.eventId != null && isFinite(Number(raw.eventId)) &&
+                    Number(raw.eventId) > 0) {
+                return Math.floor(Number(raw.eventId));
+            }
+            if (raw.x != null && raw.y != null &&
+                    isFinite(Number(raw.x)) && isFinite(Number(raw.y))) {
+                return {x: Number(raw.x), y: Number(raw.y)};
+            }
+        }
+        return null;
+    }
+    function beamCurrentMapId() {
+        return (typeof $gameMap !== 'undefined' && $gameMap &&
+            $gameMap.mapId) ? $gameMap.mapId() : null;
+    }
+    function beamIsBattleScene(scene) {
+        return !!scene && ((typeof Scene_Battle === 'function' &&
+            scene instanceof Scene_Battle) || !!scene._battleField);
+    }
+    function beamIsMapScene(scene) {
+        return !!scene && ((typeof Scene_Map === 'function' &&
+            scene instanceof Scene_Map) ||
+            !!(scene._spriteset && scene._spriteset._tilemap));
+    }
+    function captureAmbientBeamEmitters() {
+        var list = [];
+        var inBattle = beamIsBattleScene(SceneManager._scene);
+        for (var i = 0; i < _activeBeamEmitters.length &&
+                list.length < MAX_BEAM_EMITTERS; i++) {
+            var h = _activeBeamEmitters[i];
+            if (!h || !h.active || h._rejected || !h.spec) continue;
+            if (h.spec.persistAmbient === false) continue;
+            var forced = h.spec.persistAmbient === true;
+            if (!forced && h.priority !== 'ambient' &&
+                    h.priority !== 'low') {
+                continue;
+            }
+            if (inBattle && !forced) continue;
+            if (!(h.duration > 0)) continue;
+            var remaining = h.delay + h.duration - h.age;
+            if (remaining <= 0) continue;
+            var start = serializableBeamProvider(h.startProvider);
+            var end = serializableBeamProvider(h.endProvider);
+            if (start == null || end == null) {
+                console.warn('[ParticleBeams] Ambient beam provider ' +
+                    'is not serializable; emitter not persisted.');
+                continue;
+            }
+            var spec = sanitizeBeamSpec(h.spec);
+            spec.delay = Math.max(0, h.delay - h.age);
+            spec.duration = Math.max(1,
+                remaining - spec.delay);
+            spec.interval = h.interval;
+            spec.priority = h.priority;
+            list.push({
+                start: start,
+                end: end,
+                spec: spec,
+                tag: spec.tag || null,
+                mapId: beamCurrentMapId()
+            });
+        }
+        return list;
+    }
+    function normalizeBeamEntries(raw) {
+        var entries = null;
+        if (Object.prototype.toString.call(raw) === '[object Array]') {
+            entries = raw;
+        } else if (beamIsPlainObject(raw)) {
+            if (raw.version !== BEAM_SAVE_VERSION) {
+                if (raw.version != null) {
+                    console.warn('[ParticleBeams] Unsupported ambient ' +
+                        'beam save version "' + raw.version +
+                        '"; restore skipped.');
+                }
+                return null;
+            }
+            entries = raw.emitters;
+        }
+        if (!entries ||
+                Object.prototype.toString.call(entries) !== '[object Array]') {
+            return null;
+        }
+        var out = [];
+        var limit = Math.min(entries.length, MAX_BEAM_EMITTERS);
+        for (var i = 0; i < limit; i++) {
+            var entry = entries[i];
+            if (!beamIsPlainObject(entry) ||
+                    !beamIsPlainObject(entry.spec)) {
+                console.warn('[ParticleBeams] Malformed ambient beam ' +
+                    'save entry; entry skipped.');
+                continue;
+            }
+            var start = restoreBeamProvider(entry.start);
+            var end = restoreBeamProvider(entry.end);
+            if (start == null || end == null) {
+                console.warn('[ParticleBeams] Unsupported ambient ' +
+                    'beam provider in save; entry skipped.');
+                continue;
+            }
+            var spec = sanitizeBeamSpec(entry.spec);
+            if (spec.persistAmbient === false ||
+                    !(spec.duration > 0)) {
+                continue;
+            }
+            out.push({
+                start: start,
+                end: end,
+                spec: spec,
+                tag: spec.tag || null,
+                mapId: entry.mapId != null &&
+                    isFinite(Number(entry.mapId)) ?
+                    Math.floor(Number(entry.mapId)) : null
+            });
+        }
+        return out;
+    }
+    function restorePendingBeamAmbient(scene) {
+        if (!_pendingBeamAmbient || !_pendingBeamAmbient.entries ||
+                _pendingBeamAmbient.entries.length === 0) {
+            _pendingBeamAmbient = null;
+            return;
+        }
+        if (!scene) return;
+        var targetClass = _pendingBeamAmbient.sceneClass;
+        if (targetClass) {
+            if (scene.constructor !== targetClass) return;
+        } else if (!beamIsMapScene(scene)) {
+            return;
+        }
+        var pending = _pendingBeamAmbient.entries;
+        _pendingBeamAmbient = null;
+        var mapId = beamCurrentMapId();
+        var existingByTag = Object.create(null);
+        for (var e = 0; e < _activeBeamEmitters.length; e++) {
+            var active = _activeBeamEmitters[e];
+            var activeTag = active && active.spec ?
+                active.spec.tag : null;
+            if (active && active.active && activeTag) {
+                existingByTag[activeTag] =
+                    (existingByTag[activeTag] || 0) + 1;
+            }
+        }
+        for (var i = 0; i < pending.length; i++) {
+            var entry = pending[i];
+            if (entry.mapId != null && mapId != null &&
+                    entry.mapId !== mapId && beamIsMapScene(scene)) {
+                continue;
+            }
+            if (entry.tag && existingByTag[entry.tag] > 0) {
+                existingByTag[entry.tag]--;
+                continue;
+            }
+            startBeamEmitter(entry.start, entry.end, entry.spec);
+        }
+    }
+    if (typeof DataManager !== 'undefined' &&
+            DataManager.makeSaveContents) {
+        var _PB_makeSaveContents = DataManager.makeSaveContents;
+        DataManager.makeSaveContents = function() {
+            var contents = _PB_makeSaveContents.call(this);
+            var list;
+            if (!beamIsMapScene(SceneManager._scene) &&
+                    _beamAmbientStack.length > 0) {
+                list = _beamAmbientStack[
+                    _beamAmbientStack.length - 1].data;
+            } else {
+                list = captureAmbientBeamEmitters();
+                if (list.length === 0 &&
+                        _beamAmbientStack.length > 0) {
+                    list = _beamAmbientStack[
+                        _beamAmbientStack.length - 1].data;
+                }
+            }
+            contents.particleBeamAmbientEmitters = {
+                version: BEAM_SAVE_VERSION,
+                emitters: list
+            };
+            return contents;
+        };
+        var _PB_extractSaveContents = DataManager.extractSaveContents;
+        DataManager.extractSaveContents = function(contents) {
+            _PB_extractSaveContents.call(this, contents);
+            _beamAmbientStack = [];
+            clearBeamEmitters();
+            destroyAnchorOverlay();
+            var entries = normalizeBeamEntries(contents ?
+                contents.particleBeamAmbientEmitters : null);
+            _pendingBeamAmbient = entries && entries.length > 0 ?
+                {entries: entries, sceneClass: null} : null;
+        };
+    }
+
     // ================================================================
     // Bright Green Crosshair Tuning Helper (Scene_Battle)
     // ================================================================
@@ -1970,6 +2319,7 @@
         Scene_Base.prototype.update = function() {
             _SB_baseUpdate.call(this);
             if (SceneManager._scene === this) {
+                restorePendingBeamAmbient(this);
                 updateBeamEmitters(this);
             }
         };
@@ -1977,6 +2327,26 @@
 
     var _SceneManager_goto = SceneManager.goto;
     SceneManager.goto = function(sceneClass) {
+        if (!_beamInPush) {
+            var top = _beamAmbientStack[_beamAmbientStack.length - 1];
+            if (top && top.sceneClass === sceneClass &&
+                    top.mapId === beamCurrentMapId()) {
+                _pendingBeamAmbient = {entries: top.data,
+                    sceneClass: top.sceneClass};
+                _beamAmbientStack.pop();
+            } else if (top) {
+                _beamAmbientStack = [];
+                _pendingBeamAmbient = null;
+            } else if (sceneClass &&
+                    ((typeof Scene_Title === 'function' &&
+                        sceneClass === Scene_Title) ||
+                     (typeof Scene_Boot === 'function' &&
+                        sceneClass === Scene_Boot) ||
+                     (typeof Scene_Gameover === 'function' &&
+                        sceneClass === Scene_Gameover))) {
+                _pendingBeamAmbient = null;
+            }
+        }
         clearBeamEmitters();
         destroyAnchorOverlay();
         _SceneManager_goto.call(this, sceneClass);
@@ -1984,9 +2354,20 @@
 
     var _SceneManager_push = SceneManager.push;
     SceneManager.push = function(sceneClass) {
+        _beamAmbientStack.push({
+            sceneClass: SceneManager._scene ?
+                SceneManager._scene.constructor : null,
+            mapId: beamCurrentMapId(),
+            data: captureAmbientBeamEmitters()
+        });
+        while (_beamAmbientStack.length > MAX_BEAM_STACK) {
+            _beamAmbientStack.shift();
+        }
         clearBeamEmitters();
         destroyAnchorOverlay();
+        _beamInPush = true;
         _SceneManager_push.call(this, sceneClass);
+        _beamInPush = false;
     };
 
     window.ParticleBeams = {
@@ -2002,6 +2383,7 @@
         getBattlerAnchor:     getBattlerAnchor,
         getBattlerAnchors:    getBattlerAnchors,
         setShowAnchors:       setShowAnchors,
-        getBeamStats:         getBeamStats
+        getBeamStats:         getBeamStats,
+        captureAmbientBeamEmitters: captureAmbientBeamEmitters
     };
 })();

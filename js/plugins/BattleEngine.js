@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.9.7 Core battle engine: CTB turn flow, action/turn queue mini-phases, damage/heal/multi-hit execution, counter stance, non-turn-consuming items, hit-stop, $magical cast hold, Flee/Escape & DB animation FX bridge.
+ * @plugindesc v2.9.8 Core battle engine: CTB turn flow, action/turn queue mini-phases, damage/heal/multi-hit execution, counter stance, non-turn-consuming items, hit-stop, $magical cast hold, Flee/Escape & DB animation FX bridge.
  * @author
  *
  * @param Idle Frame Frames
@@ -423,7 +423,7 @@
         1: [[715, 290]],
         2: [[570, 240], [690, 320]],
         3: [[570, 220], [840, 220], [720, 300]],
-        4: [[200, 200], [300, 300], [400, 400], [400, 400]],
+        4: [[560, 210], [700, 180], [840, 210], [700, 320]],
         5: [[680, 220], [705, 264], [730, 308], [755, 352], [780, 396]]
     };
 
@@ -1626,6 +1626,11 @@
                 var m = parsedNoteText(entry).match(
                     /\$lb:([123])(?![0-9])/i);
                 entry.lb = m ? Number(m[1]) : 0;
+                if (!m && /\$lb:/i.test(parsedNoteText(entry))) {
+                    console.warn('[BattleEngine] Invalid $lb tag on skill ' +
+                        (skill.id || '?') + ' "' + (skill.name || '') +
+                        '"; expected $lb:1, $lb:2, or $lb:3.');
+                }
                 entry.lbReady = true;
             }
             if (entry.lb) return entry.lb * 333;
@@ -1992,8 +1997,14 @@
                     });
                 }
             }
-            var scale = Number(
-                noteObjectValue(dataObj, 'svscale'));
+            var scaleRaw = noteObjectValue(dataObj, 'svscale');
+            var scale = Number(scaleRaw);
+            if (scaleRaw != null && scaleRaw !== '' &&
+                    !(isFinite(scale) && scale > 0)) {
+                console.warn('[BattleEngine] Invalid $svscale:' +
+                    scaleRaw + ' on "' + (dataObj.name || '?') +
+                    '"; using scale 1.');
+            }
             entry.sv = Object.freeze({
                 svName: noteObjectValue(dataObj, 'sv'),
                 svScale: (isFinite(scale) && scale > 0) ?
@@ -5752,12 +5763,91 @@
         if (window.PixieBattle && PixieBattle.isActive()) {
             var pixiePos = formationPos(true, 3, 4, true);
             var pixieSprite = PixieBattle.createSprite(pixiePos);
+            pixieSprite._isPixieSprite = true;
             self._battlerSprites.push(pixieSprite);
             // No Pixie action gauge / upcoming-turn diamond:
             // CTB charge still drives her turn internally.
         }
         this._battlerSprites.forEach(function(s) { self._battleField.addChild(s); });
         this._gaugeSprites.forEach(function(g) { self._battleField.addChild(g); });
+    };
+
+    // M9: mid-battle roster reconciliation. Summoned/added battlers
+    // charge through CTB roster reconciliation; presentation must
+    // follow. Identity signature compare is O(roster); construction
+    // and disposal run only on roster change.
+    Scene_Battle.prototype._reconcileBattlerSprites = function() {
+        if (!this._battleField || !Array.isArray(this._battlerSprites)) return;
+        var party = battleMembersRef();
+        var troop = troopMembersRef();
+        var sig = this._rosterSpriteSig;
+        var total = party.length + troop.length;
+        var same = !!sig && sig.length === total;
+        if (same) {
+            for (var i = 0; i < party.length; i++) {
+                if (sig[i] !== party[i]) { same = false; break; }
+            }
+            if (same) {
+                for (var j = 0; j < troop.length; j++) {
+                    if (sig[party.length + j] !== troop[j]) {
+                        same = false; break;
+                    }
+                }
+            }
+        }
+        if (same) return;
+        this._rosterSpriteSig = party.concat(troop);
+        var wanted = party.concat(troop);
+        for (var k = this._battlerSprites.length - 1; k >= 0; k--) {
+            var spr = this._battlerSprites[k];
+            if (spr._isPixieSprite) continue;
+            if (wanted.indexOf(spr._battler) < 0) {
+                if (spr.parent) spr.parent.removeChild(spr);
+                this._battlerSprites.splice(k, 1);
+            }
+        }
+        for (var g = this._gaugeSprites.length - 1; g >= 0; g--) {
+            var gauge = this._gaugeSprites[g];
+            if (troop.indexOf(gauge._battler) < 0) {
+                if (gauge.parent) gauge.parent.removeChild(gauge);
+                this._gaugeSprites.splice(g, 1);
+            }
+        }
+        var self = this;
+        party.forEach(function(actor) {
+            if (!self._spriteFor(actor)) {
+                var actorSpr = new Sprite_BattlerSV(actor, false);
+                self._battlerSprites.push(actorSpr);
+                self._battleField.addChild(actorSpr);
+            }
+        });
+        troop.forEach(function(enemy) {
+            var enemySpr = self._spriteFor(enemy);
+            if (!enemySpr) {
+                enemySpr = new Sprite_BattlerSV(enemy, true);
+                self._battlerSprites.push(enemySpr);
+                self._battleField.addChild(enemySpr);
+            }
+            var hasGauge = false;
+            for (var gi = 0; gi < self._gaugeSprites.length; gi++) {
+                if (self._gaugeSprites[gi]._battler === enemy) {
+                    hasGauge = true; break;
+                }
+            }
+            if (!hasGauge) {
+                var newGauge = new Sprite_ChargeGauge(enemy, enemySpr);
+                self._gaugeSprites.push(newGauge);
+                self._battleField.addChild(newGauge);
+            }
+        });
+        this._battlerSprites.forEach(function(sprite) {
+            if (!sprite._isPixieSprite && sprite._setupPosition) {
+                var keepX = sprite.x, keepY = sprite.y;
+                sprite._setupPosition();
+                if (sprite._dashPhase) { sprite.x = keepX; sprite.y = keepY; }
+            }
+        });
+        invalidateBattlePresentationCache();
     };
 
     Scene_Battle.prototype.createCommandWindow = function() {
@@ -5848,7 +5938,8 @@
         this._hitStopFrames--;
 
         if (typeof BattleManager !== 'undefined' && BattleManager.updateAnnouncement) {
-            BattleManager.updateAnnouncement();
+            this._reconcileBattlerSprites();
+        BattleManager.updateAnnouncement();
         }
         if (this._updateBattlebackScale) {
             this._updateBattlebackScale(this._back1Sprite);

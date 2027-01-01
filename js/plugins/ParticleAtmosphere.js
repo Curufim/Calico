@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.1.0 Smooth 8-direction rolling mist (cloud1-3) via ParticleAtmosphere.StartMist(dir) and subtle Region 254 ripples.
+ * @plugindesc v1.2.0 Smooth 8-direction rolling mist (cloud1-3) via ParticleAtmosphere.StartMist(dir) and subtle Region 254 ripples.
  * @author
  *
  * @help
@@ -109,6 +109,7 @@
     }
 
     var _waterRunning = false;
+    var _waterOpts = null;
     var _rippleTimer = 0;
     var _waterTilesCache = null;
     var _waterCacheMapId = null;
@@ -338,7 +339,7 @@
         var list = Array.isArray(customLayers) && customLayers.length > 0 ? customLayers : CLOUD_LAYERS_CONFIG;
         _cloudRunning = true;
 
-        for (var i = 0; i < list.length; i++) {
+        for (var i = 0; i < list.length && i < MAX_CLOUD_LAYERS; i++) {
             var cfg = {
                 name: list[i].name || ('band_' + i),
                 direction: list[i].direction || 'left',
@@ -451,6 +452,7 @@
             return false;
         }
         _waterRunning = true;
+        _waterOpts = sanitizeWaterOpts(opts);
         _rippleTimer = 1;
         syncAmbientSaveState();
         return true;
@@ -458,6 +460,7 @@
 
     function stopWaterRipples() {
         _waterRunning = false;
+        _waterOpts = null;
         _rippleTimer = 0;
         if (window.ParticleCore && typeof window.ParticleCore.killByTag === 'function') {
             window.ParticleCore.killByTag('ripple');
@@ -472,6 +475,7 @@
         var tiles = collectWaterRegionTiles();
         if (!tiles || tiles.length === 0) {
             _waterRunning = false;
+            _waterOpts = null;
             return;
         }
 
@@ -492,7 +496,7 @@
             var wx = tile.x * tw + tw * 0.5 + jitterX;
             var wy = tile.y * th + th * 0.5 + jitterY;
 
-            spawnRippleAt(wx, wy);
+            spawnRippleAt(wx, wy, _waterOpts);
         }
     }
 
@@ -504,59 +508,226 @@
     }
 
     // ================================================================
-    // M17/M24: ambient snapshot across scene push/pop and save/load
+    // M17/M24: ambient snapshot across scene push/pop and save/load.
+    // Versioned, bounded envelope; legacy {cloud,water} saves read.
+    // Unknown direction/layer/space/blend/easing values and
+    // over-version envelopes fail closed with a warning (C9).
+    // A27: owner=this module; cleanup=terminate/load/stopAll;
+    // caps=8 cloud layers, 16 stack entries.
     // ================================================================
+    var AMBIENT_SAVE_VERSION = 1;
+    var MAX_CLOUD_LAYERS = 8;
+    var MAX_AMBIENT_STACK = 16;
     var _ambientStack = [];
     var _pendingAmbient = null;
     var _suspendingAmbient = false;
     var _ambientInPush = false;
 
+    function isPlainObject(value) {
+        if (!value || typeof value !== 'object') return false;
+        if (Object.prototype.toString.call(value) === '[object Array]') {
+            return false;
+        }
+        var proto = Object.getPrototypeOf ? Object.getPrototypeOf(value) : null;
+        // Realm-tolerant plain check: a plain object's prototype is
+        // some realm's Object.prototype (itself proto-less); class
+        // instances sit one level deeper.
+        return proto === null ||
+            (proto && Object.getPrototypeOf(proto) === null);
+    }
+    function cleanString(value, allowed) {
+        if (typeof value !== 'string' || value.length > 64) return null;
+        var text = value.replace(/^\s+|\s+$/g, '');
+        if (allowed && allowed.indexOf(text) < 0) return null;
+        return text || null;
+    }
+    function cleanNumber(value, min, max) {
+        if (value == null || value === '') return null;
+        var n = Number(value);
+        if (!isFinite(n)) return null;
+        return Math.max(min, Math.min(max, n));
+    }
+    function sanitizeCloudLayer(cfg) {
+        if (!isPlainObject(cfg)) return null;
+        var direction = cfg.direction == null ? 'left' : cfg.direction;
+        var dirText = String(direction).toLowerCase()
+            .replace(/^\s+|\s+$/g, '').replace(/[\s_]+/g, '-');
+        var directions = ['2','8','4','6','1','3','7','9','down','south',
+            's','up','north','n','left','west','w','right','east','e',
+            'down-left','bottom-left','southwest','sw','down-right',
+            'bottom-right','southeast','se','up-left','top-left',
+            'northwest','nw','up-right','top-right','northeast','ne'];
+        if (directions.indexOf(dirText) < 0) {
+            console.warn('[ParticleAtmosphere] Unknown mist direction "' +
+                direction + '"; layer skipped.');
+            return null;
+        }
+        var layer = cleanString(cfg.layer || MIST_LAYER,
+            ['ground', 'world', 'overlay']);
+        var space = cleanString(cfg.space || MIST_SPACE,
+            ['screen', 'world']);
+        var blend = cleanString(cfg.blend || MIST_BLEND_MODE,
+            ['normal', 'add', 'additive', 'multiply', 'screen']);
+        var easing = cleanString(cfg.easing || MIST_EASING,
+            ['linear', 'easeIn', 'easeOut', 'easeInOut']);
+        if (!layer || !space || !blend || !easing) {
+            console.warn('[ParticleAtmosphere] Unknown mist ' +
+                'layer/space/blend/easing; layer skipped.');
+            return null;
+        }
+        var out = {
+            name: cleanString(cfg.name) || 'mist',
+            direction: direction,
+            layer: layer,
+            space: space,
+            blend: blend,
+            easing: easing
+        };
+        var speed = cleanNumber(cfg.speed, -10, 10);
+        var interval = cleanNumber(cfg.interval, 10, 36000);
+        var burst = cleanNumber(cfg.burstCount, 1, 16);
+        var life = cleanNumber(cfg.life, 60, 36000);
+        var scaleStart = cleanNumber(cfg.scaleStart, 0, 100);
+        var scaleEnd = cleanNumber(cfg.scaleEnd, 0, 100);
+        var opacityStart = cleanNumber(cfg.opacityStart, 0, 255);
+        var opacityEnd = cleanNumber(cfg.opacityEnd, 0, 255);
+        if (speed != null) out.speed = speed;
+        if (interval != null) out.interval = interval;
+        if (burst != null) out.burstCount = Math.floor(burst);
+        if (life != null) out.life = life;
+        if (scaleStart != null) out.scaleStart = scaleStart;
+        if (scaleEnd != null) out.scaleEnd = scaleEnd;
+        if (opacityStart != null) out.opacityStart = opacityStart;
+        if (opacityEnd != null) out.opacityEnd = opacityEnd;
+        return out;
+    }
+    function sanitizeWaterOpts(opts) {
+        if (!isPlainObject(opts)) return {};
+        var out = {};
+        var image = cleanString(opts.image);
+        var layer = opts.layer == null ? null :
+            cleanString(opts.layer, ['ground', 'world', 'overlay']);
+        var space = opts.space == null ? null :
+            cleanString(opts.space, ['screen', 'world']);
+        var blend = opts.blend == null ? null :
+            cleanString(opts.blend,
+                ['normal', 'add', 'additive', 'multiply', 'screen']);
+        var easing = opts.easing == null ? null :
+            cleanString(opts.easing,
+                ['linear', 'easeIn', 'easeOut', 'easeInOut']);
+        if (image) out.image = image;
+        if (layer) out.layer = layer;
+        if (space) out.space = space;
+        if (blend) out.blend = blend;
+        if (easing) out.easing = easing;
+        var life = cleanNumber(opts.life, 1, 36000);
+        var scaleStart = cleanNumber(opts.scaleStart, 0, 100);
+        var scaleEnd = cleanNumber(opts.scaleEnd, 0, 100);
+        var opacityStart = cleanNumber(opts.opacityStart, 0, 255);
+        var opacityEnd = cleanNumber(opts.opacityEnd, 0, 255);
+        if (life != null) out.life = life;
+        if (scaleStart != null) out.scaleStart = scaleStart;
+        if (scaleEnd != null) out.scaleEnd = scaleEnd;
+        if (opacityStart != null) out.opacityStart = opacityStart;
+        if (opacityEnd != null) out.opacityEnd = opacityEnd;
+        return out;
+    }
+    function currentMapId() {
+        return (typeof $gameMap !== 'undefined' && $gameMap && $gameMap.mapId)
+            ? $gameMap.mapId() : null;
+    }
     function captureAmbient() {
         var cloud = null;
         if (_cloudRunning && _cloudTimers.length > 0) {
             cloud = [];
-            for (var i = 0; i < _cloudTimers.length; i++) {
-                cloud.push(JSON.parse(JSON.stringify(_cloudTimers[i].cfg)));
+            var limit = Math.min(_cloudTimers.length, MAX_CLOUD_LAYERS);
+            for (var i = 0; i < limit; i++) {
+                var clean = sanitizeCloudLayer(_cloudTimers[i].cfg);
+                if (clean) cloud.push(clean);
             }
+            if (cloud.length === 0) cloud = null;
         }
-        return { cloud: cloud, water: !!_waterRunning };
+        return {
+            version: AMBIENT_SAVE_VERSION,
+            mapId: currentMapId(),
+            cloud: cloud,
+            water: !!_waterRunning,
+            waterOpts: _waterRunning ? sanitizeWaterOpts(_waterOpts) : null
+        };
     }
-
+    function normalizeAmbient(raw) {
+        if (!isPlainObject(raw)) return null;
+        if (raw.version != null && raw.version !== AMBIENT_SAVE_VERSION) {
+            console.warn('[ParticleAtmosphere] Unsupported ambient ' +
+                'save version "' + raw.version + '"; restore skipped.');
+            return null;
+        }
+        var cloud = null;
+        if (Object.prototype.toString.call(raw.cloud) === '[object Array]') {
+            cloud = [];
+            var limit = Math.min(raw.cloud.length, MAX_CLOUD_LAYERS);
+            for (var i = 0; i < limit; i++) {
+                var clean = sanitizeCloudLayer(raw.cloud[i]);
+                if (clean) cloud.push(clean);
+            }
+            if (cloud.length === 0) cloud = null;
+        }
+        return {
+            version: AMBIENT_SAVE_VERSION,
+            mapId: raw.mapId != null && isFinite(Number(raw.mapId)) ?
+                Math.floor(Number(raw.mapId)) : null,
+            cloud: cloud,
+            water: !!raw.water,
+            waterOpts: raw.water ? sanitizeWaterOpts(raw.waterOpts) : null
+        };
+    }
     function ambientIsActive(data) {
         return !!(data && (data.cloud || data.water));
     }
-
     function applyAmbient(data) {
         if (!ambientIsActive(data)) return;
         if (data.cloud) startCloudLayers(data.cloud);
-        if (data.water) startWaterRipples();
+        if (data.water) startWaterRipples(data.waterOpts || {});
     }
-
     function syncAmbientSaveState() {
         if (_suspendingAmbient) return;
         if (typeof $gameSystem !== 'undefined' && $gameSystem) {
             $gameSystem._particleAmbientAtmosphere = captureAmbient();
         }
     }
-
     function suspendAmbient() {
         _suspendingAmbient = true;
         stopAll();
         _suspendingAmbient = false;
     }
-
-    function currentMapId() {
-        return (typeof $gameMap !== 'undefined' && $gameMap && $gameMap.mapId)
-            ? $gameMap.mapId() : null;
+    function isMapScene(scene) {
+        return !!scene && ((typeof Scene_Map === 'function' &&
+            scene instanceof Scene_Map) ||
+            !!(scene._spriteset && scene._spriteset._tilemap));
+    }
+    function isDeferredScene(scene) {
+        if (!scene) return true;
+        var cls = scene.constructor;
+        return (typeof Scene_Boot === 'function' && cls === Scene_Boot) ||
+            (typeof Scene_Title === 'function' && cls === Scene_Title) ||
+            (typeof Scene_Load === 'function' && cls === Scene_Load) ||
+            (typeof Scene_Gameover === 'function' &&
+                cls === Scene_Gameover);
     }
 
     if (typeof DataManager !== 'undefined') {
         var _PA_makeSaveContents = DataManager.makeSaveContents;
         DataManager.makeSaveContents = function() {
             var contents = _PA_makeSaveContents.call(this);
-            var data = captureAmbient();
-            if (!ambientIsActive(data) && _ambientStack.length > 0) {
+            var data;
+            if (!isMapScene(SceneManager._scene) &&
+                    _ambientStack.length > 0) {
                 data = _ambientStack[_ambientStack.length - 1].data;
+            } else {
+                data = captureAmbient();
+                if (!ambientIsActive(data) && _ambientStack.length > 0) {
+                    data = _ambientStack[_ambientStack.length - 1].data;
+                }
             }
             contents.particleAmbientAtmosphere = data;
             return contents;
@@ -565,7 +736,10 @@
         DataManager.extractSaveContents = function(contents) {
             _PA_extractSaveContents.call(this, contents);
             _ambientStack = [];
-            _pendingAmbient = contents ? contents.particleAmbientAtmosphere : null;
+            suspendAmbient();
+            _pendingAmbient = normalizeAmbient(contents ?
+                contents.particleAmbientAtmosphere : null);
+            if (!ambientIsActive(_pendingAmbient)) _pendingAmbient = null;
         };
     }
 
@@ -577,10 +751,16 @@
         Scene_Base.prototype.update = function() {
             _PA_update.call(this);
             if (SceneManager._scene === this) {
-                if (_pendingAmbient) {
+                if (_pendingAmbient && !isDeferredScene(this)) {
                     var pending = _pendingAmbient;
-                    _pendingAmbient = null;
-                    applyAmbient(pending);
+                    if (pending.mapId != null && isMapScene(this) &&
+                            currentMapId() != null &&
+                            pending.mapId !== currentMapId()) {
+                        _pendingAmbient = null;
+                    } else {
+                        _pendingAmbient = null;
+                        applyAmbient(pending);
+                    }
                 }
                 updateCloudLayers();
                 updateWaterRipples();
@@ -608,6 +788,15 @@
             _ambientStack.pop();
         } else if (top) {
             _ambientStack = [];
+            _pendingAmbient = null;
+        } else if (sceneClass &&
+                ((typeof Scene_Title === 'function' &&
+                    sceneClass === Scene_Title) ||
+                 (typeof Scene_Boot === 'function' &&
+                    sceneClass === Scene_Boot) ||
+                 (typeof Scene_Gameover === 'function' &&
+                    sceneClass === Scene_Gameover))) {
+            _pendingAmbient = null;
         }
         suspendAmbient();
         _PA_goto.call(this, sceneClass);
@@ -620,6 +809,9 @@
             mapId: currentMapId(),
             data: captureAmbient()
         });
+        while (_ambientStack.length > MAX_AMBIENT_STACK) {
+            _ambientStack.shift();
+        }
         suspendAmbient();
         _ambientInPush = true;
         _PA_push.call(this, sceneClass);
