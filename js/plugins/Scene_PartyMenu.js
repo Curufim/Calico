@@ -134,6 +134,7 @@
     // snake + this description on hover, never dimmed, and click
     // still only opens the item sub-view (gold is not usable).
     var GOLD_DESCRIPTION = 'Universal currency of the world';
+    var GOLD_TOOLTIP_TEXT = 'Gold · ' + GOLD_DESCRIPTION;
     var GOLD_SNAKE_LENGTH = 32; // matches PartyMenu_ItemSubView
     var GOLD_SNAKE_SPEED  = 0.8;
 
@@ -299,6 +300,87 @@
         'arrow_left',
         'arrow_right'
     ];
+    // Hoisted per-frame key lists (were array literals rebuilt
+    // on every hit-test / popout update).
+    var POPOUT_KEYS = ['status', 'grid', 'pixie', 'item',
+        'btn_skills', 'btn_config', 'btn_save'];
+    var HIT_ARROW_KEYS = ['arrow_left', 'arrow_right'];
+    var HIT_PANEL_KEYS = ['status', 'formation', 'grid',
+        'pixie', 'item'];
+    var STATUS_POSITIONS_1 = [107];
+    var STATUS_POSITIONS_2 = [57, 157];
+    // Reused cursor scratch: every caller reads x/y immediately
+    // and retains nothing (C1).
+    var _cursorScratch = { x: 0, y: 0 };
+    // Portrait base/element cache by actor id, validated by the
+    // exact note strings; bounded, clear-all eviction (C5).
+    var _portraitCache = {};
+    var _portraitCacheCount = 0;
+    var _relicLabelPrefixW = null;
+    var GRID_CAT_COLORS = ['rgba(41,53,108,0.55)', '#f7b643',
+        '#49d078', 'rgba(73,208,120,0.55)',
+        'rgba(135,199,250,0.65)'];
+    // Rim dilation offsets, precomputed once (48 drawImage
+    // offsets were recomputed with trig on every portrait
+    // redraw).
+    var RIM_OFFSETS = [];
+    (function() {
+        var radii = [3, 2, 1];
+        for (var r = 0; r < radii.length; r++) {
+            for (var a = 0; a < 16; a++) {
+                var ang = a * Math.PI / 8;
+                RIM_OFFSETS.push([
+                    Math.round(Math.cos(ang) * radii[r]),
+                    Math.round(Math.sin(ang) * radii[r])
+                ]);
+            }
+        }
+    })();
+
+    function portraitInfo(actor) {
+        var id = actor && actor.actorId ? actor.actorId() : 1;
+        var dataActor = actor && actor.actor ? actor.actor() : null;
+        var note = dataActor && dataActor.note ?
+            String(dataActor.note) : '';
+        var cls = actor && actor.currentClass ?
+            actor.currentClass() : null;
+        var classNote = cls && cls.note ? String(cls.note) : '';
+        var entry = _portraitCache[id];
+        if (entry && entry.note === note &&
+                entry.classNote === classNote) {
+            return entry;
+        }
+        var base = 'actor' + id;
+        var match = note.match(/\$portrait\s*:\s*([^\s\r\n<>,]+)/i);
+        if (match && match[1]) {
+            base = match[1].replace(/\.png$/i, '').trim();
+        }
+        var color = STATUS_RIM_FALLBACK;
+        var notes = [];
+        if (note) notes.push(note);
+        if (classNote) notes.push(classNote);
+        for (var i = 0; i < notes.length; i++) {
+            var m = notes[i].match(
+                /\$element\s*:\s*(fire|water|earth)/i) ||
+                notes[i].match(/\$(fire|water|earth)\b/i);
+            if (m) {
+                color = STATUS_ELEMENT_COLORS[m[1].toLowerCase()];
+                break;
+            }
+        }
+        entry = {
+            note: note, classNote: classNote, base: base,
+            mini: base + '_mini', full: base + '_full',
+            color: color
+        };
+        if (!_portraitCache[id]) _portraitCacheCount++;
+        if (_portraitCacheCount > 64) {
+            _portraitCache = {};
+            _portraitCacheCount = 1;
+        }
+        _portraitCache[id] = entry;
+        return entry;
+    }
 
     // ================================================================
     // DoctrineCore loaders & procedural fallbacks (core cache)
@@ -423,6 +505,18 @@
         this._popoutOffsetY = {};
         this._popoutOpacity = {};
         this._popoutHidden = {};
+        for (var pk = 0; pk < POPOUT_KEYS.length; pk++) {
+            this._popoutOffsetY[POPOUT_KEYS[pk]] = 0;
+            this._popoutOpacity[POPOUT_KEYS[pk]] = 255;
+            this._popoutHidden[POPOUT_KEYS[pk]] = false;
+        }
+        this._popoutDirty = true;
+        this._popoutVersion = 0;
+        this._snakeTailRgb = { r: 0, g: 0, b: 0 };
+        this._snakeColorKey = null;
+        this._tooltipShownKey = null;
+        this._tooltipShownText = null;
+        this._tooltipDwellReset = false;
         this._bannerProgress = 0;
 
         this._hoverKey = '';
@@ -458,6 +552,7 @@
                 var closed = activeSubPanel;
                 activeSubPanel = next;
                 self._popoutPanel = next;
+                self._popoutDirty = true;
                 if (closed) {
                     var returnKey =
                         self._popoutKeyForPanel(closed);
@@ -492,17 +587,27 @@
 
     Scene_PartyMenu.prototype._resetHoverTooltip = function() {
         this._tooltipOpacity = 0;
+        this._tooltipShownKey = null;
+        this._tooltipShownText = null;
+        if (this._tooltipDwellReset) return;
+        this._tooltipDwellReset = true;
         if (this._tooltipSpr) this._tooltipSpr.hide();
     };
 
+    // Returns a shared scratch object; callers must read x/y
+    // immediately and never retain it.
     Scene_PartyMenu.prototype._getCursorXY = function() {
         if (DC.pointer.inside()) {
-            return DC.pointer.pos();
+            _cursorScratch.x = DC.pointer.x();
+            _cursorScratch.y = DC.pointer.y();
+        } else if (typeof TouchInput !== 'undefined' && TouchInput) {
+            _cursorScratch.x = TouchInput.x || 0;
+            _cursorScratch.y = TouchInput.y || 0;
+        } else {
+            _cursorScratch.x = 0;
+            _cursorScratch.y = 0;
         }
-        if (typeof TouchInput !== 'undefined' && TouchInput) {
-            return { x: TouchInput.x || 0, y: TouchInput.y || 0 };
-        }
-        return { x: 0, y: 0 };
+        return _cursorScratch;
     };
 
     Scene_PartyMenu.prototype.terminate = function() {
@@ -606,9 +711,13 @@
         var syncStarBackground = function() {
             var bmp = self._starBgBmp;
             if (!bmp || !bmp.isReady() || bmp.width <= 0 || bmp.height <= 0) {
+                self._starBgReady = false;
                 self._starBgSprite.visible = false;
                 return;
             }
+            self._starBgReady = true;
+            self._starBgTileW = bmp.width;
+            self._starBgTileH = bmp.height;
             self._starBgSprite.bitmap = bmp;
             self._starBgSprite.setFrame(0, 0, bmp.width, bmp.height);
             self._starBgSprite.move(0, 0, SCREEN_W, SCREEN_H);
@@ -626,7 +735,14 @@
         this._starBgSprite.update = function() {
             self._starBgDriftX += STAR_BG_DRIFT_STEP;
             self._starBgDriftY -= STAR_BG_DRIFT_STEP;
-            wrapStarDrift();
+            if (self._starBgReady) {
+                self._starBgDriftX %= self._starBgTileW;
+                self._starBgDriftY %= self._starBgTileH;
+                self._starBgSprite.origin.x = self._starBgDriftX;
+                self._starBgSprite.origin.y = self._starBgDriftY;
+            } else {
+                wrapStarDrift();
+            }
         };
         if (this._starBgBmp && this._starBgBmp.addLoadListener) {
             this._starBgBmp.addLoadListener(syncStarBackground);
@@ -902,6 +1018,7 @@
         ];
 
         this._buttons = [];
+        this._buttonsByKey = {};
         var equalW = 1;
         for (var i = 0; i < defs.length; i++) {
             equalW = Math.max(equalW, DC.button.width(defs[i].label));
@@ -916,6 +1033,7 @@
             b._anchorX = bx;
             b._anchorY = BOTTOM_Y;
             this._buttons.push(b);
+            this._buttonsByKey[defs[j].key] = b;
             this._contentRoot.addChild(b);
         }
     };
@@ -945,15 +1063,23 @@
 
     Scene_PartyMenu.prototype._syncItemPreviewCoinLayer = function() {
         if (!this._itemPreviewCoinContainer || !this._itemPreviewSpr) return;
-        this._itemPreviewCoinContainer.x = this._itemPreviewSpr.x;
-        this._itemPreviewCoinContainer.y = this._itemPreviewSpr.y;
-        this._itemPreviewCoinContainer.opacity =
-            this._itemPreviewSpr.opacity;
-        this._itemPreviewCoinContainer.visible =
-            this._itemPreviewSpr.visible;
+        var container = this._itemPreviewCoinContainer;
+        var spr = this._itemPreviewSpr;
+        if (container.x !== spr.x) container.x = spr.x;
+        if (container.y !== spr.y) container.y = spr.y;
+        if (Math.round(container.opacity) !==
+                Math.round(spr.opacity)) {
+            container.opacity = spr.opacity;
+        }
+        if (container.visible !== spr.visible) {
+            container.visible = spr.visible;
+        }
     };
 
-    Scene_PartyMenu.prototype._setItemPreviewCoinTone = function(tone) {
+    Scene_PartyMenu.prototype._setItemPreviewCoinTone =
+            function(tone, force) {
+        if (!force && this._itemPreviewCoinTone === tone) return;
+        this._itemPreviewCoinTone = tone;
         var cells = this._itemPreviewCoinSprites || [];
         for (var i = 0; i < cells.length; i++) {
             DC.state.setTone(cells[i], tone);
@@ -987,11 +1113,22 @@
 
     Scene_PartyMenu.prototype._previewGoldHoverCell = function() {
         if (this._previewGoldHoverIndex < 0) return null;
+        var cached = this._previewGoldHoverCellCache;
+        if (cached &&
+                cached._entryIndex === this._previewGoldHoverIndex &&
+                (!cached.parent ||
+                    cached.parent === this._itemPreviewCoinContainer)) {
+            return cached;
+        }
         var cells = this._itemPreviewCoinSprites || [];
         for (var i = 0; i < cells.length; i++) {
             if (cells[i]._entryIndex ===
-                    this._previewGoldHoverIndex) return cells[i];
+                    this._previewGoldHoverIndex) {
+                this._previewGoldHoverCellCache = cells[i];
+                return cells[i];
+            }
         }
+        this._previewGoldHoverCellCache = null;
         return null;
     };
 
@@ -1064,36 +1201,132 @@
         };
     };
 
+    // Group open/return states for groups 0..5 computed once
+    // per applied frame into preallocated arrays. The previous
+    // path built panel-def objects plus up to 16 state objects
+    // and recomputed shared groups (pixie/item) every frame,
+    // including fully settled frames (C1/C3).
+    Scene_PartyMenu.prototype._computeGroupStates = function() {
+        if (!this._groupOpenOffset) {
+            this._groupOpenOffset = [0, 0, 0, 0, 0, 0];
+            this._groupOpenOpacity = [255, 255, 255, 255, 255, 255];
+            this._groupReturnOffset = [0, 0, 0, 0, 0, 0];
+            this._groupReturnOpacity = [255, 255, 255, 255, 255, 255];
+        }
+        var frames = this._openProgress * OPEN_TOTAL_FRAMES;
+        var returnSettled =
+            this._returnFrame >= RETURN_TOTAL_FRAMES;
+        for (var g = 0; g < 6; g++) {
+            var local = DC.motion.staggerT(frames, g,
+                TIME_STANDARD_FRAMES);
+            var eased = DC.motion.easeOutBack(local);
+            this._groupOpenOffset[g] =
+                Math.round((1 - eased) * OPEN_SLIDE_Y);
+            this._groupOpenOpacity[g] = Math.round(
+                255 * DC.motion.easeOutCubic(local));
+            if (returnSettled) {
+                this._groupReturnOffset[g] = 0;
+                this._groupReturnOpacity[g] = 255;
+            } else {
+                var rLocal = DC.motion.staggerT(this._returnFrame,
+                    g, TIME_FAST_FRAMES);
+                var rEased = DC.motion.easeOutCubic(rLocal);
+                this._groupReturnOffset[g] =
+                    Math.round((1 - rEased) * RETURN_SLIDE_Y);
+                this._groupReturnOpacity[g] = Math.round(
+                    255 * (0.7 + 0.3 * rEased));
+            }
+        }
+    };
+
+    Scene_PartyMenu.prototype._buttonOffsetsSettled = function() {
+        if (!this._buttons || !this._appliedBtnOffsets) {
+            return !this._buttons;
+        }
+        for (var i = 0; i < this._buttons.length; i++) {
+            var btn = this._buttons[i];
+            // DoctrineCore button update lerps y toward its own
+            // press/hover target each frame; while press or
+            // wiggle runs, the full apply must keep overwriting
+            // y exactly even if the rounded offset is unchanged.
+            if (btn._consumerPressFrames > 0 ||
+                    btn._wiggleFrames > 0 ||
+                    buttonOffsetY(btn) !==
+                        this._appliedBtnOffsets[i]) return false;
+        }
+        return true;
+    };
+
+    Scene_PartyMenu.prototype._panelToneInvalidated = function() {
+        // Subview-grayscale settle nulls tone trackers so the
+        // next apply re-asserts exact hover tone; that frame
+        // must not take the settled fast path.
+        return (this._statusPanel &&
+                this._statusPanel._lastDoctrineTone === null) ||
+            (this._formationPanel &&
+                this._formationPanel._lastDoctrineTone === null) ||
+            (this._gridPanel &&
+                this._gridPanel._lastDoctrineTone === null) ||
+            (this._pixiePanel &&
+                this._pixiePanel._lastDoctrineTone === null) ||
+            (this._itemPanel &&
+                this._itemPanel._lastDoctrineTone === null);
+    };
+
     Scene_PartyMenu.prototype._applyOpenAnimation = function(progress) {
         this._openProgress = DC.motion.clamp01(progress);
+        var focusKey = this._currentFocusKey();
+        var bannerTarget = (this._activeSubPanel === 'config' ||
+            this._activeSubPanel === 'save') ? 1 : 0;
+        // Settled fast path (C3): every input to the layout
+        // below is unchanged since the last full apply. Snake
+        // position is maintained by _updateSnakeCursor (focus
+        // lift included), button/arrow opacity by
+        // _updateArrowsAndButtons; popout changes bump
+        // _popoutVersion, focus/banner/return/open progress
+        // are compared by value, button lift/press offsets by
+        // their applied values.
+        if (this._openApplied &&
+                this._appliedOpenProgress === this._openProgress &&
+                this._appliedReturnFrame === this._returnFrame &&
+                this._appliedBannerProgress === this._bannerProgress &&
+                this._bannerProgress === bannerTarget &&
+                this._appliedFocusKey === focusKey &&
+                this._appliedPopoutVersion === this._popoutVersion &&
+                this._buttonOffsetsSettled() &&
+                !this._panelToneInvalidated()) {
+            return;
+        }
         this._contentRoot.opacity = 255;
         this._contentRoot.x = 0;
         this._contentRoot.y = 0;
+        this._computeGroupStates();
 
-        var focusKey = this._currentFocusKey();
-
-        // S2 stagger / S4 hierarchy: panels first, then buttons, then
-        // arrows. S7 focus lift and +5% tone on focused panel.
-        var panelDefs = [
-            { key: 'status', group: 0, panel: this._statusPanel, content: this._statusContentSpr },
-            { key: 'formation', group: 1, panel: this._formationPanel, content: this._formationContent },
-            { key: 'grid',   group: 2, panel: this._gridPanel,   content: this._gridPreviewSpr },
-            { key: 'pixie',  group: 3, panel: this._pixiePanel,  content: this._pixieContent },
-            { key: 'item',   group: 3, panel: this._itemPanel,   content: this._itemPreviewSpr }
-        ];
+        if (!this._openPanelDefs ||
+                this._openPanelDefs[0].panel !== this._statusPanel) {
+            this._openPanelDefs = [
+                { key: 'status', group: 0, panel: this._statusPanel, content: this._statusContentSpr },
+                { key: 'formation', group: 1, panel: this._formationPanel, content: this._formationContent },
+                { key: 'grid',   group: 2, panel: this._gridPanel,   content: this._gridPreviewSpr },
+                { key: 'pixie',  group: 3, panel: this._pixiePanel,  content: this._pixieContent },
+                { key: 'item',   group: 3, panel: this._itemPanel,   content: this._itemPreviewSpr }
+            ];
+        }
+        var panelDefs = this._openPanelDefs;
         for (var i = 0; i < panelDefs.length; i++) {
             var def = panelDefs[i];
             if (!def.panel || !def.content) continue;
-            var state = this._openGroupState(def.group);
-            var retState = this._returnGroupState(def.group);
             var popOffset = this._popoutOffsetY[def.key] || 0;
             var popOpacity = this._popoutOpacity[def.key] != null ? this._popoutOpacity[def.key] : 255;
             var lift = (!this._activeSubPanel && focusKey === def.key) ? HOVER_LIFT_Y : 0;
-            var opacity = Math.min(popOpacity, state.opacity,
-                retState.opacity);
-            var visible = !this._popoutHidden[def.key] && state.opacity > 0;
-            var groupOffsetY = popOffset + state.offsetY +
-                retState.offsetY - lift;
+            var opacity = Math.min(popOpacity,
+                this._groupOpenOpacity[def.group],
+                this._groupReturnOpacity[def.group]);
+            var visible = !this._popoutHidden[def.key] &&
+                this._groupOpenOpacity[def.group] > 0;
+            var groupOffsetY = popOffset +
+                this._groupOpenOffset[def.group] +
+                this._groupReturnOffset[def.group] - lift;
             def.panel.x = def.panel._anchorX;
             def.panel.y = def.panel._anchorY + groupOffsetY;
             def.panel.opacity = opacity;
@@ -1139,30 +1372,39 @@
 
         this._syncItemPreviewCoinLayer();
 
-        var btnState = this._openGroupState(4);
-        var btnReturn = this._returnGroupState(4);
         if (this._buttons) {
+            if (!this._appliedBtnOffsets) {
+                this._appliedBtnOffsets = [];
+            }
             for (var b = 0; b < this._buttons.length; b++) {
                 var btn = this._buttons[b];
                 var btnPop = this._popoutOffsetY[btn._keyName] || 0;
-                btn.y = btn._anchorY + btnPop + buttonOffsetY(btn) +
-                    btnState.offsetY + btnReturn.offsetY;
-                btn.opacity = Math.min(btn.opacity, btnState.opacity,
-                    btnReturn.opacity);
-                if (btnState.opacity <= 0) btn.visible = false;
+                var btnOffset = buttonOffsetY(btn);
+                this._appliedBtnOffsets[b] = btnOffset;
+                btn.y = btn._anchorY + btnPop + btnOffset +
+                    this._groupOpenOffset[4] +
+                    this._groupReturnOffset[4];
+                btn.opacity = Math.min(btn.opacity,
+                    this._groupOpenOpacity[4],
+                    this._groupReturnOpacity[4]);
+                if (this._groupOpenOpacity[4] <= 0) btn.visible = false;
                 else if (!this._popoutHidden[btn._keyName]) btn.visible = true;
             }
         }
 
-        var hudState = this._openGroupState(5);
-        var hudReturn = this._returnGroupState(5);
-        var arrows = [this._leftArrow, this._rightArrow];
+        var arrows = this._openArrows;
+        if (!arrows || arrows[0] !== this._leftArrow) {
+            arrows = this._openArrows =
+                [this._leftArrow, this._rightArrow];
+        }
         for (var a = 0; a < arrows.length; a++) {
             if (!arrows[a]) continue;
-            arrows[a].y += hudState.offsetY + hudReturn.offsetY;
+            arrows[a].y += this._groupOpenOffset[5] +
+                this._groupReturnOffset[5];
             arrows[a].opacity = Math.min(arrows[a].opacity,
-                hudState.opacity, hudReturn.opacity);
-            arrows[a].visible = hudState.opacity > 0;
+                this._groupOpenOpacity[5],
+                this._groupReturnOpacity[5]);
+            arrows[a].visible = this._groupOpenOpacity[5] > 0;
         }
 
         // Snake travels with its focus group (S18) and focus lift.
@@ -1173,24 +1415,22 @@
             else if (focusKey === 'grid') snakeGroup = 2;
             else if (focusKey === 'pixie' || focusKey === 'item') snakeGroup = 3;
             else if (focusKey.indexOf('btn_') === 0) snakeGroup = 4;
-            var snakeState = this._openGroupState(snakeGroup);
-            var snakeReturn = this._returnGroupState(snakeGroup);
             this._snakeSprite.y = this._snakeSprite._targetY -
                 (this._snakeSprite._contourPad || 0) +
                 (this._popoutOffsetY[focusKey] || 0) +
-                snakeState.offsetY + snakeReturn.offsetY -
+                this._groupOpenOffset[snakeGroup] +
+                this._groupReturnOffset[snakeGroup] -
                 HOVER_LIFT_Y;
             this._snakeSprite.x = this._snakeSprite._targetX -
                 (this._snakeSprite._contourPad || 0);
-            this._snakeSprite.opacity = Math.min(snakeState.opacity,
-                snakeReturn.opacity);
+            this._snakeSprite.opacity = Math.min(
+                this._groupOpenOpacity[snakeGroup],
+                this._groupReturnOpacity[snakeGroup]);
         }
 
         // S18 banner travel/fade instead of instant visibility. Real
         // sub-views own their full-screen presentation and must not show
         // the stale phase banner; only Config/Save stubs use it.
-        var bannerTarget = (this._activeSubPanel === 'config' ||
-            this._activeSubPanel === 'save') ? 1 : 0;
         if (this._bannerProgress < bannerTarget) {
             this._bannerProgress = Math.min(bannerTarget, this._bannerProgress + 1 / TIME_STANDARD_FRAMES);
         } else if (this._bannerProgress > bannerTarget) {
@@ -1202,21 +1442,21 @@
             this._subPanelBanner.opacity = Math.round(255 * bannerEased);
             this._subPanelBanner.y = 4 - Math.round((1 - bannerEased) * 8);
         }
+        this._openApplied = true;
+        this._appliedOpenProgress = this._openProgress;
+        this._appliedReturnFrame = this._returnFrame;
+        this._appliedBannerProgress = this._bannerProgress;
+        this._appliedFocusKey = focusKey;
+        this._appliedPopoutVersion = this._popoutVersion;
     };
 
     // ================================================================
     // Window Pop-Out / Pop-In & Contextual Dimming
     // ================================================================
     Scene_PartyMenu.prototype._isTargetPoppedOut = function(key) {
-        if (!this._activeSubPanel) return false;
-        if (key === 'status' && this._activeSubPanel === 'status') return true;
-        if (key === 'grid' && this._activeSubPanel === 'grid') return true;
-        if (key === 'pixie' && this._activeSubPanel === 'pixie') return true;
-        if (key === 'item' && this._activeSubPanel === 'item') return true;
-        if (key === 'btn_skills' && this._activeSubPanel === 'skills') return true;
-        if (key === 'btn_config' && this._activeSubPanel === 'config') return true;
-        if (key === 'btn_save' && this._activeSubPanel === 'save') return true;
-        return false;
+        if (!this._activeSubPanel ||
+                this._activeSubPanel === 'formation') return false;
+        return key === this._popoutKeyForPanel(this._activeSubPanel);
     };
 
     Scene_PartyMenu.prototype._popoutKeyForPanel = function(panel) {
@@ -1227,7 +1467,7 @@
     };
 
     Scene_PartyMenu.prototype._updateWindowPopoutsAndDimming = function() {
-        var keys = ['status', 'grid', 'pixie', 'item', 'btn_skills', 'btn_config', 'btn_save'];
+        var keys = POPOUT_KEYS;
 
         // Subview wrappers own update while their page is visible.
         // The old code let
@@ -1247,6 +1487,7 @@
         if (activePanel !== this._popoutPanel) {
             var closedPanel = this._popoutPanel;
             this._popoutPanel = activePanel;
+            this._popoutDirty = true;
             if (closedPanel) {
                 var returnKey = this._popoutKeyForPanel(closedPanel);
                 if (this._popoutProgress[returnKey] != null) {
@@ -1258,10 +1499,21 @@
                 }
             }
         }
+        // Settled popout state (C3): offset/opacity/hidden maps
+        // and panel transforms cannot change until the watcher
+        // or the poll above marks the state dirty. The version
+        // bump on dirty frames forces _applyOpenAnimation to
+        // re-apply group layout with the new maps.
+        if (!this._popoutDirty) return;
+        this._popoutVersion++;
+        var poppedKey = (activePanel &&
+                activePanel !== 'formation') ?
+            this._popoutKeyForPanel(activePanel) : null;
+        var allSettled = true;
 
         for (var i = 0; i < keys.length; i++) {
             var k = keys[i];
-            var target = this._isTargetPoppedOut(k) ? 1 : 0;
+            var target = k === poppedKey ? 1 : 0;
             var cur = this._popoutProgress[k] || 0;
             if (cur !== target) {
                 if (target > cur) {
@@ -1270,6 +1522,7 @@
                     cur = Math.max(0, cur - POPOUT_SPEED);
                 }
                 this._popoutProgress[k] = cur;
+                if (cur !== target) allSettled = false;
             }
             // Away-ness a = cur^3: opening eases in (slow start,
             // S1 exit) over POPOUT_OFFSET_Y. Closing resets cur
@@ -1340,9 +1593,13 @@
                 }
             }
         }
+        if (allSettled) this._popoutDirty = false;
     };
 
     Scene_PartyMenu.prototype._findButtonByKey = function(key) {
+        if (this._buttonsByKey) {
+            return this._buttonsByKey[key] || null;
+        }
         for (var i = 0; i < this._buttons.length; i++) {
             if (this._buttons[i]._keyName === key) return this._buttons[i];
         }
@@ -1408,9 +1665,14 @@
     };
 
     Scene_PartyMenu.prototype._refreshAll = function() {
-        this._refreshStatusWindow();
+        // One currentActor() resolution shared by status/grid
+        // (battleMembers() allocates three arrays per call).
+        // Sub-refreshes are dirty-checked, so a focus-change
+        // _refreshAll is now signature scans, not redraws.
+        var actor = this.currentActor();
+        this._refreshStatusWindow(actor);
         this._refreshFormation();
-        this._refreshGridPreview();
+        this._refreshGridPreview(actor);
         if (this._pixieBlock) this._pixieBlock.syncFromCore(false);
         this._refreshItemPreview();
         this._refreshSubPanelBanner();
@@ -1425,9 +1687,12 @@
     // ================================================================
     Scene_PartyMenu.prototype._formationMembers = function() {
         if ($gameParty && $gameParty.formationMembers) {
-            return $gameParty.formationMembers().filter(function(a) {
-                return !!a;
-            });
+            var raw = $gameParty.formationMembers();
+            var result = [];
+            for (var i = 0; i < raw.length; i++) {
+                if (raw[i]) result.push(raw[i]);
+            }
+            return result;
         }
         return this._partyMembers();
     };
@@ -1435,26 +1700,21 @@
     // Join order is $gameParty.allMembers() order (the _actors
     // array), deliberately independent of formation slots.
     Scene_PartyMenu.prototype._joinOrderMembers = function() {
-        var list = [];
+        var list;
         if ($gameParty && $gameParty.allMembers) {
             list = $gameParty.allMembers();
         } else {
             list = this._partyMembers();
         }
-        return list.filter(function(a) { return !!a; }).slice(0, 3);
+        var result = [];
+        for (var i = 0; i < list.length && result.length < 3; i++) {
+            if (list[i]) result.push(list[i]);
+        }
+        return result;
     };
 
     Scene_PartyMenu.prototype._portraitBaseName = function(actor) {
-        var name = 'actor' + (actor && actor.actorId ?
-            actor.actorId() : 1);
-        var dataActor = actor && actor.actor ? actor.actor() : null;
-        var note = dataActor && dataActor.note ?
-            String(dataActor.note) : '';
-        var match = note.match(/\$portrait\s*:\s*([^\s\r\n<>,]+)/i);
-        if (match && match[1]) {
-            name = match[1].replace(/\.png$/i, '').trim();
-        }
-        return name;
+        return portraitInfo(actor).base;
     };
 
     // Mini portrait only: $portrait:<name> -> img/faces/<name>_mini.png;
@@ -1463,8 +1723,7 @@
     // the frame still renders. No full-portrait/actor1 fallback.
     Scene_PartyMenu.prototype._resolveFormationPortrait = function(actor) {
         if (!actor) return null;
-        return DC.skin.load(FACE_DIR,
-            this._portraitBaseName(actor) + '_mini');
+        return DC.skin.load(FACE_DIR, portraitInfo(actor).mini);
     };
 
     Scene_PartyMenu.prototype._createFormationContent = function(left) {
@@ -1555,11 +1814,28 @@
 
     Scene_PartyMenu.prototype._refreshFormation = function() {
         if (!this._formationContent) return;
-        var members = this._formationMembers().slice(0, FORMATION_MAX);
+        var members = this._formationMembers();
+        if (members.length > FORMATION_MAX) {
+            members.length = FORMATION_MAX;
+        }
         if (!this._formationDrag && this._formationCarry == null) {
-            this._formationOrder = members.map(function(a) {
-                return a.actorId();
-            });
+            var orderSame = this._formationOrder.length ===
+                members.length;
+            if (orderSame) {
+                for (var oi = 0; oi < members.length; oi++) {
+                    if (this._formationOrder[oi] !==
+                            members[oi].actorId()) {
+                        orderSame = false;
+                        break;
+                    }
+                }
+            }
+            if (!orderSame) {
+                this._formationOrder = [];
+                for (var oj = 0; oj < members.length; oj++) {
+                    this._formationOrder.push(members[oj].actorId());
+                }
+            }
             this._formationPreview = null;
         }
         var order = this._formationPreview || this._formationOrder;
@@ -1571,7 +1847,11 @@
         // the final segment; bounds drive snake/hit-testing.
         if (this._formationSegmentSprs) {
             for (var si = 0; si < this._formationSegmentSprs.length; si++) {
-                this._formationSegmentSprs[si].visible = si < count;
+                var segVisible = si < count;
+                if (this._formationSegmentSprs[si].visible !==
+                        segVisible) {
+                    this._formationSegmentSprs[si].visible = segVisible;
+                }
             }
             this._formationBottomSpr.y = FORMATION_SEGMENT_Y +
                 count * FORMATION_SEGMENT_H;
@@ -1583,6 +1863,47 @@
 
         // Label is drawn by _drawFormationLabel on hover change
         // only; refresh must not redraw it (S24).
+        //
+        // Dirty exit (C2/C4): identical order with all rows
+        // present cannot change any row visual. Portrait load
+        // completion is polled in _updateFormationRows, dead
+        // state is per-frame there, hover tone is applied by
+        // _applyOpenAnimation. Only actor refs are refreshed
+        // so dead-state reads stay on live objects. This makes
+        // focus-change _refreshAll skip row rebuild, portrait
+        // resolve, and neon display-list churn.
+        var applied = this._formationAppliedOrder;
+        if (applied && applied.length === count) {
+            var unchanged = true;
+            for (var ci = 0; ci < count; ci++) {
+                var checkRow = this._formationRowsById[order[ci]];
+                if (applied[ci] !== order[ci] || !checkRow) {
+                    unchanged = false;
+                    break;
+                }
+                for (var cmi = 0; cmi < members.length; cmi++) {
+                    if (members[cmi].actorId() === order[ci] &&
+                            checkRow._portraitFile !==
+                                portraitInfo(members[cmi]).mini) {
+                        unchanged = false;
+                        break;
+                    }
+                }
+                if (!unchanged) break;
+            }
+            if (unchanged) {
+                for (var ri = 0; ri < count; ri++) {
+                    var refRow = this._formationRowsById[order[ri]];
+                    for (var mi = 0; mi < members.length; mi++) {
+                        if (members[mi].actorId() === order[ri]) {
+                            refRow._actorRef = members[mi];
+                            break;
+                        }
+                    }
+                }
+                return;
+            }
+        }
 
         var byId = {};
         var i, actor;
@@ -1596,6 +1917,7 @@
                 delete this._formationRowsById[id];
             }
         }
+        this._formationRows = [];
         for (i = 0; i < count; i++) {
             actor = byId[order[i]];
             if (!actor) continue;
@@ -1604,21 +1926,26 @@
                 row = this._makeFormationRow(actor);
                 this._formationRowsById[order[i]] = row;
                 this._formationContent.addChild(row);
-                var p0 = this._formationSlotPos(i, count);
-                row.x = p0.x;
-                row.y = p0.y;
+                row.x = 0;
+                row.y = FORMATION_SEGMENT_Y +
+                    i * FORMATION_SEGMENT_H;
             }
+            row._actorRef = actor;
+            this._formationRows.push(row);
             var prevSlot = row._slot;
             row._slot = i;
-            var pos = this._formationSlotPos(i, count);
-            if ((pos.x !== row._targetX || pos.y !== row._targetY) &&
+            var posY = FORMATION_SEGMENT_Y +
+                i * FORMATION_SEGMENT_H;
+            if ((0 !== row._targetX || posY !== row._targetY) &&
                     prevSlot >= 0 &&
                     !(this._formationDrag &&
                       this._formationDrag.actorId === row._actorId)) {
-                this._startFormationFall(row, pos, i);
+                this._startFormationFall(row,
+                    { x: 0, y: posY }, i);
             }
-            row._targetX = pos.x;
-            row._targetY = pos.y;
+            row._targetX = 0;
+            row._targetY = posY;
+            row._portraitFile = portraitInfo(actor).mini;
             row._portraitBmp = this._resolveFormationPortrait(actor);
             row._portraitSize = FORMATION_FRAME_SIZE;
             this._applyFormationPortrait(row);
@@ -1641,6 +1968,7 @@
             row.opacity = 255;
             this._applyFormationRowTone(row);
         }
+        this._formationAppliedOrder = order.slice(0, count);
         if (this._formationNeon) {
             this._formationContent.removeChild(this._formationNeon);
             this._formationContent.addChild(this._formationNeon);
@@ -1650,9 +1978,14 @@
     Scene_PartyMenu.prototype._applyFormationPortrait = function(row) {
         var bmp = row._portraitBmp;
         if (!bmp || !bmp.isReady() || bmp.width <= 0) {
-            row._portraitSpr.visible = false;
+            if (row._portraitSpr.visible) {
+                row._portraitSpr.visible = false;
+            }
             return;
         }
+        if (row._portraitAppliedBmp === bmp &&
+                row._portraitSpr.visible) return;
+        row._portraitAppliedBmp = bmp;
         var size = row._portraitSize || 48;
         var scale = Math.min(size / bmp.width, size / bmp.height);
         row._portraitSpr.bitmap = bmp;
@@ -1700,16 +2033,24 @@
 
     Scene_PartyMenu.prototype._updateFormationRows = function() {
         if (!this._formationContent) return;
-        for (var id in this._formationRowsById) {
-            var row = this._formationRowsById[id];
+        var rows = this._formationRows;
+        if (!rows) {
+            rows = this._formationRows = [];
+            for (var id in this._formationRowsById) {
+                rows.push(this._formationRowsById[id]);
+            }
+        }
+        for (var ri = 0; ri < rows.length; ri++) {
+            var row = rows[ri];
             if (row._portraitBmp && !row._portraitSpr.visible) {
                 this._applyFormationPortrait(row);
             }
             // Dead actor: formation portrait full grayscale, matching
             // the status portrait. Dirty-checked; revive/death while
             // the menu is open reflects on the next frame (S24).
-            var fActor = window.$gameActors ?
-                $gameActors.actor(Number(id)) : null;
+            var fActor = row._actorRef ||
+                (window.$gameActors ?
+                    $gameActors.actor(row._actorId) : null);
             var fDead = !!(fActor &&
                 ((fActor.isDead && fActor.isDead()) ||
                     fActor.hp <= 0));
@@ -1737,7 +2078,8 @@
                         row._anim = null;
                     }
                 }
-            } else {
+            } else if (row.x !== row._targetX ||
+                    row.y !== row._targetY) {
                 // Ease-out slide to slot (S1/S3 settle).
                 row.x += (row._targetX - row.x) * 0.35;
                 row.y += (row._targetY - row.y) * 0.35;
@@ -1746,8 +2088,13 @@
             }
             var targetScale = (this._formationCarry === row._actorId) ?
                 1.05 : 1;
-            row.scale.x += (targetScale - row.scale.x) * 0.35;
-            row.scale.y = row.scale.x;
+            if (row.scale.x !== targetScale) {
+                row.scale.x += (targetScale - row.scale.x) * 0.35;
+                if (Math.abs(targetScale - row.scale.x) < 0.001) {
+                    row.scale.x = targetScale;
+                }
+                row.scale.y = row.scale.x;
+            }
         }
         this._updateFormationNeon();
     };
@@ -1758,7 +2105,10 @@
     Scene_PartyMenu.prototype._updateFormationNeon = function() {
         var neon = this._formationNeon;
         if (!neon) return;
-        if (this._activeSubPanel) { neon.hide(); return; }
+        if (this._activeSubPanel) {
+            if (neon.visible) neon.hide();
+            return;
+        }
         var row = null;
         var focusId = this._formationDrag ?
             this._formationDrag.actorId : this._formationCarry;
@@ -1774,21 +2124,34 @@
                     order[this._formationCursor]];
             }
         }
-        if (!row) { neon.hide(); return; }
-        neon.showTargets([{
-            x: 0, y: 0,
-            w: FORMATION_FRAME_SIZE, h: FORMATION_FRAME_SIZE
-        }], 'formation-frame');
+        if (!row) {
+            if (neon.visible) neon.hide();
+            return;
+        }
+        // Geometry is constant; showTargets signature-hit was
+        // still allocating the entries array/object per frame.
+        if (!neon.visible) {
+            neon.showTargets([{
+                x: 0, y: 0,
+                w: FORMATION_FRAME_SIZE, h: FORMATION_FRAME_SIZE
+            }], 'formation-frame');
+        }
         var scale = row.scale.x || 1;
-        neon.scale.x = scale;
-        neon.scale.y = scale;
-        neon.x = row.x + FORMATION_FRAME_X * scale - 5 * scale;
-        neon.y = row.y + FORMATION_FRAME_Y * scale - 5 * scale;
+        if (neon.scale.x !== scale) {
+            neon.scale.x = scale;
+            neon.scale.y = scale;
+        }
+        var neonX = row.x + FORMATION_FRAME_X * scale - 5 * scale;
+        var neonY = row.y + FORMATION_FRAME_Y * scale - 5 * scale;
+        if (neon.x !== neonX) neon.x = neonX;
+        if (neon.y !== neonY) neon.y = neonY;
     };
 
     Scene_PartyMenu.prototype._formationRowAt = function(px, py) {
         var b = this._panelBounds.formation;
         if (!b) return -1;
+        if (px < b.x || px > b.x + b.w ||
+                py < b.y || py > b.y + b.h) return -1;
         var order = this._formationPreview || this._formationOrder;
         for (var i = 0; i < order.length; i++) {
             var row = this._formationRowsById[order[i]];
@@ -1968,27 +2331,11 @@
 
     // Element for the selected portrait rim light: actor note
     // first, then class note; $element:<name> or shorthand
-    // $fire/$water/$earth. No tag = gold fallback.
+    // $fire/$water/$earth. No tag = gold fallback. Cached in
+    // portraitInfo (regex ran per slot per refresh before).
     Scene_PartyMenu.prototype._statusElementColor =
             function(actor) {
-        var notes = [];
-        if (actor) {
-            var data = actor.actor ? actor.actor() : null;
-            if (data && data.note) notes.push(data.note);
-            var cls = actor.currentClass ?
-                actor.currentClass() : null;
-            if (cls && cls.note) notes.push(cls.note);
-        }
-        for (var i = 0; i < notes.length; i++) {
-            var m = notes[i].match(
-                /\$element\s*:\s*(fire|water|earth)/i) ||
-                notes[i].match(/\$(fire|water|earth)\b/i);
-            if (m) {
-                return STATUS_ELEMENT_COLORS[
-                    m[1].toLowerCase()];
-            }
-        }
-        return STATUS_RIM_FALLBACK;
+        return portraitInfo(actor).color;
     };
 
     // Rim bitmap: portrait alpha silhouette dilated by ring
@@ -2001,16 +2348,10 @@
         rimBmp.clear();
         var ctx = rimBmp._context;
         ctx.save();
-        var radii = [3, 2, 1];
-        for (var r = 0; r < radii.length; r++) {
-            for (var a = 0; a < 16; a++) {
-                var ang = a * Math.PI / 8;
-                ctx.drawImage(src._canvas,
-                    STATUS_RIM_PAD +
-                        Math.round(Math.cos(ang) * radii[r]),
-                    STATUS_RIM_PAD +
-                        Math.round(Math.sin(ang) * radii[r]));
-            }
+        for (var r = 0; r < RIM_OFFSETS.length; r++) {
+            ctx.drawImage(src._canvas,
+                STATUS_RIM_PAD + RIM_OFFSETS[r][0],
+                STATUS_RIM_PAD + RIM_OFFSETS[r][1]);
         }
         ctx.globalCompositeOperation = 'source-in';
         ctx.fillStyle = slot._rimColor;
@@ -2031,21 +2372,34 @@
             slot._rimSpr.visible = false;
             slot._pulseSpr.visible = false;
             slot._sourceKey = '';
+            slot._sourceActorId = null;
+            slot._sourceFile = '';
             return;
         }
-        var file = this._portraitBaseName(actor) + '_full';
+        var info = portraitInfo(actor);
+        var file = info.full;
         var src = DC.skin.load(FACE_DIR, file);
         var ready = !!(src && src.isReady && src.isReady() &&
             src.width > 0 && src.height > 0);
         var errored = !!(src && src.isError && src.isError());
-        slot._rimColor = this._statusElementColor(actor);
-        var key = actor.actorId() + '|' + file + '|' +
-            slot._rimColor + '|' +
-            (ready ? src.width + 'x' + src.height :
-                (errored ? 'error' : 'loading'));
+        slot._rimColor = info.color;
+        var readyState = ready ? 2 : (errored ? 1 : 0);
+        var srcW = ready ? src.width : 0;
+        var srcH = ready ? src.height : 0;
         slot.visible = true;
-        if (slot._sourceKey === key) return;
-        slot._sourceKey = key;
+        if (slot._sourceActorId === actor.actorId() &&
+                slot._sourceFile === file &&
+                slot._sourceRim === info.color &&
+                slot._sourceReadyState === readyState &&
+                slot._sourceW === srcW &&
+                slot._sourceH === srcH) return;
+        slot._sourceActorId = actor.actorId();
+        slot._sourceFile = file;
+        slot._sourceRim = info.color;
+        slot._sourceReadyState = readyState;
+        slot._sourceW = srcW;
+        slot._sourceH = srcH;
+        slot._sourceKey = file;
         bmp.clear();
         if (src && src.addLoadListener &&
                 !src._statusRefreshListener) {
@@ -2173,7 +2527,7 @@
         }
     };
 
-    Scene_PartyMenu.prototype._drawStatusInfo = function(actor) {
+    Scene_PartyMenu.prototype._drawStatusInfo = function(actor, expRatio) {
         var bmp = this._statusInfoBmp;
         var assets = this._statusAssets || {};
         bmp.clear();
@@ -2243,7 +2597,7 @@
         bmp.fontSize = 11;
         bmp.textColor = '#ffcd75';
         bmp.drawText('EXP', gaugeX - 36, expY, 32, 12, 'right');
-        var expRatio = this._statusExpRatio(actor);
+        if (expRatio == null) expRatio = this._statusExpRatio(actor);
         var expEmpty = assets.expEmpty;
         var expFull = assets.expFull;
         if (expEmpty && expEmpty.isReady && expEmpty.isReady() &&
@@ -2285,13 +2639,16 @@
         }
     };
 
-    Scene_PartyMenu.prototype._refreshStatusWindow = function() {
+    Scene_PartyMenu.prototype._refreshStatusWindow =
+            function(activeActor) {
         if (!this._statusPortraitSlots) return;
         var members = this._joinOrderMembers();
-        var activeActor = this.currentActor();
+        if (activeActor === undefined) {
+            activeActor = this.currentActor();
+        }
         var activeId = activeActor ? activeActor.actorId() : null;
-        var positions = members.length <= 1 ? [107] :
-            (members.length === 2 ? [57, 157] :
+        var positions = members.length <= 1 ? STATUS_POSITIONS_1 :
+            (members.length === 2 ? STATUS_POSITIONS_2 :
                 STATUS_PORTRAIT_X);
         var selectedSlot = null;
         for (var i = 0; i < this._statusPortraitSlots.length; i++) {
@@ -2322,6 +2679,7 @@
             if (slot._actorId !== actorId) {
                 slot._actorId = actorId;
                 slot._sourceKey = '';
+                slot._sourceActorId = null;
                 slot._desat = slot._targetDesat;
                 slot.opacity = slot._targetOpacity;
                 slot.y = slot._targetY;
@@ -2338,13 +2696,25 @@
         // glow, selected portrait, low-HP pulse overlays.
         // Reorder only when selection/HP-state signature changes
         // (S24), never per frame.
-        var layerKey = String(activeId);
-        for (var k = 0; k < this._statusPortraitSlots.length; k++) {
-            layerKey += '|' +
-                this._statusPortraitSlots[k]._hpState;
+        var layerChanged =
+            this._statusLayerActiveId !== activeId ||
+            !this._statusLayerHp;
+        if (!layerChanged) {
+            for (var k = 0; k < this._statusPortraitSlots.length; k++) {
+                if (this._statusLayerHp[k] !==
+                        this._statusPortraitSlots[k]._hpState) {
+                    layerChanged = true;
+                    break;
+                }
+            }
         }
-        if (layerKey !== this._statusLayerKey) {
-            this._statusLayerKey = layerKey;
+        if (layerChanged) {
+            this._statusLayerActiveId = activeId;
+            if (!this._statusLayerHp) this._statusLayerHp = [];
+            for (var lk = 0; lk < this._statusPortraitSlots.length; lk++) {
+                this._statusLayerHp[lk] =
+                    this._statusPortraitSlots[lk]._hpState;
+            }
             for (var j = 0; j < this._statusPortraitSlots.length; j++) {
                 var layerSlot = this._statusPortraitSlots[j];
                 if (layerSlot !== selectedSlot) {
@@ -2362,22 +2732,54 @@
             }
         }
         var assets = this._statusAssets || {};
-        var readyKey = '';
+        var readyMask = 0;
+        var readyBit = 1;
         for (var key in assets) {
             var asset = assets[key];
-            readyKey += (asset && asset.isReady &&
-                asset.isReady() && asset.width > 0) ? '1' : '0';
+            if (asset && asset.isReady &&
+                    asset.isReady() && asset.width > 0) {
+                readyMask |= readyBit;
+            }
+            readyBit <<= 1;
         }
-        var infoKey = activeActor ? [
-            activeId, activeActor.name(), activeActor.level,
-            activeActor.hp, activeActor.mhp, activeActor.mp,
-            activeActor.mmp,
-            Math.round(this._statusExpRatio(activeActor) * 1000),
-            this._currentFocusKey(), readyKey
-        ].join('|') : 'none|' + readyKey;
-        if (infoKey !== this._statusInfoKey) {
-            this._statusInfoKey = infoKey;
-            this._drawStatusInfo(activeActor);
+        // Field-compare dirty check. Focus enters only as the
+        // status-focused boolean _drawStatusInfo actually
+        // uses; the full focus key previously redrew the info
+        // strip on every focus change anywhere in the menu.
+        // _statusInfoKey === '' remains the asset-load force
+        // flag set by the load listeners.
+        var expRatio = activeActor ?
+            this._statusExpRatio(activeActor) : 0;
+        var info = this._statusInfoCache;
+        var infoDirty = this._statusInfoKey === '' || !info ||
+            info.id !== activeId ||
+            info.readyMask !== readyMask ||
+            info.focused !== (this._currentFocusKey() === 'status');
+        if (!infoDirty && activeActor) {
+            infoDirty = info.name !== activeActor.name() ||
+                info.level !== activeActor.level ||
+                info.hp !== activeActor.hp ||
+                info.mhp !== activeActor.mhp ||
+                info.mp !== activeActor.mp ||
+                info.mmp !== activeActor.mmp ||
+                info.expMilli !== Math.round(expRatio * 1000);
+        }
+        if (infoDirty) {
+            this._statusInfoKey = 'drawn';
+            if (!info) info = this._statusInfoCache = {};
+            info.id = activeId;
+            info.readyMask = readyMask;
+            info.focused = this._currentFocusKey() === 'status';
+            if (activeActor) {
+                info.name = activeActor.name();
+                info.level = activeActor.level;
+                info.hp = activeActor.hp;
+                info.mhp = activeActor.mhp;
+                info.mp = activeActor.mp;
+                info.mmp = activeActor.mmp;
+                info.expMilli = Math.round(expRatio * 1000);
+            }
+            this._drawStatusInfo(activeActor, expRatio);
             // Hover tone makes MV Sprite render from a tint-canvas
             // snapshot. Bitmap redraw alone leaves that snapshot
             // stale (previous actor name/stats), even though the
@@ -2405,42 +2807,53 @@
                 slot._desat = slot._targetDesat;
                 DC.state.setDesaturation(slot, slot._desat);
             }
-            slot.opacity += Math.round(
-                (slot._targetOpacity - slot.opacity) * 0.28);
-            if (Math.abs(slot._targetOpacity - slot.opacity) <= 1) {
-                slot.opacity = slot._targetOpacity;
+            if (Math.round(slot.opacity) !== slot._targetOpacity) {
+                var nextOpacity = slot.opacity + Math.round(
+                    (slot._targetOpacity - slot.opacity) * 0.28);
+                if (Math.abs(slot._targetOpacity - nextOpacity) <= 1) {
+                    nextOpacity = slot._targetOpacity;
+                }
+                slot.opacity = nextOpacity;
             }
-            slot.y += (slot._targetY - slot.y) * 0.28;
-            if (Math.abs(slot._targetY - slot.y) < 0.05) {
-                slot.y = slot._targetY;
+            if (slot.y !== slot._targetY) {
+                slot.y += (slot._targetY - slot.y) * 0.28;
+                if (Math.abs(slot._targetY - slot.y) < 0.05) {
+                    slot.y = slot._targetY;
+                }
             }
             this._syncStatusPortraitBottom(slot);
             // Rim glow follows the selected portrait; opacity
             // lerps in/out on tab change with a slow breathe.
             var rim = slot._rimSpr;
-            rim.x = slot.x - STATUS_RIM_PAD;
-            rim.y = slot.y - STATUS_RIM_PAD;
+            var rimX = slot.x - STATUS_RIM_PAD;
+            var rimY = slot.y - STATUS_RIM_PAD;
+            if (rim.x !== rimX) rim.x = rimX;
+            if (rim.y !== rimY) rim.y = rimY;
             var rimTarget = slot._selected ?
                 (slot._hpState === 'dead' ?
                     STATUS_RIM_OPACITY * 0.35 :
                     STATUS_RIM_OPACITY) : 0;
-            rim.opacity += Math.round(
-                (rimTarget - rim.opacity) * 0.22);
-            if (Math.abs(rimTarget - rim.opacity) <= 1) {
-                rim.opacity = rimTarget;
+            if (Math.round(rim.opacity) !== Math.round(rimTarget)) {
+                var nextRimOpacity = rim.opacity + Math.round(
+                    (rimTarget - rim.opacity) * 0.22);
+                if (Math.abs(rimTarget - nextRimOpacity) <= 1) {
+                    nextRimOpacity = rimTarget;
+                }
+                rim.opacity = nextRimOpacity;
             }
-            rim.visible = rim.opacity > 1;
+            var rimVisible = rim.opacity > 1;
+            if (rim.visible !== rimVisible) rim.visible = rimVisible;
             // Low-HP red pulse; dead/normal stay dark.
             var pulse = slot._pulseSpr;
-            pulse.x = slot.x;
-            pulse.y = slot.y;
             if (slot._hpState === 'low') {
+                if (pulse.x !== slot.x) pulse.x = slot.x;
+                if (pulse.y !== slot.y) pulse.y = slot.y;
                 var wave = 0.5 + 0.5 * Math.sin(
                     Graphics.frameCount * 0.11 +
                     slot._slotIndex * 1.7);
                 pulse.opacity = Math.round(24 + 44 * wave);
-                pulse.visible = true;
-            } else {
+                if (!pulse.visible) pulse.visible = true;
+            } else if (pulse.visible) {
                 pulse.opacity = 0;
                 pulse.visible = false;
             }
@@ -2461,28 +2874,78 @@
         }
     };
 
-    Scene_PartyMenu.prototype._refreshGridPreview = function() {
+    Scene_PartyMenu.prototype._refreshGridPreview =
+            function(actor) {
         var bmp = this._gridPreviewBmp;
-        bmp.clear();
-
-        var actor = this.currentActor();
-        var focusKey = this._currentFocusKey();
+        if (actor === undefined) actor = this.currentActor();
+        var focusGrid = this._currentFocusKey() === 'grid';
         var state = (window.RelicGridCore && actor) ? window.RelicGridCore.getActorState(actor) : null;
         var size = state ? state.size : 20;
         var pts = state ? state.unlockPoints : 0;
+        var actorId = actor ? actor.actorId() : null;
 
+        // Dirty check (C2/C4): cell categories cached in a
+        // reused array; a focus-change _refreshAll scans 400
+        // category bytes instead of clearing, redrawing 400
+        // arcs, and re-uploading the bitmap. Categories:
+        // 0 locked, 1 occupied, 2 fixed+unlocked,
+        // 3 fixed+locked (stroke), 4 unlocked.
+        var cats = this._gridPreviewCats;
+        var dirty = !this._gridPreviewDrawn ||
+            this._gridPreviewActorId !== actorId ||
+            this._gridPreviewPts !== pts ||
+            this._gridPreviewSize !== size ||
+            this._gridPreviewFocusGrid !== focusGrid;
+        if (!cats || cats.length !== size * size) {
+            cats = this._gridPreviewCats =
+                new Array(size * size);
+            for (var ci = 0; ci < cats.length; ci++) cats[ci] = -1;
+            dirty = true;
+        }
+        var cells = state && state.cells ? state.cells : null;
+        for (var r = 0; r < size; r++) {
+            var rowCells = cells ? cells[r] : null;
+            for (var c = 0; c < size; c++) {
+                var cell = rowCells ? rowCells[c] : null;
+                var cat = 0;
+                if (cell) {
+                    if (cell.occupantId) cat = 1;
+                    else if (cell.fixedRelicId && cell.unlocked) cat = 2;
+                    else if (cell.fixedRelicId) cat = 3;
+                    else if (cell.unlocked) cat = 4;
+                }
+                var idx = r * size + c;
+                if (cats[idx] !== cat) {
+                    cats[idx] = cat;
+                    dirty = true;
+                }
+            }
+        }
+        if (!dirty) return;
+        this._gridPreviewDrawn = true;
+        this._gridPreviewActorId = actorId;
+        this._gridPreviewPts = pts;
+        this._gridPreviewSize = size;
+        this._gridPreviewFocusGrid = focusGrid;
+
+        bmp.clear();
         // Label inside the inner piece, 8px pad. Points in yellow.
         bmp.fontSize = LABEL_FONT_SIZE;
-        var labelColor = focusKey === 'grid' ? '#f7b643' : '#dde3f6';
+        var labelColor = focusGrid ? '#f7b643' : '#dde3f6';
         var lx = 8;
         var ly = 6;
         bmp.textColor = labelColor;
         bmp.drawText('Relic Grid (', lx, ly, bmp.width, LABEL_H, 'left');
-        var prefixW = DC.text.width('Relic Grid (', LABEL_FONT_SIZE);
+        if (_relicLabelPrefixW == null) {
+            _relicLabelPrefixW = DC.text.width('Relic Grid (',
+                LABEL_FONT_SIZE);
+        }
+        var prefixW = _relicLabelPrefixW;
+        var ptsText = String(pts);
         bmp.textColor = '#f7b643';
-        bmp.drawText(String(pts), lx + prefixW, ly, bmp.width,
+        bmp.drawText(ptsText, lx + prefixW, ly, bmp.width,
             LABEL_H, 'left');
-        var ptsW = DC.text.width(String(pts), LABEL_FONT_SIZE);
+        var ptsW = DC.text.width(ptsText, LABEL_FONT_SIZE);
         bmp.textColor = labelColor;
         bmp.drawText(')', lx + prefixW + ptsW, ly, bmp.width,
             LABEL_H, 'left');
@@ -2501,36 +2964,22 @@
         var gx = (bmp.width - boardSize) * 0.5;
         var gy = labelGap;
         var ctx = bmp._context;
+        var catColors = GRID_CAT_COLORS;
 
         ctx.save();
-        for (var r = 0; r < size; r++) {
-            for (var c = 0; c < size; c++) {
-                var cell = state ? state.cells[r][c] : null;
-                var unlocked = cell ? cell.unlocked : false;
-                var occ = cell ? cell.occupantId : null;
-                var fixedId = cell ? cell.fixedRelicId : null;
-                var cx = gx + (c + 0.5) * pitch;
-                var cy = gy + (r + 0.5) * pitch;
-
-                var color = 'rgba(41,53,108,0.55)';
-                if (occ) {
-                    color = '#f7b643';
-                } else if (fixedId && unlocked) {
-                    color = '#49d078';
-                } else if (fixedId && !unlocked) {
-                    color = 'rgba(73,208,120,0.55)';
-                } else if (unlocked) {
-                    color = 'rgba(135,199,250,0.65)';
-                }
-
+        for (var dr = 0; dr < size; dr++) {
+            for (var dc = 0; dc < size; dc++) {
+                var dCat = cats[dr * size + dc];
+                var cx = gx + (dc + 0.5) * pitch;
+                var cy = gy + (dr + 0.5) * pitch;
                 ctx.beginPath();
                 ctx.arc(cx, cy, dotRadius, 0, Math.PI * 2);
-                if (fixedId && !occ && !unlocked) {
-                    ctx.strokeStyle = color;
+                if (dCat === 3) {
+                    ctx.strokeStyle = catColors[dCat];
                     ctx.lineWidth = 1;
                     ctx.stroke();
                 } else {
-                    ctx.fillStyle = color;
+                    ctx.fillStyle = catColors[dCat];
                     ctx.fill();
                 }
             }
@@ -2541,14 +2990,6 @@
 
     Scene_PartyMenu.prototype._refreshItemPreview = function() {
         var bmp = this._itemPreviewBmp;
-        bmp.clear();
-        if (this._itemPreviewCoinContainer) {
-            while (this._itemPreviewCoinContainer.children.length > 0) {
-                this._itemPreviewCoinContainer.removeChildAt(0);
-            }
-        }
-        this._itemPreviewCoinSprites = [];
-
         var iconSize = ITEM_PREVIEW_ICON_SIZE;
         var gap = ITEM_PREVIEW_GAP;
         var pitch = iconSize + gap;
@@ -2557,16 +2998,78 @@
         var maxCols = Math.max(1, Math.floor((bmp.width - startX * 2 + gap) / pitch));
         var maxRows = Math.max(1, Math.floor((bmp.height - startY - ITEM_PREVIEW_PAD_Y + gap) / pitch));
         var iconSet = ImageManager.loadSystem('IconSet');
+        var iconReady = !!(iconSet && iconSet.isReady &&
+            iconSet.isReady() && iconSet.width > 0);
+        var coinReady = !!(this._coinBmp &&
+            this._coinBmp.isReady() && this._coinBmp.width > 0);
 
         // 99-capped stacks, party inventory only, gold stacks after
         // the last item stack (DoctrineCore.inventory). Preview has
         // fixed capacity and no scroll; ItemSubView scrolls to any
         // stacks beyond this block. Limit avoids building every
         // stack of a huge gold total for a fixed-size preview.
-        var entries = DC.inventory.entries({
-            limit: maxCols * maxRows
-        });
+        if (!this._itemPreviewEntriesOpts) {
+            this._itemPreviewEntriesOpts = { limit: 0 };
+        }
+        this._itemPreviewEntriesOpts.limit = maxCols * maxRows;
+        var entries = DC.inventory.entries(
+            this._itemPreviewEntriesOpts);
+
+        // Dirty check (C2/C4): identical entries + asset
+        // readiness cannot change the preview. Previously every
+        // focus-change _refreshAll cleared the bitmap, destroyed
+        // and recreated every gold iconCell sprite, and
+        // re-uploaded the preview texture.
+        var prevEntries = this._itemPreviewEntries;
+        var unchanged = this._itemPreviewDrawn &&
+            prevEntries && prevEntries.length === entries.length &&
+            this._itemPreviewIconReady === iconReady &&
+            this._itemPreviewCoinReady === coinReady &&
+            this._itemPreviewCapacity === maxCols * maxRows;
+        if (unchanged) {
+            for (var ei = 0; ei < entries.length; ei++) {
+                var prev = prevEntries[ei];
+                var next = entries[ei];
+                if (prev.count !== next.count ||
+                        prev.gold !== next.gold ||
+                        prev.item !== next.item) {
+                    // Gold entries carry a fresh item object per
+                    // build; identity differs but count/gold
+                    // equality above is the visual signature.
+                    if (!(prev.gold && next.gold &&
+                            prev.count === next.count)) {
+                        unchanged = false;
+                        break;
+                    }
+                }
+            }
+        }
         this._itemPreviewEntries = entries;
+        if (unchanged) {
+            if (this._previewGoldHoverIndex >= 0 &&
+                    !this._previewGoldHoverCell()) {
+                this._previewGoldHoverIndex = -1;
+            }
+            this._syncItemPreviewCoinLayer();
+            this._setItemPreviewCoinTone(
+                (!this._activeSubPanel &&
+                    this._currentFocusKey() === 'item') ?
+                    HOVER_TONE : 0);
+            return;
+        }
+        this._itemPreviewDrawn = true;
+        this._itemPreviewIconReady = iconReady;
+        this._itemPreviewCoinReady = coinReady;
+        this._itemPreviewCapacity = maxCols * maxRows;
+        this._previewGoldHoverCellCache = null;
+
+        bmp.clear();
+        if (this._itemPreviewCoinContainer) {
+            while (this._itemPreviewCoinContainer.children.length > 0) {
+                this._itemPreviewCoinContainer.removeChildAt(0);
+            }
+        }
+        this._itemPreviewCoinSprites = [];
 
         // Empty-slot grid under filled cells: every preview slot reads
         // as a cell even when empty (S10), same muted lavender as the
@@ -2579,6 +3082,13 @@
         bmp.blt(gridSpr.bitmap, 0, 0, gridSpr.bitmap.width,
             gridSpr.bitmap.height, startX, startY);
 
+        // Plate bitmap resolved once, not per cell (cache-key
+        // string + closure allocation per item before).
+        var plateBmp = DC.cache.bitmap('partyItemPreviewPlate',
+            iconSize, iconSize, function(plate) {
+                plate.fillRect(0, 0, iconSize, iconSize,
+                    'rgba(244,244,244,0.08)');
+            });
         var shown = 0;
         for (var j = 0; j < entries.length && shown < maxCols * maxRows; j++) {
             var entry = entries[j];
@@ -2599,8 +3109,6 @@
                 coinCell.x = ix + iconSize * 0.5;
                 coinCell.y = iy + iconSize * 0.5;
                 coinCell._baseY = coinCell.y;
-                var coinReady = !!(this._coinBmp &&
-                    this._coinBmp.isReady() && this._coinBmp.width > 0);
                 if (coinReady) {
                     coinCell.setIcon(this._coinBmp, {
                         x: (this._coinAnimator ?
@@ -2624,11 +3132,8 @@
                 continue;
             }
 
-            bmp.blt(DC.cache.bitmap('partyItemPreviewPlate', iconSize, iconSize,
-                function(plate) {
-                    plate.fillRect(0, 0, iconSize, iconSize, 'rgba(244,244,244,0.08)');
-                }), 0, 0, iconSize, iconSize, ix, iy);
-            if (iconSet && iconSet.isReady() && it.iconIndex > 0) {
+            bmp.blt(plateBmp, 0, 0, iconSize, iconSize, ix, iy);
+            if (iconReady && it.iconIndex > 0) {
                 var sx = (it.iconIndex % 16) * 32;
                 var sy = Math.floor(it.iconIndex / 16) * 32;
                 bmp.blt(iconSet, sx, sy, 32, 32, ix, iy, iconSize, iconSize);
@@ -2648,7 +3153,8 @@
         this._syncItemPreviewCoinLayer();
         this._setItemPreviewCoinTone(
             (!this._activeSubPanel &&
-                this._currentFocusKey() === 'item') ? HOVER_TONE : 0);
+                this._currentFocusKey() === 'item') ? HOVER_TONE : 0,
+            true);
         // Canvas grayscale targets are collected by node identity;
         // rebuilt coin cells must join the settled subview gray set.
         if (this._subViewGrayAmount > 0 && this._contentRoot) {
@@ -2658,6 +3164,11 @@
 
     Scene_PartyMenu.prototype._refreshSubPanelBanner = function() {
         if (!this._subPanelBanner) return;
+        var bannerKey = (this._activeSubPanel === 'config' ||
+            this._activeSubPanel === 'save') ?
+            this._activeSubPanel : '';
+        if (this._bannerDrawnKey === bannerKey) return;
+        this._bannerDrawnKey = bannerKey;
         var bmp = this._subPanelBanner.bitmap;
         bmp.clear();
         if (this._activeSubPanel !== 'config' &&
@@ -2916,6 +3427,9 @@
     // ================================================================
     // Focus Bounds, Hit-Testing, Tooltip & Two-Snake Focus Border
     // ================================================================
+    // Panel bounds return the live panel rect; arrow/button
+    // bounds use a reused scratch. Sole caller
+    // (_updateSnakeCursor) reads immediately, retains nothing.
     Scene_PartyMenu.prototype._getFocusBounds = function() {
         var key = this._currentFocusKey();
         if (key === 'status') return this._panelBounds.status;
@@ -2923,34 +3437,29 @@
         if (key === 'grid')   return this._panelBounds.grid;
         if (key === 'pixie')  return this._panelBounds.pixie;
         if (key === 'item')   return this._panelBounds.item;
-
-        if (key === 'arrow_left') {
-            var lw = this._leftArrow._drawW * Math.abs(this._leftArrow.scale.x || 1) / ARROW_SCALE;
-            var lh = this._leftArrow._drawH * Math.abs(this._leftArrow.scale.y || 1) / ARROW_SCALE;
-            return {
-                x: this._leftArrow.x - lw * this._leftArrow.anchor.x,
-                y: this._leftArrow.y - lh * this._leftArrow.anchor.y,
-                w: lw,
-                h: lh
-            };
+        if (!this._focusBoundsScratch) {
+            this._focusBoundsScratch = { x: 0, y: 0, w: 0, h: 0 };
         }
-        if (key === 'arrow_right') {
-            var rw = this._rightArrow._drawW * Math.abs(this._rightArrow.scale.x || 1) / ARROW_SCALE;
-            var rh = this._rightArrow._drawH * Math.abs(this._rightArrow.scale.y || 1) / ARROW_SCALE;
-            return {
-                x: this._rightArrow.x - rw * this._rightArrow.anchor.x,
-                y: this._rightArrow.y - rh * this._rightArrow.anchor.y,
-                w: rw,
-                h: rh
-            };
+        var bounds = this._focusBoundsScratch;
+        if (key === 'arrow_left' || key === 'arrow_right') {
+            var arrow = key === 'arrow_left' ?
+                this._leftArrow : this._rightArrow;
+            bounds.w = arrow._drawW *
+                Math.abs(arrow.scale.x || 1) / ARROW_SCALE;
+            bounds.h = arrow._drawH *
+                Math.abs(arrow.scale.y || 1) / ARROW_SCALE;
+            bounds.x = arrow.x - bounds.w * arrow.anchor.x;
+            bounds.y = arrow.y - bounds.h * arrow.anchor.y;
+            return bounds;
         }
-
         var btn = this._findButtonByKey(key) || this._buttons[0];
-        var bw = (btn ? btn._btnW : 64) * (btn && btn.scale ? btn.scale.x : 1);
-        var bh = (btn ? btn._btnH : 36) * (btn && btn.scale ? btn.scale.y : 1);
-        var bx = btn ? btn.x : 0;
-        var by = btn ? btn.y : 0;
-        return { x: bx, y: by, w: bw, h: bh };
+        bounds.w = (btn ? btn._btnW : 64) *
+            (btn && btn.scale ? btn.scale.x : 1);
+        bounds.h = (btn ? btn._btnH : 36) *
+            (btn && btn.scale ? btn.scale.y : 1);
+        bounds.x = btn ? btn.x : 0;
+        bounds.y = btn ? btn.y : 0;
+        return bounds;
     };
 
     Scene_PartyMenu.prototype._getFocusTarget = function(key) {
@@ -2965,7 +3474,7 @@
     };
 
     Scene_PartyMenu.prototype._hitTestAt = function(px, py) {
-        var arrowKeys = ['arrow_left', 'arrow_right'];
+        var arrowKeys = HIT_ARROW_KEYS;
         for (var a = 0; a < arrowKeys.length; a++) {
             var ak = arrowKeys[a];
             var asp = (ak === 'arrow_left') ? this._leftArrow : this._rightArrow;
@@ -2989,10 +3498,13 @@
             }
         }
 
-        var panelKeys = ['status', 'formation', 'grid', 'pixie', 'item'];
+        var panelKeys = HIT_PANEL_KEYS;
+        var poppedKey = (this._activeSubPanel &&
+                this._activeSubPanel !== 'formation') ?
+            this._popoutKeyForPanel(this._activeSubPanel) : null;
         for (var p = 0; p < panelKeys.length; p++) {
             var pk = panelKeys[p];
-            if (this._isTargetPoppedOut(pk)) continue;
+            if (pk === poppedKey) continue;
             var pb = this._panelBounds[pk];
             if (px >= pb.x && px <= pb.x + pb.w &&
                 py >= pb.y && py <= pb.y + pb.h) {
@@ -3004,23 +3516,80 @@
     };
 
     Scene_PartyMenu.prototype._formatTooltipText = function(key) {
+        // Called every hover frame; cache by key/tab/pixie
+        // signature. Actor-name validity is checked against
+        // the cached actor ref (scalar read, no party array
+        // allocation from currentActor()).
+        var pixie = key === 'pixie' ? this._pixieBlock : null;
+        var cache = this._tooltipTextCache;
+        if (cache && cache.key === key &&
+                cache.tabIndex === this._tabIndex &&
+                (!cache.actor || cache.actor.name() === cache.name) &&
+                cache.pixieWater === (pixie ? pixie.points.water : 0) &&
+                cache.pixieEarth === (pixie ? pixie.points.earth : 0) &&
+                cache.pixieFire === (pixie ? pixie.points.fire : 0) &&
+                cache.pixieLast === (pixie ? pixie.lastAllocated : '') &&
+                cache.pixieUnlocked === (pixie ? pixie._unlocked : false)) {
+            return cache.text;
+        }
         var actor = this.currentActor();
         var name = actor ? actor.name() : 'Party';
-        if (key === 'status') return name + ' · Party Status';
-        if (key === 'formation') {
-            return 'Battle formation positions\n' +
+        var text;
+        if (key === 'status') text = name + ' · Party Status';
+        else if (key === 'formation') {
+            text = 'Battle formation positions\n' +
                 'Drag & Drop to reorder party';
         }
-        if (key === 'grid') return name + ' · Relic Grid';
-        if (key === 'pixie') return this._pixieBlock ? this._pixieBlock.tooltipText() : 'Pixie · Elemental Allocation';
-        if (key === 'item') return 'Inventory · Items';
-        if (key === 'arrow_left') return 'Previous Member';
-        if (key === 'arrow_right') return 'Next Member';
-        if (key === 'btn_skills') return name + ' · Skills';
-        if (key === 'btn_config') return 'Config';
-        if (key === 'btn_save') return 'Save Game';
-        if (key === 'btn_exit') return 'Return to Field';
-        return '';
+        else if (key === 'grid') text = name + ' · Relic Grid';
+        else if (key === 'pixie') text = this._pixieBlock ? this._pixieBlock.tooltipText() : 'Pixie · Elemental Allocation';
+        else if (key === 'item') text = 'Inventory · Items';
+        else if (key === 'arrow_left') text = 'Previous Member';
+        else if (key === 'arrow_right') text = 'Next Member';
+        else if (key === 'btn_skills') text = name + ' · Skills';
+        else if (key === 'btn_config') text = 'Config';
+        else if (key === 'btn_save') text = 'Save Game';
+        else if (key === 'btn_exit') text = 'Return to Field';
+        else text = '';
+        this._tooltipTextCache = {
+            key: key, tabIndex: this._tabIndex, actor: actor,
+            name: name, text: text,
+            pixieWater: pixie ? pixie.points.water : 0,
+            pixieEarth: pixie ? pixie.points.earth : 0,
+            pixieFire: pixie ? pixie.points.fire : 0,
+            pixieLast: pixie ? pixie.lastAllocated : '',
+            pixieUnlocked: pixie ? pixie._unlocked : false
+        };
+        return text;
+    };
+
+    // Once shown at a resting pointer, updateHover would
+    // re-split/measure the text in DoctrineCore every frame
+    // for an identical box at an identical position. Skip it
+    // until key/text changes or the pointer moves (movement
+    // restarts dwell below, as before).
+    Scene_PartyMenu.prototype._updateTooltipDwell =
+            function(key, text, px, py) {
+        var shown;
+        if (this._tooltipShownKey === key &&
+                this._tooltipShownText === text) {
+            shown = true;
+        } else {
+            this._tooltipDwellReset = false;
+            shown = this._tooltipSpr.updateHover(key, text, px, py);
+            if (shown) {
+                this._tooltipShownKey = key;
+                this._tooltipShownText = text;
+            } else {
+                this._tooltipShownKey = null;
+                this._tooltipShownText = null;
+            }
+        }
+        if (shown && this._tooltipOpacity < 255) {
+            this._tooltipOpacity = Math.min(255,
+                this._tooltipOpacity + 255 / TIME_FAST_FRAMES);
+            this._tooltipSpr.opacity =
+                Math.round(this._tooltipOpacity);
+        }
     };
 
     Scene_PartyMenu.prototype._updateHoverTooltip = function() {
@@ -3029,29 +3598,30 @@
             return;
         }
         var pos = this._getCursorXY();
+        var px = pos.x;
+        var py = pos.y;
         // Hovered preview gold shows its description instead of
         // the generic inventory tooltip.
         if (this._previewGoldHoverActive() &&
-                this._previewGoldCellAt(pos.x, pos.y)) {
-            var goldKey = 'gold_preview_' +
-                this._previewGoldHoverIndex;
+                this._previewGoldCellAt(px, py)) {
+            if (this._goldTooltipIndex !==
+                    this._previewGoldHoverIndex) {
+                this._goldTooltipIndex = this._previewGoldHoverIndex;
+                this._goldTooltipKey = 'gold_preview_' +
+                    this._previewGoldHoverIndex;
+            }
+            var goldKey = this._goldTooltipKey;
             if (DC.pointer.consumeMoved()) {
                 this._hoverKey = goldKey;
                 this._resetHoverTooltip();
                 return;
             }
             this._hoverKey = goldKey;
-            var goldShown = this._tooltipSpr.updateHover(goldKey,
-                'Gold · ' + GOLD_DESCRIPTION, pos.x, pos.y);
-            if (goldShown) {
-                this._tooltipOpacity = Math.min(255,
-                    this._tooltipOpacity + 255 / TIME_FAST_FRAMES);
-                this._tooltipSpr.opacity =
-                    Math.round(this._tooltipOpacity);
-            }
+            this._updateTooltipDwell(goldKey, GOLD_TOOLTIP_TEXT,
+                px, py);
             return;
         }
-        var hovered = this._hitTestAt(pos.x, pos.y);
+        var hovered = this._hitTestAt(px, py);
         if (this._pixieBlock) {
             this._pixieBlock.setHovered(hovered === 'pixie');
         }
@@ -3068,13 +3638,8 @@
             return;
         }
         this._hoverKey = hovered;
-        var shown = this._tooltipSpr.updateHover(hovered,
-            this._formatTooltipText(hovered), pos.x, pos.y);
-        if (shown) {
-            this._tooltipOpacity = Math.min(255,
-                this._tooltipOpacity + 255 / TIME_FAST_FRAMES);
-            this._tooltipSpr.opacity = Math.round(this._tooltipOpacity);
-        }
+        this._updateTooltipDwell(hovered,
+            this._formatTooltipText(hovered), px, py);
     };
 
     Scene_PartyMenu.prototype._updateMouseInput = function() {
@@ -3095,8 +3660,11 @@
         // mouse hover/click cannot move focus or open subviews.
         if (this._formationCarry != null) return;
 
+        var hovered = null;
+        var hoveredKnown = false;
         if (moved) {
-            var hovered = this._hitTestAt(mx, my);
+            hovered = this._hitTestAt(mx, my);
+            hoveredKnown = true;
             var goldCell = (hovered === 'item') ?
                 this._previewGoldCellAt(mx, my) : null;
             var goldIndex = goldCell ? goldCell._entryIndex : -1;
@@ -3125,7 +3693,10 @@
 
         if (TouchInput.isTriggered()) {
             this._resetHoverTooltip();
-            var clicked = this._hitTestAt(mx, my);
+            // Same-frame hover hit at identical coords is the
+            // click target; do not hit-test twice.
+            var clicked = hoveredKnown ? hovered :
+                this._hitTestAt(mx, my);
             if (clicked === 'formation') {
                 if (TouchInput._triggered !== undefined) TouchInput._triggered = false;
                 if (TouchInput._released !== undefined) TouchInput._released = false;
@@ -3151,8 +3722,14 @@
         var sw = useCustom ? this._arrowSheetBmp.width : ARROW_SRC_W;
         var sh = useCustom ? this._arrowSheetBmp.height : ARROW_SRC_H;
 
-        spr.bitmap = srcBmp;
-        spr.setFrame(0, 0, sw, sh);
+        if (spr._syncedBmp !== srcBmp || spr._syncedW !== sw ||
+                spr._syncedH !== sh) {
+            spr._syncedBmp = srcBmp;
+            spr._syncedW = sw;
+            spr._syncedH = sh;
+            spr.bitmap = srcBmp;
+            spr.setFrame(0, 0, sw, sh);
+        }
 
         var breatheWave = Math.sin(this._pulseTick * ARROW_BREATHE_SPD);
         var focusBoost = focused ? 0.10 : 0;
@@ -3200,7 +3777,11 @@
             }
             var popOp = this._popoutOpacity[b._keyName] != null ?
                 this._popoutOpacity[b._keyName] : 255;
-            b.opacity = Math.min(b._enabled ? (focused ? 255 : 225) : 112, popOp);
+            var btnOpacity = Math.min(
+                b._enabled ? (focused ? 255 : 225) : 112, popOp);
+            if (Math.round(b.opacity) !== btnOpacity) {
+                b.opacity = btnOpacity;
+            }
 
             // S7 hover/focus lift, response within one frame (S16).
             var liftTarget = (focused && b._enabled) ? HOVER_LIFT_Y : 0;
@@ -3231,7 +3812,7 @@
                 b.x = Math.round(b._anchorX +
                     Math.sin(wPhase) * WIGGLE_AMPLITUDE_X * wDecay);
                 if (b._wiggleFrames === 0) b.x = b._anchorX;
-            } else {
+            } else if (b.x !== b._anchorX) {
                 b.x = b._anchorX;
             }
         }
@@ -3240,7 +3821,7 @@
     Scene_PartyMenu.prototype._updateSnakeCursor = function() {
         var key = this._currentFocusKey();
         if (this._activeSubPanel || this._isTargetPoppedOut(key)) {
-            this._snakeSprite.hide();
+            if (this._snakeSprite.visible) this._snakeSprite.hide();
             return;
         }
         var b = this._getFocusBounds();
@@ -3253,12 +3834,14 @@
             this._previewGoldHoverCell() : null;
         if (goldCell) {
             var half = ITEM_PREVIEW_ICON_SIZE * 0.5;
-            b = {
-                x: this._itemPreviewSpr._anchorX + goldCell.x - half,
-                y: this._itemPreviewSpr._anchorY + goldCell.y - half,
-                w: ITEM_PREVIEW_ICON_SIZE,
-                h: ITEM_PREVIEW_ICON_SIZE
-            };
+            if (!this._snakeGoldBounds) {
+                this._snakeGoldBounds = { x: 0, y: 0, w: 0, h: 0 };
+            }
+            b = this._snakeGoldBounds;
+            b.x = this._itemPreviewSpr._anchorX + goldCell.x - half;
+            b.y = this._itemPreviewSpr._anchorY + goldCell.y - half;
+            b.w = ITEM_PREVIEW_ICON_SIZE;
+            b.h = ITEM_PREVIEW_ICON_SIZE;
             if (!this._snakeGoldMode) {
                 this._snakeGoldMode = true;
                 this._snakeSprite.setSize(SNAKE_THICKNESS,
@@ -3293,14 +3876,52 @@
         this._snakeRect.init = true;
 
         var targetRgb = (key.indexOf('btn_') === 0) ? SNAKE_ACCENT_RGB : SNAKE_HEAD_RGB;
-        this._curSnakeRgb.r += (targetRgb.r - this._curSnakeRgb.r) * COLOR_LERP_SPD;
-        this._curSnakeRgb.g += (targetRgb.g - this._curSnakeRgb.g) * COLOR_LERP_SPD;
-        this._curSnakeRgb.b += (targetRgb.b - this._curSnakeRgb.b) * COLOR_LERP_SPD;
-        this._snakeSprite.setColors(this._curSnakeRgb,
-            DC.state.desaturateRgb(this._curSnakeRgb, SNAKE_TAIL_DESAT, SNAKE_TAIL_DARKEN));
-        this._snakeSprite.opacity = 255;
+        var cur = this._curSnakeRgb;
+        cur.r += (targetRgb.r - cur.r) * COLOR_LERP_SPD;
+        cur.g += (targetRgb.g - cur.g) * COLOR_LERP_SPD;
+        cur.b += (targetRgb.b - cur.b) * COLOR_LERP_SPD;
+        // Snap the exponential tail: below half a channel step
+        // the rounded color cannot change again.
+        if (Math.abs(targetRgb.r - cur.r) < 0.5 &&
+                Math.abs(targetRgb.g - cur.g) < 0.5 &&
+                Math.abs(targetRgb.b - cur.b) < 0.5) {
+            cur.r = targetRgb.r;
+            cur.g = targetRgb.g;
+            cur.b = targetRgb.b;
+        }
+        // setColors only when the rounded head color changes:
+        // it deletes option keys (dictionary-mode churn) and
+        // desaturateRgb allocated two objects per frame. Tail
+        // is computed into a reused scratch with the exact
+        // DoctrineCore.desaturateRgb formula.
+        var colorKey = (Math.round(cur.r) << 16) |
+            (Math.round(cur.g) << 8) | Math.round(cur.b);
+        if (this._snakeColorKey !== colorKey) {
+            this._snakeColorKey = colorKey;
+            var lum = 0.299 * cur.r + 0.587 * cur.g +
+                0.114 * cur.b;
+            var keep = 1 - SNAKE_TAIL_DESAT;
+            var tail = this._snakeTailRgb;
+            tail.r = Math.max(0, Math.min(255,
+                (cur.r * keep + lum * SNAKE_TAIL_DESAT) *
+                    SNAKE_TAIL_DARKEN));
+            tail.g = Math.max(0, Math.min(255,
+                (cur.g * keep + lum * SNAKE_TAIL_DESAT) *
+                    SNAKE_TAIL_DARKEN));
+            tail.b = Math.max(0, Math.min(255,
+                (cur.b * keep + lum * SNAKE_TAIL_DESAT) *
+                    SNAKE_TAIL_DARKEN));
+            this._snakeSprite.setColors(cur, tail);
+        }
+        if (Math.round(this._snakeSprite.opacity) !== 255) {
+            this._snakeSprite.opacity = 255;
+        }
         this._snakeSprite.showRect(b.x, b.y, b.w, b.h, true,
             goldCell || this._getFocusTarget(key));
+        // Focus lift applied here so the settled
+        // _applyOpenAnimation fast path leaves the snake exact;
+        // a full apply recomputes y absolutely (no double lift).
+        this._snakeSprite.y -= HOVER_LIFT_Y;
     };
 
     Scene_PartyMenu.prototype._pollTabKeys = function() {
@@ -3365,15 +3986,36 @@
         this._subViewGrayAmount = amount;
         // MAJOR-23: settled inactive with no filters attached = no work;
         // DoctrineCore detaches its desaturation filter at amount 0.
-        if (!active && amount <= 0 && !this._subViewGrayAttached) return;
-        var foreground = [];
-        if (this._itemSubView && this._itemSubView._root) foreground.push(this._itemSubView._root);
-        if (this._skillsSubView && this._skillsSubView._rootLayer) foreground.push(this._skillsSubView._rootLayer);
-        if (this._statusSubView && this._statusSubView._rootLayer) foreground.push(this._statusSubView._rootLayer);
+        if (!active && amount <= 0 && !this._subViewGrayAttached &&
+                !this._subViewGrayWasActive) return;
+        var itemRoot = this._itemSubView ?
+            this._itemSubView._root : null;
+        var skillsRoot = this._skillsSubView ?
+            this._skillsSubView._rootLayer : null;
+        var statusRoot = this._statusSubView ?
+            this._statusSubView._rootLayer : null;
+        // Settled amount + identical foreground/children set:
+        // setDesaturation per child was a no-op in WebGL and a
+        // full descendant walk per child in canvas mode (C3).
+        // Rebuilt coin cells null _contentRoot desat amount to
+        // force recollection; that bypasses this skip.
+        if (amount > 0 &&
+                this._subViewGrayAppliedAmount === amount &&
+                this._subViewGrayItemRoot === itemRoot &&
+                this._subViewGraySkillsRoot === skillsRoot &&
+                this._subViewGrayStatusRoot === statusRoot &&
+                this._subViewGrayChildCount === this.children.length &&
+                !(this._contentRoot &&
+                    this._contentRoot._doctrineDesatAmount === null)) {
+            if (active) this._subViewGrayWasActive = true;
+            return;
+        }
         var anyAttached = false;
         for (var i = 0; i < this.children.length; i++) {
             var child = this.children[i];
-            if (!child || foreground.indexOf(child) >= 0) continue;
+            if (!child || child === itemRoot ||
+                    child === skillsRoot ||
+                    child === statusRoot) continue;
             child._partySubViewGrayFilter = DC.state.setDesaturation(
                 child, amount, child._partySubViewGrayFilter);
             if (amount > 0 && child._partySubViewGrayFilter) {
@@ -3386,6 +4028,11 @@
             }
         }
         this._subViewGrayAttached = anyAttached;
+        this._subViewGrayAppliedAmount = amount;
+        this._subViewGrayItemRoot = itemRoot;
+        this._subViewGraySkillsRoot = skillsRoot;
+        this._subViewGrayStatusRoot = statusRoot;
+        this._subViewGrayChildCount = this.children.length;
         // Canvas tone composition: when grayscale fully settles off,
         // invalidate hover tone trackers so writers re-apply exact
         // brightness next frame instead of trusting pre-gray values.

@@ -109,11 +109,18 @@
     var osHidden = false;
     var currentState = 'map';
     var currentFrame = -1;
+    var cachedCanvas = null;
 
     function setOsCursorHidden(hidden) {
         if (typeof document === 'undefined') return;
         var value = hidden ? 'none' : '';
-        var canvas = document.getElementById('GameCanvas');
+        // S24/C1: this runs every render; cache the canvas node
+        // instead of a DOM id lookup per frame. Re-resolve only if
+        // the cached node left the document (canvas replaced).
+        if (!cachedCanvas || cachedCanvas.isConnected === false) {
+            cachedCanvas = document.getElementById('GameCanvas');
+        }
+        var canvas = cachedCanvas;
         // Re-assert every call: an OS context menu or another writer
         // can reset the style without changing osHidden, and the
         // early return then left the OS cursor visible (M2 flicker).
@@ -188,6 +195,24 @@
         return !!ctor && scene instanceof ctor;
     }
 
+    function hoveringBattler(list, pos) {
+        if (!list) return false;
+        for (var i = 0; i < list.length; i++) {
+            var sp = list[i];
+            if (!sp || !sp.visible || !sp.bitmap || !sp._battler) continue;
+            if (sp._battler.isDead && sp._battler.isDead()) continue;
+            var w = sp.width * Math.abs(sp.scale.x);
+            var h = sp.height * Math.abs(sp.scale.y);
+            var left = sp.x - w * sp.anchor.x;
+            var top = sp.y - h * sp.anchor.y;
+            if (pos.x >= left && pos.x < left + w &&
+                    pos.y >= top && pos.y < top + h) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     function battleState(scene, pos) {
         if (typeof scene._isInTargetSelectionPhase === 'function' &&
                 scene._isInTargetSelectionPhase() &&
@@ -210,25 +235,12 @@
         // Hovering a battler outside target selection selects its side.
         var spriteset = scene._spriteset;
         if (spriteset) {
-            var groups = [
-                { list: spriteset._enemySprites, state: 'enemy' },
-                { list: spriteset._actorSprites, state: 'ally' }
-            ];
-            for (var g = 0; g < groups.length; g++) {
-                var list = groups[g].list || [];
-                for (var i = 0; i < list.length; i++) {
-                    var sp = list[i];
-                    if (!sp || !sp.visible || !sp.bitmap || !sp._battler) continue;
-                    if (sp._battler.isDead && sp._battler.isDead()) continue;
-                    var w = sp.width * Math.abs(sp.scale.x);
-                    var h = sp.height * Math.abs(sp.scale.y);
-                    var left = sp.x - w * sp.anchor.x;
-                    var top = sp.y - h * sp.anchor.y;
-                    if (pos.x >= left && pos.x < left + w &&
-                            pos.y >= top && pos.y < top + h) {
-                        return groups[g].state;
-                    }
-                }
+            // C1: no per-render groups/list wrapper allocation.
+            if (hoveringBattler(spriteset._enemySprites, pos)) {
+                return 'enemy';
+            }
+            if (hoveringBattler(spriteset._actorSprites, pos)) {
+                return 'ally';
             }
         }
         return 'menu';
@@ -251,13 +263,26 @@
         var worldY = cy + (pos.y - cy) / zoom;
         var tileX = Math.floor($gameMap.displayX() + worldX / $gameMap.tileWidth());
         var tileY = Math.floor($gameMap.displayY() + worldY / $gameMap.tileHeight());
-        var events = $gameMap.eventsXy(tileX, tileY);
+        // C1: eventsXy() double-filters (two array allocations)
+        // every render. Scan the event list directly with the
+        // same pos() test; fall back to eventsXy if the private
+        // list is unavailable. $nocursor is static per event
+        // data, so cache the verdict on the event keyed by the
+        // data object identity.
+        var events = Array.isArray($gameMap._events) ?
+            $gameMap._events : $gameMap.eventsXy(tileX, tileY);
         for (var i = 0; i < events.length; i++) {
             var ev = events[i];
             if (!ev || ev._erased) continue;
+            if (events === $gameMap._events &&
+                    !(ev.pos && ev.pos(tileX, tileY))) continue;
             var data = ev.event ? ev.event() : null;
-            var note = data && data.note ? String(data.note) : '';
-            if (note.indexOf('$nocursor') >= 0) continue;
+            if (ev._mouseCursorNoteData !== data) {
+                ev._mouseCursorNoteData = data;
+                ev._mouseCursorNoCursor = !!(data && data.note &&
+                    String(data.note).indexOf('$nocursor') >= 0);
+            }
+            if (ev._mouseCursorNoCursor) continue;
             return 'event';
         }
         return 'map';
@@ -272,18 +297,22 @@
         return 'menu';
     }
 
+    // Reused scratch: resolveState only reads x/y (C1).
+    var cursorPos = { x: 0, y: 0 };
     function updateCursor(stage) {
         var pointer = DoctrineCore.pointer;
         var ready = bitmap && bitmap.isReady && bitmap.isReady();
-        var posKnown = pointer.pos().x > -9000;
+        cursorPos.x = pointer.x();
+        cursorPos.y = pointer.y();
+        var posKnown = cursorPos.x > -9000;
         var show = ready && !touchMode &&
             ((!blurred && pointer.inside()) || (rightActive() && posKnown));
         if (!show) {
-            sprite.visible = false;
+            if (sprite.visible) sprite.visible = false;
             setOsCursorHidden(false);
             return;
         }
-        var pos = pointer.pos();
+        var pos = cursorPos;
         currentState = resolveState(stage, pos);
         var frame = FRAME_INDEX[currentState];
         if (pressed && PRESSED_INDEX[currentState] != null) {
@@ -294,14 +323,16 @@
             sprite.setFrame(frame * FRAME, 0, FRAME, FRAME);
         }
         var hot = HOTSPOT[currentState];
-        sprite.x = Math.round(pos.x - hot.x);
-        sprite.y = Math.round(pos.y - hot.y);
+        var nextX = Math.round(pos.x - hot.x);
+        var nextY = Math.round(pos.y - hot.y);
+        if (sprite.x !== nextX) sprite.x = nextX;
+        if (sprite.y !== nextY) sprite.y = nextY;
         // BattleEndScreen.applyFade fades every scene child to
         // opacity 0, cursor included, and never restores it:
         // sprite stayed invisible through end screen and map.
         // Render runs after scene update, so re-assert here wins.
-        sprite.opacity = 255;
-        sprite.visible = true;
+        if (sprite.opacity !== 255) sprite.opacity = 255;
+        if (!sprite.visible) sprite.visible = true;
         if (sprite.parent !== stage) {
             if (sprite.parent) sprite.parent.removeChild(sprite);
             stage.addChild(sprite);

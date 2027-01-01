@@ -122,6 +122,34 @@
     var SNAKE_HEAD_RGB       = { r: 255, g: 216, b: 59 };
     var SNAKE_KO_RGB         = { r: 155, g: 165, b: 185 };
 
+    // S24/C1-C4 hot-path helpers: same-value write guards and an
+    // allocation-free tail color (identical math to
+    // DC.state.desaturateRgb for the fixed desat/darken pair; the
+    // scratch is consumed synchronously by showRect's redraw).
+    function setIf(obj, prop, val) {
+        if (obj[prop] !== val) obj[prop] = val;
+    }
+    function setOpacityIf(obj, val) {
+        if (Math.round(obj.opacity) !== val) obj.opacity = val;
+    }
+    function snakeTailInto(out, rgb) {
+        var lum = 0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b;
+        var keep = 1 - SNAKE_TAIL_DESAT;
+        out.r = Math.max(0, Math.min(255,
+            (rgb.r * keep + lum * SNAKE_TAIL_DESAT) * SNAKE_TAIL_DARKEN));
+        out.g = Math.max(0, Math.min(255,
+            (rgb.g * keep + lum * SNAKE_TAIL_DESAT) * SNAKE_TAIL_DARKEN));
+        out.b = Math.max(0, Math.min(255,
+            (rgb.b * keep + lum * SNAKE_TAIL_DESAT) * SNAKE_TAIL_DARKEN));
+        return out;
+    }
+    var STAT_DEFS = [
+        { label: 'ATK', tint: 'rgba(240,145,162,0.58)' },
+        { label: 'AGI', tint: 'rgba(142,166,243,0.58)' },
+        { label: 'DEF', tint: 'rgba(136,229,168,0.58)' },
+        { label: 'LCK', tint: 'rgba(249,153,121,0.58)' }
+    ];
+
     function loadStatusBitmap(name) {
         var shared = name === 'empty_icon_frame_mini' ||
             name === 'gauge_mini_empty' || name === 'hp_mini_full' ||
@@ -178,6 +206,23 @@
 
         // Low-opacity background filling the exact container bounds the
         // snake highlight follows (0,0,colW,totalH); sized in refresh.
+        // Bitmaps resolved once: actor fixed for column lifetime,
+        // so the $portrait regex + skin keys must not repeat in
+        // the per-frame refresh signature (C1/C2).
+        this._portraitBmp = loadPortraitBitmap(actor);
+        this._gaugeBmps = [loadStatusBitmap('gauge_mini_empty'),
+            loadStatusBitmap('hp_mini_full'),
+            loadStatusBitmap('mana_star_mini')];
+        this._ptReady = false;
+        this._frameReady = false;
+        this._gaugeReadyBits = 0;
+        this._traitSig = null;
+        this._traitScratch = [];
+        this._params = null;
+        this._rawSkills = null;
+        this._fullSig = null;
+        this._gaugeSig = null;
+
         this._bgBmp = new Bitmap(this._colW, 1);
         this._bgSpr = new Sprite(this._bgBmp);
         this._bgSpr.x = 0;
@@ -254,6 +299,60 @@
     };
 
 
+    // Trait-source signature: every input that can change params
+    // or the skill list (level/class, learned skills, states,
+    // equips, param-plus, buffs, SV haste/slow order, relic grid
+    // state refs). While it is unchanged, param getters (trait
+    // scans) and actor.skills() (traitsSet scan + allocation)
+    // must not repeat per frame (C1/C2). Columns are rebuilt on
+    // every status open, so the first refresh always reads live.
+    Sprite_ActorStatusColumn.prototype._traitSigChanged = function(actor) {
+        if (!actor._skills || !actor._states || !actor._equips ||
+                !actor._paramPlus || !actor._buffs) {
+            return true;
+        }
+        var sig = this._traitScratch;
+        sig.length = 0;
+        sig.push(actor.level, actor._classId);
+        var i;
+        for (i = 0; i < actor._skills.length; i++) sig.push(actor._skills[i]);
+        sig.push(-1);
+        for (i = 0; i < actor._states.length; i++) sig.push(actor._states[i]);
+        sig.push(-2);
+        for (i = 0; i < actor._equips.length; i++) {
+            var eq = actor._equips[i];
+            sig.push(eq ? eq._dataClass : '', eq ? eq._itemId : 0);
+        }
+        sig.push(-3);
+        for (i = 0; i < actor._paramPlus.length; i++) sig.push(actor._paramPlus[i]);
+        sig.push(-4);
+        for (i = 0; i < actor._buffs.length; i++) sig.push(actor._buffs[i]);
+        sig.push(-5);
+        var sv = actor._svStatusOrder;
+        if (sv) {
+            for (i = 0; i < sv.length; i++) sig.push(sv[i]);
+        }
+        sig.push(-6);
+        var relicState = null;
+        if (typeof $gameSystem !== 'undefined' && $gameSystem &&
+                $gameSystem._relicGridStates && actor.actorId) {
+            relicState = $gameSystem._relicGridStates[actor.actorId()] || null;
+        }
+        sig.push(relicState,
+            relicState ? relicState.cells : null,
+            relicState ? relicState.equipped : null);
+        var prev = this._traitSig;
+        if (prev && prev.length === sig.length) {
+            var same = true;
+            for (i = 0; i < sig.length; i++) {
+                if (prev[i] !== sig[i]) { same = false; break; }
+            }
+            if (same) return false;
+        }
+        this._traitSig = sig.slice();
+        return true;
+    };
+
     Sprite_ActorStatusColumn.prototype.refresh = function() {
         var actor = this._actor;
         if (!actor) return;
@@ -261,29 +360,79 @@
         var isDead = !!(actor.isDead && actor.isDead());
         this._targetOpacity = isDead ? KO_DIM_OPACITY : 255;
 
-        // m1: skip the double bitmap redraw when nothing displayed changed.
-        // Bitmap readiness is part of the signature so async loads redraw.
-        var ptReady = false;
-        var ptBmp0 = loadPortraitBitmap(actor);
-        if (ptBmp0 && ptBmp0.isReady() && ptBmp0.width > 0) ptReady = true;
-        var frameReady = !!(this._frameBmp && this._frameBmp.isReady() &&
-                            this._frameBmp.width > 0);
-        var gaugeReady = ['gauge_mini_empty', 'hp_mini_full', 'mana_star_mini'].map(function(n) {
-            var b = loadStatusBitmap(n);
-            return (b && b.isReady() && b.width > 0) ? '1' : '0';
-        }).join('');
-        var skillIds = '';
-        var raw0 = (actor.skills && actor.skills()) || [];
-        for (var ri = 0; ri < raw0.length; ri++) {
-            if (raw0[ri]) skillIds += raw0[ri].id + ',';
+        // Asset readiness latches: a loaded bitmap stays loaded,
+        // so readiness is polled only until it first succeeds.
+        if (!this._ptReady) {
+            var pt0 = this._portraitBmp;
+            this._ptReady = !!(pt0 && pt0.isReady() && pt0.width > 0);
         }
-        var refreshSig = [actor.actorId ? actor.actorId() : 0, actor.name(),
-            actor.level, actor.atk, actor.agi, actor.def, actor.luk,
-            actor.hp, actor.mhp, actor.mp, actor.mmp, isDead ? 1 : 0,
-            ptReady ? 1 : 0, frameReady ? 1 : 0, gaugeReady, skillIds,
-            this._colW].join('|');
-        if (refreshSig === this._refreshSig && this._totalH > 0) return;
-        this._refreshSig = refreshSig;
+        if (!this._frameReady) {
+            this._frameReady = !!(this._frameBmp &&
+                this._frameBmp.isReady() && this._frameBmp.width > 0);
+        }
+        if (this._gaugeReadyBits !== 7) {
+            var bits = 0;
+            for (var gi = 0; gi < 3; gi++) {
+                var gb = this._gaugeBmps[gi];
+                if (gb && gb.isReady() && gb.width > 0) bits |= (1 << gi);
+            }
+            this._gaugeReadyBits = bits;
+        }
+
+        if (this._traitSigChanged(actor) || !this._params) {
+            this._params = {
+                atk: actor.atk, agi: actor.agi,
+                def: actor.def, luk: actor.luk,
+                mhp: actor.mhp, mmp: actor.mmp
+            };
+            this._rawSkills = (actor.skills && actor.skills()) || [];
+            this._skillIdsKey = '';
+            for (var si2 = 0; si2 < this._rawSkills.length; si2++) {
+                if (this._rawSkills[si2]) {
+                    this._skillIdsKey += this._rawSkills[si2].id + ',';
+                }
+            }
+        }
+        var params = this._params;
+        var raw0 = this._rawSkills;
+
+        // m1: skip bitmap redraws when nothing displayed changed.
+        // Gauge-only changes (HP/MP tick, gauge assets loading)
+        // redraw only the mini gauge, not header/stats/skills.
+        var actorName = actor.name();
+        var full = this._fullSig;
+        var fullChanged = !full || full.name !== actorName ||
+            full.level !== actor.level ||
+            full.atk !== params.atk || full.agi !== params.agi ||
+            full.def !== params.def || full.luk !== params.luk ||
+            full.dead !== isDead ||
+            full.ptReady !== this._ptReady ||
+            full.frameReady !== this._frameReady ||
+            full.skillIdsKey !== this._skillIdsKey ||
+            full.colW !== this._colW;
+        var gauge = this._gaugeSig;
+        var gaugeChanged = !gauge || gauge.hp !== actor.hp ||
+            gauge.mp !== actor.mp || gauge.mhp !== params.mhp ||
+            gauge.mmp !== params.mmp ||
+            gauge.readyBits !== this._gaugeReadyBits;
+        if (!fullChanged && !gaugeChanged && this._totalH > 0) return;
+        this._fullSig = {
+            name: actorName, level: actor.level,
+            atk: params.atk, agi: params.agi,
+            def: params.def, luk: params.luk,
+            dead: isDead, ptReady: this._ptReady,
+            frameReady: this._frameReady,
+            skillIdsKey: this._skillIdsKey, colW: this._colW
+        };
+        this._gaugeSig = {
+            hp: actor.hp, mp: actor.mp,
+            mhp: params.mhp, mmp: params.mmp,
+            readyBits: this._gaugeReadyBits
+        };
+        if (!fullChanged && this._totalH > 0) {
+            this._miniGaugeSpr.refreshMini();
+            return;
+        }
 
         var hBmp = this._headerBmp;
         hBmp.clear();
@@ -293,7 +442,9 @@
         var lvW = DC.text.width(lvText, FONT_SIZE_LEVEL) + 6;
         hBmp.textColor = '#f7b643';
         hBmp.outlineColor = 'rgba(38,43,68,0.85)';
-        var lvX = Math.round(ACTOR_NAME_OFFSET_X + DC.text.width(actor.name() || '', FONT_SIZE_ACTOR_NAME) + 8 + LEVEL_TEXT_OFFSET_X);
+        var nameText = actorName || '';
+        var nameW = DC.text.width(nameText, FONT_SIZE_ACTOR_NAME);
+        var lvX = Math.round(ACTOR_NAME_OFFSET_X + nameW + 8 + LEVEL_TEXT_OFFSET_X);
         var lvY = Math.round(LEVEL_TEXT_OFFSET_Y);
         hBmp.drawText(lvText, lvX, lvY, lvW, 20, 'left');
 
@@ -302,28 +453,23 @@
         hBmp.textColor = isDead ? '#88a3b6' : '#f4f4f4';
         var nameX = Math.round(ACTOR_NAME_OFFSET_X);
         var nameY = Math.round(ACTOR_NAME_OFFSET_Y);
-        hBmp.drawText(actor.name() || '', nameX, nameY, Math.max(24, DC.text.width(actor.name() || '', FONT_SIZE_ACTOR_NAME) + 4), 22, 'left');
+        hBmp.drawText(nameText, nameX, nameY, Math.max(24, nameW + 4), 22, 'left');
         hBmp._setDirty();
 
         var sBmp = this._statsBmp;
         sBmp.clear();
-        var stats = [
-            { label: 'ATK', val: actor.atk, tint: 'rgba(240,145,162,0.58)' },
-            { label: 'AGI', val: actor.agi, tint: 'rgba(142,166,243,0.58)' },
-            { label: 'DEF', val: actor.def, tint: 'rgba(136,229,168,0.58)' },
-            { label: 'LCK', val: actor.luk, tint: 'rgba(249,153,121,0.58)' }
-        ];
+        var statVals = [params.atk, params.agi, params.def, params.luk];
         var labelColW = DC.text.width('ATK', FONT_SIZE_STAT_LABEL) + 4;
         var valColX = Math.round(STAT_LABEL_OFFSET_X) + labelColW + 10;
         var valColW = Math.max(24, this._colW - valColX);
-        for (var i = 0; i < stats.length; i++) {
+        for (var i = 0; i < STAT_DEFS.length; i++) {
             var y = Math.round(i * STAT_LINE_H);
             sBmp.fontSize = FONT_SIZE_STAT_LABEL;
             sBmp.outlineColor = 'rgba(38,43,68,0.78)';
             sBmp.outlineWidth = TEXT_OUTLINE_WIDTH;
-            sBmp.textColor = stats[i].tint;
+            sBmp.textColor = STAT_DEFS[i].tint;
             sBmp.drawText(
-                stats[i].label,
+                STAT_DEFS[i].label,
                 Math.round(STAT_LABEL_OFFSET_X),
                 Math.round(y + STAT_LABEL_OFFSET_Y),
                 Math.max(16, labelColW - Math.round(STAT_LABEL_OFFSET_X)),
@@ -335,7 +481,7 @@
             sBmp.outlineWidth = TEXT_OUTLINE_WIDTH;
             sBmp.textColor = isDead ? '#819bb0' : '#e6ebfa';
             sBmp.drawText(
-                String(stats[i].val != null ? stats[i].val : 0),
+                String(statVals[i] != null ? statVals[i] : 0),
                 Math.round(valColX + STAT_VALUE_OFFSET_X),
                 Math.round(y + STAT_VALUE_OFFSET_Y),
                 valColW,
@@ -354,7 +500,7 @@
         this._frameSpr.scale.y = PORTRAIT_SIZE / fBmp.height;
         this._frameSpr.opacity = isDead ? 140 : 255;
 
-        var ptBmp = loadPortraitBitmap(actor);
+        var ptBmp = this._portraitBmp;
         if (ptBmp && ptBmp.isReady() && ptBmp.width > 0 && ptBmp.height > 0) {
             this._portraitSpr.bitmap = ptBmp;
             this._portraitSpr.setFrame(0, 0, ptBmp.width, ptBmp.height);
@@ -459,8 +605,8 @@
                 this.y = this._anchorY;
             }
         } else {
-            this.x = this._anchorX;
-            this.y = this._anchorY;
+            setIf(this, 'x', this._anchorX);
+            setIf(this, 'y', this._anchorY);
         }
     };
 
@@ -482,6 +628,15 @@
 
         this._hoverKey = '';
         this._hoverActor = null;
+        this._tooltipActive = false;
+        this._hoverTextCache = '';
+        this._hoverSig = null;
+        this._cursorScratch = { x: 0, y: 0 };
+        this._hitScratch = { target: null, index: -1 };
+        this._hoverScratch = { index: -1, actor: null };
+        this._boundsScratch = { x: 0, y: 0, w: MIN_COLUMN_W, h: 120 };
+        this._snakeTailRgb = { r: 0, g: 0, b: 0 };
+        this._lastDimTarget = null;
 
         this._selRect = { x: 0, y: 0, w: MIN_COLUMN_W, h: 120, init: false };
         this._curSnakeRgb = { r: SNAKE_HEAD_RGB.r, g: SNAKE_HEAD_RGB.g, b: SNAKE_HEAD_RGB.b };
@@ -509,17 +664,25 @@
     }
 
     PartyMenu_StatusSubViewController.prototype._resetHoverTooltip = function() {
-        if (this._tooltipSpr) this._tooltipSpr.hide();
+        if (this._tooltipSpr && this._tooltipActive) {
+            this._tooltipActive = false;
+            this._tooltipSpr.hide();
+        }
     };
 
     PartyMenu_StatusSubViewController.prototype._getCursorXY = function() {
+        var out = this._cursorScratch;
         if (DC.pointer.inside()) {
-            return DC.pointer.pos();
+            out.x = DC.pointer.x ? DC.pointer.x() : DC.pointer.pos().x;
+            out.y = DC.pointer.y ? DC.pointer.y() : DC.pointer.pos().y;
+        } else if (typeof TouchInput !== 'undefined' && TouchInput) {
+            out.x = TouchInput.x || 0;
+            out.y = TouchInput.y || 0;
+        } else {
+            out.x = 0;
+            out.y = 0;
         }
-        if (typeof TouchInput !== 'undefined' && TouchInput) {
-            return { x: TouchInput.x || 0, y: TouchInput.y || 0 };
-        }
-        return { x: 0, y: 0 };
+        return out;
     };
 
     PartyMenu_StatusSubViewController.prototype.detachListeners = function() {
@@ -638,10 +801,14 @@
         var p = DC.motion.clamp01(openProgress != null ? openProgress : 1);
         var eased = DC.motion.easeOutCubic(p);
         var slideOffset = Math.round((1 - eased) * PAGE_SLIDE_X);
-        this._panelRoot.x = this._panelBaseX + slideOffset;
-        this._panelRoot.y = this._panelBaseY;
-        this._panelRoot.opacity = Math.round(255 * eased);
-        this._dimSprite.setTarget(Math.round(DIM_OPACITY * eased), true);
+        setIf(this._panelRoot, 'x', this._panelBaseX + slideOffset);
+        setIf(this._panelRoot, 'y', this._panelBaseY);
+        setOpacityIf(this._panelRoot, Math.round(255 * eased));
+        var dimTarget = Math.round(DIM_OPACITY * eased);
+        if (dimTarget !== this._lastDimTarget) {
+            this._lastDimTarget = dimTarget;
+            this._dimSprite.setTarget(dimTarget, true);
+        }
     };
 
     PartyMenu_StatusSubViewController.prototype.open = function() {
@@ -652,6 +819,7 @@
         this._curSnakeRgb = { r: SNAKE_HEAD_RGB.r, g: SNAKE_HEAD_RGB.g, b: SNAKE_HEAD_RGB.b };
         this._hoverKey = '';
         this._hoverActor = null;
+        this._hoverSig = null;
         this._resetHoverTooltip();
 
         if (this._scene._subPanelBanner) this._scene._subPanelBanner.visible = false;
@@ -682,24 +850,26 @@
     // ================================================================
     PartyMenu_StatusSubViewController.prototype._getFocusBounds = function() {
         var col = this._columns[this._selectedIndex] || this._columns[0];
+        var out = this._boundsScratch;
         if (!col) {
-            return { x: PANEL_PAD_X, y: PANEL_PAD_Y, w: MIN_COLUMN_W, h: 120 };
+            out.x = PANEL_PAD_X; out.y = PANEL_PAD_Y;
+            out.w = MIN_COLUMN_W; out.h = 120;
+            return out;
         }
         var w = (col._colW || MIN_COLUMN_W) * (col.scale ? col.scale.x : 1);
         var h = (col._colH || col.getContentHeight() || 120) * (col.scale ? col.scale.y : 1);
         var ax = col.anchor ? col.anchor.x : 0;
         var ay = col.anchor ? col.anchor.y : 0;
-        return {
-            x: col.x - ax * w,
-            y: col.y - ay * h,
-            w: w,
-            h: h
-        };
+        out.x = col.x - ax * w;
+        out.y = col.y - ay * h;
+        out.w = w;
+        out.h = h;
+        return out;
     };
 
     PartyMenu_StatusSubViewController.prototype._syncSnakeCursor = function(instant) {
         if (!this._columns.length) {
-            this._snakeBorder.hide();
+            if (this._snakeBorder.visible) this._snakeBorder.hide();
             return;
         }
         var g = this._getFocusBounds();
@@ -711,8 +881,22 @@
         this._curSnakeRgb.r += (targetRgb.r - this._curSnakeRgb.r) * COLOR_LERP_SPD;
         this._curSnakeRgb.g += (targetRgb.g - this._curSnakeRgb.g) * COLOR_LERP_SPD;
         this._curSnakeRgb.b += (targetRgb.b - this._curSnakeRgb.b) * COLOR_LERP_SPD;
-        this._snakeBorder.setColors(this._curSnakeRgb,
-            DC.state.desaturateRgb(this._curSnakeRgb, SNAKE_TAIL_DESAT, SNAKE_TAIL_DARKEN));
+        if (Math.abs(targetRgb.r - this._curSnakeRgb.r) < 0.5 &&
+                Math.abs(targetRgb.g - this._curSnakeRgb.g) < 0.5 &&
+                Math.abs(targetRgb.b - this._curSnakeRgb.b) < 0.5) {
+            this._curSnakeRgb.r = targetRgb.r;
+            this._curSnakeRgb.g = targetRgb.g;
+            this._curSnakeRgb.b = targetRgb.b;
+            if (this._snakeColorsFor !== targetRgb) {
+                this._snakeColorsFor = targetRgb;
+                this._snakeBorder.setColors(this._curSnakeRgb,
+                    snakeTailInto(this._snakeTailRgb, this._curSnakeRgb));
+            }
+        } else {
+            this._snakeColorsFor = null;
+            this._snakeBorder.setColors(this._curSnakeRgb,
+                snakeTailInto(this._snakeTailRgb, this._curSnakeRgb));
+        }
         this._snakeBorder.showRect(g.x, g.y, g.w, g.h, true, activeCol);
     };
 
@@ -728,7 +912,10 @@
             var ch = col._colH || col.getContentHeight() || 120;
             if (localX >= col._anchorX - 2 && localX <= col._anchorX + cw + 2 &&
                 localY >= col._anchorY - 2 && localY <= col._anchorY + ch + 2) {
-                return { index: i, actor: col._actor };
+                var out = this._hoverScratch;
+                out.index = i;
+                out.actor = col._actor;
+                return out;
             }
         }
         return null;
@@ -736,7 +923,8 @@
 
     PartyMenu_StatusSubViewController.prototype._formatTooltipText = function(actor) {
         if (!actor) return '';
-        var clsName = (actor.currentClass && actor.currentClass()) ? actor.currentClass().name : '';
+        var cls = actor.currentClass ? actor.currentClass() : null;
+        var clsName = cls ? cls.name : '';
         var statusTag = (actor.isDead && actor.isDead()) ? 'KO' : 'Active';
         var parts = [actor.name() || 'Actor'];
         if (clsName) parts.push(clsName);
@@ -750,20 +938,44 @@
         if (!hit || !hit.actor) {
             this._hoverKey = '';
             this._hoverActor = null;
+            this._hoverSig = null;
             this._resetHoverTooltip();
             return;
         }
-        var key = 'col_' + hit.index + '_' + (hit.actor.actorId ? hit.actor.actorId() : hit.index);
+        var actor = hit.actor;
+        var dead = !!(actor.isDead && actor.isDead());
+        var sig = this._hoverSig;
+        if (!sig || sig.index !== hit.index ||
+                sig.actor !== actor || sig.dead !== dead ||
+                sig.name !== actor.name() ||
+                sig.classId !== actor._classId) {
+            this._hoverSig = {
+                index: hit.index, actor: actor, dead: dead,
+                name: actor.name(), classId: actor._classId
+            };
+            this._hoverKey = 'col_' + hit.index + '_' +
+                (actor.actorId ? actor.actorId() : hit.index);
+            this._hoverTextCache = this._formatTooltipText(actor);
+        }
+        this._hoverActor = actor;
         if (DC.pointer.consumeMoved()) {
-            this._hoverKey = key;
-            this._hoverActor = hit.actor;
             this._resetHoverTooltip();
             return;
         }
-        this._hoverKey = key;
-        this._hoverActor = hit.actor;
-        this._tooltipSpr.updateHover(key,
-            this._formatTooltipText(hit.actor), pos.x, pos.y);
+        if (this._tooltipSpr.visible &&
+                this._tooltipShownKey === this._hoverKey &&
+                this._tooltipShownText === this._hoverTextCache &&
+                this._tooltipShownX === pos.x &&
+                this._tooltipShownY === pos.y) {
+            return;
+        }
+        this._tooltipActive = true;
+        this._tooltipShownKey = this._hoverKey;
+        this._tooltipShownText = this._hoverTextCache;
+        this._tooltipShownX = pos.x;
+        this._tooltipShownY = pos.y;
+        this._tooltipSpr.updateHover(this._hoverKey,
+            this._hoverTextCache, pos.x, pos.y);
     };
 
     // ================================================================
@@ -846,6 +1058,7 @@
     };
 
     PartyMenu_StatusSubViewController.prototype._hitTestAt = function(px, py) {
+        var out = this._hitScratch;
         var localX = px - this._panelRoot.x;
         var localY = py - this._panelRoot.y;
         for (var i = 0; i < this._columns.length; i++) {
@@ -854,14 +1067,17 @@
             var ch = col._colH || col.getContentHeight() || 120;
             if (localX >= col._anchorX - 2 && localX <= col._anchorX + cw + 2 &&
                 localY >= col._anchorY - 2 && localY <= col._anchorY + ch + 2) {
-                return { target: 'column', index: i };
+                out.target = 'column'; out.index = i;
+                return out;
             }
         }
         if (px >= this._panelRoot.x && px <= this._panelRoot.x + this._windowSpr._winW &&
             py >= this._panelRoot.y && py <= this._panelRoot.y + this._windowSpr._winH) {
-            return { target: 'panel' };
+            out.target = 'panel'; out.index = -1;
+            return out;
         }
-        return { target: 'outside' };
+        out.target = 'outside'; out.index = -1;
+        return out;
     };
 
     PartyMenu_StatusSubViewController.prototype._updateInput = function() {

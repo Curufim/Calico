@@ -238,6 +238,11 @@
     var HIDE_GRACE_FRAMES = DC.motion.FAST;
     var SCREEN_MARGIN = 16;
     var ANCHOR_GAP = 12;
+    var INPUT_PANEL_BUTTONS = [
+        { label: '-', action: 'down', y: 30 },
+        { label: '+', action: 'up', y: 58 },
+        { label: 'OK', action: 'ok', y: 30 }
+    ];
 
     var FD = {
         autoSkip: false,
@@ -443,11 +448,15 @@
     }
 
     function hasDialogueLines() {
+        // Called every scene update (and from Window_Message):
+        // no closure allocation (C1).
         if (!$gameMessage || $gameMessage.scrollMode()) return false;
-        return !!($gameMessage._texts && $gameMessage._texts.length > 0 &&
-            $gameMessage._texts.some(function(line) {
-                return String(line || '').length > 0;
-            }));
+        var texts = $gameMessage._texts;
+        if (!texts) return false;
+        for (var i = 0; i < texts.length; i++) {
+            if (String(texts[i] || '').length > 0) return true;
+        }
+        return false;
     }
 
     function safeAllText() {
@@ -461,6 +470,7 @@
 
     function convertEscapeCodes(text) {
         var s = String(text || '');
+        if (s.indexOf('\\') < 0) return s;
         s = s.replace(/\\\\/g, '\uE000');
         s = s.replace(/\\V\[(\d+)\]/gi, function(m, n) {
             return $gameVariables ? String($gameVariables.value(Number(n))) : '0';
@@ -480,6 +490,10 @@
     }
 
     function plainTextFromRich(text) {
+        var raw = String(text || '');
+        if (raw.indexOf('\\') < 0 && raw.indexOf('\uE000') < 0) {
+            return raw;
+        }
         var s = convertEscapeCodes(text);
         s = s.replace(/\uE000/g, '\\');
         s = s.replace(/\\(?:Speaker|Style|Kind|Mode|Accent|Nameplate|MessageId|Color|Speed|Wait|Auto|SE|Shake|Wave|Emphasis)\[[^\]]*\]/gi, '');
@@ -490,8 +504,18 @@
         return s;
     }
 
+    var TAG_REGEXES = {};
+    var MALFORMED_TAG_REGEXES = {};
+    ['Speaker', 'Style', 'Kind', 'Mode', 'Accent', 'Nameplate',
+     'MessageId'].forEach(function(tag) {
+        TAG_REGEXES[tag] = new RegExp(
+            '\\\\' + tag + '\\[([^\\]]+)\\]', 'i');
+        MALFORMED_TAG_REGEXES[tag] = new RegExp(
+            '\\\\' + tag + '(?!\\[)', 'i');
+    });
     function extractTag(text, tagName) {
-        var re = new RegExp('\\\\' + tagName + '\\[([^\\]]+)\\]', 'i');
+        var re = TAG_REGEXES[tagName] ||
+            new RegExp('\\\\' + tagName + '\\[([^\\]]+)\\]', 'i');
         var match = String(text || '').match(re);
         return match ? match[1].trim() : '';
     }
@@ -530,12 +554,14 @@
                 if (!parsed.name) parsed.name = plateValue;
             }
         }
-        ['Speaker', 'Style', 'Kind', 'Mode', 'Accent', 'Nameplate', 'MessageId'].forEach(function(tag) {
-            var malformed = new RegExp('\\\\' + tag + '(?!\\[)', 'i');
-            if (malformed.test(text)) {
+        var malformedTags = ['Speaker', 'Style', 'Kind', 'Mode',
+            'Accent', 'Nameplate', 'MessageId'];
+        for (var mt = 0; mt < malformedTags.length; mt++) {
+            var tag = malformedTags[mt];
+            if (MALFORMED_TAG_REGEXES[tag].test(text)) {
                 parsed.warnings.push('Malformed \\' + tag + ' tag; expected \\' + tag + '[value].');
             }
-        });
+        }
         text = text.replace(/\\n<[^>]+>/gi, '');
         text = text.replace(/\\(?:Speaker|Style|Kind|Mode|Accent|Nameplate|MessageId)\[[^\]]+\]/gi, '');
         parsed.richText = convertEscapeCodes(text).replace(/^\r?\n/, '');
@@ -653,8 +679,25 @@
                 continue;
             }
 
-            var rest = s.slice(i + 1);
-            var bracket = rest.match(/^([A-Za-z]+)\[([^\]]*)\]/);
+            // Manual bracket scan: same grammar as
+            // /^([A-Za-z]+)\[([^\]]*)\]/ on s.slice(i+1) but
+            // without slicing/match allocation per escape (C1).
+            var bracket = null;
+            var scan = i + 1;
+            while (scan < s.length) {
+                var sc = s.charCodeAt(scan);
+                if ((sc >= 65 && sc <= 90) || (sc >= 97 && sc <= 122)) {
+                    scan++;
+                } else break;
+            }
+            if (scan > i + 1 && s.charAt(scan) === '[') {
+                var close = s.indexOf(']', scan + 1);
+                if (close >= 0) {
+                    bracket = [null, s.slice(i + 1, scan),
+                        s.slice(scan + 1, close)];
+                    bracket[0] = s.slice(i + 1, close + 1);
+                }
+            }
             if (bracket) {
                 var code = bracket[1].toLowerCase();
                 var value = bracket[2].trim();
@@ -718,15 +761,23 @@
                 continue;
             }
 
-            var word = rest.match(/^(Bold|Italic)(?![A-Za-z])/i);
+            var word = null;
+            var wordText = s.slice(i + 1, i + 7).toLowerCase();
+            if (wordText.indexOf('bold') === 0 &&
+                    !/[A-Za-z]/.test(s.charAt(i + 5))) {
+                word = ['bold', 'bold'];
+            } else if (wordText.indexOf('italic') === 0 &&
+                    !/[A-Za-z]/.test(s.charAt(i + 7))) {
+                word = ['italic', 'italic'];
+            }
             if (word) {
-                if (word[1].toLowerCase() === 'bold') state.bold = !state.bold;
+                if (word[1] === 'bold') state.bold = !state.bold;
                 else state.italic = !state.italic;
                 i += word[0].length + 1;
                 continue;
             }
 
-            var symbol = rest.charAt(0);
+            var symbol = s.charAt(i + 1);
             i += 2;
             if (symbol === '{') {
                 state.fontSize = clamp(state.fontSize + 2, 12, 24);
@@ -855,8 +906,16 @@
                 visible += line.visibleCount;
                 plainLines.push(line.text);
             });
+            var flatItems = [];
+            for (var fi = 0; fi < pageLines.length; fi++) {
+                var lineItems = pageLines[fi].items;
+                for (var fj = 0; fj < lineItems.length; fj++) {
+                    flatItems.push(lineItems[fj]);
+                }
+            }
             pages.push({
                 lines: pageLines,
+                items: flatItems,
                 visibleCount: visible,
                 text: plainLines.join('\n')
             });
@@ -1120,23 +1179,33 @@
             var cmd = interp._list[i];
             if (!cmd) continue;
             if (cmd.code === 101 || cmd.code === 102 || cmd.code === 103 || cmd.code === 104) return true;
-            if ([115, 117, 201, 230, 301, 302, 303, 351, 352, 353, 354].indexOf(cmd.code) >= 0) break;
+            var code = cmd.code;
+            if (code === 115 || code === 117 || code === 201 ||
+                    code === 230 || code === 301 || code === 302 ||
+                    code === 303 || code === 351 || code === 352 ||
+                    code === 353 || code === 354) break;
         }
         return false;
     }
 
     function anotherMessageComing() {
-        var interpreters = [];
-        if ($gameMap && $gameMap._interpreter) interpreters.push($gameMap._interpreter);
-        if ($gameTroop && $gameTroop._interpreter) interpreters.push($gameTroop._interpreter);
-        if ($gameMap && $gameMap.events) {
-            var events = $gameMap.events();
+        // C1: runs per frame while a message is ending; no
+        // interpreter array and no $gameMap.events() filters.
+        if ($gameMap && $gameMap._interpreter &&
+                $gameMap._interpreter.isRunning() &&
+                hasQueuedShowText($gameMap._interpreter)) return true;
+        if ($gameTroop && $gameTroop._interpreter &&
+                $gameTroop._interpreter.isRunning() &&
+                hasQueuedShowText($gameTroop._interpreter)) return true;
+        if ($gameMap) {
+            var events = Array.isArray($gameMap._events) ?
+                $gameMap._events :
+                ($gameMap.events ? $gameMap.events() : []);
             for (var i = 0; i < events.length; i++) {
-                if (events[i] && events[i]._interpreter) interpreters.push(events[i]._interpreter);
+                var interp = events[i] && events[i]._interpreter;
+                if (interp && interp.isRunning() &&
+                        hasQueuedShowText(interp)) return true;
             }
-        }
-        for (var j = 0; j < interpreters.length; j++) {
-            if (interpreters[j].isRunning() && hasQueuedShowText(interpreters[j])) return true;
         }
         return false;
     }
@@ -1161,11 +1230,11 @@
             // only persisted dialogue fields. Prune anything else a
             // stale save or another writer left on the saved object
             // so transient state cannot leak into save data.
-            Object.keys($gameSystem._floatingDialogue).forEach(function(key) {
+            for (var key in $gameSystem._floatingDialogue) {
                 if (key !== 'backlog' && key !== 'readFlags') {
                     delete $gameSystem._floatingDialogue[key];
                 }
-            });
+            }
             FD.backlog = $gameSystem._floatingDialogue.backlog;
             FD.readFlags = $gameSystem._floatingDialogue.readFlags;
         }
@@ -1194,7 +1263,6 @@
         ensureDialogueSaveData();
         FD.backlog.push(entry);
         while (FD.backlog.length > 200) FD.backlog.shift();
-        ensureDialogueSaveData();
         if (window.LogWindow && LogWindow.addDialogue) {
             LogWindow.addDialogue(entry.eventName || entry.name || '',
                 entry.text || '');
@@ -1217,7 +1285,6 @@
         if (!id) return;
         ensureDialogueSaveData();
         FD.readFlags[id] = true;
-        ensureDialogueSaveData();
     }
     function setAutoMode(mode) {
         var value = String(mode || 'off').toLowerCase();
@@ -1431,6 +1498,14 @@
         this._backlogSprite.visible = false;
         this.addChild(this._backlogSprite);
 
+        // Owned plain sprites: update() skips their recursion.
+        var owned = [this._letterboxTop, this._letterboxBottom,
+            this._toastSprite, this._card, this._choiceSprite,
+            this._inputSprite, this._autoButton, this._backlogSprite];
+        for (var oi = 0; oi < owned.length; oi++) {
+            owned[oi]._fdOwned = true;
+        }
+
         var self = this;
         var redraw = function() { self._redrawAll(); };
         Object.keys(this._frameBitmaps).forEach(function(key) {
@@ -1439,7 +1514,7 @@
         if (this._paperBitmap.addLoadListener) this._paperBitmap.addLoadListener(redraw);
         [this._promptBitmap, this._autoBitmap, this._skipBitmap].forEach(function(bitmap) {
             if (bitmap.addLoadListener) bitmap.addLoadListener(function() {
-                self._autoButtonCacheKey = '';
+                self._autoButtonCacheKey = null;
                 redraw();
             });
         });
@@ -1693,13 +1768,21 @@
 
     Sprite_FloatingDialogue.prototype._updateCutsceneStaging = function() {
         if (!FD.cutscene) return;
-        (this._stagedSprites || []).forEach(function(entry) {
-            if (!entry.sprite) return;
-            entry.sprite.opacity = entry.active ? 255 : 165;
-            if (entry.sprite.tint != null) {
-                entry.sprite.tint = entry.active ? 0xffffff : 0x999999;
+        var staged = this._stagedSprites || [];
+        for (var i = 0; i < staged.length; i++) {
+            var entry = staged[i];
+            if (!entry.sprite) continue;
+            var opacity = entry.active ? 255 : 165;
+            if (entry.sprite.opacity !== opacity) {
+                entry.sprite.opacity = opacity;
             }
-        });
+            if (entry.sprite.tint != null) {
+                var tint = entry.active ? 0xffffff : 0x999999;
+                if (entry.sprite.tint !== tint) {
+                    entry.sprite.tint = tint;
+                }
+            }
+        }
     };
 
     Sprite_FloatingDialogue.prototype._applyCutsceneFacing = function(speaker) {
@@ -1733,9 +1816,9 @@
     Sprite_FloatingDialogue.prototype._updateCutsceneCamera = function() {
         // Fallback only: with BetterCamera present the camera owns
         // movement and this never writes display position.
-        if (cameraApi()) return;
         var target = this._cutsceneCameraTarget;
         if (!target || !$gameMap || !$gameMap.setDisplayPos) return;
+        if (cameraApi()) return;
         var currentX = $gameMap.displayX ? $gameMap.displayX() : target.x;
         var currentY = $gameMap.displayY ? $gameMap.displayY() : target.y;
         var rate = setting('reduceMotion') ? 1 : 0.08;
@@ -1767,10 +1850,18 @@
     };
 
     Sprite_FloatingDialogue.prototype._pageItems = function() {
+        // Flat item list is built once in layoutPages (C2);
+        // typewriter calls this several times per reveal.
+        var page = this._currentPage();
+        if (page.items) return page.items;
         var items = [];
-        this._currentPage().lines.forEach(function(line) {
-            line.items.forEach(function(item) { items.push(item); });
-        });
+        for (var i = 0; i < page.lines.length; i++) {
+            var lineItems = page.lines[i].items;
+            for (var j = 0; j < lineItems.length; j++) {
+                items.push(lineItems[j]);
+            }
+        }
+        page.items = items;
         return items;
     };
 
@@ -1838,7 +1929,11 @@
     };
 
     Sprite_FloatingDialogue.prototype._playVoiceBlip = function(item) {
-        if (this._isFastForwarding() || !item || item.type !== 'char' || !/[A-Za-z0-9]/.test(item.text)) return;
+        if (this._isFastForwarding() || !item || item.type !== 'char') return;
+        var voiceCode = item.text.charCodeAt(0);
+        if (!((voiceCode >= 65 && voiceCode <= 90) ||
+                (voiceCode >= 97 && voiceCode <= 122) ||
+                (voiceCode >= 48 && voiceCode <= 57))) return;
         this._voiceCounter = (this._voiceCounter || 0) + 1;
         if (this._voiceCounter % 2 !== 0) return;
         var registry = this._speaker && this._speaker.registry ? this._speaker.registry : {};
@@ -1854,8 +1949,13 @@
 
     Sprite_FloatingDialogue.prototype._drawPaper = function(ctx, x, y, w, h, dark) {
         if (!dark && bitmapReady(this._paperBitmap)) {
-            var pattern = ctx.createPattern(this._paperBitmap._canvas, 'repeat');
-            ctx.fillStyle = pattern;
+            // C2: pattern object cached per source canvas.
+            if (this._paperPatternSource !== this._paperBitmap._canvas) {
+                this._paperPatternSource = this._paperBitmap._canvas;
+                this._paperPattern = ctx.createPattern(
+                    this._paperBitmap._canvas, 'repeat');
+            }
+            ctx.fillStyle = this._paperPattern;
         } else {
             ctx.fillStyle = '#f4f4f4';
         }
@@ -2024,10 +2124,50 @@
 
     Sprite_FloatingDialogue.prototype._redrawCard = function() {
         if (!this._placement) return;
+        this._cardRedrawnThisUpdate = true;
         var w = this._cardW;
         var h = this._cardH;
         var frameBmp = this._frameBitmaps[this._style];
-        if (this._usesUnifiedCard()) {
+        // C4: card background is static for a given placement/
+        // style/accent/settings/asset-readiness. Typewriter and
+        // shake/wave/thought redraws only need the text overlay;
+        // skip bg clear+path+texture upload when unchanged.
+        var unified = this._usesUnifiedCard();
+        var frameReady = !unified && bitmapReady(frameBmp);
+        var paperReady = !unified && !frameReady &&
+            this._style !== 'narration' &&
+            bitmapReady(this._paperBitmap);
+        var pl = this._placement;
+        var bgDirty = !this._cardBg.bitmap ||
+            this._bgW !== w || this._bgH !== h ||
+            this._bgStyle !== this._style ||
+            this._bgAccent !== this._accent ||
+            this._bgSide !== pl.side ||
+            this._bgTailX !== pl.tailX || this._bgTailY !== pl.tailY ||
+            this._bgAnchorX !== pl.anchorX ||
+            this._bgAnchorY !== pl.anchorY ||
+            this._bgUnified !== unified ||
+            this._bgFrameReady !== frameReady ||
+            this._bgPaperReady !== paperReady ||
+            this._bgBubbleOpacity !== setting('bubbleOpacity') ||
+            this._bgStrongOutline !== setting('strongOutline');
+        if (bgDirty) {
+            this._bgW = w; this._bgH = h;
+            this._bgStyle = this._style;
+            this._bgAccent = this._accent;
+            this._bgSide = pl.side;
+            this._bgTailX = pl.tailX; this._bgTailY = pl.tailY;
+            this._bgAnchorX = pl.anchorX;
+            this._bgAnchorY = pl.anchorY;
+            this._bgUnified = unified;
+            this._bgFrameReady = frameReady;
+            this._bgPaperReady = paperReady;
+            this._bgBubbleOpacity = setting('bubbleOpacity');
+            this._bgStrongOutline = setting('strongOutline');
+        }
+        if (!bgDirty) {
+            // fall through to overlay only
+        } else if (unified) {
             var unifiedBg = this._unifiedCardBitmap;
             if (!unifiedBg || unifiedBg.width !== w + 80 || unifiedBg.height !== h + 80) {
                 unifiedBg = new Bitmap(w + 80, h + 80);
@@ -2042,14 +2182,21 @@
             this._cardBg.scale.x = 1;
             this._cardBg.scale.y = 1;
             this._cardBg.opacity = Math.round(setting('bubbleOpacity') * (this._style === 'whisper' ? 225 : 255) / 255);
-        } else if (bitmapReady(frameBmp)) {
+        } else if (frameReady) {
             this._cardBg.bitmap = frameBmp;
             this._cardBg.setFrame(0, 0, frameBmp.width, frameBmp.height);
             this._cardBg.scale.x = w / frameBmp.width;
             this._cardBg.scale.y = h / frameBmp.height;
             this._cardBg.opacity = Math.round(setting('bubbleOpacity') * (this._style === 'whisper' ? 225 : 255) / 255);
         } else {
-            var bg = new Bitmap(w + 80, h + 80);
+            // Reuse procedural bitmap across redraws (C4).
+            var bg = this._proceduralCardBitmap;
+            if (!bg || bg.width !== w + 80 || bg.height !== h + 80) {
+                bg = new Bitmap(w + 80, h + 80);
+                this._proceduralCardBitmap = bg;
+            } else {
+                bg.clear();
+            }
             this._drawProceduralCard(bg);
             bg._setDirty();
             this._cardBg.bitmap = bg;
@@ -2149,7 +2296,12 @@
 
         if (this._showNameplate && this._speaker && this._speaker.nameplateText) {
             var name = this._speaker.nameplateText;
-            var nameW = Math.min(w - 24, DC.text.width(name, 15) + 34);
+            if (this._nameplateWidthName !== name) {
+                this._nameplateWidthName = name;
+                this._nameplateWidthValue = DC.text.width(name, 15);
+            }
+            var nameW = Math.min(w - 24,
+                this._nameplateWidthValue + 34);
             var plateX = 12;
             var plateY = -12;
             var radius = 6;
@@ -2188,29 +2340,51 @@
         var centered = this._style === 'thought' || this._style === 'shout';
         var textY = CARD_PAD_Y + (this._showNameplate ? NAMEPLATE_H : 0);
         var frame = Graphics.frameCount || 0;
-        var shakeActive = !setting('disableShakeWave') && !setting('reduceMotion') && frame < (this._shakeUntilFrame || 0);
-        var waveActive = !setting('disableShakeWave') && !setting('reduceMotion') && frame < (this._waveUntilFrame || 0);
-        var styleOffsetY = this._style === 'thought' && !setting('reduceMotion') ? Math.round(Math.sin(frame * 0.08)) : 0;
+        // C1: settings hoisted out of the per-char loop; plain
+        // loops instead of forEach closures; font/fill state
+        // only rewritten on change; IconSet loaded lazily only
+        // when a revealed icon exists.
+        var motionOff = setting('disableShakeWave') ||
+            setting('reduceMotion');
+        var shakeActive = !motionOff &&
+            frame < (this._shakeUntilFrame || 0);
+        var waveActive = !motionOff &&
+            frame < (this._waveUntilFrame || 0);
+        var styleOffsetY = this._style === 'thought' &&
+            !setting('reduceMotion') ?
+            Math.round(Math.sin(frame * 0.08)) : 0;
         var visibleIndex = 0;
-        var iconSet = ImageManager.loadSystem('IconSet');
-        var self = this;
-        this._currentPage().lines.forEach(function(line, lineIndex) {
-            var x = centered ? (w - line.width) / 2 : CARD_PAD_X + (self._style === 'thought' || self._style === 'shout' ? 38 : 0);
+        var iconSet = null;
+        var lastFont = null;
+        var lastFill = null;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        var pageLines = this._currentPage().lines;
+        for (var lineIndex = 0; lineIndex < pageLines.length;
+                lineIndex++) {
+            var line = pageLines[lineIndex];
+            var x = centered ? (w - line.width) / 2 :
+                CARD_PAD_X + (centered ? 38 : 0);
             var y = textY + lineIndex * LINE_HEIGHT + styleOffsetY;
-            line.items.forEach(function(item) {
-                if (item.type === 'control') return;
-                var revealed = visibleIndex < self._revealedChars;
-                if (revealed) {
+            var lineItems = line.items;
+            for (var ii = 0; ii < lineItems.length; ii++) {
+                var item = lineItems[ii];
+                if (item.type === 'control') continue;
+                if (visibleIndex < this._revealedChars) {
                     var offsetX = 0;
                     var offsetY = 0;
-                    if (!setting('disableShakeWave') && !setting('reduceMotion') && (item.wave || waveActive)) {
-                        offsetY += Math.round(Math.sin(frame * 0.25 + visibleIndex * 0.7) * 2);
+                    if (!motionOff && (item.wave || waveActive)) {
+                        offsetY += Math.round(Math.sin(
+                            frame * 0.25 + visibleIndex * 0.7) * 2);
                     }
-                    if (!setting('disableShakeWave') && !setting('reduceMotion') && (item.shake || shakeActive)) {
+                    if (!motionOff && (item.shake || shakeActive)) {
                         offsetX += ((frame * 7 + visibleIndex * 11) % 5) - 2;
                         offsetY += ((frame * 5 + visibleIndex * 7) % 3) - 1;
                     }
                     if (item.type === 'icon') {
+                        if (!iconSet) {
+                            iconSet = ImageManager.loadSystem('IconSet');
+                        }
                         if (bitmapReady(iconSet)) {
                             var sx = (item.iconIndex % 16) * 32;
                             var sy = Math.floor(item.iconIndex / 16) * 32;
@@ -2219,26 +2393,35 @@
                                 y + offsetY, 24, 24);
                         }
                     } else {
-                        ctx.font = (item.italic ? 'italic ' : '') + (item.bold ? 'bold ' : '') +
+                        var font = (item.italic ? 'italic ' : '') +
+                            (item.bold ? 'bold ' : '') +
                             item.fontSize + 'px GameFont, sans-serif';
-                        ctx.fillStyle = item.color || '#262b44';
-                        ctx.textAlign = 'left';
-                        ctx.textBaseline = 'top';
+                        if (font !== lastFont) {
+                            ctx.font = font;
+                            lastFont = font;
+                        }
+                        var fill = item.color || '#262b44';
+                        if (fill !== lastFill) {
+                            ctx.fillStyle = fill;
+                            lastFill = fill;
+                        }
                         ctx.fillText(item.text, x + offsetX, y + offsetY);
                         if (item.emphasis) {
-                            ctx.strokeStyle = item.color || '#262b44';
+                            ctx.strokeStyle = fill;
                             ctx.lineWidth = 2;
                             ctx.beginPath();
-                            ctx.moveTo(x + offsetX, y + offsetY + item.fontSize + 2);
-                            ctx.lineTo(x + offsetX + item.width, y + offsetY + item.fontSize + 2);
+                            ctx.moveTo(x + offsetX,
+                                y + offsetY + item.fontSize + 2);
+                            ctx.lineTo(x + offsetX + item.width,
+                                y + offsetY + item.fontSize + 2);
                             ctx.stroke();
                         }
                     }
                 }
                 x += item.width;
                 visibleIndex++;
-            });
-        });
+            }
+        }
         ctx.restore();
         bmp._setDirty();
         this._cardOverlay.bitmap = bmp;
@@ -2265,18 +2448,36 @@
     };
 
     Sprite_FloatingDialogue.prototype._choiceData = function() {
+        // C2: parsed choices cached by raw contents; hover
+        // update + redraws previously re-ran plainText regexes
+        // several times per frame.
         var choices = $gameMessage.choices ? $gameMessage.choices() : [];
-        return choices.map(function(choice) {
+        var cached = this._choiceDataCache;
+        if (cached && cached.raw.length === choices.length) {
+            var same = true;
+            for (var ci = 0; ci < choices.length; ci++) {
+                if (cached.raw[ci] !== choices[ci]) {
+                    same = false; break;
+                }
+            }
+            if (same) return cached.data;
+        }
+        var data = [];
+        for (var i = 0; i < choices.length; i++) {
+            var choice = choices[i];
             var text = plainTextFromRich(String(choice || ''));
             var disabled = /^\[disabled\]/i.test(text);
             text = text.replace(/^\[disabled\]\s*/i, '');
             var iconMatch = String(choice || '').match(/\\I\[(\d+)\]/i);
-            return {
+            data.push({
                 text: text,
                 disabled: disabled,
-                iconIndex: iconMatch ? Number(iconMatch[1]) : 0
-            };
-        });
+                iconIndex: iconMatch ? Number(iconMatch[1]) : 0,
+                textWidth: DC.text.width(text, 17)
+            });
+        }
+        this._choiceDataCache = { raw: choices.slice(), data: data };
+        return data;
     };
 
     Sprite_FloatingDialogue.prototype._redrawChoices = function() {
@@ -2288,16 +2489,16 @@
         if (!this._choiceWarned) {
             this._choiceWarned = true;
             if (choices.length > 6) warnDialogue('Choice list has ' + choices.length + ' entries; panel may overflow the screen.');
-            choices.forEach(function(choice) {
-                if (DC.text.width(choice.text, 17) > 376) {
-                    warnDialogue('Choice text may overflow the panel: "' + choice.text + '".');
+            for (var wi = 0; wi < choices.length; wi++) {
+                if (choices[wi].textWidth > 376) {
+                    warnDialogue('Choice text may overflow the panel: "' + choices[wi].text + '".');
                 }
-            });
+            }
         }
         var rowH = 34;
         var width = 280;
         for (var i = 0; i < choices.length; i++) {
-            width = Math.max(width, DC.text.width(choices[i].text, 17) + 64);
+            width = Math.max(width, choices[i].textWidth + 64);
         }
         width = Math.min(width, 440);
         var height = choices.length * rowH + 20;
@@ -2308,7 +2509,12 @@
             y = this._placement.y - height - 10;
         }
         y = clamp(y, SCREEN_MARGIN, SCREEN_H - SCREEN_MARGIN - height);
-        var bmp = new Bitmap(width, height);
+        var bmp = this._choiceSprite.bitmap;
+        if (!bmp || bmp.width !== width || bmp.height !== height) {
+            bmp = new Bitmap(width, height);
+        } else {
+            bmp.clear();
+        }
         var ctx = bmp._context;
         ctx.save();
         this._drawPaper(ctx, 0, 0, width, height, false);
@@ -2317,8 +2523,7 @@
         ctx.strokeRect(1, 1, width - 2, height - 2);
         ctx.font = '17px GameFont, sans-serif';
         ctx.textBaseline = 'middle';
-        this._choiceRects = [];
-        var iconSet = ImageManager.loadSystem('IconSet');
+        var iconSet = null;
         for (var j = 0; j < choices.length; j++) {
             var rowY = 10 + j * rowH;
             var selected = j === this._choiceIndex;
@@ -2342,6 +2547,9 @@
                     ctx.fill();
                 }
             }
+            if (choices[j].iconIndex > 0) {
+                if (!iconSet) iconSet = ImageManager.loadSystem('IconSet');
+            }
             if (choices[j].iconIndex > 0 && bitmapReady(iconSet)) {
                 var sx = (choices[j].iconIndex % 16) * 32;
                 var sy = Math.floor(choices[j].iconIndex / 16) * 32;
@@ -2349,8 +2557,15 @@
             }
             ctx.fillStyle = choices[j].disabled ? 'rgba(38,43,68,0.45)' : '#262b44';
             ctx.fillText(choices[j].text, choices[j].iconIndex > 0 ? 62 : 32, drawY + rowH / 2 - 2);
-            this._choiceRects.push({ x: x, y: y + rowY, w: width, h: rowH, index: j });
+            var rect = this._choiceRects[j];
+            if (!rect) {
+                rect = { x: 0, y: 0, w: 0, h: 0, index: 0 };
+                this._choiceRects[j] = rect;
+            }
+            rect.x = x; rect.y = y + rowY;
+            rect.w = width; rect.h = rowH; rect.index = j;
         }
+        this._choiceRects.length = choices.length;
         ctx.restore();
         bmp._setDirty();
         this._choiceSprite.bitmap = bmp;
@@ -2361,9 +2576,21 @@
     };
 
     Sprite_FloatingDialogue.prototype._redrawAutoButton = function(hover, pressed) {
-        var cacheKey = (hover ? '1' : '0') + (pressed ? '1' : '0') + FD.autoMode + (setting('strongOutline') ? 's' : '');
-        if (this._autoButtonCacheKey === cacheKey) return;
-        this._autoButtonCacheKey = cacheKey;
+        // Scalar cache compare (no key string per frame, C1).
+        // Load listeners clear _autoButtonCacheKey to force a
+        // redraw when icon/paper assets arrive.
+        if (this._autoButtonCacheKey != null &&
+                this._autoHover === hover &&
+                this._autoPressed === pressed &&
+                this._autoModeCache === FD.autoMode &&
+                this._autoStrongCache === setting('strongOutline')) {
+            return;
+        }
+        this._autoButtonCacheKey = 'set';
+        this._autoHover = hover;
+        this._autoPressed = pressed;
+        this._autoModeCache = FD.autoMode;
+        this._autoStrongCache = setting('strongOutline');
         var bmp = this._autoButton.bitmap;
         var ctx = bmp._context;
         bmp.clear();
@@ -2388,17 +2615,36 @@
     };
 
     Sprite_FloatingDialogue.prototype._backlogLines = function() {
+        // C2: wrapped lines cached; backlog only appends/shifts
+        // (or clears), so length + first/last entry identity is
+        // a sound signature. Scroll redraws reuse the wrap of
+        // up to 200 entries instead of re-wrapping all.
+        var backlog = FD.backlog;
+        var cached = this._backlogLinesCache;
+        if (cached && cached.length === backlog.length &&
+                cached.first === backlog[0] &&
+                cached.last === backlog[backlog.length - 1]) {
+            return cached.lines;
+        }
         var lines = [];
-        FD.backlog.forEach(function(entry) {
+        for (var e = 0; e < backlog.length; e++) {
+            var entry = backlog[e];
             var prefix = entry.choice ? '◆ ' : '';
             var label = entry.name ? entry.name + ': ' : '';
             var wrapped = wrapLine(prefix + label + entry.text, 42);
-            wrapped.forEach(function(line, index) {
-                lines.push({ text: line, choice: !!entry.choice, first: index === 0 });
-            });
+            for (var wi = 0; wi < wrapped.length; wi++) {
+                lines.push({ text: wrapped[wi],
+                    choice: !!entry.choice, first: wi === 0 });
+            }
             lines.push({ text: '', choice: false, first: false });
-        });
+        }
         if (lines.length > 0 && lines[lines.length - 1].text === '') lines.pop();
+        this._backlogLinesCache = {
+            length: backlog.length,
+            first: backlog[0],
+            last: backlog[backlog.length - 1],
+            lines: lines
+        };
         return lines;
     };
 
@@ -2556,14 +2802,46 @@
         var rect;
         var bmp;
         var ctx;
-        this._inputRects = [];
+        // C3/C4: _updateInput calls this every frame while the
+        // panel is open. Signature-check first (scalar fields);
+        // settled panel = no redraw, no new Bitmap, no upload.
+        var paperReady = bitmapReady(this._paperBitmap);
+        var sigCommon = !!this._placement &&
+            this._inputSprite.visible &&
+            this._inHover === this._inputHoverIndex &&
+            this._inPressed === this._inputPressedIndex &&
+            this._inAnim === this._inputAnimFrame &&
+            this._inPaperReady === paperReady &&
+            this._inPlaceX === this._placement.x &&
+            this._inPlaceY === this._placement.y &&
+            this._inPlaceW === this._placement.w &&
+            this._inPlaceH === this._placement.h;
+        this._inputRectCount = 0;
 
         if (isNumber && numberWindow) {
             var digits = numberWindow._maxDigits || 1;
             width = Math.max(220, digits * 44 + 116);
             height = 92;
             rect = this._inputPanelRect(width, height);
-            bmp = new Bitmap(width, height);
+            if (sigCommon && this._inKind === 'number' &&
+                    this._inDigits === digits &&
+                    this._inNumber === (numberWindow._number || 0) &&
+                    this._inIndex === numberWindow.index() &&
+                    this._inputSprite.bitmap &&
+                    this._inputSprite.bitmap.width === width &&
+                    this._inputSprite.bitmap.height === height) {
+                return;
+            }
+            this._inKind = 'number';
+            this._inDigits = digits;
+            this._inNumber = numberWindow._number || 0;
+            this._inIndex = numberWindow.index();
+            bmp = this._inputSprite.bitmap;
+            if (!bmp || bmp.width !== width || bmp.height !== height) {
+                bmp = new Bitmap(width, height);
+            } else {
+                bmp.clear();
+            }
             ctx = bmp._context;
             ctx.save();
             var lift = Math.round(Math.sin(DC.motion.clamp01(this._inputAnimFrame / DC.motion.STANDARD) * Math.PI / 2) * 2);
@@ -2608,16 +2886,11 @@
                     ctx.closePath();
                     ctx.fill();
                 }
-                this._inputRects.push({ x: rect.x + dx, y: rect.y + dy, w: 38, h: 42, index: i, action: 'digit' });
+                this._pushInputRect(rect.x + dx, rect.y + dy,
+                    38, 42, i, 'digit');
             }
-            var buttonX = width - 88;
-            var buttons = [
-                { label: '-', action: 'down', y: 30 },
-                { label: '+', action: 'up', y: 58 },
-                { label: 'OK', action: 'ok', y: 30 }
-            ];
+            var buttons = INPUT_PANEL_BUTTONS;
             // Minus/plus stack at left of OK; OK occupies the right column.
-            buttons[2].y = 30;
             for (var b = 0; b < buttons.length; b++) {
                 var bx = b === 2 ? width - 54 : width - 92;
                 var by = buttons[b].y;
@@ -2636,10 +2909,8 @@
                 ctx.fillStyle = '#262b44';
                 ctx.textAlign = 'center';
                 ctx.fillText(buttons[b].label, bx + bw / 2, by + bh / 2);
-                this._inputRects.push({
-                    x: rect.x + bx, y: rect.y + by, w: bw, h: bh,
-                    index: bIndex, action: buttons[b].action
-                });
+                this._pushInputRect(rect.x + bx, rect.y + by,
+                    bw, bh, bIndex, buttons[b].action);
             }
             ctx.restore();
         } else if (itemWindow) {
@@ -2648,7 +2919,49 @@
             width = 380;
             height = rows * 38 + 44;
             rect = this._inputPanelRect(width, height);
-            bmp = new Bitmap(width, height);
+            if (!this._inputIconSet) {
+                this._inputIconSet = ImageManager.loadSystem('IconSet');
+            }
+            var iconReady = bitmapReady(this._inputIconSet);
+            var topIndex0 = itemWindow.topRow ?
+                itemWindow.topRow() *
+                    (itemWindow.maxCols ? itemWindow.maxCols() : 1) : 0;
+            if (!this._inItems) {
+                this._inItems = [];
+                this._inCounts = [];
+            }
+            var itemsSame = sigCommon && this._inKind === 'item' &&
+                this._inRows === rows &&
+                this._inTopIndex === topIndex0 &&
+                this._inIndex === itemWindow.index() &&
+                this._inIconReady === iconReady &&
+                this._inputSprite.bitmap &&
+                this._inputSprite.bitmap.width === width &&
+                this._inputSprite.bitmap.height === height;
+            for (var ri = 0; ri < rows; ri++) {
+                var rowItem = data[topIndex0 + ri] || null;
+                var rowCount = rowItem && $gameParty &&
+                    $gameParty.numItems ?
+                    $gameParty.numItems(rowItem) : '';
+                if (this._inItems[ri] !== rowItem ||
+                        this._inCounts[ri] !== rowCount) {
+                    itemsSame = false;
+                }
+                this._inItems[ri] = rowItem;
+                this._inCounts[ri] = rowCount;
+            }
+            if (itemsSame) return;
+            this._inKind = 'item';
+            this._inRows = rows;
+            this._inTopIndex = topIndex0;
+            this._inIndex = itemWindow.index();
+            this._inIconReady = iconReady;
+            bmp = this._inputSprite.bitmap;
+            if (!bmp || bmp.width !== width || bmp.height !== height) {
+                bmp = new Bitmap(width, height);
+            } else {
+                bmp.clear();
+            }
             ctx = bmp._context;
             ctx.save();
             this._drawPaper(ctx, 0, 0, width, height, false);
@@ -2662,8 +2975,8 @@
             ctx.fillText('Select item', 14, 18);
             ctx.textAlign = 'right';
             ctx.fillText('Esc: none', width - 14, 18);
-            var iconSet = ImageManager.loadSystem('IconSet');
-            var topIndex = itemWindow.topRow ? itemWindow.topRow() * (itemWindow.maxCols ? itemWindow.maxCols() : 1) : 0;
+            var iconSet = this._inputIconSet;
+            var topIndex = topIndex0;
             for (var r = 0; r < rows; r++) {
                 var dataIndex = topIndex + r;
                 var item = data[dataIndex];
@@ -2691,18 +3004,16 @@
                     var itemName = DC.text.truncate(item.name || '', 17, width - 110);
                     ctx.fillText(itemName, 54, drawY + 18);
                     ctx.textAlign = 'right';
-                    var count = $gameParty && $gameParty.numItems ? $gameParty.numItems(item) : '';
-                    ctx.fillText(String(count), width - 18, drawY + 18);
+                    ctx.fillText(String(this._inCounts[r]),
+                        width - 18, drawY + 18);
                 } else if (r === 0) {
                     ctx.font = '17px GameFont, sans-serif';
                     ctx.fillStyle = 'rgba(38,43,68,0.45)';
                     ctx.textAlign = 'left';
                     ctx.fillText('No items', 16, drawY + 18);
                 }
-                this._inputRects.push({
-                    x: rect.x + 8, y: rect.y + rowY, w: width - 16, h: 34,
-                    index: dataIndex, action: 'item'
-                });
+                this._pushInputRect(rect.x + 8, rect.y + rowY,
+                    width - 16, 34, dataIndex, 'item');
             }
             ctx.restore();
         } else {
@@ -2716,6 +3027,27 @@
         this._inputSprite.x = rect.x;
         this._inputSprite.y = rect.y;
         this._inputSprite.visible = true;
+        this._inputRects.length = this._inputRectCount;
+        this._inHover = this._inputHoverIndex;
+        this._inPressed = this._inputPressedIndex;
+        this._inAnim = this._inputAnimFrame;
+        this._inPaperReady = paperReady;
+        this._inPlaceX = this._placement.x;
+        this._inPlaceY = this._placement.y;
+        this._inPlaceW = this._placement.w;
+        this._inPlaceH = this._placement.h;
+    };
+
+    Sprite_FloatingDialogue.prototype._pushInputRect =
+            function(x, y, w, h, index, action) {
+        var rect = this._inputRects[this._inputRectCount];
+        if (!rect) {
+            rect = { x: 0, y: 0, w: 0, h: 0, index: 0, action: '' };
+            this._inputRects[this._inputRectCount] = rect;
+        }
+        rect.x = x; rect.y = y; rect.w = w; rect.h = h;
+        rect.index = index; rect.action = action;
+        this._inputRectCount++;
     };
 
     Sprite_FloatingDialogue.prototype._updateInputPanelMouse = function(mouseX, mouseY) {
@@ -2932,6 +3264,8 @@
 
     Sprite_FloatingDialogue.prototype._updateTypewriter = function() {
         if (this._state !== 'typing') return;
+        var revealedBefore = this._revealedChars;
+        var pauseBefore = this._pauseForInput;
         this._processControlsAtReveal(false);
         if (this._pauseForInput) {
             this._redrawCard();
@@ -2974,11 +3308,19 @@
                 }
             }
         }
-        if (this._typingDone() && !this._pauseForInput) {
+        var doneNow = this._typingDone() && !this._pauseForInput;
+        if (doneNow) {
             this._state = 'waiting';
             this._autoTimer = 0;
         }
-        this._redrawCard();
+        // C4: redraw only when reveal/pause/state changed.
+        // Animated styles (thought/shake/wave/pause prompt) are
+        // redrawn by update()'s effect pass, which now skips
+        // frames already redrawn here.
+        if (this._revealedChars !== revealedBefore ||
+                this._pauseForInput !== pauseBefore || doneNow) {
+            this._redrawCard();
+        }
     };
 
     // Hover test: DoctrineCore.pointer.inRect when the pointer is the
@@ -2994,12 +3336,19 @@
 
     Sprite_FloatingDialogue.prototype._updateInput = function() {
         this._inputConsumed = false;
-        var pointerPos = DC.pointer.pos();
-        this._pointerActive = pointerPos.x >= 0 && pointerPos.y >= 0;
-        var mouseX = pointerPos.x >= 0 ? pointerPos.x : (TouchInput.x || 0);
-        var mouseY = pointerPos.y >= 0 ? pointerPos.y : (TouchInput.y || 0);
-        var autoRect = { x: this._autoButton.x, y: this._autoButton.y, w: 76, h: 38 };
-        var autoHover = this._autoButton.visible && this._rectHovered(autoRect, mouseX, mouseY);
+        var pointerX = DC.pointer.x();
+        var pointerY = DC.pointer.y();
+        this._pointerActive = pointerX >= 0 && pointerY >= 0;
+        var mouseX = pointerX >= 0 ? pointerX : (TouchInput.x || 0);
+        var mouseY = pointerY >= 0 ? pointerY : (TouchInput.y || 0);
+        var autoHover = this._autoButton.visible &&
+            (this._pointerActive ?
+                DC.pointer.inRect(this._autoButton.x,
+                    this._autoButton.y, 76, 38) :
+                mouseX >= this._autoButton.x &&
+                    mouseX <= this._autoButton.x + 76 &&
+                    mouseY >= this._autoButton.y &&
+                    mouseY <= this._autoButton.y + 38);
         this._redrawAutoButton(autoHover, autoHover && TouchInput.isPressed());
         if (autoHover && TouchInput.isTriggered()) {
             setAutoMode(FD.autoMode === 'off' ? 'auto' :
@@ -3240,6 +3589,7 @@
         var sprite = new Sprite(this._drawBark(item, lines, width, height, best.side, tailX));
         sprite.x = best.x - 20;
         sprite.y = best.y - 20;
+        sprite._fdOwned = true;
         sprite.opacity = setting('reduceMotion') ? 255 : 0;
         this.addChild(sprite);
         this._barks.push({
@@ -3257,11 +3607,12 @@
             var item = FD.barkQueue.shift();
             if (!this._spawnBark(item)) continue;
         }
+        var reduceMotion = setting('reduceMotion');
         for (var i = this._barks.length - 1; i >= 0; i--) {
             var bark = this._barks[i];
             bark.age++;
             bark.timer--;
-            if (setting('reduceMotion')) {
+            if (reduceMotion) {
                 bark.sprite.opacity = 255;
             } else if (bark.age < 12) {
                 bark.sprite.opacity = Math.round(255 * bark.age / 12);
@@ -3296,6 +3647,18 @@
 
     Sprite_FloatingDialogue.prototype._updateLetterbox = function() {
         var target = FD.cutscene ? 1 : 0;
+        // C3: settled letterbox writes nothing.
+        if (this._letterboxProgress === target) {
+            var settledTopY = target ? 0 : -54;
+            var settledBottomY = target ? SCREEN_H - 54 : SCREEN_H;
+            var settledVisible = target > 0;
+            if (this._letterboxTop.y === settledTopY &&
+                    this._letterboxBottom.y === settledBottomY &&
+                    this._letterboxTop.visible === settledVisible &&
+                    this._letterboxBottom.visible === settledVisible) {
+                return;
+            }
+        }
         if (this._letterboxProgress < target) {
             this._letterboxProgress = setting('reduceMotion') ? target : Math.min(target, this._letterboxProgress + 1 / DC.motion.STANDARD);
         } else if (this._letterboxProgress > target) {
@@ -3309,7 +3672,15 @@
     };
 
     Sprite_FloatingDialogue.prototype.update = function() {
-        Sprite.prototype.update.call(this);
+        // C1: owned children are plain sprites; skip core
+        // forEach recursion over the whole subtree per frame.
+        var kids = this.children;
+        for (var ki = 0; ki < kids.length; ki++) {
+            if (!kids[ki]._fdOwned && kids[ki].update) {
+                kids[ki].update();
+            }
+        }
+        this._cardRedrawnThisUpdate = false;
         this._updateLetterbox();
         this._updateToast();
         this._updateBarks();
@@ -3328,7 +3699,8 @@
         this._effectFrame = (this._effectFrame || 0) + 1;
         this._updateTypewriter();
         this._updateInput();
-        if ((this._state === 'typing' || this._state === 'waiting') &&
+        if (!this._cardRedrawnThisUpdate &&
+                (this._state === 'typing' || this._state === 'waiting') &&
                 ((this._style === 'thought' && !setting('reduceMotion')) || (Graphics.frameCount || 0) < (this._shakeUntilFrame || 0) ||
                 (Graphics.frameCount || 0) < (this._waveUntilFrame || 0) || this._pauseForInput)) {
             this._redrawCard();
@@ -3425,6 +3797,15 @@
         return scene._floatingDialogue;
     }
 
+    function hideMessageSubWindow(sub) {
+        if (sub && (sub.visible || sub.openness > 0 ||
+                sub._opening || sub.active)) {
+            sub.deactivate();
+            sub.close();
+            sub.visible = false;
+        }
+    }
+
     function updateFloatingDialogue(scene) {
         var dialogue = attachFloatingDialogue(scene);
         if (!dialogue) return;
@@ -3435,12 +3816,35 @@
         var hasText = hasDialogueLines();
         var inputPending = $gameMessage.isChoice() ||
             $gameMessage.isNumberInput() || $gameMessage.isItemChoice();
-        var signature = FD.messageGen + '|' + safeAllText() + '|' +
-            $gameMessage.faceName() + '|' + $gameMessage.faceIndex();
         if (hasText) {
             dialogue._hideGraceTimer = 0;
-            if (!dialogue.isShowing() || dialogue._signature !== signature) {
-                dialogue._signature = signature;
+            // C1/C2: change detection without joining the whole
+            // message into a signature string every frame.
+            // Compare generation, face, and each text line
+            // (strings are immutable; <=4 lines). startMessage
+            // still reads the full text itself, once.
+            var texts = $gameMessage._texts || [];
+            var changed = dialogue._sigGen !== FD.messageGen ||
+                dialogue._sigFaceName !== $gameMessage.faceName() ||
+                dialogue._sigFaceIndex !== $gameMessage.faceIndex() ||
+                !dialogue._sigTexts ||
+                dialogue._sigTexts.length !== texts.length;
+            if (!changed) {
+                for (var ti = 0; ti < texts.length; ti++) {
+                    if (dialogue._sigTexts[ti] !== texts[ti]) {
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+            if (!dialogue.isShowing() || changed) {
+                dialogue._sigGen = FD.messageGen;
+                dialogue._sigFaceName = $gameMessage.faceName();
+                dialogue._sigFaceIndex = $gameMessage.faceIndex();
+                dialogue._sigTexts = texts.slice();
+                dialogue._signature = FD.messageGen + '|' +
+                    texts.join('\n') + '|' + dialogue._sigFaceName +
+                    '|' + dialogue._sigFaceIndex;
                 dialogue.startMessage();
             }
             return;
@@ -3452,14 +3856,14 @@
         }
         if (!inputPending && dialogue._inputSprite) dialogue._inputSprite.visible = false;
         if (!inputPending && scene._messageWindow) {
-            var subWindows = scene._messageWindow.subWindows ? scene._messageWindow.subWindows() : [];
-            for (var sw = 0; sw < subWindows.length; sw++) {
-                if (subWindows[sw] && subWindows[sw] !== scene._messageWindow._goldWindow) {
-                    subWindows[sw].deactivate();
-                    subWindows[sw].close();
-                    subWindows[sw].visible = false;
-                }
-            }
+            // Direct fields instead of subWindows() array alloc
+            // per frame; only windows actually up are touched
+            // (deactivate/close/hide on a settled hidden window
+            // is a visual no-op, C3).
+            var mw = scene._messageWindow;
+            hideMessageSubWindow(mw._choiceWindow);
+            hideMessageSubWindow(mw._numberWindow);
+            hideMessageSubWindow(mw._itemWindow);
         }
         if (!inputPending && dialogue.isShowing()) {
             if (anotherMessageComing()) {

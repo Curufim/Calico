@@ -122,6 +122,8 @@
     }
     function beamOfItem(item) {
         var note = item && item.note ? String(item.note) : '';
+        // C6: cheap reject before the regex on every item gain.
+        if (note.indexOf('$beam') < 0) return 'white';
         var match = note.match(
             /\$beam\s*:\s*(white|green|blue|purple|yellow|[1-5])(?![\w])/i);
         if (!match) return 'white';
@@ -303,9 +305,12 @@
     // ---------------------------------------------------------------
     var _LogWindow_Game_Party_gainItem = Game_Party.prototype.gainItem;
     Game_Party.prototype.gainItem = function(item, amount, includeEquip) {
-        var before = item && this.numItems ? this.numItems(item) : 0;
+        // C6: gate before the inventory lookup for gains that
+        // cannot be logged (losses, suppressed transfers).
+        var willLog = !!item && _suppressGainDepth <= 0 && amount > 0;
+        var before = willLog && this.numItems ? this.numItems(item) : 0;
         _LogWindow_Game_Party_gainItem.call(this, item, amount, includeEquip);
-        if (!item || _suppressGainDepth > 0 || !(amount > 0)) return;
+        if (!willLog) return;
         var gained = this.numItems(item) - before;
         if (gained > 0) addItem(item.name || '', gained, beamOfItem(item));
     };
@@ -448,8 +453,10 @@
     Sprite_LogWindow.prototype._createSprites = function() {
         this._snapshot = new Sprite(new Bitmap(screenW(), screenH()));
         this._snapshot.visible = false;
+        this._snapshot._logWindowOwned = true;
         this.addChild(this._snapshot);
         this._entryLayer = new Sprite();
+        this._entryLayer._logWindowOwned = true;
         this.addChild(this._entryLayer);
 
         var panelW = Math.round(screenW() * CONFIG.maximizedWidthRatio);
@@ -458,7 +465,20 @@
         this._panel.anchor.x = 0.5;
         this._panel.anchor.y = 0.5;
         this._panel.visible = false;
+        this._panel._logWindowOwned = true;
         this.addChild(this._panel);
+        // C4: scrollbar is its own 3px-wide overlay sprite so its
+        // fade redraws/uploads only the track, not the whole
+        // 672x378 panel bitmap every frame. Child of the panel:
+        // inherits panel opacity/visibility; positioned relative
+        // to the panel center anchor origin.
+        this._scrollbar = new Sprite(new Bitmap(3,
+            Math.max(1, panelH - 36)));
+        this._scrollbar.x = -panelW / 2 + panelW - 14;
+        this._scrollbar.y = -panelH / 2 + 18;
+        this._scrollbar.visible = false;
+        this._scrollbarSig = null;
+        this._panel.addChild(this._scrollbar);
         this._panelBorderBitmap = Bitmap.load(
             CONFIG.maximizedBorderFile);
         var self = this;
@@ -467,6 +487,7 @@
         });
 
         this._button = new Sprite(this._fallbackButtonBitmap());
+        this._button._logWindowOwned = true;
         this.addChild(this._button);
         this._buttonIcon = new Sprite(
             Bitmap.load('img/menu/' + CONFIG.buttonFile + '.png'));
@@ -475,19 +496,31 @@
     };
 
     Sprite_LogWindow.prototype._layout = function() {
-        var pressT = clamp(this._buttonPressFrame /
-            CONFIG.buttonPressFrames, 0, 1);
-        var pressOffset = Math.sin(pressT * Math.PI) * 3;
-        this._button.x = this._buttonX();
-        this._button.y = this._buttonY() + pressOffset +
+        // C3/C4: settled layout writes nothing; sin only while
+        // the press animation is actually running.
+        var pressOffset = 0;
+        if (this._buttonPressFrame < CONFIG.buttonPressFrames) {
+            var pressT = clamp(this._buttonPressFrame /
+                CONFIG.buttonPressFrames, 0, 1);
+            pressOffset = Math.sin(pressT * Math.PI) * 3;
+        }
+        var bx = this._buttonX();
+        var by = this._buttonY() + pressOffset +
             (this._buttonPressed ? 3 :
                 (this._buttonHover ? -2 : 0));
+        if (this._button.x !== bx) this._button.x = bx;
+        if (this._button.y !== by) this._button.y = by;
         var fadeOpacity = this._scene && this._scene._fadeSprite ?
             this._scene._fadeSprite.opacity : 0;
-        this._button.opacity = clamp(255 - fadeOpacity, 0, 255);
-        this._panel.x = Math.round(screenW() / 2);
+        var buttonOpacity = clamp(255 - fadeOpacity, 0, 255);
+        if (this._button.opacity !== buttonOpacity) {
+            this._button.opacity = buttonOpacity;
+        }
+        var panelX = Math.round(screenW() / 2);
+        if (this._panel.x !== panelX) this._panel.x = panelX;
         if (this._transition === 0) {
-            this._panel.y = Math.round(screenH() / 2);
+            var panelY = Math.round(screenH() / 2);
+            if (this._panel.y !== panelY) this._panel.y = panelY;
         }
     };
     Sprite_LogWindow.prototype._animateButtonPress = function() {
@@ -497,11 +530,21 @@
     Sprite_LogWindow.prototype._refreshButtonIcon = function() {
         var bmp = this._buttonIcon.bitmap;
         if (!bmp || !bmp.isReady() || bmp.width <= 0 || bmp.height <= 0) {
-            this._buttonIcon.visible = false;
+            if (this._buttonIcon.visible) this._buttonIcon.visible = false;
+            this._buttonIconReadyW = 0;
             return;
         }
         var w = Math.min(CONFIG.buttonSize, bmp.width);
         var h = Math.min(CONFIG.buttonSize, bmp.height);
+        // C3: settled icon (same bitmap size) needs no per-frame
+        // setFrame/position writes.
+        if (this._buttonIconReadyW === w &&
+                this._buttonIconReadyH === h &&
+                this._buttonIcon.visible) {
+            return;
+        }
+        this._buttonIconReadyW = w;
+        this._buttonIconReadyH = h;
         this._buttonIcon.setFrame(0, 0, w, h);
         this._buttonIcon.x = Math.round((CONFIG.buttonSize - w) / 2);
         this._buttonIcon.y = Math.round((CONFIG.buttonSize - h) / 2);
@@ -635,7 +678,7 @@
                 }
                 continue;
             }
-            sprite.y = active.toY;
+            if (sprite.y !== active.toY) sprite.y = active.toY;
             active.holdFrame++;
             if (active.holdFrame >= CONFIG.readingFrames) {
                 active.phase = 'exit';
@@ -643,7 +686,10 @@
                 active.fromY = sprite.y;
             }
         }
-        this._entryLayer.visible = !this._open;
+        var layerVisible = !this._open;
+        if (this._entryLayer.visible !== layerVisible) {
+            this._entryLayer.visible = layerVisible;
+        }
     };
 
     Sprite_LogWindow.prototype._wrapText = function(text, maxWidth) {
@@ -687,6 +733,11 @@
                 lines.push({
                     type: 'item',
                     name: entry.name,
+                    // C2: truncated label + beam color computed
+                    // once per rebuild, not per panel redraw
+                    // (scrollbar fade/scroll redraws).
+                    displayName: this._truncateName(entry.name),
+                    color: beamColor(entry),
                     quantity: entry.quantity,
                     beam: entry.beam,
                     entryEnd: true
@@ -697,6 +748,13 @@
                 bmp.fontSize = CONFIG.maximizedFontSize;
                 var prefixWidth = prefix ?
                     bmp.measureTextWidth(prefix) : 0;
+                // Exact panel-ctx advance for drawing (font
+                // string identical to _drawPanel's).
+                var panelCtx = this._panel.bitmap._context;
+                panelCtx.font = CONFIG.maximizedFontSize +
+                    'px GameFont, sans-serif';
+                var prefixDrawWidth = prefix ?
+                    panelCtx.measureText(prefix).width : 0;
                 var first = this._wrapText(entry.text,
                     Math.max(40, textWidth - prefixWidth));
                 var wrapped = [first.shift() || ''];
@@ -708,6 +766,12 @@
                     lines.push({
                         type: 'dialogue',
                         eventName: j === 0 ? entry.eventName : '',
+                        prefix: j === 0 && entry.eventName ?
+                            entry.eventName + ': ' : '',
+                        // Measured at panel font in _drawPanel's
+                        // ctx font; cache the advance here with
+                        // the same measure bitmap/font size.
+                        prefixWidth: j === 0 ? prefixDrawWidth : 0,
                         text: wrapped[j],
                         entryEnd: j === wrapped.length - 1
                     });
@@ -793,19 +857,21 @@
                 start + visible); i++) {
             var line = this._lines[i];
             if (line.type === 'item') {
-                ctx.fillStyle = beamColor(line);
+                ctx.fillStyle = line.color || beamColor(line);
                 ctx.textAlign = 'left';
-                ctx.fillText(this._truncateName(line.name), 24, y);
+                ctx.fillText(line.displayName != null ?
+                    line.displayName : this._truncateName(line.name), 24, y);
                 ctx.textAlign = 'right';
                 ctx.fillText(line.quantity + 'x', bmp.width - 36, y);
             } else {
                 ctx.textAlign = 'left';
                 var x = 24;
                 if (line.eventName) {
-                    var prefix = line.eventName + ': ';
+                    var prefix = line.prefix || (line.eventName + ': ');
                     ctx.fillStyle = CONFIG.eventName;
                     ctx.fillText(prefix, x, y);
-                    x += ctx.measureText(prefix).width;
+                    x += line.prefixWidth != null ? line.prefixWidth :
+                        ctx.measureText(prefix).width;
                 }
                 ctx.fillStyle = CONFIG.text;
                 ctx.fillText(line.text, x, y);
@@ -813,24 +879,39 @@
             y += CONFIG.maximizedLineHeight +
                 (line.entryEnd ? CONFIG.maximizedEntryGap : 0);
         }
-        if (maxScroll > 0 && this._scrollbarAlpha > 0.01) {
-            var trackX = bmp.width - 14;
-            var trackY = 18;
-            var trackH = bmp.height - 36;
-            var thumbH = Math.max(24, Math.round(
-                trackH * visible / this._lines.length));
-            var thumbY = trackY + Math.round((trackH - thumbH) *
-                (1 - this._scrollLines / maxScroll));
-            ctx.fillStyle = 'rgba(148,176,194,' +
-                (0.25 * this._scrollbarAlpha) + ')';
-            ctx.fillRect(trackX, trackY, 3, trackH);
-            ctx.fillStyle = 'rgba(148,176,194,' +
-                this._scrollbarAlpha + ')';
-            ctx.fillRect(trackX, thumbY, 3, thumbH);
-        }
         ctx.restore();
         bmp._setDirty();
         this._panelDirty = false;
+        this._drawScrollbar();
+    };
+
+    Sprite_LogWindow.prototype._drawScrollbar = function() {
+        var visible = this._visibleLineCount();
+        var maxScroll = this._maxScroll();
+        var alpha = this._scrollbarAlpha;
+        if (maxScroll <= 0 || alpha <= 0.01 || !this._open) {
+            if (this._scrollbar.visible) this._scrollbar.visible = false;
+            this._scrollbarSig = null;
+            return;
+        }
+        var sig = alpha + '|' + this._scrollLines + '|' +
+            this._lines.length + '|' + visible;
+        if (sig === this._scrollbarSig && this._scrollbar.visible) return;
+        this._scrollbarSig = sig;
+        var bmp = this._scrollbar.bitmap;
+        var ctx = bmp._context;
+        var trackH = bmp.height;
+        var thumbH = Math.max(24, Math.round(
+            trackH * visible / this._lines.length));
+        var thumbY = Math.round((trackH - thumbH) *
+            (1 - this._scrollLines / maxScroll));
+        bmp.clear();
+        ctx.fillStyle = 'rgba(148,176,194,' + (0.25 * alpha) + ')';
+        ctx.fillRect(0, 0, 3, trackH);
+        ctx.fillStyle = 'rgba(148,176,194,' + alpha + ')';
+        ctx.fillRect(0, thumbY, 3, thumbH);
+        bmp._setDirty();
+        this._scrollbar.visible = true;
     };
 
     Sprite_LogWindow.prototype._onEntryAdded = function() {
@@ -898,6 +979,8 @@
         this._scrollLines = 0;
         this._scrollbarAlpha = 0;
         this._scrollbarTimer = 0;
+        this._scrollbar.visible = false;
+        this._scrollbarSig = null;
         this._linesDirty = true;
         if (this._desatAmount <= 0.001) {
             this._entryLayer.visible = false;
@@ -963,7 +1046,8 @@
         this._scrollbarAlpha = target > this._scrollbarAlpha ?
             Math.min(target, this._scrollbarAlpha + step) :
             Math.max(target, this._scrollbarAlpha - step);
-        this._panelDirty = true;
+        // Overlay sprite only; panel bitmap stays clean (C4).
+        this._drawScrollbar();
     };
 
     Sprite_LogWindow.prototype._scrollBy = function(lines) {
@@ -973,6 +1057,7 @@
         if (next !== this._scrollLines) {
             this._scrollLines = next;
             this._panelDirty = true;
+            this._drawScrollbar();
             if (window.DoctrineCore && DoctrineCore.audio) {
                 DoctrineCore.audio.hover();
             }
@@ -1020,7 +1105,16 @@
     };
 
     Sprite_LogWindow.prototype.update = function() {
-        Sprite.prototype.update.call(this);
+        // C1/C3: owned children are plain sprites with no update
+        // logic; core Sprite.update would forEach-recurse the
+        // whole subtree (incl. pooled entries) every frame.
+        // Non-owned children (consumer-added) still update.
+        var kids = this.children;
+        for (var ki = 0; ki < kids.length; ki++) {
+            if (!kids[ki]._logWindowOwned && kids[ki].update) {
+                kids[ki].update();
+            }
+        }
         if (this._inputGuardFrames > 0) this._inputGuardFrames--;
         if (this._buttonPressFrame < CONFIG.buttonPressFrames) {
             this._buttonPressFrame++;
@@ -1057,6 +1151,8 @@
                         this._transition = 0;
                         this._desatAmount = 0;
                         this._panel.visible = false;
+                        this._scrollbar.visible = false;
+                        this._scrollbarSig = null;
                         this._snapshot.visible = false;
                         this._entryLayer.visible = true;
                     }

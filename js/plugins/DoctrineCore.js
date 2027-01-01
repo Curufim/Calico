@@ -163,6 +163,19 @@
     };
 
     function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+    // C1/C3: core Sprite.update forEach-recurse every descendant
+    // (closure allocation per sprite per frame). Doctrine sprites'
+    // owned parts are plain sprites with no update logic; skip
+    // them, still update any consumer-added foreign child.
+    function updateForeignChildren(sprite) {
+        var kids = sprite.children;
+        if (!kids) return;
+        for (var i = 0; i < kids.length; i++) {
+            if (!kids[i]._doctrineOwned && kids[i].update) {
+                kids[i].update();
+            }
+        }
+    }
     function clamp01(v) { return clamp(v, 0, 1); }
     function nowMs() {
         return (typeof performance !== 'undefined' && performance.now) ?
@@ -259,6 +272,49 @@
         return mixRgb(colors.head, colors.tail, frac);
     }
 
+    // C1: scalar equivalent of rgba(snakeBandColor(...), alpha)
+    // with no intermediate objects; identical rounding (rgba
+    // rounds each channel, mixRgb is linear interpolation).
+    function snakeBandStyle(opts, snakeIndex, frac, headDist, alpha) {
+        var r, g, b;
+        if (opts && opts.rainbow) {
+            var phase = ((headDist || 0) * 0.012 + snakeIndex * 0.5 +
+                frac * 0.85) % 1;
+            if (phase < 0) phase += 1;
+            var pos = phase * RAINBOW_RGB.length;
+            var idx = Math.floor(pos) % RAINBOW_RGB.length;
+            var next = RAINBOW_RGB[(idx + 1) % RAINBOW_RGB.length];
+            var cur = RAINBOW_RGB[idx];
+            var t = pos - Math.floor(pos);
+            r = cur[0] + (next[0] - cur[0]) * t;
+            g = cur[1] + (next[1] - cur[1]) * t;
+            b = cur[2] + (next[2] - cur[2]) * t;
+        } else {
+            var pair = opts && opts.snakeColors &&
+                opts.snakeColors[snakeIndex % opts.snakeColors.length];
+            var head, tail;
+            if (pair) {
+                head = pair.head; tail = pair.tail;
+            } else {
+                var base = (opts && COLORS[opts.color]) || COLORS.yellow;
+                head = (opts && (opts.headRgb || opts.head)) || base.head;
+                tail = (opts && (opts.tailRgb || opts.tail)) || base.tail;
+            }
+            // head/tail may be {r,g,b} objects (rgbObj inputs).
+            var hr = Array.isArray(head) ? head[0] : head.r;
+            var hg = Array.isArray(head) ? head[1] : head.g;
+            var hb = Array.isArray(head) ? head[2] : head.b;
+            var tr = Array.isArray(tail) ? tail[0] : tail.r;
+            var tg = Array.isArray(tail) ? tail[1] : tail.g;
+            var tb = Array.isArray(tail) ? tail[2] : tail.b;
+            r = hr + (tr - hr) * frac;
+            g = hg + (tg - hg) * frac;
+            b = hb + (tb - hb) * frac;
+        }
+        return 'rgba(' + Math.round(r) + ',' + Math.round(g) + ',' +
+            Math.round(b) + ',' + alpha + ')';
+    }
+
     // ---- cache (S15 bounded) ----
     function makeCache(maxEntries) {
         var store = {}, order = [];
@@ -276,6 +332,7 @@
                 return value;
             },
             has: function(key) { return !!store[key]; },
+            peek: function(key) { return store[key]; },
             clear: function() { store = {}; order = []; },
             size: function() { return order.length; },
             max: function() { return max; }
@@ -283,7 +340,11 @@
     }
     var sharedCache = makeCache(CFG.cacheMax);
     function cachedBitmap(key, w, h, draw) {
-        return sharedCache.get('bmp|' + key + '|' + w + 'x' + h, function() {
+        var fullKey = 'bmp|' + key + '|' + w + 'x' + h;
+        // C1: hit path allocates no factory closure.
+        var hit = sharedCache.peek(fullKey);
+        if (hit) return hit;
+        return sharedCache.get(fullKey, function() {
             var bmp = new Bitmap(Math.max(1, Math.round(w)), Math.max(1, Math.round(h)));
             if (draw) { draw(bmp, bmp._context); bmp._setDirty(); }
             return bmp;
@@ -324,23 +385,64 @@
     // ---- text (S11-S13) ----
     function dogicaTextWidth(text, fontSize) {
         var s = String(text == null ? '' : text);
-        var icons = s.match(/\\I\[[^\]]*\]/gi);
-        var iconCount = icons ? icons.length : 0;
-        s = s.replace(/\\[A-Za-z](\[[^\]]*\])?/g, '');
-        s = s.replace(/[̀-ͯ]/g, '');
+        // C1 fast path: no escape codes and no combining marks
+        // (U+0300-U+036F) means width is codepoints * fontSize;
+        // skip the three regex passes. Any such char falls back
+        // to the exact original computation.
         var count = 0;
         for (var i = 0; i < s.length; i++) {
             var code = s.charCodeAt(i);
+            if (code === 92 || (code >= 0x300 && code <= 0x36F)) {
+                var icons = s.match(/\\I\[[^\]]*\]/gi);
+                var iconCount = icons ? icons.length : 0;
+                var stripped = s.replace(/\\[A-Za-z](\[[^\]]*\])?/g, '');
+                stripped = stripped.replace(/[̀-ͯ]/g, '');
+                var n = 0;
+                for (var j = 0; j < stripped.length; j++) {
+                    var c2 = stripped.charCodeAt(j);
+                    if (c2 >= 0xD800 && c2 <= 0xDBFF) j++;
+                    n++;
+                }
+                return n * (fontSize || 14) + iconCount * 32;
+            }
             if (code >= 0xD800 && code <= 0xDBFF) i++;
             count++;
         }
-        return count * (fontSize || 14) + iconCount * 32;
+        return count * (fontSize || 14);
     }
     var text = {
         width: dogicaTextWidth,
         truncate: function(str, fontSize, maxW) {
             var s = String(str == null ? '' : str);
             if (dogicaTextWidth(s, fontSize) <= maxW) return s;
+            // C1: plain text (no escapes/combining) truncates by
+            // codepoint count directly instead of re-measuring
+            // the whole string per dropped char. Surrogate pairs
+            // count once; slicing by UTF-16 units below matches
+            // the original loop's end state for BMP text, and
+            // for astral text keeps pairs whole (original could
+            // split a pair; width result is identical).
+            var hasCombining = false;
+            for (var q = 0; q < s.length; q++) {
+                var qc = s.charCodeAt(q);
+                if (qc >= 0x300 && qc <= 0x36F) {
+                    hasCombining = true; break;
+                }
+            }
+            if (!hasCombining && s.indexOf('\\') < 0) {
+                var fs = fontSize || 14;
+                var maxCount = Math.floor(maxW / fs) - 1;
+                var count = 0, cut = maxCount < 0 ? 0 : s.length;
+                for (var i = 0; i < s.length; i++) {
+                    var code = s.charCodeAt(i);
+                    if (count === maxCount) { cut = i; break; }
+                    if (code >= 0xD800 && code <= 0xDBFF) i++;
+                    count++;
+                }
+                // Original loop also stops at length 3.
+                var out = s.slice(0, Math.max(3, cut));
+                return out + '…';
+            }
             while (s.length > 3 && dogicaTextWidth(s + '…', fontSize) > maxW) {
                 s = s.slice(0, -1);
             }
@@ -459,7 +561,12 @@
             sprite._doctrineDesatTone = sprite.getColorTone ?
                 sprite.getColorTone() : [0, 0, 0, 0];
         }
-        sprite._doctrineBrightTone = value || 0;
+        var bright = value || 0;
+        // C3: settled brightness recomputes nothing.
+        if (sprite._doctrineBrightTone === bright &&
+                sprite._doctrineToneInit) return;
+        sprite._doctrineBrightTone = bright;
+        sprite._doctrineToneInit = true;
         recomputeTone(sprite);
     }
     function setToneOwner(root, sprite, amount) {
@@ -473,10 +580,15 @@
             if (owners[i].root === root) found = owners[i];
         }
         if (amount > 0.001) {
-            if (found) found.amount = amount;
-            else owners.push({ root: root, amount: amount });
+            if (found) {
+                if (found.amount === amount) return;
+                found.amount = amount;
+            } else owners.push({ root: root, amount: amount });
         } else if (found) {
             owners.splice(owners.indexOf(found), 1);
+        } else if (!owners.length &&
+                !(sprite._doctrineBrightTone || 0)) {
+            return; // nothing composed, nothing to restore
         }
         recomputeTone(sprite);
     }
@@ -710,9 +822,9 @@
         }
         if (opts.ticks) {
             ctx.fillStyle = 'rgba(38,43,68,0.72)';
-            opts.ticks.forEach(function(r) {
-                ctx.fillRect(Math.round(w * r), 1, 1, h - 2);
-            });
+            for (var ti = 0; ti < opts.ticks.length; ti++) {
+                ctx.fillRect(Math.round(w * opts.ticks[ti]), 1, 1, h - 2);
+            }
         }
         ctx.restore();
         // Borderless plates (opts.borderless): fill + track only, no
@@ -736,12 +848,22 @@
     // ---- mini HP gauge + mana stars (90x10 / 8x8 cells) ----
     var MINI_GAUGE_W = 90, MINI_GAUGE_H = 10, MINI_STAR = 8;
     var MINI_STAR_GAP = 2; // 1px wider than original 1px gap (OP)
+    var miniBitmapReady = {};
     function miniBitmap(name) {
+        // C2: once a mini asset is ready it never changes;
+        // cache the bitmap instead of a skin-cache string-key
+        // lookup per star per refresh. Not-ready retries load.
+        var cached = miniBitmapReady[name];
+        if (cached) return cached;
         var bmp = loadSkin('img/shared/', name);
-        return (bmp && bmp.isReady && bmp.isReady() && bmp.width > 0) ? bmp : null;
+        if (bmp && bmp.isReady && bmp.isReady() && bmp.width > 0) {
+            miniBitmapReady[name] = bmp;
+            return bmp;
+        }
+        return null;
     }
-    function drawMiniStar(ctx, x, y, state, desaturated, alpha) {
-        var sheet = miniBitmap('mana_star_mini');
+    function drawMiniStar(ctx, x, y, state, desaturated, alpha, sheet) {
+        if (sheet === undefined) sheet = miniBitmap('mana_star_mini');
         ctx.save();
         ctx.globalAlpha = alpha != null ? alpha : 1;
         if (desaturated && 'filter' in ctx) ctx.filter = 'grayscale(1)';
@@ -769,6 +891,7 @@
         var pulse = opts.pulseAlpha != null ? opts.pulseAlpha / 255 : 0.75;
         // Mana stars above HP, right-indented to gauge right edge.
         var slots = Math.max(0, Math.ceil(mmp / 2));
+        var starSheet = slots > 0 ? miniBitmap('mana_star_mini') : null;
         if (slots > 0) {
             var pitch = slots <= 11 ? MINI_STAR :
                 Math.max(4, Math.floor((MINI_GAUGE_W - MINI_STAR) / (slots - 1)));
@@ -776,11 +899,11 @@
             for (var i = 0; i < slots; i++) {
                 var have = mp - i * 2;
                 var state = have >= 2 ? 2 : (have >= 1 ? 1 : 0);
-                drawMiniStar(ctx, startX + i * pitch, y, state, false, 1);
+                drawMiniStar(ctx, startX + i * pitch, y, state, false, 1, starSheet);
                 var projHave = Math.min(mmp, mp + previewMp) - i * 2;
                 var projState = projHave >= 2 ? 2 : (projHave >= 1 ? 1 : 0);
                 if (previewMp > 0 && projState > state) {
-                    drawMiniStar(ctx, startX + i * pitch, y, projState, false, pulse);
+                    drawMiniStar(ctx, startX + i * pitch, y, projState, false, pulse, starSheet);
                 }
             }
         }
@@ -850,8 +973,45 @@
         var spr = new Sprite(new Bitmap(MINI_GAUGE_W, MINI_STAR + MINI_STAR_GAP + MINI_GAUGE_H));
         spr._miniActor = actor;
         spr.refreshMini = function(opts) {
+            opts = opts || {};
+            var a = this._miniActor;
+            // C3/C4: settled mini gauge (same actor values,
+            // preview, pulse, asset readiness) skips clear +
+            // redraw + texture upload. Pulse/preview changes
+            // still redraw every frame they move.
+            var hp = opts.hp != null ? opts.hp : (a && a.hp);
+            var mhp = opts.mhp != null ? opts.mhp : (a && a.mhp);
+            var mp = opts.mp != null ? opts.mp : (a && a.mp);
+            var mmp = opts.mmp != null ? opts.mmp : (a && a.mmp);
+            var assets = (miniBitmap('gauge_mini_empty') ? 1 : 0) |
+                (miniBitmap('hp_mini_full') ? 2 : 0) |
+                (miniBitmap('mana_star_mini') ? 4 : 0);
+            if (this._miniSigBitmap === this.bitmap &&
+                    this._miniSigActor === a &&
+                    this._miniSigHp === hp &&
+                    this._miniSigMhp === mhp &&
+                    this._miniSigMp === mp &&
+                    this._miniSigMmp === mmp &&
+                    this._miniSigPreviewHp === (opts.previewHp || 0) &&
+                    this._miniSigPreviewMp === (opts.previewMp || 0) &&
+                    this._miniSigPulse === opts.pulseAlpha &&
+                    this._miniSigShowHp === opts.showHpText &&
+                    this._miniSigAssets === assets) {
+                return;
+            }
+            this._miniSigBitmap = this.bitmap;
+            this._miniSigActor = a;
+            this._miniSigHp = hp;
+            this._miniSigMhp = mhp;
+            this._miniSigMp = mp;
+            this._miniSigMmp = mmp;
+            this._miniSigPreviewHp = opts.previewHp || 0;
+            this._miniSigPreviewMp = opts.previewMp || 0;
+            this._miniSigPulse = opts.pulseAlpha;
+            this._miniSigShowHp = opts.showHpText;
+            this._miniSigAssets = assets;
             this.bitmap.clear();
-            drawMiniGauge(this.bitmap, 0, 0, this._miniActor, opts || {});
+            drawMiniGauge(this.bitmap, 0, 0, a, opts);
         };
         spr.refreshMini();
         return spr;
@@ -954,7 +1114,10 @@
     var skinCache = makeCache(CFG.cacheMax);
     function loadSkin(dir, name) {
         if (!name) return null;
-        return skinCache.get('skin|' + dir + '|' + name, function() {
+        var key = 'skin|' + dir + '|' + name;
+        var hit = skinCache.peek(key);
+        if (hit) return hit;
+        return skinCache.get(key, function() {
             return ImageManager.loadBitmap(dir, name, 0, true);
         });
     }
@@ -1000,11 +1163,13 @@
         this._innerPart = null;
         if (this._innerName) {
             this._innerPart = new Sprite();
+            this._innerPart._doctrineOwned = true;
             this.addChild(this._innerPart);
         }
         this._parts = [];
         for (var i = 0; i < 9; i++) {
             var sp = new Sprite();
+            sp._doctrineOwned = true;
             this._parts.push(sp);
             this.addChild(sp);
         }
@@ -1069,7 +1234,10 @@
         this._dirty = false;
     };
     Sprite_DoctrineNineSlice.prototype.update = function() {
-        Sprite.prototype.update.call(this);
+        updateForeignChildren(this);
+        // C3: settled + both sources ready = nothing can change
+        // until setSize marks dirty.
+        if (!this._dirty && this._srcReady && this._innerReady) return;
         var srcReady = this._srcBmp && this._srcBmp.isReady &&
             this._srcBmp.isReady();
         var innerReady = !this._innerBmp || (this._innerBmp.isReady &&
@@ -1150,18 +1318,29 @@
         opts = opts || {};
         var thick = Math.max(1, Math.round(opts.thickness || CFG.snakeThickness));
         var length = opts.length || CFG.rectSnakeLength;
-        var colors = resolveSnakeColors(opts);
         var perim = 2 * (w + h) - 4 * thick;
         var len = Math.max(1, Math.min(length, Math.floor(perim * 0.45)));
         var count = opts.count || 2;
+        var sideW = w - thick, sideH = h - thick;
         for (var s = 0; s < count; s++) {
             var start = headDist + perim * s / count;
             for (var i = 0; i < len; i++) {
                 var frac = i / len;
-                var pt = snakePointAtDistance(start - i, w, h, thick);
-                var col = snakeBandColor(opts, s, frac, headDist);
-                ctx.fillStyle = rgba(col, 1 - frac * 0.86);
-                ctx.fillRect(Math.round(pt.x), Math.round(pt.y), thick, thick);
+                // Inline snakePointAtDistance (no {x,y} alloc
+                // per pixel per frame, C1); identical geometry.
+                var d = (((start - i) % perim) + perim) % perim;
+                var px, py;
+                if (d < sideW) { px = d; py = 0; }
+                else if (d < sideW + sideH) {
+                    px = sideW; py = d - sideW;
+                } else if (d < 2 * sideW + sideH) {
+                    px = sideW - (d - sideW - sideH); py = sideH;
+                } else {
+                    px = 0; py = sideH - (d - 2 * sideW - sideH);
+                }
+                ctx.fillStyle = snakeBandStyle(opts, s, frac,
+                    headDist, 1 - frac * 0.86);
+                ctx.fillRect(Math.round(px), Math.round(py), thick, thick);
             }
         }
     }
@@ -1250,15 +1429,14 @@
     }
     function contourHashBitmap(hash, bmp, state) {
         if (!bmp) return contourHashMix(hash, 0);
-        if (state && bmp.isReady && !bmp.isReady() &&
-                !(bmp.isError && bmp.isError())) {
+        var ready = bmp.isReady && bmp.isReady() ? 1 : 0;
+        var error = bmp.isError && bmp.isError() ? 1 : 0;
+        if (state && bmp.isReady && !ready && !error) {
             state.notReady = true;
         }
         hash = contourHashMix(hash, contourBitmapId(bmp));
-        hash = contourHashMix(hash,
-            bmp.isReady && bmp.isReady() ? 1 : 0);
-        hash = contourHashMix(hash,
-            bmp.isError && bmp.isError() ? 1 : 0);
+        hash = contourHashMix(hash, ready);
+        hash = contourHashMix(hash, error);
         hash = contourHashMix(hash, bmp.width || 0);
         hash = contourHashMix(hash, bmp.height || 0);
         return hash;
@@ -1269,18 +1447,18 @@
         if (state.count > 512) return hash;
         hash = contourHashMix(hash, node.visible === false ? 0 : 1);
         if (node.visible === false || node.opacity <= 0) return hash;
-        var anchor = node.anchor || { x: 0, y: 0 };
-        hash = contourHashMix(hash, (anchor.x || 0) * 100);
-        hash = contourHashMix(hash, (anchor.y || 0) * 100);
-        var scale = node.scale || { x: 1, y: 1 };
+        var anchor = node.anchor;
+        hash = contourHashMix(hash, ((anchor && anchor.x) || 0) * 100);
+        hash = contourHashMix(hash, ((anchor && anchor.y) || 0) * 100);
+        var scale = node.scale;
         // Translation, hover/breathe magnitude, interior slide/lift,
         // gauge fill, coin frames, and rotation are animated state.
         // They must not invalidate the cached outer contour every frame.
         // Bitmap identity/readiness, structure, visibility, mirroring,
         // frame size, and focus-size bucket below are the invalidation
         // boundary; supplied bounds track the animated root position.
-        hash = contourHashMix(hash, scale.x < 0 ? -1 : 1);
-        hash = contourHashMix(hash, scale.y < 0 ? -1 : 1);
+        hash = contourHashMix(hash, scale && scale.x < 0 ? -1 : 1);
+        hash = contourHashMix(hash, scale && scale.y < 0 ? -1 : 1);
         hash = contourHashBitmap(hash, node.bitmap, state);
         for (var s = 0; s < menuContourSourceFields.length; s++) {
             var src = node[menuContourSourceFields[s]];
@@ -1297,11 +1475,13 @@
             hash = contourHashMix(hash, node.width || 0);
             hash = contourHashMix(hash, node.height || 0);
         }
-        var children = node.children || [];
-        hash = contourHashMix(hash, children.length);
-        for (var i = 0; i < children.length; i++) {
-            hash = contourHashNode(children[i], owner, false, hash, state);
-            if (state.count > 512) break;
+        var children = node.children;
+        hash = contourHashMix(hash, children ? children.length : 0);
+        if (children) {
+            for (var i = 0; i < children.length; i++) {
+                hash = contourHashNode(children[i], owner, false, hash, state);
+                if (state.count > 512) break;
+            }
         }
         return hash;
     }
@@ -1729,9 +1909,13 @@
         menuContourStats.lastRawPoints = path.rawPoints;
         return path;
     }
+    var menuContourHashState = { count: 0, notReady: false };
     function getMenuContour(owner, target, width, height) {
         if (!target) return null;
-        var state = { count: 0, notReady: false };
+        // Scratch reuse: hash walk is synchronous, no reentry.
+        var state = menuContourHashState;
+        state.count = 0;
+        state.notReady = false;
         var hash = contourHashNode(target, owner, true, 2166136261, state);
         if (state.notReady) {
             // Rectangle fallback until every visible bitmap settles;
@@ -1831,9 +2015,8 @@
                 if (band !== activeBand) {
                     if (activeBand >= 0) ctx.stroke();
                     var bandFrac = (band + 0.5) / bands;
-                    var col = snakeBandColor(opts, s, bandFrac, headDist);
-                    ctx.strokeStyle = rgba(col,
-                        1 - bandFrac * 0.86);
+                    ctx.strokeStyle = snakeBandStyle(opts, s,
+                        bandFrac, headDist, 1 - bandFrac * 0.86);
                     ctx.beginPath();
                     ctx.moveTo(prevX, prevY);
                     activeBand = band;
@@ -1963,7 +2146,7 @@
         bmp._setDirty();
     };
     Sprite_DoctrineRectSnake.prototype.update = function() {
-        Sprite.prototype.update.call(this);
+        updateForeignChildren(this);
         if (this.visible && this._opts.autoUpdate !== false) this._redraw();
     };
 
@@ -1977,6 +2160,8 @@
         this._boxW = 0;
         this._boxH = 0;
         this._contourCache = {};
+        this._contourCacheOrder = [];
+        this._bitmapCacheOrder = [];
         this.visible = false;
         this.opacity = 255;
     };
@@ -2015,23 +2200,36 @@
         return { x: 0, y: 0, width: 48, height: 48 };
     };
 
-    Sprite_BattlerEdgeSnake.prototype._ensureBoxSize = function(frame) {
+    Sprite_BattlerEdgeSnake.prototype._ensureBoxSize =
+            function(frameW, frameH) {
         var thick = Math.max(1, Math.round(this._snakeThickness || CFG.snakeThickness));
         var pad = thick + 1;
-        var w = Math.ceil(frame.width) + pad * 2;
-        var h = Math.ceil(frame.height) + pad * 2;
-        this.x = -Math.ceil(frame.width * 0.5) - pad;
-        this.y = -Math.ceil(frame.height) - pad;
+        var w = Math.ceil(frameW) + pad * 2;
+        var h = Math.ceil(frameH) + pad * 2;
+        var nextX = -Math.ceil(frameW * 0.5) - pad;
+        var nextY = -Math.ceil(frameH) - pad;
+        if (this.x !== nextX) this.x = nextX;
+        if (this.y !== nextY) this.y = nextY;
         this._pad = pad;
         if (!this.bitmap || this._boxW !== w || this._boxH !== h) {
             this._boxW = w;
             this._boxH = h;
             // Reuse bitmaps per size: pooled target snakes alternate
             // thickness 2/3 and battler frame sizes (MAJOR-23).
-            if (!this._bitmapCache) this._bitmapCache = {};
+            // C5: bounded FIFO (16 sizes); evicting the in-use
+            // bitmap only drops the cache ref, sprite keeps it.
+            if (!this._bitmapCache) {
+                this._bitmapCache = {};
+                this._bitmapCacheOrder = [];
+            }
             var cacheKey = w + 'x' + h;
             if (!this._bitmapCache[cacheKey]) {
                 this._bitmapCache[cacheKey] = new Bitmap(w, h);
+                this._bitmapCacheOrder.push(cacheKey);
+                while (this._bitmapCacheOrder.length > 16) {
+                    delete this._bitmapCache[
+                        this._bitmapCacheOrder.shift()];
+                }
             }
             this.bitmap = this._bitmapCache[cacheKey];
         }
@@ -2040,14 +2238,15 @@
     // Marching squares over frame alpha. Returns resampled 1px-spaced
     // points {x, y, nx, ny} on the outer boundary, normal pointing
     // outward, coordinates in frame space. Null on failure.
-    Sprite_BattlerEdgeSnake.prototype._traceContour = function(battlerSprite, frame) {
+    Sprite_BattlerEdgeSnake.prototype._traceContour =
+            function(battlerSprite, frameX, frameY, frameW, frameH) {
         var bmp = battlerSprite && battlerSprite.bitmap;
         if (!bmp || !bmp.isReady() || !bmp._context) return null;
-        var fw = Math.floor(frame.width), fh = Math.floor(frame.height);
+        var fw = Math.floor(frameW), fh = Math.floor(frameH);
         if (fw < 2 || fh < 2) return null;
         var data;
         try {
-            data = bmp._context.getImageData(Math.floor(frame.x), Math.floor(frame.y), fw, fh).data;
+            data = bmp._context.getImageData(Math.floor(frameX), Math.floor(frameY), fw, fh).data;
         } catch (e) { return null; }
         var W = fw + 2, H = fh + 2; // transparent padding border
         var mask = new Array(W * H);
@@ -2148,22 +2347,53 @@
         return pts.length >= 8 ? pts : null;
     };
 
-    Sprite_BattlerEdgeSnake.prototype._getContour = function(battlerSprite, frame) {
+    Sprite_BattlerEdgeSnake.prototype._getContour =
+            function(battlerSprite, frameX, frameY, frameW, frameH) {
         var bmp = battlerSprite && battlerSprite.bitmap;
-        var url = bmp ? (bmp._url || bmp.url || '') : '';
-        var cacheKey = url + '|' + frame.x + ',' + frame.y + ',' + frame.width + ',' + frame.height;
-        if (this._contourCache.hasOwnProperty(cacheKey)) return this._contourCache[cacheKey];
-        var pts = this._traceContour(battlerSprite, frame);
-        if (!pts) {
-            // Fallback: rectangle path around frame.
-            pts = [];
-            var fw = frame.width, fh = frame.height, x, y;
-            for (x = 0; x < fw; x++) pts.push({ x: x, y: 0, nx: 0, ny: -1 });
-            for (y = 0; y < fh; y++) pts.push({ x: fw, y: y, nx: 1, ny: 0 });
-            for (x = fw; x > 0; x--) pts.push({ x: x, y: fh, nx: 0, ny: 1 });
-            for (y = fh; y > 0; y--) pts.push({ x: 0, y: y, nx: -1, ny: 0 });
+        // C1/C2: last-hit identity check avoids building the
+        // string cache key on settled frames (same battler,
+        // same animation frame). Bitmap identity is stricter
+        // than the URL key below, so a miss just falls through.
+        if (bmp && bmp === this._lastContourBmp &&
+                frameX === this._lastContourX &&
+                frameY === this._lastContourY &&
+                frameW === this._lastContourW &&
+                frameH === this._lastContourH) {
+            return this._lastContourPts;
         }
-        this._contourCache[cacheKey] = pts;
+        var url = bmp ? (bmp._url || bmp.url || '') : '';
+        var cacheKey = url + '|' + frameX + ',' + frameY + ',' + frameW + ',' + frameH;
+        var pts;
+        if (this._contourCache.hasOwnProperty(cacheKey)) {
+            pts = this._contourCache[cacheKey];
+        } else {
+            pts = this._traceContour(battlerSprite,
+                frameX, frameY, frameW, frameH);
+            if (!pts) {
+                // Fallback: rectangle path around frame.
+                pts = [];
+                var fw = frameW, fh = frameH, x, y;
+                for (x = 0; x < fw; x++) pts.push({ x: x, y: 0, nx: 0, ny: -1 });
+                for (y = 0; y < fh; y++) pts.push({ x: fw, y: y, nx: 1, ny: 0 });
+                for (x = fw; x > 0; x--) pts.push({ x: x, y: fh, nx: 0, ny: 1 });
+                for (y = fh; y > 0; y--) pts.push({ x: 0, y: y, nx: -1, ny: 0 });
+            }
+            this._contourCache[cacheKey] = pts;
+            // C5: bounded FIFO; pooled snakes reused across many
+            // battlers/sheets cannot grow this without limit.
+            if (!this._contourCacheOrder) this._contourCacheOrder = [];
+            this._contourCacheOrder.push(cacheKey);
+            while (this._contourCacheOrder.length > 64) {
+                delete this._contourCache[
+                    this._contourCacheOrder.shift()];
+            }
+        }
+        this._lastContourBmp = bmp;
+        this._lastContourX = frameX;
+        this._lastContourY = frameY;
+        this._lastContourW = frameW;
+        this._lastContourH = frameH;
+        this._lastContourPts = pts;
         return pts;
     };
 
@@ -2171,21 +2401,43 @@
         var perim = pts.length;
         var len = Math.max(1, Math.min(this._snakeLength || CFG.contourSnakeLength, Math.floor(perim * 0.45)));
         var pad = this._pad || 0;
+        var headRgb = this._headRgb || COLORS.yellow.head;
+        var tailRgb = this._tailRgb || COLORS.yellow.tail;
+        // C2: gradient styles depend only on head/tail/len;
+        // cache the strings instead of toFixed+concat per pixel
+        // per frame (two snakes share the cache). Snapshot
+        // compares values, so in-place rgb mutation invalidates.
+        var styles = this._snakeStyles;
+        if (!styles || this._snakeStylesLen !== len ||
+                this._snakeStylesHead[0] !== headRgb[0] ||
+                this._snakeStylesHead[1] !== headRgb[1] ||
+                this._snakeStylesHead[2] !== headRgb[2] ||
+                this._snakeStylesTail[0] !== tailRgb[0] ||
+                this._snakeStylesTail[1] !== tailRgb[1] ||
+                this._snakeStylesTail[2] !== tailRgb[2]) {
+            styles = [];
+            for (var k = 0; k < len; k++) {
+                var f0 = len > 1 ? (k / (len - 1)) : 0;
+                var a0 = 1.0 + (0.12 - 1.0) * f0;
+                styles.push('rgba(' +
+                    Math.round(headRgb[0] + (tailRgb[0] - headRgb[0]) * f0) + ',' +
+                    Math.round(headRgb[1] + (tailRgb[1] - headRgb[1]) * f0) + ',' +
+                    Math.round(headRgb[2] + (tailRgb[2] - headRgb[2]) * f0) + ',' +
+                    a0.toFixed(3) + ')');
+            }
+            this._snakeStyles = styles;
+            this._snakeStylesLen = len;
+            this._snakeStylesHead = [headRgb[0], headRgb[1], headRgb[2]];
+            this._snakeStylesTail = [tailRgb[0], tailRgb[1], tailRgb[2]];
+        }
         for (var s = 0; s < len; s++) {
-            var frac = len > 1 ? (s / (len - 1)) : 0;
-            var alpha = 1.0 + (0.12 - 1.0) * frac;
-            var headRgb = this._headRgb || COLORS.yellow.head;
-            var tailRgb = this._tailRgb || COLORS.yellow.tail;
-            var r = Math.round(headRgb[0] + (tailRgb[0] - headRgb[0]) * frac);
-            var g = Math.round(headRgb[1] + (tailRgb[1] - headRgb[1]) * frac);
-            var b = Math.round(headRgb[2] + (tailRgb[2] - headRgb[2]) * frac);
             var idx = ((headIndex - s) % perim + perim) % perim;
             var pt = pts[idx];
             // Band flush outward from boundary: center offset by
             // normal * thick/2, rect spans [0, thick] outward.
             var cx = pt.x + pad + pt.nx * thick * 0.5;
             var cy = pt.y + pad + pt.ny * thick * 0.5;
-            ctx.fillStyle = 'rgba(' + r + ',' + g + ',' + b + ',' + alpha.toFixed(3) + ')';
+            ctx.fillStyle = styles[s];
             ctx.fillRect(Math.round(cx - thick * 0.5), Math.round(cy - thick * 0.5), thick, thick);
         }
     };
@@ -2195,13 +2447,27 @@
             this.visible = false;
             return;
         }
-        var frame = this._frameRect(battlerSprite);
-        this._ensureBoxSize(frame);
+        // Scalar frame read (no _frameRect object per frame, C1);
+        // same fallback chain as _frameRect.
+        var frameX = 0, frameY = 0, frameW = 48, frameH = 48;
+        var bf = battlerSprite._frame;
+        if (bf && bf.width > 0 && bf.height > 0) {
+            frameX = bf.x; frameY = bf.y;
+            frameW = bf.width; frameH = bf.height;
+        } else if (battlerSprite.bitmap &&
+                battlerSprite.bitmap.isReady() &&
+                battlerSprite.bitmap.width > 0 &&
+                battlerSprite.bitmap.height > 0) {
+            frameW = battlerSprite.bitmap.width;
+            frameH = battlerSprite.bitmap.height;
+        }
+        this._ensureBoxSize(frameW, frameH);
         if (!this.bitmap) {
             this.visible = false;
             return;
         }
-        var pts = this._getContour(battlerSprite, frame);
+        var pts = this._getContour(battlerSprite,
+            frameX, frameY, frameW, frameH);
         var perim = pts.length;
         var thick = Math.max(1, Math.round(this._snakeThickness || CFG.snakeThickness));
         this._headFrac = (this._headFrac + (this._snakeSpeed != null ? this._snakeSpeed : CFG.snakeSpeed) / perim) % 1;
@@ -2214,8 +2480,8 @@
         this._drawSingleSnake(ctx, pts, headIndex + Math.floor(perim * 0.5), thick);
         ctx.restore();
         bmp._setDirty();
-        this.visible = true;
-        this.opacity = 255;
+        if (!this.visible) this.visible = true;
+        if (this.opacity !== 255) this.opacity = 255;
     };
 
     // ================================================================
@@ -2304,9 +2570,26 @@
     Sprite_DoctrineNeonHighlight.prototype.hide = function() {
         this.visible = false;
         this._signature = null;
+        this._rectCacheW = null;
     };
     Sprite_DoctrineNeonHighlight.prototype.showRect =
             function(x, y, w, h, target) {
+        // C3: targetless rect with unchanged geometry/colors is
+        // already rendered; skip entry alloc + bitmap redraw.
+        // Target contours keep the hash-validated path.
+        if (!target && this.visible && this.bitmap &&
+                this._rectCacheX === x && this._rectCacheY === y &&
+                this._rectCacheW === w && this._rectCacheH === h &&
+                this._rectCacheColor === this._opts.color &&
+                this._rectCacheCore === this._opts.coreColor &&
+                this._rectCacheThick === this._opts.thickness) {
+            return;
+        }
+        this._rectCacheX = x; this._rectCacheY = y;
+        this._rectCacheW = w; this._rectCacheH = h;
+        this._rectCacheColor = this._opts.color;
+        this._rectCacheCore = this._opts.coreColor;
+        this._rectCacheThick = this._opts.thickness;
         this.showTargets([{ x: x, y: y, w: w, h: h, target: target }],
             null);
     };
@@ -2423,11 +2706,11 @@
         this._signature = signature;
     };
     Sprite_DoctrineNeonHighlight.prototype.update = function() {
-        Sprite.prototype.update.call(this);
+        updateForeignChildren(this);
         if (!this.visible) return;
         this._flickerFrame++;
         if (this._opts.flicker === false) {
-            this.opacity = 255;
+            if (this.opacity !== 255) this.opacity = 255;
             return;
         }
         // Slight irregular neon breathing/flicker; scalar only.
@@ -2435,7 +2718,8 @@
         var level = 0.94 + Math.sin(f * 0.31) * 0.025 +
             Math.sin(f * 1.73 + 1.7) * 0.018 +
             ((f % 47) === 0 ? -0.055 : 0);
-        this.opacity = Math.round(255 * clamp(level, 0.86, 1));
+        var nextOpacity = Math.round(255 * clamp(level, 0.86, 1));
+        if (this.opacity !== nextOpacity) this.opacity = nextOpacity;
     };
     var highlight = {
         create: function(opts) {
@@ -2458,6 +2742,8 @@
         this.visible = false;
     };
     Sprite_DoctrineTooltip.prototype.hide = function() {
+        if (!this.visible && this._hoverKey === null &&
+                this._hoverFrames === 0) return;
         this.visible = false;
         this._hoverKey = null;
         this._hoverFrames = 0;
@@ -2476,7 +2762,8 @@
         }
         var delay = this._opts.delay != null ? this._opts.delay : CFG.tooltipDelay;
         if (this._hoverFrames >= delay ||
-                nowMs() - this._hoverStartMs >= delay * 1000 / 60) {
+                (this._hoverFrames > 0 &&
+                 nowMs() - this._hoverStartMs >= delay * 1000 / 60)) {
             this.show(str, px, py);
             return true;
         }
@@ -2485,6 +2772,28 @@
     Sprite_DoctrineTooltip.prototype.show = function(str, px, py) {
         var fontSize = this._opts.fontSize || CFG.tooltipFontSize;
         var padX = 8;
+        // C2/C3: updateHover calls show every frame with the
+        // same text; reuse split/width/box when text and the
+        // style opts that affect them are unchanged. Position
+        // still tracks the pointer every call.
+        var text = String(str);
+        if (this.bitmap && this._shownText === text &&
+                this._shownFontSize === fontSize &&
+                this._shownBorder === this._opts.border &&
+                this._shownColor === this._opts.color) {
+            var cachedOx = this._opts.offsetX != null ? this._opts.offsetX : 12;
+            var cachedOy = this._opts.offsetY != null ?
+                this._opts.offsetY - (this._boxH - (fontSize + 8)) :
+                -this._boxH - 8;
+            var nx = clamp(Math.round(px + cachedOx), 8,
+                Graphics.width - this._boxW - 8);
+            var ny = clamp(Math.round(py + cachedOy), 8,
+                Graphics.height - this._boxH - 8);
+            if (this.x !== nx) this.x = nx;
+            if (this.y !== ny) this.y = ny;
+            if (!this.visible) this.visible = true;
+            return;
+        }
         // Multiline: '\n' splits lines; box grows upward from
         // the single-line anchor so the bottom edge (and cursor
         // clearance) is unchanged. Single-line geometry is
@@ -2504,8 +2813,16 @@
         }
         // updateHover calls show every frame; redraw only when
         // the text changes, repositioning is free (S24).
-        if (this._shownText !== String(str)) {
-            this._shownText = String(str);
+        this._boxW = boxW;
+        this._boxH = boxH;
+        var styleChanged = this._shownFontSize !== fontSize ||
+            this._shownBorder !== this._opts.border ||
+            this._shownColor !== this._opts.color;
+        this._shownFontSize = fontSize;
+        this._shownBorder = this._opts.border;
+        this._shownColor = this._opts.color;
+        if (this._shownText !== text || styleChanged) {
+            this._shownText = text;
             var bmp = this.bitmap, ctx = bmp._context;
             bmp.clear();
             ctx.save();
@@ -2556,13 +2873,14 @@
         if (instant) this.opacity = this._targetOpacity;
     };
     Sprite_DoctrineDim.prototype.update = function() {
-        Sprite.prototype.update.call(this);
+        updateForeignChildren(this);
         if (this.opacity !== this._targetOpacity) {
             var d = this._targetOpacity - this.opacity;
             var step = clamp(d, -this._fadeSpeed, this._fadeSpeed);
             this.opacity += step;
         }
-        this.visible = this.opacity > 0;
+        var vis = this.opacity > 0;
+        if (this.visible !== vis) this.visible = vis;
     };
     var dim = {
         create: function(opts) { return new Sprite_DoctrineDim(opts); },
@@ -2581,11 +2899,12 @@
             spr._sparklePhase = Math.random() * Math.PI * 2;
             spr._sparkleSpeed = opts.speed || 0.08;
             spr.update = function() {
-                Sprite.prototype.update.call(this);
+                updateForeignChildren(this);
                 this._sparklePhase += this._sparkleSpeed;
-                var s = 0.7 + 0.3 * Math.sin(this._sparklePhase);
+                var wave = Math.sin(this._sparklePhase);
+                var s = 0.7 + 0.3 * wave;
                 this.scale.x = s; this.scale.y = s;
-                this.opacity = Math.round(150 + 105 * Math.sin(this._sparklePhase));
+                this.opacity = Math.round(150 + 105 * wave);
             };
             return spr;
         }
@@ -2632,11 +2951,15 @@
         this.x = x; this.y = y;
     };
     Sprite_DoctrineButton.prototype.setLabel = function(label) {
+        if (this._label === label && this.bitmap) return;
         this._label = label; this._redraw();
     };
     Sprite_DoctrineButton.prototype.setEnabled = function(enabled) {
-        this._enabled = !!enabled;
-        state.apply(this, enabled ? 'normal' : 'disabled');
+        var next = !!enabled;
+        if (this._enabled === next && this._enabledApplied) return;
+        this._enabled = next;
+        this._enabledApplied = true;
+        state.apply(this, next ? 'normal' : 'disabled');
     };
     Sprite_DoctrineButton.prototype._redraw = function() {
         var o = this._opts;
@@ -2693,7 +3016,7 @@
     };
     Sprite_DoctrineButton.prototype.release = function() { this._pressed = false; };
     Sprite_DoctrineButton.prototype.update = function() {
-        Sprite.prototype.update.call(this);
+        updateForeignChildren(this);
         var targetY = this._baseY;
         if (this._pressed || this._pressFrames > 0) {
             targetY += CFG.pressDepth;
@@ -2701,9 +3024,11 @@
         } else if (this._hovered && this._enabled) {
             targetY -= CFG.hoverLift;
         }
-        this.y += (targetY - this.y) * 0.5;
-        if (Math.abs(targetY - this.y) < 0.5) this.y = targetY;
-        this.x = this._baseX;
+        if (this.y !== targetY) {
+            this.y += (targetY - this.y) * 0.5;
+            if (Math.abs(targetY - this.y) < 0.5) this.y = targetY;
+        }
+        if (this.x !== this._baseX) this.x = this._baseX;
     };
     var button = {
         create: function(opts) { return new Sprite_DoctrineButton(opts); },
@@ -2731,10 +3056,12 @@
             opts.plateStroke || 'rgba(191,203,239,0.65)'));
         this._plate.x = -this._size / 2;
         this._plate.y = -this._size / 2;
+        this._plate._doctrineOwned = true;
         this.addChild(this._plate);
         this._icon = new Sprite();
         this._icon.anchor.x = 0.5; this._icon.anchor.y = 0.5;
         this._icon.x = 0; this._icon.y = 0;
+        this._icon._doctrineOwned = true;
         this.addChild(this._icon);
         // Quantity badge: top-left corner, normalized with the
         // Scene_PartyMenu item preview (inset x+2, top edge, 13px
@@ -2742,14 +3069,19 @@
         this._qty = new Sprite(new Bitmap(this._size, 13));
         this._qty.x = -this._size / 2;
         this._qty.y = -this._size / 2;
+        this._qty._doctrineOwned = true;
         this.addChild(this._qty);
         this.anchor.x = 0.5; this.anchor.y = 0.5;
     };
     Sprite_DoctrineIconCell.prototype.setIcon = function(bitmap, frame) {
-        this._icon.bitmap = bitmap;
+        if (this._icon.bitmap !== bitmap) this._icon.bitmap = bitmap;
         if (frame) this._icon.setFrame(frame.x, frame.y, frame.width, frame.height);
     };
     Sprite_DoctrineIconCell.prototype.setQuantity = function(qty) {
+        // C4: same quantity = same badge; no clear/redraw/upload.
+        var qtyKey = qty == null ? '' : String(qty);
+        if (this._qtyKey === qtyKey) return;
+        this._qtyKey = qtyKey;
         var bmp = this._qty.bitmap;
         bmp.clear();
         if (qty != null && qty !== '') {
@@ -2765,9 +3097,22 @@
         this._hovered = !!hovered;
     };
     Sprite_DoctrineIconCell.prototype.update = function() {
-        Sprite.prototype.update.call(this);
+        updateForeignChildren(this);
         var target = this._hovered ? 1 : 0;
+        // C3: settled hover state writes nothing (many cells).
+        // External scale/y changes break the equality and are
+        // re-asserted below, matching prior behavior.
+        var settledScale = 1 + target * 0.14;
+        if (this._hoverT === target &&
+                this.scale.x === settledScale &&
+                this.scale.y === settledScale &&
+                this.y === this._baseY - target * 4) {
+            return;
+        }
         this._hoverT += (target - this._hoverT) * 0.35;
+        if (Math.abs(target - this._hoverT) < 0.001) {
+            this._hoverT = target;
+        }
         var s = 1 + this._hoverT * 0.14;
         this.scale.x = s; this.scale.y = s;
         this.y = this._baseY - this._hoverT * 4;
@@ -2939,8 +3284,8 @@
                 COIN_FRAME_W, COIN_FRAME_H);
             if (displaySize) {
                 var sc = displaySize / COIN_FRAME_W;
-                sprite.scale.x = sc;
-                sprite.scale.y = sc;
+                if (sprite.scale.x !== sc) sprite.scale.x = sc;
+                if (sprite.scale.y !== sc) sprite.scale.y = sc;
             }
             return true;
         }
@@ -2953,6 +3298,8 @@
     // A 0.2% alpha-mass trim on each side rejects isolated weapon
     // tips/stray pixels without materially moving feet or head.
     var _battlerBoundsCache = {};
+    var _battlerBoundsOrder = [];
+    var _battlerBoundsLast = null;
     function battlerContentLocal(sprite, frame) {
         var bmp = sprite && sprite.bitmap;
         if (!bmp || !bmp.isReady || !bmp.isReady() || !bmp._context) {
@@ -2960,19 +3307,29 @@
         }
         var fw = Math.floor(frame.width), fh = Math.floor(frame.height);
         if (fw < 2 || fh < 2) return null;
+        // C1/C2: last-hit identity check avoids the string key
+        // for repeated anchors on the same battler frame.
+        var last = _battlerBoundsLast;
+        if (last && last.bmp === bmp && last.x === frame.x &&
+                last.y === frame.y && last.fw === fw &&
+                last.fh === fh) {
+            return last.out;
+        }
         var url = bmp._url || bmp.url || '';
         var key = url + '|' + frame.x + ',' + frame.y + ',' + fw + ',' + fh;
         if (_battlerBoundsCache.hasOwnProperty(key)) {
-            return _battlerBoundsCache[key];
+            var cachedOut = _battlerBoundsCache[key];
+            _battlerBoundsLast = { bmp: bmp, x: frame.x, y: frame.y,
+                fw: fw, fh: fh, out: cachedOut };
+            return cachedOut;
         }
         var data;
         try {
             data = bmp._context.getImageData(Math.floor(frame.x),
                 Math.floor(frame.y), fw, fh).data;
         } catch (e) { return null; }
-        var cols = [], rows = [], x, y, i;
-        for (x = 0; x < fw; x++) cols.push(0);
-        for (y = 0; y < fh; y++) rows.push(0);
+        var cols = new Int32Array(fw), rows = new Int32Array(fh);
+        var x, y, i;
         var total = 0;
         for (y = 0; y < fh; y++) {
             for (x = 0; x < fw; x++) {
@@ -2999,6 +3356,13 @@
             height:bottom - top + 1, alphaPixels:total,
             occupancy:total / (fw * fh)};
         _battlerBoundsCache[key] = out;
+        // C5: bounded FIFO (128 frames).
+        _battlerBoundsOrder.push(key);
+        while (_battlerBoundsOrder.length > 128) {
+            delete _battlerBoundsCache[_battlerBoundsOrder.shift()];
+        }
+        _battlerBoundsLast = { bmp: bmp, x: frame.x, y: frame.y,
+            fw: fw, fh: fh, out: out };
         return out;
     }
     function battlerBounds(sprite) {
@@ -3019,14 +3383,10 @@
             sprite.anchor.x : 0.5;
         var ay = (sprite.anchor && isFinite(sprite.anchor.y)) ?
             sprite.anchor.y : 1;
-        function tx(px) {
-            return sprite.x + (px - ax * frame.width) * sx;
-        }
-        function ty(py) {
-            return sprite.y + (py - ay * frame.height) * sy;
-        }
-        var x1 = tx(local.left), x2 = tx(local.right);
-        var y1 = ty(local.top), y2 = ty(local.bottom);
+        var x1 = sprite.x + (local.left - ax * frame.width) * sx;
+        var x2 = sprite.x + (local.right - ax * frame.width) * sx;
+        var y1 = sprite.y + (local.top - ay * frame.height) * sy;
+        var y2 = sprite.y + (local.bottom - ay * frame.height) * sy;
         var left = Math.min(x1, x2), right = Math.max(x1, x2);
         var top = Math.min(y1, y2), bottom = Math.max(y1, y2);
         var width = Math.max(1, right - left);

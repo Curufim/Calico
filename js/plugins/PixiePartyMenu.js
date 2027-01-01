@@ -104,7 +104,8 @@
         water: {
             label: 'Water', role: 'Healing', angle: -Math.PI / 2,
             color: '#41a6f6', light: '#73eff7', dark: '#3b5dc9',
-            tint: 0x41a6f6, lightTint: 0x73eff7, phase: 0,
+            tint: 0x41a6f6, lightTint: 0x73eff7, darkTint: 0x3b5dc9,
+            phase: 0,
             descriptions: [
                 'Healing assistance',
                 'Stronger healing assistance',
@@ -114,7 +115,8 @@
         earth: {
             label: 'Earth', role: 'Utility', angle: Math.PI * 5 / 6,
             color: '#38b764', light: '#a7f070', dark: '#257179',
-            tint: 0x38b764, lightTint: 0xa7f070, phase: 2.1,
+            tint: 0x38b764, lightTint: 0xa7f070, darkTint: 0x257179,
+            phase: 2.1,
             descriptions: [
                 'Utility assistance',
                 'Stronger utility assistance',
@@ -124,7 +126,8 @@
         fire: {
             label: 'Fire', role: 'Offensive', angle: Math.PI / 6,
             color: '#ef7d57', light: '#ffcd75', dark: '#b13e53',
-            tint: 0xef7d57, lightTint: 0xffcd75, phase: 4.2,
+            tint: 0xef7d57, lightTint: 0xffcd75, darkTint: 0xb13e53,
+            phase: 4.2,
             descriptions: [
                 'Offensive assistance',
                 'Stronger offensive assistance',
@@ -137,18 +140,27 @@
         return Math.max(min, Math.min(max, value));
     }
 
+    // Scalar normalization shared by the hot helpers below:
+    // spent/dominant/tier/slot queries run per frame or per
+    // socket and must not clone the points object (C1).
+    function normalizedPoint(value) {
+        return clamp(Math.round(Number(value) || 0), 0, 6);
+    }
+
     function clonePoints(points) {
         points = points || {};
         return {
-            water: clamp(Math.round(Number(points.water) || 0), 0, 6),
-            earth: clamp(Math.round(Number(points.earth) || 0), 0, 6),
-            fire: clamp(Math.round(Number(points.fire) || 0), 0, 6)
+            water: normalizedPoint(points.water),
+            earth: normalizedPoint(points.earth),
+            fire: normalizedPoint(points.fire)
         };
     }
 
     function spentFor(points) {
-        points = clonePoints(points);
-        return points.water + points.earth + points.fire;
+        points = points || {};
+        return normalizedPoint(points.water) +
+            normalizedPoint(points.earth) +
+            normalizedPoint(points.fire);
     }
 
     function tierForPoints(points) {
@@ -160,21 +172,24 @@
     }
 
     function dominantFor(points, lastAllocated) {
-        points = clonePoints(points);
-        if (spentFor(points) <= 0) return null;
-        var best = -1;
-        var i, element;
-        for (i = 0; i < ELEMENTS.length; i++) {
-            if (points[ELEMENTS[i]] > best) best = points[ELEMENTS[i]];
+        points = points || {};
+        var water = normalizedPoint(points.water);
+        var earth = normalizedPoint(points.earth);
+        var fire = normalizedPoint(points.fire);
+        if (water + earth + fire <= 0) return null;
+        var best = Math.max(water, earth, fire);
+        if (lastAllocated === 'water' && water === best) {
+            return 'water';
         }
-        if (lastAllocated && points[lastAllocated] === best) {
-            return lastAllocated;
+        if (lastAllocated === 'earth' && earth === best) {
+            return 'earth';
         }
-        for (i = 0; i < ELEMENTS.length; i++) {
-            element = ELEMENTS[i];
-            if (points[element] === best) return element;
+        if (lastAllocated === 'fire' && fire === best) {
+            return 'fire';
         }
-        return 'water';
+        if (water === best) return 'water';
+        if (earth === best) return 'earth';
+        return 'fire';
     }
 
     function socketIndex(tier, slotIndex) {
@@ -182,37 +197,57 @@
     }
 
     function socketsForPoints(points) {
-        points = clonePoints(points);
+        points = points || {};
         var result = {};
         for (var i = 0; i < ELEMENTS.length; i++) {
             var element = ELEMENTS[i];
+            var allocated = normalizedPoint(points[element]);
             result[element] = [];
             for (var j = 0; j < 6; j++) {
-                result[element].push(j < points[element]);
+                result[element].push(j < allocated);
             }
         }
         return result;
     }
 
+    // Allocation-free layout validation: exact cloneSockets
+    // acceptance rules (count match + tier gating per element)
+    // without building the fallback or a copy. normPoints must
+    // already be normalized (clonePoints output).
+    function socketsLayoutValid(sockets, normPoints) {
+        if (!sockets || typeof sockets !== 'object') return false;
+        for (var i = 0; i < ELEMENTS.length; i++) {
+            var element = ELEMENTS[i];
+            var source = sockets[element];
+            if (!Array.isArray(source)) return false;
+            var count = 0;
+            for (var j = 0; j < 6; j++) {
+                if (source[j]) count++;
+            }
+            if (count !== normPoints[element] ||
+                    ((source[1] || source[2]) && !source[0]) ||
+                    ((source[3] || source[4] || source[5]) &&
+                        !(source[1] && source[2]))) return false;
+        }
+        return true;
+    }
+
     function cloneSockets(sockets, points) {
-        points = clonePoints(points);
-        var fallback = socketsForPoints(points);
-        if (!sockets || typeof sockets !== 'object') return fallback;
+        var norm = clonePoints(points);
+        // Validate first: the sequential fallback is built only
+        // for an invalid layout, never allocated and discarded
+        // on the valid path (C6).
+        if (!socketsLayoutValid(sockets, norm)) {
+            return socketsForPoints(norm);
+        }
         var result = {};
         for (var i = 0; i < ELEMENTS.length; i++) {
             var element = ELEMENTS[i];
             var source = sockets[element];
-            if (!Array.isArray(source)) return fallback;
             var copy = [];
-            var count = 0;
             for (var j = 0; j < 6; j++) {
                 copy.push(!!source[j]);
-                if (copy[j]) count++;
             }
-            if (count !== points[element] ||
-                    ((copy[1] || copy[2]) && !copy[0]) ||
-                    ((copy[3] || copy[4] || copy[5]) &&
-                        !(copy[1] && copy[2]))) return fallback;
             result[element] = copy;
         }
         return result;
@@ -220,7 +255,8 @@
 
     function tierUnlocked(points, element, tier) {
         return tier <= 1 ||
-            clonePoints(points)[element] >= TIER_COSTS[tier - 1];
+            normalizedPoint(points && points[element]) >=
+                TIER_COSTS[tier - 1];
     }
 
     function shapePath(ctx, tier, cx, cy, radius) {
@@ -258,16 +294,30 @@
         };
     }
 
+    // State from a pre-validated layout; normPoints normalized.
+    // Invalid layouts read as the sequential fallback, exactly
+    // as cloneSockets would have returned (C1: no per-socket
+    // clone of all 18 sockets).
+    function socketStateFromLayout(normPoints, pointsAvailable,
+            element, tier, slotIndex, sockets, layoutValid) {
+        var index = socketIndex(tier, slotIndex);
+        var allocated = layoutValid ?
+            !!sockets[element][index] :
+            index < normPoints[element];
+        if (allocated) return 'allocated';
+        if ((tier <= 1 ||
+                normPoints[element] >= TIER_COSTS[tier - 1]) &&
+                pointsAvailable > 0) return 'available';
+        return 'locked';
+    }
+
     function slotState(points, pointsAvailable, element, tier, slotIndex,
             unlocked, sockets) {
         if (!unlocked) return 'locked';
-        var layout = cloneSockets(sockets, points);
-        if (layout[element][socketIndex(tier, slotIndex)]) {
-            return 'allocated';
-        }
-        if (tierUnlocked(points, element, tier) &&
-                pointsAvailable > 0) return 'available';
-        return 'locked';
+        var norm = clonePoints(points);
+        return socketStateFromLayout(norm, pointsAvailable,
+            element, tier, slotIndex, sockets,
+            socketsLayoutValid(sockets, norm));
     }
 
     function drawCircle(ctx, cx, cy, radius, ringRadii, unlocked,
@@ -284,7 +334,7 @@
             start = info.angle - Math.PI / 3;
             end = info.angle + Math.PI / 3;
             var allocated = points ?
-                clonePoints(points)[element] : 6;
+                normalizedPoint(points[element]) : 6;
             for (var tier = 2; tier <= 3; tier++) {
                 // A tier band stays dim until the previous tier
                 // is fully allocated (tier2 needs the tier-1 gem,
@@ -419,23 +469,32 @@
     function drawSockets(ctx, cx, cy, radii, sizes, points,
             pointsAvailable, unlocked, highlight, hidden, sockets) {
         if (!unlocked) return;
+        // Layout validated once for all 15 sockets; positions
+        // computed as scalars (slotPosition object per socket
+        // and a full layout clone per socket were the waste).
+        var norm = clonePoints(points);
+        var layoutValid = socketsLayoutValid(sockets, norm);
         for (var e = 0; e < ELEMENTS.length; e++) {
             var element = ELEMENTS[e];
             for (var tier = 2; tier <= 3; tier++) {
                 for (var slot = 0; slot < TIER_SLOT_COUNTS[tier];
                         slot++) {
-                    var pos = slotPosition(cx, cy, element, tier, slot,
-                        radii);
-                    var state = slotState(points, pointsAvailable,
-                        element, tier, slot, unlocked, sockets);
                     if (hidden && hidden.element === element &&
                             hidden.tier === tier &&
                             hidden.slot === slot) continue;
+                    var angle = ELEMENT_INFO[element].angle +
+                        SLOT_ANGLE_OFFSETS[tier][slot];
+                    var radius = radii[tier];
+                    var state = socketStateFromLayout(norm,
+                        pointsAvailable, element, tier, slot,
+                        sockets, layoutValid);
                     var highlighted = !!(highlight &&
                         highlight.element === element &&
                         highlight.tier === tier &&
                         highlight.slot === slot);
-                    drawSocket(ctx, element, tier, pos.x, pos.y,
+                    drawSocket(ctx, element, tier,
+                        cx + Math.cos(angle) * radius,
+                        cy + Math.sin(angle) * radius,
                         sizes[tier] + (highlighted ? 1 : 0), state,
                         unlocked, highlighted);
                 }
@@ -446,19 +505,25 @@
     function drawAuthoredSockets(ctx, cx, cy, radii, points,
             pointsAvailable, unlocked, highlight, hidden, sockets) {
         if (!unlocked) return;
+        var norm = clonePoints(points);
+        var layoutValid = socketsLayoutValid(sockets, norm);
         for (var e = 0; e < ELEMENTS.length; e++) {
             var element = ELEMENTS[e];
             var info = ELEMENT_INFO[element];
             for (var tier = 2; tier <= 3; tier++) {
                 for (var slot = 0; slot < TIER_SLOT_COUNTS[tier];
                         slot++) {
-                    var pos = slotPosition(cx, cy, element, tier,
-                        slot, radii);
-                    var state = slotState(points, pointsAvailable,
-                        element, tier, slot, unlocked, sockets);
                     if (hidden && hidden.element === element &&
                             hidden.tier === tier &&
                             hidden.slot === slot) continue;
+                    var angle = info.angle +
+                        SLOT_ANGLE_OFFSETS[tier][slot];
+                    var radius = radii[tier];
+                    var posX = cx + Math.cos(angle) * radius;
+                    var posY = cy + Math.sin(angle) * radius;
+                    var state = socketStateFromLayout(norm,
+                        pointsAvailable, element, tier, slot,
+                        sockets, layoutValid);
                     var highlighted = !!(highlight &&
                         highlight.element === element &&
                         highlight.tier === tier &&
@@ -466,7 +531,7 @@
                     if (highlighted || state === 'available') {
                         ctx.save();
                         ctx.beginPath();
-                        ctx.arc(pos.x, pos.y, highlighted ? 25 : 23,
+                        ctx.arc(posX, posY, highlighted ? 25 : 23,
                             0, Math.PI * 2);
                         ctx.globalAlpha = highlighted ? 0.30 : 0.16;
                         ctx.fillStyle = info.light;
@@ -480,7 +545,7 @@
                     if (state !== 'allocated') continue;
                     // Point shape seats inside authored socket
                     // inner radius 18; socket ring remains visible.
-                    drawSocket(ctx, element, tier, pos.x, pos.y,
+                    drawSocket(ctx, element, tier, posX, posY,
                         16, state, unlocked, false);
                 }
             }
@@ -673,6 +738,7 @@
     function PixiePie() {
         this.root = new Sprite();
         this.sprites = {};
+        this._tierSprites = [];
         this._ready = false;
         var tier, i, element, sprite;
         for (tier = 2; tier <= 3; tier++) {
@@ -683,6 +749,7 @@
                 sprite.anchor.y = 0.5;
                 sprite._toneKey = '';
                 this.sprites[tier + ':' + element] = sprite;
+                this._tierSprites.push(sprite);
                 this.root.addChild(sprite);
             }
         }
@@ -691,6 +758,7 @@
         sprite.anchor.y = 0.5;
         sprite._toneKey = '';
         this.sprites['1'] = sprite;
+        this._tierSprites.push(sprite);
         this.root.addChild(sprite);
         this._completionPulses = {};
         for (i = 0; i < ELEMENTS.length; i++) {
@@ -726,6 +794,9 @@
         this.glyphSprites = {};
         this._glyphStrength = { water: 0, earth: 0, fire: 0 };
         this._glyphEmitters = {};
+        this._glyphHandleCount = 0;
+        this._glowPosX = null;
+        this._glowPosY = null;
         this._glowActive = false;
         this._glowOffsetY = 0;
         this._points = { water: 0, earth: 0, fire: 0 };
@@ -749,6 +820,7 @@
                         slot, [0, 0, 96, 160]);
                     var moteEntry = {
                         element: element, tier: tier, slot: slot,
+                        socketIdx: socketIndex(tier, slot),
                         x: motePos.x, y: motePos.y, particles: []
                     };
                     for (var p = 0; p < GEM_PARTICLE_COUNTS[1]; p++) {
@@ -760,6 +832,10 @@
                         mote.visible = false;
                         mote._seed = p * 2.39996 +
                             ELEMENT_INFO[element].phase + slot;
+                        mote._dir = (p % 2) ? -1 : 1;
+                        mote._radiusX = 6 + (p % 4) * 2.5;
+                        mote._radiusY = 4 + (p % 3) * 2.5;
+                        mote._riseOffset = p * 3.5;
                         moteEntry.particles.push(mote);
                         this.root.addChild(mote);
                     }
@@ -788,8 +864,8 @@
 
     PixiePie.prototype.ready = function() {
         if (this._ready) return true;
-        for (var key in this.sprites) {
-            if (!bitmapReady(this.sprites[key].bitmap)) {
+        for (var i = 0; i < this._tierSprites.length; i++) {
+            if (!bitmapReady(this._tierSprites[i].bitmap)) {
                 return false;
             }
         }
@@ -801,8 +877,8 @@
     PixiePie.prototype.update = function() {
         var wasReady = this._ready;
         var changed = this.ready() !== wasReady;
-        for (var key in this.sprites) {
-            var sprite = this.sprites[key];
+        for (var si = 0; si < this._tierSprites.length; si++) {
+            var sprite = this._tierSprites[si];
             if (!sprite._anim) continue;
             sprite._anim.frame++;
             this._applyTierAnimation(sprite);
@@ -824,6 +900,8 @@
         var key = !this._unlocked ? 'teaser' :
             sprite._open ? 'open' : 'locked';
         sprite._toneKey = key;
+        sprite._animTone = null;
+        sprite._animGray = null;
         sprite.opacity = key === 'open' ? 255 :
             key === 'locked' ? 118 : 92;
         if (sprite.setColorTone) {
@@ -916,7 +994,8 @@
                 continue;
             }
             var progress = frame / pulse.duration;
-            var eased = 1 - Math.pow(1 - progress, 3);
+            var inv = 1 - progress;
+            var eased = 1 - inv * inv * inv;
             var scale = 0.14 + eased * 0.90;
             sprite.visible = true;
             sprite.scale.x = scale;
@@ -983,7 +1062,8 @@
         var anim = sprite._anim;
         if (!anim) return;
         var progress = clamp(anim.frame / anim.duration, 0, 1);
-        var eased = 1 - Math.pow(1 - progress, 3);
+        var inv = 1 - progress;
+        var eased = 1 - inv * inv * inv;
         var flash, tone, gray, scale;
         if (anim.unlocking) {
             // White flash first, then desaturation lifts while
@@ -1003,36 +1083,43 @@
         }
         sprite.scale.x = scale;
         sprite.scale.y = scale;
-        if (sprite.setColorTone) {
+        if (sprite.setColorTone &&
+                (sprite._animTone !== tone ||
+                    sprite._animGray !== gray)) {
+            sprite._animTone = tone;
+            sprite._animGray = gray;
             sprite.setColorTone([tone, tone, tone, gray]);
         }
     };
 
     PixiePie.prototype._updateGemMotes = function() {
+        var tickAngle = this._moteTick * 0.030;
+        var tickRise = this._moteTick * 0.11;
+        var tickScale = this._moteTick * 0.08;
+        var tickOpacity = this._moteTick * 0.075;
         for (var i = 0; i < this._gemMotes.length; i++) {
             var entry = this._gemMotes[i];
-            var active = this._unlocked &&
-                this._sockets[entry.element][
-                    socketIndex(entry.tier, entry.slot)];
+            var active = !!(this._unlocked &&
+                this._sockets[entry.element][entry.socketIdx]);
             for (var j = 0; j < entry.particles.length; j++) {
                 var particle = entry.particles[j];
-                particle.visible = !!active;
+                if (particle.visible !== active) {
+                    particle.visible = active;
+                }
                 if (!active) continue;
-                var angle = particle._seed + this._moteTick * 0.030 *
-                    (j % 2 ? -1 : 1);
-                var radiusX = 6 + (j % 4) * 2.5;
-                var radiusY = 4 + (j % 3) * 2.5;
-                particle.x = entry.x + Math.cos(angle) * radiusX;
-                particle.y = entry.y + Math.sin(angle) * radiusY -
-                    ((this._moteTick * 0.11 + j * 3.5) % 9) + 4.5;
+                var angle = particle._seed +
+                    tickAngle * particle._dir;
+                particle.x = entry.x +
+                    Math.cos(angle) * particle._radiusX;
+                particle.y = entry.y +
+                    Math.sin(angle) * particle._radiusY -
+                    ((tickRise + particle._riseOffset) % 9) + 4.5;
                 var scale = 0.55 +
-                    Math.sin(this._moteTick * 0.08 +
-                    particle._seed) * 0.08;
+                    Math.sin(tickScale + particle._seed) * 0.08;
                 particle.scale.x = scale;
                 particle.scale.y = scale;
                 particle.opacity = Math.round(130 +
-                    Math.sin(this._moteTick * 0.075 +
-                    particle._seed) * 26);
+                    Math.sin(tickOpacity + particle._seed) * 26);
             }
         }
     };
@@ -1051,11 +1138,24 @@
 
     PixiePie.prototype._stopGlyphGlow = function(element) {
         var handle = this._glyphEmitters[element];
-        if (handle && handle.stop) handle.stop();
+        if (handle) {
+            if (handle.stop) handle.stop();
+            this._glyphHandleCount--;
+            this._glowPosX = null;
+        }
         this._glyphEmitters[element] = null;
     };
 
     PixiePie.prototype._positionGlyphGlow = function() {
+        // Settled root/offset: emitter positions cannot change;
+        // skip the per-frame writes (C3). Handle create/stop
+        // invalidates the cached origin.
+        var originX = this.root.x;
+        var originY = this.root.y + this._glowOffsetY;
+        if (this._glowPosX === originX &&
+                this._glowPosY === originY) return;
+        this._glowPosX = originX;
+        this._glowPosY = originY;
         for (var i = 0; i < ELEMENTS.length; i++) {
             var element = ELEMENTS[i];
             var handle = this._glyphEmitters[element];
@@ -1063,13 +1163,16 @@
             var pos = GLYPH_POSITIONS[element];
             for (var j = 0; j < handle.emitters.length; j++) {
                 var emitter = handle.emitters[j];
-                emitter.x = this.root.x + pos.x;
-                emitter.y = this.root.y + this._glowOffsetY + pos.y;
+                emitter.x = originX + pos.x;
+                emitter.y = originY + pos.y;
             }
         }
     };
 
     PixiePie.prototype._syncGlyphGlow = function() {
+        if (!this._glowActive && this._glyphHandleCount <= 0) {
+            return;
+        }
         for (var i = 0; i < ELEMENTS.length; i++) {
             var element = ELEMENTS[i];
             var strength = this._glowActive ?
@@ -1099,11 +1202,13 @@
                     scaleEnd: spec.scaleEnd,
                     colorStart: info.lightTint,
                     colorMid: info.tint,
-                    colorEnd: parseInt(info.dark.slice(1), 16)
+                    colorEnd: info.darkTint
                 });
             if (handle) {
                 handle._pixieStrength = strength;
                 this._glyphEmitters[element] = handle;
+                this._glyphHandleCount++;
+                this._glowPosX = null;
             }
         }
         if (this._glowActive) this._positionGlyphGlow();
@@ -1278,6 +1383,10 @@
                 particle.blendMode = 1;
                 particle.visible = false;
                 particle._seed = p * 2.39996 + info.phase;
+                particle._dir = (p % 2) ? -1 : 1;
+                particle._radiusX = 6 + (p % 4) * 2.5;
+                particle._radiusY = 4 + (p % 3) * 2.5;
+                particle._riseOffset = p * 3.5;
                 entry.particles.push(particle);
                 this.effectRoot.addChild(particle);
             }
@@ -1304,6 +1413,7 @@
         entry.placementVelY = 1.4;
         entry.placementFalling = true;
         entry.placementGlowFrames = 0;
+        entry._inactiveApplied = false;
         this._updateEffects();
     };
 
@@ -1317,10 +1427,13 @@
             this._tiers[element] = this._unlocked ?
                 tierForPoints(this._points[element]) : 0;
         }
-        this.socketSprite.opacity = this._unlocked ? 255 : 190;
-        if (this.socketSprite.setColorTone) {
-            this.socketSprite.setColorTone(this._unlocked ?
-                [0, 0, 0, 0] : [-170, -170, -170, 170]);
+        if (this._toneUnlocked !== this._unlocked) {
+            this._toneUnlocked = this._unlocked;
+            this.socketSprite.opacity = this._unlocked ? 255 : 190;
+            if (this.socketSprite.setColorTone) {
+                this.socketSprite.setColorTone(this._unlocked ?
+                    [0, 0, 0, 0] : [-170, -170, -170, 170]);
+            }
         }
         this._refreshAssets();
         this._updateEffects();
@@ -1333,14 +1446,20 @@
         if (this.socketSprite.bitmap !== socketBitmap) {
             this.socketSprite.bitmap = socketBitmap;
         }
-        if (socketBitmap === this._socketBitmap) {
-            // Block: native center crop. Subview: PixiePie owns
-            // the full tier-1 sprite, so this layer stays hidden.
-            this.socketSprite.setFrame(144, 144, 128, 128);
-            this.socketSprite.visible = this.staticNative;
-        } else {
-            this.socketSprite.setFrame(0, 0, 128, 128);
-            this.socketSprite.visible = true;
+        var frameMode = socketBitmap === this._socketBitmap ?
+            'authored' : 'fallback';
+        if (this._assetFrameMode !== frameMode) {
+            this._assetFrameMode = frameMode;
+            if (frameMode === 'authored') {
+                // Block: native center crop. Subview: PixiePie
+                // owns the full tier-1 sprite, so this layer
+                // stays hidden.
+                this.socketSprite.setFrame(144, 144, 128, 128);
+                this.socketSprite.visible = this.staticNative;
+            } else {
+                this.socketSprite.setFrame(0, 0, 128, 128);
+                this.socketSprite.visible = true;
+            }
         }
         var gemBitmap = bitmapReady(this._gemBitmap) ?
             this._gemBitmap : fallbackGemBitmap();
@@ -1353,6 +1472,12 @@
     };
 
     PixieVisual.prototype._updateEffects = function() {
+        var tickPulse = this.tick * 0.043;
+        var tickAngle = this.tick * 0.030;
+        var tickRise = this.tick * 0.11;
+        var tickScale = this.tick * 0.08;
+        var tickOpacity = this.tick * 0.075;
+        var tickHighlight = this.tick * 0.023;
         for (var i = 0; i < ELEMENTS.length; i++) {
             var element = ELEMENTS[i];
             var info = ELEMENT_INFO[element];
@@ -1360,10 +1485,14 @@
             var entry = this.gems[element];
             var tier = this._tiers[element];
             var active = tier > 0;
-            entry.gem.visible = active;
-            entry.glow.visible = active && !this.staticNative;
-            entry.highlight.visible = active && !this.staticNative;
             if (this.staticNative) {
+                // Static native rendering cannot change between
+                // refreshes; apply once per active-state (C3).
+                if (entry._staticActive === active) continue;
+                entry._staticActive = active;
+                entry.gem.visible = active;
+                entry.glow.visible = false;
+                entry.highlight.visible = false;
                 entry.gem.x = center.x;
                 entry.gem.y = center.y;
                 entry.gem.scale.x = 1;
@@ -1376,6 +1505,11 @@
                 continue;
             }
             if (!active) {
+                if (entry._inactiveApplied) continue;
+                entry._inactiveApplied = true;
+                entry.gem.visible = false;
+                entry.glow.visible = false;
+                entry.highlight.visible = false;
                 entry.placementOffsetY = 0;
                 entry.placementVelY = 0;
                 entry.placementFalling = false;
@@ -1387,6 +1521,10 @@
                 }
                 continue;
             }
+            entry._inactiveApplied = false;
+            entry.gem.visible = true;
+            entry.glow.visible = true;
+            entry.highlight.visible = true;
             if (entry.placementFalling) {
                 entry.placementOffsetY += entry.placementVelY;
                 if (entry.placementOffsetY >= 0) {
@@ -1424,7 +1562,7 @@
                 entry.placementGlow.visible = false;
             }
 
-            var pulse = Math.sin(this.tick * 0.043 + info.phase);
+            var pulse = Math.sin(tickPulse + info.phase);
             var gemPulse = 1 + pulse * 0.008;
             var squash = entry.placementGlowFrames > 14 ?
                 (entry.placementGlowFrames - 14) / 4 : 0;
@@ -1438,7 +1576,7 @@
             entry.glow.scale.y = glowScale;
             entry.glow.opacity = Math.round(76 + pulse * 11);
 
-            var highlightAngle = this.tick * 0.023 + info.phase;
+            var highlightAngle = tickHighlight + info.phase;
             entry.highlight.x = center.x +
                 Math.cos(highlightAngle) * 6.5;
             entry.highlight.y = center.y - 2 +
@@ -1451,24 +1589,24 @@
             var count = GEM_PARTICLE_COUNTS[1];
             for (var j = 0; j < entry.particles.length; j++) {
                 var particle = entry.particles[j];
-                particle.visible = j < count;
-                if (!particle.visible) continue;
-                var angle = particle._seed + this.tick * 0.030 *
-                    (j % 2 ? -1 : 1);
-                var radiusX = 6 + (j % 4) * 2.5;
-                var radiusY = 4 + (j % 3) * 2.5;
-                particle.x = center.x + Math.cos(angle) * radiusX;
-                particle.y = center.y + Math.sin(angle) * radiusY -
-                    ((this.tick * 0.11 +
-                    j * 3.5) % 9) + 4.5;
+                var particleVisible = j < count;
+                if (particle.visible !== particleVisible) {
+                    particle.visible = particleVisible;
+                }
+                if (!particleVisible) continue;
+                var angle = particle._seed +
+                    tickAngle * particle._dir;
+                particle.x = center.x +
+                    Math.cos(angle) * particle._radiusX;
+                particle.y = center.y +
+                    Math.sin(angle) * particle._radiusY -
+                    ((tickRise + particle._riseOffset) % 9) + 4.5;
                 var particleScale = 0.55 +
-                    Math.sin(this.tick * 0.08 + particle._seed) *
-                    0.08;
+                    Math.sin(tickScale + particle._seed) * 0.08;
                 particle.scale.x = particleScale;
                 particle.scale.y = particleScale;
                 particle.opacity = Math.round(130 +
-                    Math.sin(this.tick * 0.075 +
-                    particle._seed) * 26);
+                    Math.sin(tickOpacity + particle._seed) * 26);
             }
         }
     };
@@ -1498,6 +1636,13 @@
           span: 1.5, width: 2.4, wigglePhase: 4.4 }
     ];
     var _flowBitmaps = [null, null, null];
+    var BLOCK_FALLBACK_SECTORS = [
+        [-Math.PI * 5 / 6, -Math.PI / 6, '#5b97cf'],
+        [-Math.PI / 6, Math.PI / 2, '#d98a68'],
+        [Math.PI / 2, Math.PI * 7 / 6, '#5da873']
+    ];
+    var BLOCK_FALLBACK_RADII = [27, 39, 51];
+    var _blockLabelMetrics = null;
     function flowBitmap(index) {
         if (_flowBitmaps[index]) return _flowBitmaps[index];
         var size = 150, c = 75;
@@ -1594,7 +1739,8 @@
         this.windowSprite.y = 0;
         this.root.addChild(this.windowSprite);
 
-        this.miniPieSprite = new Sprite(miniPieBitmap());
+        this._miniPieBitmap = miniPieBitmap();
+        this.miniPieSprite = new Sprite(this._miniPieBitmap);
         this.miniPieSprite.x = Math.floor((this.width - 128) / 2);
         this.miniPieSprite.y = Math.floor((this.height - 128) / 2);
         this.root.addChild(this.miniPieSprite);
@@ -1627,46 +1773,77 @@
     }
 
     PixieBlock.prototype.syncFromCore = function(force) {
-        var state = PC.state();
-        var points = clonePoints(state.points);
-        var available = PC.pointsAvailable();
-        var blockReady = bitmapReady(miniPieBitmap());
-        var changed = force || blockReady !== this._blockReady || spentFor(points) !== spentFor(this.points) ||
-            points.water !== this.points.water ||
-            points.earth !== this.points.earth ||
-            points.fire !== this.points.fire ||
+        // Per-frame poll (Scene_PartyMenu.update): scalar
+        // accessors only. PC.state() deep-clones the whole
+        // Pixie state and clonePoints/spentFor added three more
+        // objects every frame for a change check (C1/C2).
+        var water, earth, fire, available, lastAllocated, unlocked;
+        if (PC.allocatedPoints) {
+            water = PC.allocatedPoints('water');
+            earth = PC.allocatedPoints('earth');
+            fire = PC.allocatedPoints('fire');
+            available = PC.pointsAvailable();
+            lastAllocated = PC.lastAllocatedElement ?
+                PC.lastAllocatedElement() : 'water';
+            unlocked = PC.isUnlocked();
+        } else {
+            var state = PC.state();
+            water = state.points.water;
+            earth = state.points.earth;
+            fire = state.points.fire;
+            available = PC.pointsAvailable();
+            lastAllocated = state.lastAllocatedElement;
+            unlocked = state.unlocked;
+        }
+        water = normalizedPoint(water);
+        earth = normalizedPoint(earth);
+        fire = normalizedPoint(fire);
+        lastAllocated = lastAllocated || 'water';
+        unlocked = !!unlocked;
+        var blockReady = bitmapReady(this._miniPieBitmap);
+        var changed = force || blockReady !== this._blockReady ||
+            water !== this.points.water ||
+            earth !== this.points.earth ||
+            fire !== this.points.fire ||
             available !== this._pointsAvailable ||
-            state.lastAllocatedElement !== this.lastAllocated ||
-            state.unlocked !== this._unlocked;
-        this.points = points;
-        this._pointsAvailable = available;
-        this._blockReady = blockReady;
-        this.lastAllocated = state.lastAllocatedElement || 'water';
-        this._unlocked = !!state.unlocked;
-        if (changed) this.refresh();
+            lastAllocated !== this.lastAllocated ||
+            unlocked !== this._unlocked;
+        if (changed) {
+            this.points = {
+                water: water, earth: earth, fire: fire
+            };
+            this._pointsAvailable = available;
+            this._blockReady = blockReady;
+            this.lastAllocated = lastAllocated;
+            this._unlocked = unlocked;
+            this.refresh();
+        }
     };
 
     PixieBlock.prototype.refresh = function() {
         this.miniPieSprite.visible = !!this._blockReady;
-        var opacity = this._unlocked ? 255 : 190;
-        var tone = this._unlocked ? [0, 0, 0, 0] :
-            [-170, -170, -170, 170];
-        this.windowSprite.opacity = opacity;
-        this.miniPieSprite.opacity = opacity;
-        if (this.windowSprite.setColorTone) {
-            this.windowSprite.setColorTone(tone);
-        }
-        if (this.miniPieSprite.setColorTone) {
-            this.miniPieSprite.setColorTone(tone);
+        if (this._toneUnlocked !== this._unlocked) {
+            this._toneUnlocked = this._unlocked;
+            var opacity = this._unlocked ? 255 : 190;
+            var tone = this._unlocked ? [0, 0, 0, 0] :
+                [-170, -170, -170, 170];
+            this.windowSprite.opacity = opacity;
+            this.miniPieSprite.opacity = opacity;
+            if (this.windowSprite.setColorTone) {
+                this.windowSprite.setColorTone(tone);
+            }
+            if (this.miniPieSprite.setColorTone) {
+                this.miniPieSprite.setColorTone(tone);
+            }
         }
         this._draw();
     };
 
     PixieBlock.prototype.setHovered = function(hovered) {
-        hovered = !!hovered;
-        if (this.hovered === hovered) return;
-        this.hovered = hovered;
-        this._draw();
+        // Hover state is not drawn by _draw (focus snake/tone
+        // are scene-owned); redrawing the identical bitmap on
+        // every hover transition was pure waste (C4).
+        this.hovered = !!hovered;
     };
 
     PixieBlock.prototype._draw = function() {
@@ -1679,12 +1856,8 @@
             // Missing mini-pie fallback: same simplified wedges,
             // tier arcs, and center room over pixie_window,
             // drawn once per refresh.
-            var sectors = [
-                [-Math.PI * 5 / 6, -Math.PI / 6, '#5b97cf'],
-                [-Math.PI / 6, Math.PI / 2, '#d98a68'],
-                [Math.PI / 2, Math.PI * 7 / 6, '#5da873']
-            ];
-            var radii = [27, 39, 51];
+            var sectors = BLOCK_FALLBACK_SECTORS;
+            var radii = BLOCK_FALLBACK_RADII;
             ctx.lineWidth = 9;
             for (var si = 0; si < sectors.length; si++) {
                 ctx.strokeStyle = sectors[si][2];
@@ -1716,23 +1889,48 @@
         // values are Dogica's digit bounds (ink x 100..600 of an
         // 800-unit advance, cap height 700 units, no descender).
         var label = unlocked ? String(PC.pointsAvailable()) : '?';
-        ctx.font = bmp._makeFontNameText();
         ctx.textAlign = 'left';
         ctx.textBaseline = 'alphabetic';
-        var metrics = ctx.measureText(label);
-        var inkLeft = metrics.actualBoundingBoxLeft;
-        var inkRight = metrics.actualBoundingBoxRight;
-        var inkAscent = metrics.actualBoundingBoxAscent;
-        var inkDescent = metrics.actualBoundingBoxDescent;
-        if (!(isFinite(inkLeft) && isFinite(inkRight) &&
-                isFinite(inkAscent) && isFinite(inkDescent))) {
-            inkLeft = -bmp.fontSize / 8;
-            inkRight = metrics.width - bmp.fontSize / 4;
-            inkAscent = bmp.fontSize * 7 / 8;
-            inkDescent = 0;
+        // Ink metrics depend only on label + font; cache the
+        // single last measurement instead of re-measuring on
+        // every refresh (C2, bounded one entry).
+        var cached = _blockLabelMetrics;
+        if (!cached || cached.label !== label ||
+                cached.fontFace !== bmp.fontFace ||
+                cached.fontSize !== bmp.fontSize) {
+            var fontName = bmp._makeFontNameText();
+            ctx.font = fontName;
+            var metrics = ctx.measureText(label);
+            var inkLeft = metrics.actualBoundingBoxLeft;
+            var inkRight = metrics.actualBoundingBoxRight;
+            var inkAscent = metrics.actualBoundingBoxAscent;
+            var inkDescent = metrics.actualBoundingBoxDescent;
+            if (!(isFinite(inkLeft) && isFinite(inkRight) &&
+                    isFinite(inkAscent) && isFinite(inkDescent))) {
+                inkLeft = -bmp.fontSize / 8;
+                inkRight = metrics.width - bmp.fontSize / 4;
+                inkAscent = bmp.fontSize * 7 / 8;
+                inkDescent = 0;
+            }
+            cached = {
+                label: label, fontName: fontName,
+                fontFace: bmp.fontFace,
+                fontSize: bmp.fontSize, inkLeft: inkLeft,
+                inkRight: inkRight, inkAscent: inkAscent,
+                inkDescent: inkDescent, width: metrics.width
+            };
+            _blockLabelMetrics = cached;
+        } else {
+            // save/restore around the draw resets ctx.font;
+            // reapply the cached font string for stroke/fill.
+            ctx.font = cached.fontName;
         }
+        var inkLeft = cached.inkLeft;
+        var inkRight = cached.inkRight;
+        var inkAscent = cached.inkAscent;
+        var inkDescent = cached.inkDescent;
         var squeeze = Math.min(1,
-            46 / Math.max(1, metrics.width));
+            46 / Math.max(1, cached.width));
         var labelX = this.centerX -
             (inkRight - inkLeft) * squeeze / 2;
         var labelY = this.centerY +
@@ -1773,20 +1971,30 @@
             this._flowOpacity = target;
         }
         var flowVisible = this._flowOpacity > 0.5;
-        if (flowVisible) {
-            this._flowTick++;
-            this._flowRotation +=
-                0.004 + Math.min(available, 10) * 0.0009;
+        if (!flowVisible) {
+            if (!this._flowHiddenApplied) {
+                this._flowHiddenApplied = true;
+                for (var hi = 0; hi < this.flowSprites.length;
+                        hi++) {
+                    this.flowSprites[hi].visible = false;
+                }
+            }
+            return;
         }
+        this._flowHiddenApplied = false;
+        this._flowTick++;
+        this._flowRotation +=
+            0.004 + Math.min(available, 10) * 0.0009;
+        var flowOpacity = Math.round(this._flowOpacity);
+        var flowTickAngle = this._flowTick * 0.045;
         for (var fi = 0; fi < this.flowSprites.length; fi++) {
             var flowSprite = this.flowSprites[fi];
-            flowSprite.visible = flowVisible;
-            if (!flowVisible) continue;
+            flowSprite.visible = true;
             var phase = FLOW_LINES[fi].wigglePhase;
-            var sway = Math.sin(this._flowTick * 0.045 + phase);
+            var sway = Math.sin(flowTickAngle + phase);
             var breathe = Math.sin(
-                this._flowTick * 0.045 + phase + 1.1);
-            flowSprite.opacity = Math.round(this._flowOpacity);
+                flowTickAngle + phase + 1.1);
+            flowSprite.opacity = flowOpacity;
             flowSprite.rotation =
                 this._flowRotation + sway * 0.035;
             var flowScale = 1 + breathe * 0.018;

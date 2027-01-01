@@ -161,6 +161,18 @@
     var _shapeCache = {};
     var _metaCache = {};
     var _nextInstanceSeq = 1;
+    // S24/C2/C5: rotated matrices, pivots and footprint offsets are
+    // derived from the cached base shape; compute once per item.
+    // Returned matrices/pivots/offsets are shared read-only (the base
+    // shape already was). Bounded: clear-all at cap, and cleared with
+    // the shape/meta caches in invalidateActorState.
+    var _rotatedCache = {};
+    var _rotatedCacheSize = 0;
+    var ROTATED_CACHE_CAP = 512;
+    var _isRelicCache = {};
+    var _isRelicCacheSize = 0;
+    var _relicsCache = {};
+    var DIRS4 = [[-1, 0], [1, 0], [0, -1], [0, 1]];
 
     function generateInstanceId() {
         _nextInstanceSeq += 1;
@@ -212,14 +224,76 @@
         return normalizeMatrix(rotated);
     }
 
+    function rotatedEntry(itemId) {
+        var entry = _rotatedCache[itemId];
+        if (!entry) {
+            if (_rotatedCacheSize >= ROTATED_CACHE_CAP) {
+                _rotatedCache = {};
+                _rotatedCacheSize = 0;
+            }
+            entry = {
+                mats: [null, null, null, null],
+                pivots: [null, null, null, null],
+                offsets: [null, null, null, null]
+            };
+            _rotatedCache[itemId] = entry;
+            _rotatedCacheSize++;
+        }
+        return entry;
+    }
+
     function getRotatedShapeMatrix(itemId, rotStep) {
         var step = (((Number(rotStep) || 0) % 4) + 4) % 4;
-        var base = getBaseShapeMatrix(itemId);
-        var current = base;
-        for (var s = 0; s < step; s++) {
-            current = rotateMatrixCW(current);
+        var entry = rotatedEntry(itemId);
+        if (!entry.mats[step]) {
+            var current = getBaseShapeMatrix(itemId);
+            entry.mats[0] = current;
+            for (var s = 1; s <= step; s++) {
+                if (!entry.mats[s]) {
+                    entry.mats[s] = rotateMatrixCW(entry.mats[s - 1]);
+                }
+            }
         }
-        return current;
+        return entry.mats[step];
+    }
+
+    function getPivotFor(itemId, rotStep) {
+        var step = (((Number(rotStep) || 0) % 4) + 4) % 4;
+        var entry = rotatedEntry(itemId);
+        if (!entry.pivots[step]) {
+            entry.pivots[step] = getCentermostPivotCell(
+                getRotatedShapeMatrix(itemId, step));
+        }
+        return entry.pivots[step];
+    }
+
+    // Filled-cell offsets plus bounds for one item/rotation, so
+    // footprint checks are O(filled) with an O(1) bounds reject
+    // instead of rescanning the whole matrix per candidate anchor.
+    function footprintOffsets(itemId, rotStep) {
+        var step = (((Number(rotStep) || 0) % 4) + 4) % 4;
+        var entry = rotatedEntry(itemId);
+        var cached = entry.offsets[step];
+        if (cached) return cached;
+        var shape = getRotatedShapeMatrix(itemId, step);
+        var list = [];
+        var minR = 0, maxR = -1, minC = 0, maxC = -1;
+        for (var r = 0; r < shape.length; r++) {
+            for (var c = 0; c < shape[r].length; c++) {
+                if (!shape[r][c]) continue;
+                if (list.length === 0 || r < minR) minR = r;
+                if (r > maxR) maxR = r;
+                if (list.length === 0 || c < minC) minC = c;
+                if (c > maxC) maxC = c;
+                list.push({ dr: r, dc: c });
+            }
+        }
+        cached = {
+            list: list, minR: minR, maxR: maxR,
+            minC: minC, maxC: maxC
+        };
+        entry.offsets[step] = cached;
+        return cached;
     }
 
     function getCentermostPivotCell(shapeMatrix) {
@@ -324,7 +398,7 @@
         var item = $dataItems && $dataItems[itemId];
         if (!item || !item.note) {
             _shapeCache[itemId] = [[1]];
-            return [[1]];
+            return _shapeCache[itemId];
         }
 
         var note = String(item.note);
@@ -332,7 +406,7 @@
                     note.match(/<relicShape[^>]*>([\s\S]*?)<\/relicShape>/i);
         if (!match) {
             _shapeCache[itemId] = [[1]];
-            return [[1]];
+            return _shapeCache[itemId];
         }
 
         var parsed = parseShapeBlockToGrid(match[1]);
@@ -466,10 +540,28 @@
 
     function isRelicItem(item) {
         if (!item || !item.note) return false;
+        // S24: note regex ran per party item per getRelics/snapshot
+        // scan. Cache by item id for canonical $dataItems entries,
+        // verified against the note string; cleared on invalidate.
+        var cacheable = item.id != null && typeof $dataItems !== 'undefined' &&
+            $dataItems && $dataItems[item.id] === item;
+        if (cacheable) {
+            var hit = _isRelicCache[item.id];
+            if (hit && hit.note === item.note) return hit.result;
+        }
         // <relicId:> alone is only an identifier (present on real
         // relics alongside shape/param tags); alone it must not
         // create a phantom 1x1 relic (m2).
-        return /<RelicShape|<RelicParam:|<RelicSkill:|<relicStats:|\$attack:\s*\d+/i.test(String(item.note));
+        var result = /<RelicShape|<RelicParam:|<RelicSkill:|<relicStats:|\$attack:\s*\d+/i.test(String(item.note));
+        if (cacheable) {
+            if (_isRelicCacheSize >= ROTATED_CACHE_CAP) {
+                _isRelicCache = {};
+                _isRelicCacheSize = 0;
+            }
+            if (!_isRelicCache[item.id]) _isRelicCacheSize++;
+            _isRelicCache[item.id] = { note: item.note, result: result };
+        }
+        return result;
     }
 
     function createEmptyGrid(size) {
@@ -574,6 +666,12 @@
             entry.grantedSkills = null;
         }
         delete _syncSkillCache[actorId];
+        delete _relicsCache[actorId];
+        // Placement evaluations are keyed by epoch; pre-bump entries
+        // can never hit again, so drop them instead of letting stale
+        // results occupy the bounded cache.
+        _placementCache = {};
+        _placementCacheSize = 0;
     }
 
     function findCarriedFixedDef(oldDefs, bp) {
@@ -934,6 +1032,11 @@
             ? actorOrId.actorId() : Number(actorOrId);
         _shapeCache = {};
         _metaCache = {};
+        _rotatedCache = {};
+        _rotatedCacheSize = 0;
+        _isRelicCache = {};
+        _isRelicCacheSize = 0;
+        _relicsCache = {};
         _placementCache = {};
         _placementCacheSize = 0;
         _syncSkillCache = {};
@@ -945,12 +1048,24 @@
         return _validationCount;
     };
 
+    // Read-only epochs for UI dirty checks (S24/C2): stateEpoch bumps
+    // on every grid mutation, dataEpoch on invalidateActorState.
+    RelicGridManager.stateEpoch = function(actorOrId) {
+        var actorId = typeof actorOrId === 'object' && actorOrId
+            ? actorOrId.actorId() : Number(actorOrId);
+        return _stateEpochs[actorId] || 0;
+    };
+
+    RelicGridManager.dataEpoch = function() {
+        return _relicDataEpoch;
+    };
+
     RelicGridManager.getShapeMatrix = function(itemId, rotStep) {
         return getRotatedShapeMatrix(itemId, rotStep);
     };
 
     RelicGridManager.getPivotCell = function(itemId, rotStep) {
-        return getCentermostPivotCell(getRotatedShapeMatrix(itemId, rotStep));
+        return getPivotFor(itemId, rotStep);
     };
 
     RelicGridManager.getRelicMeta = function(itemId) {
@@ -961,9 +1076,39 @@
         return isRelicItem(item);
     };
 
+    // S24/C2: the display list is rebuilt only when the grid epoch,
+    // data epoch, state refs, or the party relic inventory signature
+    // changes. Menu refresh/hover paths call this constantly; the
+    // returned list (and getUnequippedRelics list) is shared
+    // read-only. External grid editors must invalidateActorState,
+    // as documented there.
     RelicGridManager.getRelics = function(actorOrId) {
         var state = this.getActorState(actorOrId);
         if (!state) return [];
+
+        var invSig = '';
+        var partyItems = null;
+        if ($gameParty && typeof $gameParty.items === 'function') {
+            partyItems = $gameParty.items();
+            for (var pi = 0; pi < partyItems.length; pi++) {
+                var pItem = partyItems[pi];
+                if (!pItem || !isRelicItem(pItem)) continue;
+                invSig += pItem.id + ':' +
+                    $gameParty.numItems(pItem) + ',';
+            }
+        }
+        var epoch = _stateEpochs[state.actorId] || 0;
+        var cachedRelics = _relicsCache[state.actorId];
+        if (cachedRelics && cachedRelics.epoch === epoch &&
+                cachedRelics.dataEpoch === _relicDataEpoch &&
+                cachedRelics.invSig === invSig &&
+                cachedRelics.equipped === state.equipped &&
+                cachedRelics.fixedDefinitions ===
+                    state.fixedDefinitions &&
+                cachedRelics.size === state.size) {
+            state.relics = cachedRelics.list;
+            return cachedRelics.list;
+        }
 
         var list = [];
         var seenIds = {};
@@ -991,8 +1136,7 @@
             seenIds[inst.instanceId] = true;
         }
 
-        if ($gameParty && typeof $gameParty.items === 'function') {
-            var partyItems = $gameParty.items();
+        if (partyItems) {
             for (var i = 0; i < partyItems.length; i++) {
                 var item = partyItems[i];
                 if (!item || !isRelicItem(item)) continue;
@@ -1018,21 +1162,38 @@
             }
         }
 
+        var unequipped = [];
+        for (var u = 0; u < list.length; u++) {
+            if (list[u] && !list[u].equipped) unequipped.push(list[u]);
+        }
+        _relicsCache[state.actorId] = {
+            epoch: epoch,
+            dataEpoch: _relicDataEpoch,
+            invSig: invSig,
+            equipped: state.equipped,
+            fixedDefinitions: state.fixedDefinitions,
+            size: state.size,
+            list: list,
+            unequipped: unequipped
+        };
         state.relics = list;
         return list;
     };
 
     RelicGridManager.getUnequippedRelics = function(actorOrId) {
         var all = this.getRelics(actorOrId);
+        var actorId = typeof actorOrId === 'object' && actorOrId
+            ? actorOrId.actorId() : Number(actorOrId);
+        var entry = _relicsCache[actorId];
+        if (entry && entry.list === all) return entry.unequipped;
         return all.filter(function(r) { return r && !r.equipped; });
     };
 
     RelicGridManager.hasAdjacentUnlocked = function(state, row, col) {
         if (!state || row < 0 || row >= state.size || col < 0 || col >= state.size) return false;
-        var dirs = [[-1, 0], [1, 0], [0, -1], [0, 1]];
-        for (var i = 0; i < dirs.length; i++) {
-            var nr = row + dirs[i][0];
-            var nc = col + dirs[i][1];
+        for (var i = 0; i < DIRS4.length; i++) {
+            var nr = row + DIRS4[i][0];
+            var nc = col + DIRS4[i][1];
             if (nr >= 0 && nr < state.size && nc >= 0 && nc < state.size) {
                 if (state.cells[nr][nc].unlocked) {
                     return true;
@@ -1059,17 +1220,20 @@
             // of its cells borders an unlocked cell outside the relic,
             // not only the clicked cell.
             var defCells = state.fixedDefinitions[cell.fixedRelicId].cells;
-            var ownCells = {};
-            for (var oi = 0; oi < defCells.length; oi++) {
-                ownCells[defCells[oi].row * state.size + defCells[oi].col] = true;
-            }
-            var dirs = [[-1, 0], [1, 0], [0, -1], [0, 1]];
             for (var di = 0; di < defCells.length && !adjacent; di++) {
-                for (var dj = 0; dj < dirs.length; dj++) {
-                    var nr = defCells[di].row + dirs[dj][0];
-                    var nc = defCells[di].col + dirs[dj][1];
+                for (var dj = 0; dj < DIRS4.length; dj++) {
+                    var nr = defCells[di].row + DIRS4[dj][0];
+                    var nc = defCells[di].col + DIRS4[dj][1];
                     if (nr < 0 || nr >= state.size || nc < 0 || nc >= state.size) continue;
-                    if (ownCells[nr * state.size + nc]) continue;
+                    var ownCell = false;
+                    for (var oi = 0; oi < defCells.length; oi++) {
+                        if (defCells[oi].row === nr &&
+                                defCells[oi].col === nc) {
+                            ownCell = true;
+                            break;
+                        }
+                    }
+                    if (ownCell) continue;
                     if (state.cells[nr][nc].unlocked) { adjacent = true; break; }
                 }
             }
@@ -1142,25 +1306,25 @@
     };
 
     function collectFootprintCellsFromAnchor(itemId, anchorRow, anchorCol, rotStep, size) {
-        var shape = getRotatedShapeMatrix(itemId, rotStep);
-        var list = [];
-        for (var r = 0; r < shape.length; r++) {
-            for (var c = 0; c < shape[r].length; c++) {
-                if (!shape[r][c]) continue;
-                var gr = anchorRow + r;
-                var gc = anchorCol + c;
-                if (gr < 0 || gr >= size || gc < 0 || gc >= size) {
-                    return null;
-                }
-                list.push({ row: gr, col: gc });
-            }
+        var fp = footprintOffsets(itemId, rotStep);
+        if (fp.list.length === 0 ||
+                anchorRow + fp.minR < 0 || anchorCol + fp.minC < 0 ||
+                anchorRow + fp.maxR >= size ||
+                anchorCol + fp.maxC >= size) {
+            return null;
         }
-        return list.length > 0 ? list : null;
+        var list = [];
+        for (var i = 0; i < fp.list.length; i++) {
+            list.push({
+                row: anchorRow + fp.list[i].dr,
+                col: anchorCol + fp.list[i].dc
+            });
+        }
+        return list;
     }
 
     function resolvePivotAnchor(itemId, hoveredRow, hoveredCol, rotStep, size) {
-        var shape = getRotatedShapeMatrix(itemId, rotStep);
-        var pivot = getCentermostPivotCell(shape);
+        var pivot = getPivotFor(itemId, rotStep);
         var baseAnchorR = hoveredRow - pivot.dr;
         var baseAnchorC = hoveredCol - pivot.dc;
 
@@ -1200,42 +1364,123 @@
         var rotations = meta.rotatable ? [rotStep, (rotStep + 1) % 4, (rotStep + 2) % 4, (rotStep + 3) % 4] : [rotStep];
         var prefR = preferredRow != null ? preferredRow : Math.floor(state.size / 2);
         var prefC = preferredCol != null ? preferredCol : Math.floor(state.size / 2);
+        var size = state.size;
 
-        var candidates = [];
-        for (var r = 0; r < state.size; r++) {
-            for (var c = 0; c < state.size; c++) {
-                candidates.push({ r: r, c: c, d: Math.abs(r - prefR) + Math.abs(c - prefC) });
+        // S24/C1: candidates in the exact legacy order (Manhattan
+        // distance, then row, then col; capped) generated ring by
+        // ring with no candidate objects and no sort. Rejected
+        // anchors allocate nothing: the fit test runs over cached
+        // footprint offsets and cells are built only for the fit.
+        // Non-integer preferences keep the legacy sorted path.
+        var ringOrder = Math.floor(prefR) === prefR &&
+            Math.floor(prefC) === prefC;
+        var legacyCandidates = null;
+        if (!ringOrder) {
+            legacyCandidates = [];
+            for (var lr = 0; lr < size; lr++) {
+                for (var lc = 0; lc < size; lc++) {
+                    legacyCandidates.push({ r: lr, c: lc, d: Math.abs(lr - prefR) + Math.abs(lc - prefC) });
+                }
+            }
+            legacyCandidates.sort(function(a, b) { return a.d - b.d || a.r - b.r || a.c - b.c; });
+            if (legacyCandidates.length > SWAP_CANDIDATE_CAP) {
+                legacyCandidates.length = SWAP_CANDIDATE_CAP;
             }
         }
-        candidates.sort(function(a, b) { return a.d - b.d || a.r - b.r || a.c - b.c; });
-        if (candidates.length > SWAP_CANDIDATE_CAP) {
-            candidates.length = SWAP_CANDIDATE_CAP;
-        }
+        var maxDist = Math.max(
+            Math.abs(prefR) + Math.abs(prefC),
+            Math.abs(prefR) + Math.abs(size - 1 - prefC),
+            Math.abs(size - 1 - prefR) + Math.abs(prefC),
+            Math.abs(size - 1 - prefR) + Math.abs(size - 1 - prefC));
 
         for (var rotIdx = 0; rotIdx < rotations.length; rotIdx++) {
             var tryRot = rotations[rotIdx];
-            for (var i = 0; i < candidates.length; i++) {
-                var pos = candidates[i];
-                var fp = collectFootprintCellsFromAnchor(itemId, pos.r, pos.c, tryRot, state.size);
-                if (!fp) continue;
-                var fits = true;
-                for (var k = 0; k < fp.length; k++) {
-                    var cell = state.cells[fp[k].row][fp[k].col];
-                    var occ = occupantAt ? occupantAt(fp[k].row, fp[k].col) : cell.occupantId;
-                    if (!cell.unlocked || cell.fixedRelicId || occ) {
-                        fits = false;
-                        break;
+            var fp = footprintOffsets(itemId, tryRot);
+            if (fp.list.length === 0) continue;
+            var considered = 0;
+            for (var dist = 0; dist <= maxDist; dist++) {
+                var rFrom = ringOrder ? Math.max(0, prefR - dist) : 0;
+                var rTo = ringOrder ?
+                    Math.min(size - 1, prefR + dist) : -1;
+                for (var r = rFrom; r <= rTo; r++) {
+                    var dcAbs = dist - Math.abs(r - prefR);
+                    for (var side = 0; side < 2; side++) {
+                        if (side === 1 && dcAbs === 0) break;
+                        var c = side === 0 ? prefC - dcAbs :
+                            prefC + dcAbs;
+                        if (c < 0 || c >= size) continue;
+                        if (considered >= SWAP_CANDIDATE_CAP) break;
+                        considered++;
+                        var fit = fitAtAnchor(state, fp, r, c,
+                            occupantAt);
+                        if (fit) {
+                            return {
+                                row: r, col: c, rotStep: tryRot,
+                                cells: collectFootprintCellsFromAnchor(
+                                    itemId, r, c, tryRot, size)
+                            };
+                        }
                     }
+                    if (considered >= SWAP_CANDIDATE_CAP) break;
                 }
-                if (fits) {
-                    return { row: pos.r, col: pos.c, rotStep: tryRot, cells: fp };
+                if (!ringOrder) {
+                    for (var i = 0; i < legacyCandidates.length; i++) {
+                        var pos = legacyCandidates[i];
+                        if (fitAtAnchor(state, fp, pos.r, pos.c,
+                                occupantAt)) {
+                            return {
+                                row: pos.r, col: pos.c,
+                                rotStep: tryRot,
+                                cells: collectFootprintCellsFromAnchor(
+                                    itemId, pos.r, pos.c, tryRot, size)
+                            };
+                        }
+                    }
+                    break;
                 }
+                if (considered >= SWAP_CANDIDATE_CAP) break;
             }
         }
         return null;
     }
 
+    function fitAtAnchor(state, fp, anchorRow, anchorCol, occupantAt) {
+        var size = state.size;
+        if (anchorRow + fp.minR < 0 || anchorCol + fp.minC < 0 ||
+                anchorRow + fp.maxR >= size ||
+                anchorCol + fp.maxC >= size) {
+            return false;
+        }
+        for (var k = 0; k < fp.list.length; k++) {
+            var gr = anchorRow + fp.list[k].dr;
+            var gc = anchorCol + fp.list[k].dc;
+            var cell = state.cells[gr][gc];
+            var occ = occupantAt ? occupantAt(gr, gc) : cell.occupantId;
+            if (!cell.unlocked || cell.fixedRelicId || occ) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     function clearRelicOccupancy(state, instanceId) {
+        // Occupancy is maintained from the instance footprint by
+        // every mutator (and rebuilt by validation), so clearing the
+        // footprint replaces the 400-cell scan; scan only as a
+        // fallback when the instance/footprint is unavailable.
+        var inst = state.equipped ? state.equipped[instanceId] : null;
+        var cells = inst ? collectFootprintCellsFromAnchor(
+            inst.itemId, inst.row, inst.col, inst.rotStep,
+            state.size) : null;
+        if (cells) {
+            for (var i = 0; i < cells.length; i++) {
+                var cell = state.cells[cells[i].row][cells[i].col];
+                if (cell.occupantId === instanceId) {
+                    cell.occupantId = null;
+                }
+            }
+            return;
+        }
         for (var r = 0; r < state.size; r++) {
             for (var c = 0; c < state.size; c++) {
                 if (state.cells[r][c].occupantId === instanceId) {
@@ -1257,9 +1502,18 @@
         if (!state) return { ok: false, canSwap: false, reason: 'no_state' };
         // MAJOR-22: identical drag frames (same epoch/hover/rotation)
         // reuse the prior evaluation instead of re-searching swaps.
-        var cacheKey = [state.actorId, _stateEpochs[state.actorId] || 0, itemId,
-            hoveredRow, hoveredCol, rotStep || 0, movingInstanceId || ''].join('|');
-        if (_placementCache[cacheKey]) return _placementCache[cacheKey];
+        var cacheKey = state.actorId + '|' +
+            (_stateEpochs[state.actorId] || 0) + '|' + itemId + '|' +
+            hoveredRow + '|' + hoveredCol + '|' + (rotStep || 0) +
+            '|' + (movingInstanceId || '');
+        var cachedEval = _placementCache[cacheKey];
+        if (cachedEval) {
+            // LRU refresh: a hovered cell re-evaluated every drag
+            // frame must not be evicted by the clear-all cap.
+            delete _placementCache[cacheKey];
+            _placementCache[cacheKey] = cachedEval;
+            return cachedEval;
+        }
         var result = this._evaluatePlacementOrSwap(state, itemId, hoveredRow, hoveredCol, rotStep, movingInstanceId);
         if (_placementCacheSize >= 128) {
             _placementCache = {};
@@ -1385,7 +1639,7 @@
     };
 
     RelicGridManager.getAttackSkillOverride = function(actorOrId) {
-        var ids = this.getActiveRelicItemIds(actorOrId);
+        var ids = this._activeRelicItemIdsRef(actorOrId);
         for (var i = 0; i < ids.length; i++) {
             var sid = getRelicMeta(ids[i]).attackSkillId;
             if (sid > 0) return sid;
@@ -1549,11 +1803,12 @@
         return { ok: true, itemId: inst.itemId };
     };
 
-    RelicGridManager.getActiveRelicItemIds = function(actorOrId) {
+    // Internal read-only reference; public getter copies.
+    RelicGridManager._activeRelicItemIdsRef = function(actorOrId) {
         var state = this.getActorState(actorOrId);
         if (!state) return [];
         var entry = _validatedStates[state.actorId];
-        if (entry && entry.activeIds) return entry.activeIds.slice();
+        if (entry && entry.activeIds) return entry.activeIds;
         var ids = [];
 
         for (var k in state.equipped) {
@@ -1570,8 +1825,12 @@
                 }
             }
         }
-        if (entry) entry.activeIds = ids.slice();
+        if (entry) entry.activeIds = ids;
         return ids;
+    };
+
+    RelicGridManager.getActiveRelicItemIds = function(actorOrId) {
+        return this._activeRelicItemIdsRef(actorOrId).slice();
     };
 
     function paramKeyFor(paramId) {
@@ -1610,11 +1869,11 @@
         }
         var totals = { mhp: 0, mmp: 0, atk: 0, def: 0, mat: 0, mdf: 0, agi: 0, luk: 0 };
         var percentTotals = { mhp: 0, mmp: 0, atk: 0, def: 0, mat: 0, mdf: 0, agi: 0, luk: 0 };
-        var activeIds = manager.getActiveRelicItemIds(actorOrId);
+        var activeIds = manager._activeRelicItemIdsRef(actorOrId);
         for (var i = 0; i < activeIds.length; i++) {
             var meta = getRelicMeta(activeIds[i]);
-            for (var pk in totals) {
-                if (!totals.hasOwnProperty(pk)) continue;
+            for (var pi2 = 0; pi2 < PARAM_KEYS.length; pi2++) {
+                var pk = PARAM_KEYS[pi2];
                 totals[pk] += (meta.params[pk] || 0);
                 percentTotals[pk] +=
                     (meta.paramPercents && meta.paramPercents[pk]) || 0;
@@ -1676,6 +1935,10 @@
     }
 
     RelicGridManager.computeTotalParamBonus = function(actorOrId, paramId) {
+        if (typeof paramId === 'number' && PARAM_KEYS[paramId]) {
+            var fastNum = fastParamTotal(actorOrId, paramId, false);
+            if (fastNum !== _paramTotalFastMiss) return fastNum;
+        }
         var key = paramKeyFor(paramId);
         if (!key) return 0;
         var fast = fastParamTotal(actorOrId, paramId, false);
@@ -1685,6 +1948,10 @@
     };
 
     RelicGridManager.computeTotalParamPercent = function(actorOrId, paramId) {
+        if (typeof paramId === 'number' && PARAM_KEYS[paramId]) {
+            var fastNum = fastParamTotal(actorOrId, paramId, true);
+            if (fastNum !== _paramTotalFastMiss) return fastNum;
+        }
         var key = paramKeyFor(paramId);
         if (!key) return 0;
         var fast = fastParamTotal(actorOrId, paramId, true);
@@ -1698,7 +1965,7 @@
         if (!state) return [];
         var entry = _validatedStates[state.actorId];
         if (entry && entry.grantedSkills) return entry.grantedSkills.slice();
-        var activeIds = this.getActiveRelicItemIds(actorOrId);
+        var activeIds = this._activeRelicItemIdsRef(actorOrId);
         var granted = [];
         for (var i = 0; i < activeIds.length; i++) {
             var meta = getRelicMeta(activeIds[i]);

@@ -73,6 +73,23 @@
     var OPEN_FRAMES = DC.motion.STANDARD || 12;
     var CLOSE_FRAMES = DC.motion.FAST || 6;
 
+    // S24/C1: socket hit geometry is constant; precompute once
+    // instead of PM.slotPosition allocations for every socket on
+    // every frame's hit test.
+    var SOCKET_HIT_POSITIONS = [];
+    for (var _he = 0; _he < ELEMENTS.length; _he++) {
+        for (var _ht = 2; _ht <= 3; _ht++) {
+            for (var _hs = 0; _hs < TIER_SLOT_COUNTS[_ht]; _hs++) {
+                var _hp = PM.slotPosition(CENTER_X, CENTER_Y,
+                    ELEMENTS[_he], _ht, _hs, SOCKET_RADII);
+                SOCKET_HIT_POSITIONS.push({
+                    element: ELEMENTS[_he], tier: _ht, slot: _hs,
+                    x: _hp.x, y: _hp.y
+                });
+            }
+        }
+    }
+
     function clamp(value, min, max) {
         return Math.max(min, Math.min(max, value));
     }
@@ -160,6 +177,20 @@
         this._rootLayer.addChild(this._tooltipSpr);
         this._tooltipOpacity = 0;
         this._hoverKey = '';
+        this._dirtyCache = null;
+        this._pointsCache = null;
+        this._hitCacheX = null;
+        this._hitCacheY = null;
+        this._hitCacheRootY = null;
+        this._hitCacheTarget = null;
+        this._cursorX = 0;
+        this._cursorY = 0;
+        this._tooltipTextKey = null;
+        this._tooltipText = '';
+        this._pointsLabelCache = '';
+        this._pointsLabelWidth = 0;
+        this._lastTransformY = null;
+        this._lastTransformOpacity = null;
     };
 
     PixieSubMenuController.prototype._makeGlowBitmap = function() {
@@ -282,10 +313,11 @@
             placement.glowFrames--;
         } else if (!placement.falling &&
                 placement.offsetY === 0 && placement.velY === 0) {
+            // No redraw: the landing frame already drew the gem into
+            // the content bitmap under the bouncing sprite (S24/C4).
             this._placement = null;
             this._placementSprite.visible = false;
             this._placementGlow.visible = false;
-            this._draw();
         }
     };
 
@@ -376,6 +408,16 @@
     };
 
     PixieSubMenuController.prototype.isDirty = function() {
+        // Cached; refresh() (every staged/committed mutation path)
+        // and _saveAndClose invalidate. Tooltip polling called this
+        // plus pointsAvailable() every frame.
+        if (this._dirtyCache != null) return this._dirtyCache;
+        var dirty = this._computeDirty();
+        this._dirtyCache = dirty;
+        return dirty;
+    };
+
+    PixieSubMenuController.prototype._computeDirty = function() {
         for (var i = 0; i < ELEMENTS.length; i++) {
             var element = ELEMENTS[i];
             if (this.stagedPoints[element] !==
@@ -393,8 +435,11 @@
     };
 
     PixieSubMenuController.prototype.pointsAvailable = function() {
-        return Math.max(0, PC.pointsEarned() -
+        if (this._pointsCache != null) return this._pointsCache;
+        var available = Math.max(0, PC.pointsEarned() -
             PM.spentFor(this.stagedPoints));
+        this._pointsCache = available;
+        return available;
     };
 
     PixieSubMenuController.prototype.socketState = function(element,
@@ -424,10 +469,15 @@
         return true;
     };
 
-    PixieSubMenuController.prototype.refresh = function() {
+    PixieSubMenuController.prototype.refresh = function(skipDraw) {
+        this._dirtyCache = null;
+        this._pointsCache = null;
         this.pie.refresh(this.stagedPoints, PC.isUnlocked(),
             this.stagedSockets);
-        this._draw();
+        // skipDraw: allocation of a tier 2/3 gem redraws once in
+        // _triggerPlacement with the falling gem hidden; drawing
+        // here too was a second full 760x500 redraw per click.
+        if (!skipDraw) this._draw();
         this._refreshButtons();
         this.visual.refresh(this.stagedPoints, this.stagedLast,
             PC.isUnlocked(), true);
@@ -440,9 +490,14 @@
             this.exitButton.setLabel(label);
             this.exitButton._redraw();
         }
-        this.resetButton.setEnabled(PC.isUnlocked() &&
-            PM.spentFor(this.stagedPoints) > 0);
-        this.exitButton.setEnabled(true);
+        var resetEnabled = PC.isUnlocked() &&
+            PM.spentFor(this.stagedPoints) > 0;
+        if (this.resetButton._enabled !== resetEnabled) {
+            this.resetButton.setEnabled(resetEnabled);
+        }
+        if (!this.exitButton._enabled) {
+            this.exitButton.setEnabled(true);
+        }
     };
 
     PixieSubMenuController.prototype._draw = function() {
@@ -465,15 +520,16 @@
             var hidden = this._placement &&
                     this._placement.falling ?
                 this._placement : null;
+            var available = this.pointsAvailable();
             if (authored) {
                 PM.drawAuthoredSockets(ctx, CENTER_X, CENTER_Y,
                     SOCKET_RADII, this.stagedPoints,
-                    this.pointsAvailable(), true, highlight,
+                    available, true, highlight,
                     hidden, this.stagedSockets);
             } else {
                 PM.drawSockets(ctx, CENTER_X, CENTER_Y,
                     SOCKET_RADII, SOCKET_SIZES, this.stagedPoints,
-                    this.pointsAvailable(), true, highlight,
+                    available, true, highlight,
                     hidden, this.stagedSockets);
             }
         } else if (!authored) {
@@ -507,14 +563,21 @@
         bmp.outlineColor = 'rgba(38,43,68,0.92)';
         bmp.outlineWidth = 3;
         if (unlocked) {
-            var pointsLabel = 'Points: ' + this.pointsAvailable();
-            var labelWidth = bmp.measureTextWidth(pointsLabel);
+            var available = this.pointsAvailable();
+            var pointsLabel = 'Points: ' + available;
+            var labelWidth;
+            if (this._pointsLabelCache === pointsLabel) {
+                labelWidth = this._pointsLabelWidth;
+            } else {
+                labelWidth = bmp.measureTextWidth(pointsLabel);
+                this._pointsLabelCache = pointsLabel;
+                this._pointsLabelWidth = labelWidth;
+            }
             var groupWidth = labelWidth + 4 + 32;
             var groupX = SIDE_X + SIDE_W - groupWidth;
             bmp.drawText(pointsLabel, groupX, 24,
                 labelWidth, 24, 'left');
-            var pointCanvas = PM.pointCanvas(
-                this.pointsAvailable() <= 0);
+            var pointCanvas = PM.pointCanvas(available <= 0);
             if (pointCanvas) {
                 ctx.drawImage(pointCanvas,
                     groupX + labelWidth + 4, 20, 32, 32);
@@ -545,8 +608,14 @@
             offsetY = Math.round((1 - eased) * 14);
             opacity = Math.round(255 * eased);
         }
-        this._rootLayer.y = offsetY;
-        this._rootLayer.opacity = opacity;
+        if (this._lastTransformY !== offsetY) {
+            this._lastTransformY = offsetY;
+            this._rootLayer.y = offsetY;
+        }
+        if (this._lastTransformOpacity !== opacity) {
+            this._lastTransformOpacity = opacity;
+            this._rootLayer.opacity = opacity;
+        }
     };
 
     PixieSubMenuController.prototype._local = function(px, py) {
@@ -554,66 +623,70 @@
     };
 
     PixieSubMenuController.prototype.hitAt = function(px, py) {
-        var local = this._local(px, py);
-        if (local.x < 0 || local.y < 0 || local.x > PANEL_W ||
-                local.y > PANEL_H) {
-            return { kind: 'outside', x: local.x, y: local.y };
+        // Stationary cursor + settled root: reuse the last target
+        // object. Geometry is constant, so identity is stable until
+        // the pointer or the open/close offset moves.
+        if (this._hitCacheTarget && px === this._hitCacheX &&
+                py === this._hitCacheY &&
+                this._rootLayer.y === this._hitCacheRootY) {
+            return this._hitCacheTarget;
         }
-        var buttons = [
-            { kind: 'reset', sprite: this.resetButton,
-                x: SIDE_X, y: 386 },
-            { kind: 'exit', sprite: this.exitButton,
-                x: SIDE_X, y: 430 }
-        ];
-        for (var b = 0; b < buttons.length; b++) {
-            var button = buttons[b];
-            if (local.x >= button.x &&
-                    local.x <= button.x + button.sprite._btnW &&
-                    local.y >= button.y &&
-                    local.y <= button.y + button.sprite._btnH) {
-                return { kind: button.kind, x: local.x, y: local.y };
-            }
-        }
-        var nearest = null;
-        var nearestDistance = 34 * 34;
-        for (var g = 0; g < ELEMENTS.length; g++) {
-            var gemElement = ELEMENTS[g];
-            var center = PM.SOCKET_CENTERS[gemElement];
-            var gdx = local.x - (CENTER_X + center.x);
-            var gdy = local.y - (CENTER_Y + center.y);
-            var gemDistance = gdx * gdx + gdy * gdy;
-            if (gemDistance <= 26 * 26 &&
-                    gemDistance <= nearestDistance) {
-                nearestDistance = gemDistance;
-                nearest = {
-                    kind: 'socket', element: gemElement,
-                    tier: 1, slot: 0, x: local.x, y: local.y
-                };
-            }
-        }
-        for (var e = 0; e < ELEMENTS.length; e++) {
-            var element = ELEMENTS[e];
-            for (var tier = 2; tier <= 3; tier++) {
-                for (var slot = 0; slot < TIER_SLOT_COUNTS[tier];
-                        slot++) {
-                    var pos = PM.slotPosition(CENTER_X, CENTER_Y,
-                        element, tier, slot, SOCKET_RADII);
-                    var dx = local.x - pos.x;
-                    var dy = local.y - pos.y;
-                    var distance = dx * dx + dy * dy;
-                    if (distance <= nearestDistance) {
-                        nearestDistance = distance;
-                        nearest = {
-                            kind: 'socket', element: element,
-                            tier: tier, slot: slot,
-                            x: local.x, y: local.y
-                        };
-                    }
+        var localX = px - PANEL_X;
+        var localY = py - PANEL_Y - this._rootLayer.y;
+        var result;
+        if (localX < 0 || localY < 0 || localX > PANEL_W ||
+                localY > PANEL_H) {
+            result = { kind: 'outside', x: localX, y: localY };
+        } else if (localX >= SIDE_X &&
+                localX <= SIDE_X + this.resetButton._btnW &&
+                localY >= 386 &&
+                localY <= 386 + this.resetButton._btnH) {
+            result = { kind: 'reset', x: localX, y: localY };
+        } else if (localX >= SIDE_X &&
+                localX <= SIDE_X + this.exitButton._btnW &&
+                localY >= 430 &&
+                localY <= 430 + this.exitButton._btnH) {
+            result = { kind: 'exit', x: localX, y: localY };
+        } else {
+            var nearest = null;
+            var nearestDistance = 34 * 34;
+            for (var g = 0; g < ELEMENTS.length; g++) {
+                var gemElement = ELEMENTS[g];
+                var center = PM.SOCKET_CENTERS[gemElement];
+                var gdx = localX - (CENTER_X + center.x);
+                var gdy = localY - (CENTER_Y + center.y);
+                var gemDistance = gdx * gdx + gdy * gdy;
+                if (gemDistance <= 26 * 26 &&
+                        gemDistance <= nearestDistance) {
+                    nearestDistance = gemDistance;
+                    nearest = {
+                        kind: 'socket', element: gemElement,
+                        tier: 1, slot: 0, x: localX, y: localY
+                    };
                 }
             }
+            for (var i = 0; i < SOCKET_HIT_POSITIONS.length; i++) {
+                var pos = SOCKET_HIT_POSITIONS[i];
+                var dx = localX - pos.x;
+                var dy = localY - pos.y;
+                var distance = dx * dx + dy * dy;
+                if (distance <= nearestDistance) {
+                    nearestDistance = distance;
+                    nearest = {
+                        kind: 'socket', element: pos.element,
+                        tier: pos.tier, slot: pos.slot,
+                        x: localX, y: localY
+                    };
+                }
+            }
+            result = nearest ||
+                { kind: 'panel', x: localX, y: localY };
         }
-        if (nearest) return nearest;
-        return { kind: 'panel', x: local.x, y: local.y };
+        this._hitCacheX = px;
+        this._hitCacheY = py;
+        this._hitCacheRootY = this._rootLayer.y;
+        this._hitCacheTarget = result;
+        return result;
     };
 
     PixieSubMenuController.prototype._setHoverTarget = function(target) {
@@ -623,13 +696,29 @@
                 old.element !== target.element || old.tier !== target.tier ||
                 old.slot !== target.slot));
         this.hoverTarget = target;
-        this.resetButton.setHovered(!!target && target.kind === 'reset');
-        this.exitButton.setHovered(!!target && target.kind === 'exit');
+        var resetHovered = !!target && target.kind === 'reset';
+        var exitHovered = !!target && target.kind === 'exit';
+        if (this.resetButton._hovered !== resetHovered) {
+            this.resetButton.setHovered(resetHovered);
+        }
+        if (this.exitButton._hovered !== exitHovered) {
+            this.exitButton.setHovered(exitHovered);
+        }
         if (changed) {
             if (target && (target.kind === 'socket')) {
                 DC.audio.hover();
             }
-            this._draw();
+            // Full content redraw only when the socket highlight
+            // itself changes; panel/outside/button hover swaps do
+            // not alter the drawn sockets or side panel (S24/C4).
+            var oldSocket = old && old.kind === 'socket' ? old : null;
+            var newSocket = target && target.kind === 'socket' ?
+                target : null;
+            if ((oldSocket == null) !== (newSocket == null) ||
+                    (oldSocket && newSocket &&
+                        !sameSocket(oldSocket, newSocket))) {
+                this._draw();
+            }
         }
     };
 
@@ -678,18 +767,19 @@
     PixieSubMenuController.prototype._resetTooltip = function() {
         this._tooltipOpacity = 0;
         this._hoverKey = '';
+        this._tooltipTextKey = null;
         if (this._tooltipSpr) this._tooltipSpr.hide();
     };
 
     PixieSubMenuController.prototype._updateTooltip = function(px, py) {
         if (this._closing) {
-            this._resetTooltip();
+            if (this._hoverKey) this._resetTooltip();
             return;
         }
         var target = this.hoverTarget;
         if (!target || target.kind === 'outside' ||
                 target.kind === 'panel') {
-            this._resetTooltip();
+            if (this._hoverKey) this._resetTooltip();
             return;
         }
         var key = 'pixie_sub_' + target.kind + '_' +
@@ -703,8 +793,14 @@
             return;
         }
         this._hoverKey = key;
+        // tooltipFor builds strings and queries socket state; the
+        // text cannot change while the key is stable (S24/C2).
+        if (this._tooltipTextKey !== key) {
+            this._tooltipTextKey = key;
+            this._tooltipText = this.tooltipFor(target);
+        }
         var shown = this._tooltipSpr.updateHover(key,
-            this.tooltipFor(target), px, py - this._rootLayer.y);
+            this._tooltipText, px, py - this._rootLayer.y);
         if (shown) {
             this._tooltipOpacity = Math.min(255,
                 this._tooltipOpacity + 255 / (DC.motion.FAST || 6));
@@ -739,7 +835,7 @@
         this.stagedSockets[element][PM.socketIndex(tier, slot)] = true;
         this.stagedPoints[element]++;
         this.stagedLast = element;
-        this.refresh();
+        this.refresh(tier > 1);
         this._triggerTierTransitions(before, this.stagedPoints);
         if (before[element] < 6 && this.stagedPoints[element] >= 6) {
             this.pie.triggerCompletionPulse(element);
@@ -798,6 +894,7 @@
             this.committedSockets = PM.cloneSockets(
                 this.stagedSockets, this.stagedPoints);
             this.committedLast = this.stagedLast;
+            this._dirtyCache = null;
             DC.audio.confirm();
         } else {
             DC.audio.cancel();
@@ -872,14 +969,19 @@
         DC.audio.buzzer();
     };
 
-    PixieSubMenuController.prototype._cursorXY = function() {
-        if (DC.pointer.inside && DC.pointer.inside()) {
-            return DC.pointer.pos();
+    PixieSubMenuController.prototype._readCursor = function() {
+        if (DC.pointer.inside && DC.pointer.inside() &&
+                DC.pointer.x && DC.pointer.y) {
+            this._cursorX = DC.pointer.x();
+            this._cursorY = DC.pointer.y();
+        } else if (DC.pointer.inside && DC.pointer.inside()) {
+            var pos = DC.pointer.pos();
+            this._cursorX = pos.x;
+            this._cursorY = pos.y;
+        } else {
+            this._cursorX = TouchInput.x || 0;
+            this._cursorY = TouchInput.y || 0;
         }
-        return {
-            x: TouchInput.x || 0,
-            y: TouchInput.y || 0
-        };
     };
 
     PixieSubMenuController.prototype.update = function() {
@@ -913,7 +1015,9 @@
             this._draw();
         }
 
-        var cursor = this._cursorXY();
+        this._readCursor();
+        var cursorX = this._cursorX;
+        var cursorY = this._cursorY;
         var frame = Graphics.frameCount || 0;
         if (frame > this._openFrame) {
             if (TouchInput.isTriggered && TouchInput.isTriggered()) {
@@ -921,17 +1025,17 @@
                     TouchInput._triggered = false;
                 }
                 this._resetTooltip();
-                this._beginPointer(cursor.x, cursor.y);
+                this._beginPointer(cursorX, cursorY);
             } else if (this.pressTarget) {
-                this._updatePointer(cursor.x, cursor.y);
+                this._updatePointer(cursorX, cursorY);
                 if (TouchInput.isReleased && TouchInput.isReleased()) {
                     if (TouchInput._released !== undefined) {
                         TouchInput._released = false;
                     }
-                    this._endPointer(cursor.x, cursor.y);
+                    this._endPointer(cursorX, cursorY);
                 }
             } else {
-                this._setHoverTarget(this.hitAt(cursor.x, cursor.y));
+                this._setHoverTarget(this.hitAt(cursorX, cursorY));
             }
             if (!this._closing && Input.isTriggered('ok') &&
                     !this.pressTarget) {
@@ -939,7 +1043,7 @@
                 return;
             }
         }
-        this._updateTooltip(cursor.x, cursor.y);
+        this._updateTooltip(cursorX, cursorY);
     };
 
     // ================================================================
