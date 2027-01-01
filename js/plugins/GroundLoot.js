@@ -122,7 +122,7 @@
         iconGlowOpacity: 112,
         beamTipHeight: 18,
         tiers: {
-            white:  { rank: 0, color: '#f4f4f4', core: '#ffffff',
+            white:  { rank: 0, color: '#f4f4f4', core: '#f4f4f4',
                 width: 32, motes: 0, opacity: 150, ring: false,
                 iconGlowSize: 52, iconGlowOpacity: 54 },
             green:  { rank: 1, color: '#a7f070', core: '#f4f4f4',
@@ -134,7 +134,7 @@
             purple: { rank: 3, color: '#b13e53', core: '#ef7d57',
                 width: 32, motes: 8, opacity: 225, ring: true,
                 iconGlowSize: 76, iconGlowOpacity: 146 },
-            yellow: { rank: 4, color: '#ffcd75', core: '#ffffff',
+            yellow: { rank: 4, color: '#ffcd75', core: '#f4f4f4',
                 width: 32, motes: 12, opacity: 245, ring: true,
                 iconGlowSize: 84, iconGlowOpacity: 182 }
         }
@@ -151,6 +151,9 @@
     var _shadowBitmap = null;
     var _edgeBitmap = null;
     var _iconBitmaps = {};
+    var _iconBitmapOrder = [];
+    var _ICON_CACHE_MAX = 128;
+    var _lootSeenStamp = 0;
 
     function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
     function easeOutCubic(t) { t = clamp(t, 0, 1); return 1 - Math.pow(1 - t, 3); }
@@ -530,11 +533,24 @@
     // and smooth filtering keeps the fake-3D flip from aliasing
     // the icon border away at fractional widths.
     function iconBitmap(iconIndex) {
-        if (_iconBitmaps[iconIndex]) return _iconBitmaps[iconIndex];
+        if (_iconBitmaps[iconIndex]) {
+            var hitIdx = _iconBitmapOrder.indexOf(iconIndex);
+            if (hitIdx >= 0 && hitIdx !== _iconBitmapOrder.length - 1) {
+                _iconBitmapOrder.splice(hitIdx, 1);
+                _iconBitmapOrder.push(iconIndex);
+            }
+            return _iconBitmaps[iconIndex];
+        }
         var cell = CONFIG.iconCellSize;
         var bmp = new Bitmap(CONFIG.iconSize, CONFIG.iconSize);
         if (bmp.smooth != null) bmp.smooth = true;
         _iconBitmaps[iconIndex] = bmp;
+        // C5: bounded LRU reference drop (never disposes bitmaps
+        // that may still be attached to live map loot sprites).
+        _iconBitmapOrder.push(iconIndex);
+        while (_iconBitmapOrder.length > _ICON_CACHE_MAX) {
+            delete _iconBitmaps[_iconBitmapOrder.shift()];
+        }
         var sheet = ImageManager.loadSystem('IconSet');
         var sx = (iconIndex % CONFIG.iconColumns) * cell;
         var sy = Math.floor(iconIndex / CONFIG.iconColumns) * cell;
@@ -625,8 +641,10 @@
         var th = $gameMap.tileHeight();
         var sx = $gameMap.adjustX(this._entry.x);
         var sy = $gameMap.adjustY(this._entry.y);
-        this.x = Math.round((sx + 0.5) * tw);
-        this.y = Math.round((sy + 1) * th);
+        var nx = Math.round((sx + 0.5) * tw);
+        var ny = Math.round((sy + 1) * th);
+        if (this.x !== nx) this.x = nx;
+        if (this.y !== ny) this.y = ny;
     };
 
     Sprite_GroundLoot.prototype.startPickup = function() {
@@ -637,6 +655,10 @@
     };
 
     Sprite_GroundLoot.prototype._updateVisual = function(frame) {
+        if (frame < 0) {
+            if (this.visible) this.visible = false;
+            return;
+        }
         var entry = this._entry;
         var spawnT = clamp(frame / CONFIG.spawnFrames, 0, 1);
         var spawnEase = easeOutCubic(spawnT);
@@ -651,62 +673,70 @@
 
         var spin = Math.cos((frame / CONFIG.spinFrames) * Math.PI * 2 +
             entry.phase);
-        this._icon.scale.x = spin * (1 - pickupEase * 0.35);
-        this._icon.scale.y = 1 - pickupEase * 0.35;
-        this._icon.y = -18 + drop + settle + bob - pickupEase * 34;
-        this._icon.opacity = Math.round(255 * spawnEase *
-            (1 - pickupEase));
+        var iconScaleY = 1 - pickupEase * 0.35;
+        var iconScaleX = spin * iconScaleY;
+        var iconY = -18 + drop + settle + bob - pickupEase * 34;
+        var iconOp = Math.round(255 * spawnEase * (1 - pickupEase));
+        if (this._icon.scale.x !== iconScaleX) this._icon.scale.x = iconScaleX;
+        if (this._icon.scale.y !== iconScaleY) this._icon.scale.y = iconScaleY;
+        if (this._icon.y !== iconY) this._icon.y = iconY;
+        if (this._icon.opacity !== iconOp) this._icon.opacity = iconOp;
         var glowPulse = 0.92 + Math.sin(frame * 0.045 +
             entry.phase) * 0.08;
-        this._iconGlow.y = this._icon.y;
-        this._iconGlow.opacity = Math.round(
+        var glowOp = Math.round(
             (this._tier.iconGlowOpacity || CONFIG.iconGlowOpacity) *
             glowPulse * spawnEase * (1 - pickupEase));
+        if (this._iconGlow.y !== iconY) this._iconGlow.y = iconY;
+        if (this._iconGlow.opacity !== glowOp) this._iconGlow.opacity = glowOp;
         var edgeT = clamp((CONFIG.edgeVisibleSpin - Math.abs(spin)) /
             CONFIG.edgeVisibleSpin, 0, 1);
-        this._edge.y = this._icon.y;
-        this._edge.scale.y = this._icon.scale.y;
-        this._edge.opacity = Math.round(255 * edgeT * spawnEase *
-            (1 - pickupEase));
+        var edgeOp = Math.round(255 * edgeT * spawnEase * (1 - pickupEase));
+        if (this._edge.y !== iconY) this._edge.y = iconY;
+        if (this._edge.scale.y !== iconScaleY) this._edge.scale.y = iconScaleY;
+        if (this._edge.opacity !== edgeOp) this._edge.opacity = edgeOp;
 
-        var beamPulse = 0.92 + Math.sin(frame * 0.045 + entry.phase) * 0.08;
-        this._beam.scale.x = beamPulse * (1 - pickupEase);
-        this._beam.scale.y = spawnEase * (1 - pickupEase * 0.85);
-        this._beam.opacity = Math.round(this._tier.opacity * spawnEase *
-            (1 - pickupEase));
+        var beamScaleX = glowPulse * (1 - pickupEase);
+        var beamScaleY = spawnEase * (1 - pickupEase * 0.85);
+        var beamOp = Math.round(this._tier.opacity * spawnEase * (1 - pickupEase));
+        if (this._beam.scale.x !== beamScaleX) this._beam.scale.x = beamScaleX;
+        if (this._beam.scale.y !== beamScaleY) this._beam.scale.y = beamScaleY;
+        if (this._beam.opacity !== beamOp) this._beam.opacity = beamOp;
 
-        var shadowScale = (0.82 - bob * 0.018) * spawnEase *
-            (1 - pickupEase);
-        this._shadow.scale.x = shadowScale;
-        this._shadow.scale.y = shadowScale;
-        this._shadow.opacity = Math.round(190 * spawnEase *
-            (1 - pickupEase));
+        var shadowScale = (0.82 - bob * 0.018) * spawnEase * (1 - pickupEase);
+        var shadowOp = Math.round(190 * spawnEase * (1 - pickupEase));
+        if (this._shadow.scale.x !== shadowScale) this._shadow.scale.x = shadowScale;
+        if (this._shadow.scale.y !== shadowScale) this._shadow.scale.y = shadowScale;
+        if (this._shadow.opacity !== shadowOp) this._shadow.opacity = shadowOp;
 
         for (var i = 0; i < this._motes.length; i++) {
             var mote = this._motes[i];
             var cycle = (frame * (0.004 + this._tier.rank * 0.0007) +
                 mote._seed + entry.phase * 0.03) % 1;
+            var sinCyc = Math.sin(cycle * Math.PI);
             var angle = entry.phase + mote._seed * Math.PI * 2 +
                 frame * 0.018;
-            var radius = 5 + this._tier.width * 0.38 *
-                Math.sin(cycle * Math.PI);
+            var radius = 5 + this._tier.width * 0.38 * sinCyc;
             mote.x = Math.cos(angle) * radius;
             mote.y = -4 - cycle * (CONFIG.beamHeight * 0.72);
-            var moteScale = 0.45 + Math.sin(cycle * Math.PI) * 0.75;
-            mote.scale.x = moteScale;
-            mote.scale.y = moteScale;
-            mote.opacity = Math.round(190 * Math.sin(cycle * Math.PI) *
-                spawnEase * (1 - pickupEase));
+            var moteScale = 0.45 + sinCyc * 0.75;
+            if (mote.scale.x !== moteScale) mote.scale.x = moteScale;
+            if (mote.scale.y !== moteScale) mote.scale.y = moteScale;
+            var moteOp = Math.round(190 * sinCyc * spawnEase * (1 - pickupEase));
+            if (mote.opacity !== moteOp) mote.opacity = moteOp;
         }
-        this.visible = frame >= 0;
+        if (!this.visible) this.visible = true;
     };
 
     Sprite_GroundLoot.prototype.update = function() {
-        Sprite.prototype.update.call(this);
+        // C1: child sprites carry no update logic; skip core forEach closure.
+        if (this.isPickupDone()) {
+            if (this.visible) this.visible = false;
+            return;
+        }
         this._syncPosition();
         if (this._pickupFrame >= 0) this._pickupFrame++;
         else this._frame++;
-        this._updateVisual(Math.max(0, this._frame));
+        this._updateVisual(this._frame);
     };
 
     // ---------------------------------------------------------------
@@ -753,30 +783,36 @@
 
     function syncSprites(spriteset) {
         if (!spriteset._tilemap) return;
-        if (!spriteset._groundLootSprites) spriteset._groundLootSprites = {};
+        if (!spriteset._groundLootSprites) {
+            spriteset._groundLootSprites = {};
+            spriteset._groundLootSpritesCount = 0;
+        }
         var mapId = currentMapId();
         var list = lootList(mapId, false);
-        var live = {};
+        // C3/C1: zero work when map has no loot and no live sprites.
+        if (!list.length && !spriteset._groundLootSpritesCount) return;
+        var stamp = ++_lootSeenStamp;
         var i, entry, sprite;
         for (i = 0; i < list.length; i++) {
             entry = list[i];
-            live[entry.uid] = true;
-            if (!spriteset._groundLootSprites[entry.uid]) {
+            sprite = spriteset._groundLootSprites[entry.uid];
+            if (!sprite) {
                 sprite = new Sprite_GroundLoot(entry);
                 spriteset._groundLootSprites[entry.uid] = sprite;
+                spriteset._groundLootSpritesCount++;
                 spriteset._tilemap.addChild(sprite);
             }
+            sprite._lootSeenStamp = stamp;
         }
         for (var uid in spriteset._groundLootSprites) {
             if (!Object.prototype.hasOwnProperty.call(
                     spriteset._groundLootSprites, uid)) continue;
             sprite = spriteset._groundLootSprites[uid];
-            if (!live[uid] && sprite._pickupFrame < 0) {
+            if (sprite._lootSeenStamp === stamp) continue;
+            if (sprite._pickupFrame < 0 || sprite.isPickupDone()) {
                 spriteset._tilemap.removeChild(sprite);
                 delete spriteset._groundLootSprites[uid];
-            } else if (!live[uid] && sprite.isPickupDone()) {
-                spriteset._tilemap.removeChild(sprite);
-                delete spriteset._groundLootSprites[uid];
+                spriteset._groundLootSpritesCount--;
             }
         }
     }
@@ -787,6 +823,7 @@
         Spriteset_Map.prototype.createCharacters = function() {
             _Spriteset_Map_createCharacters.call(this);
             this._groundLootSprites = {};
+            this._groundLootSpritesCount = 0;
             syncSprites(this);
         };
         var _Spriteset_Map_update = Spriteset_Map.prototype.update;

@@ -228,6 +228,7 @@
     // blend mode are recorded so a same-step pool recycle snaps
     // instead of sliding from its death point (N39).
     var currList = [];
+    var prevList = [];
     var snapshotScene = null;
     var generation = 0;
     var snapshotsValid = false;
@@ -277,7 +278,11 @@
             // node objects reused by the new scene.
             node.__fpPrevGen = sceneChanged ? -1 : generation - 1;
         }
-        currList = [];
+        // C1: swap reusable arrays instead of allocating [] every step.
+        tmp = prevList;
+        prevList = currList;
+        currList = tmp;
+        currList.length = 0;
         snapshotScene = scene;
         captureNode(scene, currList);
         pacing.snapshotNodes = currList.length;
@@ -285,7 +290,8 @@
     }
 
     function resetSnapshots() {
-        currList = [];
+        currList.length = 0;
+        prevList.length = 0;
         snapshotScene = null;
         snapshotsValid = false;
         pacing.snapshotNodes = 0;
@@ -303,14 +309,26 @@
     }
 
     function applyCurr(node, curr) {
-        node.x = curr.x; node.y = curr.y;
-        if (node.scale) { node.scale.x = curr.sx; node.scale.y = curr.sy; }
-        node.rotation = curr.rot;
-        node.alpha = curr.alpha;
-        if (node.pivot) { node.pivot.x = curr.px; node.pivot.y = curr.py; }
-        if (node.skew) { node.skew.x = curr.kx; node.skew.y = curr.ky; }
+        // C4: guard writes so unchanged nodes do not churn transforms.
+        if (node.x !== curr.x) node.x = curr.x;
+        if (node.y !== curr.y) node.y = curr.y;
+        if (node.scale) {
+            if (node.scale.x !== curr.sx) node.scale.x = curr.sx;
+            if (node.scale.y !== curr.sy) node.scale.y = curr.sy;
+        }
+        if (node.rotation !== curr.rot) node.rotation = curr.rot;
+        if (node.alpha !== curr.alpha) node.alpha = curr.alpha;
+        if (node.pivot) {
+            if (node.pivot.x !== curr.px) node.pivot.x = curr.px;
+            if (node.pivot.y !== curr.py) node.pivot.y = curr.py;
+        }
+        if (node.skew) {
+            if (node.skew.x !== curr.kx) node.skew.x = curr.kx;
+            if (node.skew.y !== curr.ky) node.skew.y = curr.ky;
+        }
         if (curr.hasOrigin && node.origin) {
-            node.origin.x = curr.ox; node.origin.y = curr.oy;
+            if (node.origin.x !== curr.ox) node.origin.x = curr.ox;
+            if (node.origin.y !== curr.oy) node.origin.y = curr.oy;
         }
     }
 
@@ -346,48 +364,77 @@
             if (!prev || alpha >= 1 || isDiscontinuous(prev, curr)) {
                 applyCurr(node, curr);
                 if (isPixelSprite(prev, curr)) {
-                    node.x = Math.round(node.x);
-                    node.y = Math.round(node.y);
+                    var sxr = Math.round(curr.x);
+                    var syr = Math.round(curr.y);
+                    if (node.x !== sxr) node.x = sxr;
+                    if (node.y !== syr) node.y = syr;
+                }
+                continue;
+            }
+            // C3: settled node (prev === curr) skips all lerp math.
+            var sameOrigin = !curr.hasOrigin || !prev.hasOrigin ||
+                (prev.ox === curr.ox && prev.oy === curr.oy);
+            if (prev.x === curr.x && prev.y === curr.y &&
+                    prev.sx === curr.sx && prev.sy === curr.sy &&
+                    prev.rot === curr.rot && prev.alpha === curr.alpha &&
+                    prev.px === curr.px && prev.py === curr.py &&
+                    prev.kx === curr.kx && prev.ky === curr.ky &&
+                    sameOrigin) {
+                applyCurr(node, curr);
+                if (isPixelSprite(prev, curr)) {
+                    var rx0 = Math.round(curr.x);
+                    var ry0 = Math.round(curr.y);
+                    if (node.x !== rx0) node.x = rx0;
+                    if (node.y !== ry0) node.y = ry0;
                 }
                 continue;
             }
             var dx = curr.x - prev.x;
             var dy = curr.y - prev.y;
-            if (Math.abs(dx) > SNAP_DIST || Math.abs(dy) > SNAP_DIST) {
-                node.x = curr.x; node.y = curr.y;
-            } else {
-                node.x = lerp(prev.x, curr.x, alpha);
-                node.y = lerp(prev.y, curr.y, alpha);
-            }
+            var nx = Math.abs(dx) > SNAP_DIST ? curr.x : lerp(prev.x, curr.x, alpha);
+            var ny = Math.abs(dy) > SNAP_DIST ? curr.y : lerp(prev.y, curr.y, alpha);
             if (isPixelSprite(prev, curr)) {
-                node.x = Math.round(node.x);
-                node.y = Math.round(node.y);
+                nx = Math.round(nx);
+                ny = Math.round(ny);
             }
+            if (node.x !== nx) node.x = nx;
+            if (node.y !== ny) node.y = ny;
             if (node.scale) {
-                node.scale.x = scaleLerp(prev.sx, curr.sx, alpha);
-                node.scale.y = scaleLerp(prev.sy, curr.sy, alpha);
+                var nsx = scaleLerp(prev.sx, curr.sx, alpha);
+                var nsy = scaleLerp(prev.sy, curr.sy, alpha);
+                if (node.scale.x !== nsx) node.scale.x = nsx;
+                if (node.scale.y !== nsy) node.scale.y = nsy;
             }
-            var dr = curr.rot - prev.rot;
-            dr = dr - Math.PI * 2 * Math.round(dr / (Math.PI * 2));
-            node.rotation = prev.rot + dr * alpha;
-            node.alpha = lerp(prev.alpha, curr.alpha, alpha);
+            if (prev.rot !== curr.rot) {
+                var dr = curr.rot - prev.rot;
+                dr = dr - Math.PI * 2 * Math.round(dr / (Math.PI * 2));
+                var nrot = prev.rot + dr * alpha;
+                if (node.rotation !== nrot) node.rotation = nrot;
+            } else if (node.rotation !== curr.rot) {
+                node.rotation = curr.rot;
+            }
+            var na = prev.alpha === curr.alpha ? curr.alpha :
+                lerp(prev.alpha, curr.alpha, alpha);
+            if (node.alpha !== na) node.alpha = na;
             if (node.pivot) {
-                node.pivot.x = lerp(prev.px, curr.px, alpha);
-                node.pivot.y = lerp(prev.py, curr.py, alpha);
+                var npx = prev.px === curr.px ? curr.px : lerp(prev.px, curr.px, alpha);
+                var npy = prev.py === curr.py ? curr.py : lerp(prev.py, curr.py, alpha);
+                if (node.pivot.x !== npx) node.pivot.x = npx;
+                if (node.pivot.y !== npy) node.pivot.y = npy;
             }
             if (node.skew) {
-                node.skew.x = lerp(prev.kx, curr.kx, alpha);
-                node.skew.y = lerp(prev.ky, curr.ky, alpha);
+                var nkx = prev.kx === curr.kx ? curr.kx : lerp(prev.kx, curr.kx, alpha);
+                var nky = prev.ky === curr.ky ? curr.ky : lerp(prev.ky, curr.ky, alpha);
+                if (node.skew.x !== nkx) node.skew.x = nkx;
+                if (node.skew.y !== nky) node.skew.y = nky;
             }
             if (curr.hasOrigin && prev.hasOrigin && node.origin) {
                 var dox = curr.ox - prev.ox;
                 var doy = curr.oy - prev.oy;
-                if (Math.abs(dox) > SNAP_DIST || Math.abs(doy) > SNAP_DIST) {
-                    node.origin.x = curr.ox; node.origin.y = curr.oy;
-                } else {
-                    node.origin.x = lerp(prev.ox, curr.ox, alpha);
-                    node.origin.y = lerp(prev.oy, curr.oy, alpha);
-                }
+                var nox = Math.abs(dox) > SNAP_DIST ? curr.ox : lerp(prev.ox, curr.ox, alpha);
+                var noy = Math.abs(doy) > SNAP_DIST ? curr.oy : lerp(prev.oy, curr.oy, alpha);
+                if (node.origin.x !== nox) node.origin.x = nox;
+                if (node.origin.y !== noy) node.origin.y = noy;
             }
         }
     }

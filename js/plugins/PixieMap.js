@@ -156,8 +156,17 @@
     var _lastRoamPath = -1;
     var _lastIdleKind = '';   // 'roam' | 'loop', alternates
     var SEQUENCE_FRAMES = { hide: 150, show: 240, loop: 270 };
+    // C1: preallocated scratch objects for hot per-frame helpers.
+    var _offsetScratch = { x: 0, y: 0 };
+    var _targetScratch = { x: 0, y: 0 };
+    var _tentativeScratch = { x: 0, y: 0 };
+    var _frameRectScratch = { x: 0, y: 0, w: 0, h: 0 };
+    var _seqPointScratch = { x: 0, y: 0 };
+    var _roamPointScratch = { x: 0, y: 0 };
 
     function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+    function easeOutCubic(t) { t = clamp(t, 0, 1); return 1 - Math.pow(1 - t, 3); }
+    function easeInCubic(t) { t = clamp(t, 0, 1); return t * t * t; }
 
     function element() {
         return PixieCore.dominantElement() || 'none';
@@ -235,10 +244,12 @@
         return null;
     }
 
-    function frameRect(art, row, frame) {
+    function frameRect(art, row, frame, out) {
         var bmp = art.bitmap;
+        var r = out || _frameRectScratch;
         if (art.kind === 'sheet') {
-            return { x: frame * CELL, y: row * CELL, w: CELL, h: CELL };
+            r.x = frame * CELL; r.y = row * CELL; r.w = CELL; r.h = CELL;
+            return r;
         }
         if (art.kind === 'legacy') {
             var fw = bmp.width / 12;
@@ -246,11 +257,12 @@
             if (bmp.width < 96 || bmp.height < 128) {
                 fw = bmp.width / 3;
                 fh = bmp.height / 4;
-                return { x: fw, y: 0, w: fw, h: fh };
             }
-            return { x: fw, y: 0, w: fw, h: fh };
+            r.x = fw; r.y = 0; r.w = fw; r.h = fh;
+            return r;
         }
-        return { x: 0, y: 0, w: bmp.width, h: bmp.height };
+        r.x = 0; r.y = 0; r.w = bmp.width; r.h = bmp.height;
+        return r;
     }
 
     function glowBitmap(el) {
@@ -438,11 +450,14 @@
         this._turnAmount = 0;
         this._facing = 'south';
         this._opacity = 0;
+        this._fadeT = 0;
         this._artName = '';
         this._artKind = '';
         this._ghostFrame = 0;
         this._trailTimer = 0;
         this._glitterTimer = 0;
+        this._activeTrailCount = 0;
+        this._activeGlitterCount = 0;
         this._mapId = -1;
         this._idleFrames = 0;
         this._idleThreshold = ROAM_IDLE_MIN +
@@ -485,10 +500,24 @@
         this._fallback.anchor.x = 0.5;
         this._fallback.anchor.y = 1;
         this.addChild(this._fallback);
+        this._elasticSprites = [this._body, this._ghost, this._fallback];
 
         this._trail = [];
         this._glitter = [];
         this._trailLayer = null;
+    };
+
+    Sprite_PixieMap.prototype.destroy = function(options) {
+        if (this._fallback && this._fallback.bitmap &&
+                this._fallback.bitmap._baseTexture &&
+                typeof this._fallback.bitmap._baseTexture.destroy === 'function') {
+            this._fallback.bitmap._baseTexture.destroy();
+        }
+        if (this._fallback) this._fallback.bitmap = null;
+        if (_activeSprite === this) _activeSprite = null;
+        if (Sprite.prototype.destroy) {
+            return Sprite.prototype.destroy.call(this, options);
+        }
     };
 
     Sprite_PixieMap.prototype.attachTrail = function(tilemap) {
@@ -526,7 +555,7 @@
         }
     };
 
-    Sprite_PixieMap.prototype._desiredOffset = function() {
+    Sprite_PixieMap.prototype._desiredOffset = function(out) {
         var p = $gamePlayer;
         var dir = p.direction ? p.direction() : 2;
         var dx = 0, dy = 0;
@@ -536,23 +565,25 @@
         else if (dir === 6) dx = 1;
         // Behind facing, offset to one shoulder so Pixie stays
         // visible beside the player instead of under the sprite.
-        return {
-            x: -dx * FOLLOW_BACK - dy * FOLLOW_SIDE,
-            y: -dy * FOLLOW_BACK + dx * FOLLOW_SIDE - 0.25
-        };
+        var o = out || _offsetScratch;
+        o.x = -dx * FOLLOW_BACK - dy * FOLLOW_SIDE;
+        o.y = -dy * FOLLOW_BACK + dx * FOLLOW_SIDE - 0.25;
+        return o;
     };
 
-    Sprite_PixieMap.prototype._target = function() {
-        var o = this._desiredOffset();
-        return { x: $gamePlayer._realX + o.x,
-                 y: $gamePlayer._realY + o.y };
+    Sprite_PixieMap.prototype._target = function(out) {
+        var o = this._desiredOffset(_offsetScratch);
+        var t = out || _targetScratch;
+        t.x = $gamePlayer._realX + o.x;
+        t.y = $gamePlayer._realY + o.y;
+        return t;
     };
 
     // Tentative resting slot: the shoulder offset swings slowly
     // around the player on turns (arc, not teleport), and the slot
     // itself drifts a few pixels so Pixie never locks rigidly.
     Sprite_PixieMap.prototype._tentativeTarget = function(playerSpeed) {
-        var desired = this._desiredOffset();
+        var desired = this._desiredOffset(_offsetScratch);
         if (this._offsetX === null) {
             this._offsetX = desired.x;
             this._offsetY = desired.y;
@@ -561,13 +592,12 @@
         this._offsetX += (desired.x - this._offsetX) * rate;
         this._offsetY += (desired.y - this._offsetY) * rate;
         var drift = playerSpeed > 0.01 ? 0.035 : 0.075;
-        return {
-            x: $gamePlayer._realX + this._offsetX +
-                Math.sin(this._tick * 0.011) * drift +
-                Math.sin(this._tick * 0.0047 + 1.7) * drift * 0.6,
-            y: $gamePlayer._realY + this._offsetY +
-                Math.cos(this._tick * 0.0093 + 0.6) * drift * 0.72
-        };
+        _tentativeScratch.x = $gamePlayer._realX + this._offsetX +
+            Math.sin(this._tick * 0.011) * drift +
+            Math.sin(this._tick * 0.0047 + 1.7) * drift * 0.6;
+        _tentativeScratch.y = $gamePlayer._realY + this._offsetY +
+            Math.cos(this._tick * 0.0093 + 0.6) * drift * 0.72;
+        return _tentativeScratch;
     };
 
     Sprite_PixieMap.prototype._snapToTarget = function() {
@@ -727,6 +757,7 @@
 
     Sprite_PixieMap.prototype._sequencePoint = function(seq) {
         var frame = seq.frame;
+        var out = _seqPointScratch;
         function smooth(t) {
             t = clamp(t, 0, 1);
             return t * t * (3 - 2 * t);
@@ -734,31 +765,27 @@
         if (seq.kind === 'hide') {
             if (frame < 28) {
                 var e1 = 1 - Math.pow(1 - frame / 28, 3);
-                return { x: seq.startX +
-                        (seq.backX - seq.startX) * e1,
-                    y: seq.startY +
-                        (seq.backY - seq.startY) * e1 -
-                        Math.sin(frame / 28 * Math.PI) * 0.12 };
+                out.x = seq.startX + (seq.backX - seq.startX) * e1;
+                out.y = seq.startY + (seq.backY - seq.startY) * e1 -
+                    Math.sin(frame / 28 * Math.PI) * 0.12;
+                return out;
             }
             if (frame < 48) {
                 var t2 = (frame - 28) / 20;
                 var e2 = Math.pow(t2, 2.4); // slingshot snap
-                return { x: seq.backX +
-                        (seq.actorX - seq.backX) * e2,
-                    y: seq.backY +
-                        (seq.actorY - seq.backY) * e2 -
-                        Math.sin(t2 * Math.PI) * 0.38 };
+                out.x = seq.backX + (seq.actorX - seq.backX) * e2;
+                out.y = seq.backY + (seq.actorY - seq.backY) * e2 -
+                    Math.sin(t2 * Math.PI) * 0.38;
+                return out;
             }
-            return { x: seq.actorX, y: seq.actorY };
+            out.x = seq.actorX; out.y = seq.actorY;
+            return out;
         }
         if (seq.kind === 'show') {
             if (frame < 72) {
-                return { x: seq.actorX, y: seq.actorY };
+                out.x = seq.actorX; out.y = seq.actorY;
+                return out;
             }
-            // Slightly larger than the former 105x58 ellipse and
-            // slower: 168f of travel inside the 240f sequence.
-            // Radius grows from the actor, holds at full spiral
-            // width, then eases inward as the path blends home.
             var t = clamp((frame - 72) / 168, 0, 1);
             var rx = 122 / $gameMap.tileWidth();
             var ry = 68 / $gameMap.tileHeight();
@@ -766,39 +793,41 @@
                 (seq.homeY - seq.actorY) / ry,
                 (seq.homeX - seq.actorX) / rx);
             var angleEase = smooth(t);
-            var ang = homeAngle - Math.PI * 2.5 *
-                (1 - angleEase);
+            var ang = homeAngle - Math.PI * 2.5 * (1 - angleEase);
             var radius = t < 0.38 ? smooth(t / 0.38) :
                 1 - smooth((t - 0.38) / 0.62) * 0.18;
             var sx = seq.actorX + Math.cos(ang) * rx * radius;
             var sy = seq.actorY + Math.sin(ang) * ry * radius;
-            if (t < 0.78) return { x: sx, y: sy };
+            if (t < 0.78) { out.x = sx; out.y = sy; return out; }
             var homeEase = smooth((t - 0.78) / 0.22);
-            return { x: sx + (seq.homeX - sx) * homeEase,
-                y: sy + (seq.homeY - sy) * homeEase };
+            out.x = sx + (seq.homeX - sx) * homeEase;
+            out.y = sy + (seq.homeY - sy) * homeEase;
+            return out;
         }
         // loop: approach, three head circles, settle home.
         var lrx = 52 / $gameMap.tileWidth();
         var lry = 24 / $gameMap.tileHeight();
         if (frame < 36) {
             var e6 = smooth(frame / 36);
-            return { x: seq.startX + (seq.headX +
-                    Math.cos(seq.loopStart) * lrx - seq.startX) * e6,
-                y: seq.startY + (seq.headY +
-                    Math.sin(seq.loopStart) * lry - seq.startY) * e6 };
+            out.x = seq.startX + (seq.headX +
+                Math.cos(seq.loopStart) * lrx - seq.startX) * e6;
+            out.y = seq.startY + (seq.headY +
+                Math.sin(seq.loopStart) * lry - seq.startY) * e6;
+            return out;
         }
         if (frame < 216) {
-            var lang = seq.loopStart +
-                (frame - 36) / 180 * Math.PI * 6;
-            return { x: seq.headX + Math.cos(lang) * lrx,
-                y: seq.headY + Math.sin(lang) * lry };
+            var lang = seq.loopStart + (frame - 36) / 180 * Math.PI * 6;
+            out.x = seq.headX + Math.cos(lang) * lrx;
+            out.y = seq.headY + Math.sin(lang) * lry;
+            return out;
         }
         var e7 = smooth((frame - 216) / 54);
         var lex = seq.headX + Math.cos(seq.loopStart) * lrx;
         var ley = seq.headY + Math.sin(seq.loopStart) * lry;
-        return { x: lex + (seq.homeX - lex) * e7,
-            y: ley + (seq.homeY - ley) * e7 -
-                Math.sin(e7 * Math.PI) * 0.25 };
+        out.x = lex + (seq.homeX - lex) * e7;
+        out.y = ley + (seq.homeY - ley) * e7 -
+            Math.sin(e7 * Math.PI) * 0.25;
+        return out;
     };
 
     Sprite_PixieMap.prototype._updateSequence = function() {
@@ -1135,11 +1164,9 @@
         if (roam.phase === 'inspect') {
             roam.inspectTick++;
             var orbit = roam.inspectTick * 0.045;
-            var point = {
-                x: roam.target.x + Math.cos(orbit) * 0.13,
-                y: roam.target.y + Math.sin(orbit) * 0.07
-            };
-            this._steerTo(point, 0.42);
+            _roamPointScratch.x = roam.target.x + Math.cos(orbit) * 0.13;
+            _roamPointScratch.y = roam.target.y + Math.sin(orbit) * 0.07;
+            this._steerTo(_roamPointScratch, 0.42);
             this._faceToward(roam.target.focusX, roam.target.focusY);
             if (roam.inspectTick >= roam.inspectFrames) {
                 var home = this._target();
@@ -1339,16 +1366,19 @@
             sx = 1 - stretch * 0.55;
             sy = 1 + stretch;
         }
-        var sprites = [this._body, this._ghost, this._fallback];
+        var sprites = this._elasticSprites;
         for (var i = 0; i < sprites.length; i++) {
-            sprites[i].scale.x = sx * this._seqScale;
-            sprites[i].scale.y = sy * this._seqScale;
-            sprites[i].rotation = this._lean;
+            var sp = sprites[i];
+            var sx2 = sx * this._seqScale;
+            var sy2 = sy * this._seqScale;
+            if (sp.scale.x !== sx2) sp.scale.x = sx2;
+            if (sp.scale.y !== sy2) sp.scale.y = sy2;
+            if (sp.rotation !== this._lean) sp.rotation = this._lean;
         }
-        this._shadow.scale.x = 0.5 * (1 + stretch * 0.55) *
-            this._seqScale;
-        this._shadow.scale.y = 0.5 * (1 - stretch * 0.20) *
-            this._seqScale;
+        var shSx = 0.5 * (1 + stretch * 0.55) * this._seqScale;
+        var shSy = 0.5 * (1 - stretch * 0.20) * this._seqScale;
+        if (this._shadow.scale.x !== shSx) this._shadow.scale.x = shSx;
+        if (this._shadow.scale.y !== shSy) this._shadow.scale.y = shSy;
         return stretch;
     };
 
@@ -1362,6 +1392,7 @@
             s._worldY = this._worldY - 0.55 +
                 (Math.random() - 0.5) * 0.18;
             s.visible = true;
+            this._activeTrailCount++;
             return;
         }
     };
@@ -1371,7 +1402,7 @@
         var th = $gameMap.tileHeight();
         var speed = Math.sqrt(this._velX * this._velX +
             this._velY * this._velY);
-        this._trailTimer--;
+        if (this._trailTimer > 0) this._trailTimer--;
         var inspecting = !!(this._roam &&
             this._roam.phase === 'inspect');
         var sequencing = !!(this._sequence &&
@@ -1383,18 +1414,28 @@
             this._trailTimer = _reaction > 0 ? 2 :
                 (inspecting || sequencing ? 5 : 4);
         }
+        // C3: skip full pool scan when no trail motes are alive.
+        if (this._activeTrailCount <= 0) return;
         for (var i = 0; i < this._trail.length; i++) {
             var s = this._trail[i];
-            if (s._life <= 0) { s.visible = false; continue; }
+            if (s._life <= 0) { if (s.visible) s.visible = false; continue; }
             s._life--;
+            if (s._life <= 0) {
+                if (s.visible) s.visible = false;
+                this._activeTrailCount = Math.max(0, this._activeTrailCount - 1);
+                continue;
+            }
             var rate = s._life / TRAIL_LIFE;
-            s.x = Math.round($gameMap.adjustX(s._worldX) * tw + tw / 2);
-            s.y = Math.round($gameMap.adjustY(s._worldY) * th + th);
-            s.opacity = Math.round(150 * rate * (this._opacity / 255));
+            var sx = Math.round($gameMap.adjustX(s._worldX) * tw + tw / 2);
+            var sy = Math.round($gameMap.adjustY(s._worldY) * th + th);
+            var op = Math.round(150 * rate * (this._opacity / 255));
             var scale = 0.5 + rate * 0.9;
-            s.scale.x = scale;
-            s.scale.y = scale;
-            s.visible = s._life > 0;
+            if (s.x !== sx) s.x = sx;
+            if (s.y !== sy) s.y = sy;
+            if (s.opacity !== op) s.opacity = op;
+            if (s.scale.x !== scale) s.scale.x = scale;
+            if (s.scale.y !== scale) s.scale.y = scale;
+            if (!s.visible) s.visible = true;
         }
     };
 
@@ -1415,6 +1456,7 @@
             s._vy = 0.34 + Math.random() * 0.20;
             s._phase = Math.random() * Math.PI * 2;
             s.visible = true;
+            this._activeGlitterCount++;
             return;
         }
     };
@@ -1423,47 +1465,66 @@
     // shed whenever Pixie herself is materially visible, and
     // existing motes always finish their 45f fall.
     Sprite_PixieMap.prototype._updateGlitter = function(el, bodyY) {
-        this._glitterTimer--;
+        if (this._glitterTimer > 0) this._glitterTimer--;
         if (this.visible && this._opacity > 32 &&
                 this._glitterTimer <= 0) {
             this._spawnGlitter(el, bodyY);
             this._glitterTimer = GLITTER_INTERVAL;
         }
+        // C3: skip full pool scan when no glitter motes are alive.
+        if (this._activeGlitterCount <= 0) return;
         var tw = $gameMap.tileWidth();
         var th = $gameMap.tileHeight();
         for (var i = 0; i < this._glitter.length; i++) {
             var s = this._glitter[i];
-            if (s._age >= GLITTER_LIFE) { s.visible = false; continue; }
+            if (s._age >= GLITTER_LIFE) { if (s.visible) s.visible = false; continue; }
             s._age++;
             var age = s._age;
+            if (age >= GLITTER_LIFE) {
+                if (s.visible) s.visible = false;
+                this._activeGlitterCount = Math.max(0, this._activeGlitterCount - 1);
+                continue;
+            }
             var fadeIn = clamp(age / 6, 0, 1);
             var fadeOut = clamp((GLITTER_LIFE - age) / 15, 0, 1);
             var twinkle = 0.72 + 0.28 *
                 Math.sin(age * 0.85 + s._phase);
-            s.x = Math.round($gameMap.adjustX(s._worldX) * tw +
+            var gx = Math.round($gameMap.adjustX(s._worldX) * tw +
                 tw / 2 + s._vx * age +
                 Math.sin(age * 0.18 + s._phase) * 2.2);
-            s.y = Math.round($gameMap.adjustY(s._worldY) * th + th +
+            var gy = Math.round($gameMap.adjustY(s._worldY) * th + th +
                 s._vy * age + age * age * 0.0035);
-            s.opacity = Math.round(235 * fadeIn * fadeOut * twinkle *
+            var gop = Math.round(235 * fadeIn * fadeOut * twinkle *
                 (this._opacity / 255));
-            s.visible = age < GLITTER_LIFE;
+            if (s.x !== gx) s.x = gx;
+            if (s.y !== gy) s.y = gy;
+            if (s.opacity !== gop) s.opacity = gop;
+            if (!s.visible) s.visible = true;
         }
     };
 
     Sprite_PixieMap.prototype._applyArt = function(el, row, frame) {
         var art = resolveArt();
         if (!art) {
-            this._body.visible = false;
-            this._ghost.visible = false;
-            this._fallback.visible = true;
-            drawProcedural(this._fallback.bitmap, el,
-                this._facing, frame, this._tick);
+            if (this._body.visible) this._body.visible = false;
+            if (this._ghost.visible) this._ghost.visible = false;
+            if (!this._fallback.visible) this._fallback.visible = true;
+            // C4: redraw procedural fallback only when element, facing,
+            // or quantized wing-flap step changes.
+            var flapBucket = Math.round(Math.sin(this._tick * 0.55) * 12);
+            if (this._procEl !== el || this._procFacing !== this._facing ||
+                    this._procFlap !== flapBucket) {
+                this._procEl = el;
+                this._procFacing = this._facing;
+                this._procFlap = flapBucket;
+                drawProcedural(this._fallback.bitmap, el,
+                    this._facing, frame, this._tick);
+            }
             this._artName = '';
             return;
         }
-        this._fallback.visible = false;
-        var rect = frameRect(art, row, frame);
+        if (this._fallback.visible) this._fallback.visible = false;
+        var rect = frameRect(art, row, frame, _frameRectScratch);
         if (art.name !== this._artName && this._body.bitmap) {
             // Crossfade: previous art ghosts out under new art.
             this._ghost.bitmap = this._body.bitmap;
@@ -1472,40 +1533,53 @@
             this._ghost.scale.x = this._body.scale.x;
             this._ghost.scale.y = this._body.scale.y;
             this._ghostFrame = FADE_FRAMES;
-            this._ghost.visible = true;
+            if (!this._ghost.visible) this._ghost.visible = true;
         }
         this._artName = art.name;
         this._artKind = art.kind;
-        this._body.bitmap = art.bitmap;
-        this._body.setFrame(rect.x, rect.y, rect.w, rect.h);
-        this._body.visible = true;
+        if (this._body.bitmap !== art.bitmap) this._body.bitmap = art.bitmap;
+        var bf = this._body._frame;
+        if (!bf || bf.x !== rect.x || bf.y !== rect.y ||
+                bf.width !== rect.w || bf.height !== rect.h) {
+            this._body.setFrame(rect.x, rect.y, rect.w, rect.h);
+        }
+        if (!this._body.visible) this._body.visible = true;
         if (this._ghostFrame > 0) {
             this._ghostFrame--;
-            this._ghost.opacity = Math.round(
-                255 * this._ghostFrame / FADE_FRAMES);
-            this._ghost.visible = this._ghostFrame > 0;
-        } else {
+            var gop = Math.round(255 * this._ghostFrame / FADE_FRAMES);
+            if (this._ghost.opacity !== gop) this._ghost.opacity = gop;
+            var gvis = this._ghostFrame > 0;
+            if (this._ghost.visible !== gvis) this._ghost.visible = gvis;
+        } else if (this._ghost.visible) {
             this._ghost.visible = false;
         }
     };
 
     Sprite_PixieMap.prototype.update = function() {
-        Sprite.prototype.update.call(this);
+        // C1: owned children carry no update logic; skip core forEach closure.
         if (typeof $gamePlayer === 'undefined' || !$gamePlayer ||
                 typeof $gameMap === 'undefined' || !$gameMap) {
-            this.visible = false;
+            if (this.visible) this.visible = false;
             return;
         }
         this._tick++;
         var el = element();
         var want = desiredVisible();
-        var step = 255 / FADE_FRAMES;
-        this._opacity = clamp(this._opacity + (want ? step : -step), 0, 255);
-        this.visible = this._opacity > 0;
-        if (!this.visible) {
+        // S1/S20/A4: ease-out fade in, ease-in fade out.
+        var stepT = 1 / FADE_FRAMES;
+        if (want && this._fadeT < 1) {
+            this._fadeT = clamp(this._fadeT + stepT, 0, 1);
+            this._opacity = 255 * easeOutCubic(this._fadeT);
+        } else if (!want && this._fadeT > 0) {
+            this._fadeT = clamp(this._fadeT - stepT, 0, 1);
+            this._opacity = 255 * (1 - easeInCubic(1 - this._fadeT));
+        }
+        var vis = this._opacity > 0;
+        if (this.visible !== vis) this.visible = vis;
+        if (!vis) {
             this._cancelRoam(true);
-            this._updateTrail(false, el);
-            this._updateGlitter(el, -HOVER_Y);
+            if (this._activeTrailCount > 0) this._updateTrail(false, el);
+            if (this._activeGlitterCount > 0) this._updateGlitter(el, -HOVER_Y);
             return;
         }
         this._updateIdleRoam(want);
@@ -1513,8 +1587,10 @@
 
         var tw = $gameMap.tileWidth();
         var th = $gameMap.tileHeight();
-        this.x = Math.round($gameMap.adjustX(this._worldX) * tw + tw / 2);
-        this.y = Math.round($gameMap.adjustY(this._worldY) * th + th);
+        var rx = Math.round($gameMap.adjustX(this._worldX) * tw + tw / 2);
+        var ry = Math.round($gameMap.adjustY(this._worldY) * th + th);
+        if (this.x !== rx) this.x = rx;
+        if (this.y !== ry) this.y = ry;
 
         var bob = Math.sin(this._tick * 0.075) * 3;
         var rise = 0;
@@ -1529,12 +1605,14 @@
             rise = _retreat.frame * 1.6;
             this._opacity = clamp(255 -
                 _retreat.frame * (255 / 60), 0, 255);
+            this._fadeT = this._opacity / 255;
             if (_retreat.frame >= 60) {
                 var done = _retreat.onDone;
                 _retreat = null;
                 _mode = 'hide';
                 this._opacity = 0;
-                this.visible = false;
+                this._fadeT = 0;
+                if (this.visible) this.visible = false;
                 if (done) done();
                 return;
             }
@@ -1544,24 +1622,33 @@
             FRAME_COUNT / FRAME_CYCLE);
         this._applyArt(el, row, frame);
         var stretch = this._updateElastic();
-        this._body.y = bodyY;
-        this._ghost.y = bodyY;
-        this._fallback.y = bodyY + 22; // anchor bottom of 44px canvas
-        this.opacity = Math.round(this._opacity);
-        this._body.opacity = Math.round(255 * this._seqOpacity);
-        this._fallback.opacity = Math.round(255 * this._seqOpacity);
-        this._shadow.opacity = Math.round(
-            clamp(150 - rise * 1.2 - bob * 4, 40, 170) *
+        if (this._body.y !== bodyY) this._body.y = bodyY;
+        if (this._ghost.y !== bodyY) this._ghost.y = bodyY;
+        var fbY = bodyY + 22;
+        if (this._fallback.y !== fbY) this._fallback.y = fbY;
+        var op = Math.round(this._opacity);
+        if (this.opacity !== op) this.opacity = op;
+        var seqOp = Math.round(255 * this._seqOpacity);
+        if (this._body.opacity !== seqOp) this._body.opacity = seqOp;
+        if (this._fallback.opacity !== seqOp) this._fallback.opacity = seqOp;
+        var shOp = Math.round(clamp(150 - rise * 1.2 - bob * 4, 40, 170) *
             this._seqOpacity);
-        this._glow.bitmap = glowBitmap(el);
-        this._glow.y = bodyY - 14;
+        if (this._shadow.opacity !== shOp) this._shadow.opacity = shOp;
+        var glowBmp = glowBitmap(el);
+        if (this._glow.bitmap !== glowBmp) this._glow.bitmap = glowBmp;
+        var gy = bodyY - 14;
+        if (this._glow.y !== gy) this._glow.y = gy;
         var pulse = 0.82 + Math.sin(this._tick * 0.09) * 0.14;
-        this._glow.scale.x = pulse * (1 + stretch * 0.45);
-        this._glow.scale.y = pulse * (1 + stretch * 0.20);
-        this._glow.rotation = this._lean * 0.6;
-        this._glow.opacity = Math.round((88 + (_reaction > 0 ? 70 :
+        var gSx = pulse * (1 + stretch * 0.45);
+        var gSy = pulse * (1 + stretch * 0.20);
+        if (this._glow.scale.x !== gSx) this._glow.scale.x = gSx;
+        if (this._glow.scale.y !== gSy) this._glow.scale.y = gSy;
+        var gRot = this._lean * 0.6;
+        if (this._glow.rotation !== gRot) this._glow.rotation = gRot;
+        var gOp = Math.round((88 + (_reaction > 0 ? 70 :
             (this._roam && this._roam.phase === 'inspect' ? 34 : 0)) +
             (this._sequence ? 46 : 0)) * this._seqOpacity);
+        if (this._glow.opacity !== gOp) this._glow.opacity = gOp;
         this._updateTrail(true, el);
         this._updateGlitter(el, bodyY);
     };

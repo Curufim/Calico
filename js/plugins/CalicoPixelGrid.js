@@ -186,10 +186,19 @@
         }
     }
 
+    var IDENTITY_MATRIX = { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
+    var _deltaScratch = { x: 0, y: 0 };
+
     function setContextSmoothing(bitmap, smooth) {
         var ctx = bitmap && bitmap._context;
         if (!ctx) return;
         var value = !!smooth;
+        // C4: skip redundant DOM context writes when state already matches.
+        if (bitmap._cpgSmoothCtx === ctx && bitmap._cpgSmoothVal === value) {
+            return;
+        }
+        bitmap._cpgSmoothCtx = ctx;
+        bitmap._cpgSmoothVal = value;
         ctx.imageSmoothingEnabled = value;
         ctx.mozImageSmoothingEnabled = value;
         ctx.webkitImageSmoothingEnabled = value;
@@ -294,6 +303,8 @@
 
     function applyCrispCss(element) {
         if (!CRISP_CSS || !element || !element.style) return;
+        if (element._cpgCrispApplied) return;
+        element._cpgCrispApplied = true;
         // Invalid values are ignored by CSSOM, so this order gives
         // pixelated where supported and crisp-edges as fallback.
         element.style.imageRendering = 'crisp-edges';
@@ -374,52 +385,22 @@
     // -------------------------------------------------------------
     // Selective render-transform snapping.
     // -------------------------------------------------------------
-    function constructorName(node) {
-        var ctor = node && node.constructor;
-        return ctor && ctor.name ? ctor.name : '';
-    }
-
     function isSmoothConstructor(node) {
-        var name = constructorName(node);
-        return name === 'PooledParticleSprite' ||
+        var ctor = node && node.constructor;
+        if (!ctor) return false;
+        // C1: cache result on constructor to avoid string checks per frame.
+        if (ctor._cpgSmooth !== undefined) return ctor._cpgSmooth;
+        var name = ctor.name || '';
+        var smooth = name === 'PooledParticleSprite' ||
             name === 'Sprite_PixieMap' ||
             name === 'Sprite_PixieBattle';
+        ctor._cpgSmooth = smooth;
+        return smooth;
     }
 
     function explicitMode(node) {
         var mode = node && node._pixelGridMode;
         return mode === 'snap' || mode === 'smooth' ? mode : null;
-    }
-
-    function inheritedMode(node) {
-        var current = node && node.parent;
-        while (current) {
-            var mode = explicitMode(current);
-            if (mode) return mode;
-            if (isSmoothConstructor(current)) return 'smooth';
-            current = current.parent;
-        }
-        return null;
-    }
-
-    function hasSpriteAncestor(node) {
-        if (typeof Sprite === 'undefined') return false;
-        var current = node && node.parent;
-        while (current) {
-            if (current instanceof Sprite) return true;
-            current = current.parent;
-        }
-        return false;
-    }
-
-    function insideTilemap(node) {
-        if (typeof Tilemap === 'undefined') return false;
-        var current = node;
-        while (current) {
-            if (current instanceof Tilemap) return true;
-            current = current.parent;
-        }
-        return false;
     }
 
     function nearInteger(value) {
@@ -452,14 +433,34 @@
 
     function snapDecision(node, isSprite) {
         if (!SNAP_TRANSFORMS) return 'exempt';
-        if (!SNAP_TILEMAP && insideTilemap(node)) return 'exempt';
         var own = explicitMode(node);
         if (own === 'smooth') return 'exempt';
-        var inherited = inheritedMode(node);
-        if (!own && inherited === 'smooth') return 'exempt';
-        if (!own && isSprite && hasSpriteAncestor(node)) {
-            return 'inherited';
+        var checkTilemap = !SNAP_TILEMAP && typeof Tilemap !== 'undefined';
+        if (checkTilemap && (node instanceof Tilemap)) return 'exempt';
+        // C1/S24: single ancestor walk resolves tilemap containment,
+        // inherited mode, and sprite-ancestor inheritance together.
+        var checkSprite = !own && isSprite && typeof Sprite !== 'undefined';
+        var inherited = null;
+        var hasSprite = false;
+        var current = node && node.parent;
+        while (current) {
+            if (checkTilemap && (current instanceof Tilemap)) return 'exempt';
+            if (inherited === null) {
+                var mode = explicitMode(current);
+                if (mode) inherited = mode;
+                else if (isSmoothConstructor(current)) inherited = 'smooth';
+            }
+            if (checkSprite && !hasSprite && (current instanceof Sprite)) {
+                hasSprite = true;
+            }
+            if (!checkTilemap && inherited !== null &&
+                    (!checkSprite || hasSprite)) {
+                break;
+            }
+            current = current.parent;
         }
+        if (!own && inherited === 'smooth') return 'exempt';
+        if (!own && hasSprite) return 'inherited';
         if (automaticExemption(node)) return 'exempt';
         return 'snap';
     }
@@ -469,7 +470,7 @@
         if (parent && parent.worldTransform) {
             return parent.worldTransform;
         }
-        return { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
+        return IDENTITY_MATRIX;
     }
 
     function frameSize(node) {
@@ -535,10 +536,9 @@
         }
         if (!isFinite(visualX) || !isFinite(visualY)) return null;
 
-        return {
-            x: (Math.round(visualX) - visualX) / pt.a,
-            y: (Math.round(visualY) - visualY) / pt.d
-        };
+        _deltaScratch.x = (Math.round(visualX) - visualX) / pt.a;
+        _deltaScratch.y = (Math.round(visualY) - visualY) / pt.d;
+        return _deltaScratch;
     }
 
     function withRenderSnap(node, isSprite, original) {
@@ -552,16 +552,22 @@
             return original.call(node);
         }
         var delta = snapDelta(node);
-        if (!delta || (Math.abs(delta.x) <= EPS &&
-                Math.abs(delta.y) <= EPS)) {
-            if (delta) stats.snapped++;
-            else stats.exempt++;
+        if (!delta) {
+            stats.exempt++;
+            return original.call(node);
+        }
+        // Copy scalars before recursing into original.call(node),
+        // because descendants reuse _deltaScratch synchronously.
+        var dx = delta.x;
+        var dy = delta.y;
+        if (Math.abs(dx) <= EPS && Math.abs(dy) <= EPS) {
+            stats.snapped++;
             return original.call(node);
         }
         var logicalX = node.x;
         var logicalY = node.y;
-        node.x = logicalX + delta.x;
-        node.y = logicalY + delta.y;
+        node.x = logicalX + dx;
+        node.y = logicalY + dy;
         stats.snapped++;
         try {
             return original.call(node);
@@ -597,8 +603,10 @@
                 // after transform calculation; renderers consume
                 // tilePosition directly, so motion advances every
                 // frame without allocation or texture churn (S24).
-                this.tilePosition.x = -this.origin.x;
-                this.tilePosition.y = -this.origin.y;
+                var nx = -this.origin.x;
+                var ny = -this.origin.y;
+                if (this.tilePosition.x !== nx) this.tilePosition.x = nx;
+                if (this.tilePosition.y !== ny) this.tilePosition.y = ny;
             }
             return result;
         };

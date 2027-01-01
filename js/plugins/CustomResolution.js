@@ -302,6 +302,8 @@
     }
     if (typeof window !== 'undefined' && window.addEventListener) {
         window.addEventListener('resize', scheduleResolutionSync);
+    }
+    if (typeof document !== 'undefined' && document.addEventListener) {
         document.addEventListener('fullscreenchange', scheduleResolutionSync);
         document.addEventListener('webkitfullscreenchange', scheduleResolutionSync);
     }
@@ -341,9 +343,12 @@
         }
         var bmp = _resBoxBitmap;
         bmp.clear();
-        bmp.fillRect(0, 0, bmp.width, bmp.height, 'rgb(76,94,120)');
+        // P5/S14: PALETTE.slate background + PALETTE.ink outline.
+        bmp.fillRect(0, 0, bmp.width, bmp.height, '#566c86');
         bmp.fontSize = 14;
         bmp.textColor = '#f4f4f4';
+        bmp.outlineColor = 'rgba(38,43,68,0.92)';
+        bmp.outlineWidth = 2;
         bmp.drawText(text, 0, 0, bmp.width, bmp.height, 'center');
         bmp._setDirty();
         return bmp;
@@ -399,12 +404,14 @@
             // Box is added in Scene_Base.create, before subclass windows;
             // keep it topmost so windows do not cover it.
             if (_resBoxSprite.parent === this &&
+                this.children && this.children.length > 0 &&
                 this.children[this.children.length - 1] !== _resBoxSprite) {
                 this.addChild(_resBoxSprite);
             }
             var margin = 8;
-            _resBoxSprite.x = Math.max(0, Graphics.width - _resBoxBitmap.width - margin);
-            _resBoxSprite.y = margin;
+            var rx = Math.max(0, Graphics.width - _resBoxBitmap.width - margin);
+            if (_resBoxSprite.x !== rx) _resBoxSprite.x = rx;
+            if (_resBoxSprite.y !== margin) _resBoxSprite.y = margin;
         }
     };
 

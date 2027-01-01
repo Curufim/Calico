@@ -1381,5 +1381,38 @@
         if (typeof _BEH_Scene_Battle_terminate === 'function') _BEH_Scene_Battle_terminate.call(this);
     };
 
+    // Pre-warm grayscale heart normalization during map idle so the
+    // first battle does not run getImageData while BattleTransition animates.
+    var _heartsPrewarmed = false;
+    var _heartsPrewarmScheduled = false;
+    function prewarmHearts() {
+        if (_heartsPrewarmed) return;
+        if (!heartsBitmapsReady()) {
+            _heartsPrewarmScheduled = false;
+            return;
+        }
+        _heartsPrewarmed = true;
+        normalizeToGrayscale(BASE_FULL, 'full');
+        normalizeToGrayscale(BASE_HALF, 'half');
+        normalizeToGrayscale(BASE_EMPTY, 'empty');
+        if (LAYER_COLORS.length > 0) {
+            getHeartBitmap(LAYER_COLORS[0], 'full');
+            getHeartBitmap(LAYER_COLORS[0], 'half');
+            getHeartBitmap(LAYER_COLORS[0], 'empty');
+        }
+    }
+    if (typeof Scene_Map !== 'undefined' && Scene_Map.prototype &&
+            typeof Scene_Map.prototype.start === 'function') {
+        var _BEH_Scene_Map_start = Scene_Map.prototype.start;
+        Scene_Map.prototype.start = function() {
+            _BEH_Scene_Map_start.call(this);
+            if (!_heartsPrewarmed && !_heartsPrewarmScheduled &&
+                    typeof setTimeout === 'function') {
+                _heartsPrewarmScheduled = true;
+                setTimeout(prewarmHearts, 180);
+            }
+        };
+    }
+
     window.Sprite_EnemyHearts = Sprite_EnemyHearts;
 })();

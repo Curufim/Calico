@@ -120,14 +120,18 @@
     // Internal State & Pool
     // ================================================================
     var _bitmapCache = Object.create(null);
+    var _bitmapCacheOrder = [];
     var _decalPool = [];
     var _decalFree = [];
     var _lastStamp = null;
     var _activeDecals = [];
     var _decalLayer = null;
     var _attachedMapId = null;
+    var _attachedTilemap = null;
+    var _cachedPlayerSprite = null;
     var _trackerMap = Object.create(null);
-    var _regionScanCache = { mapId: null, hasRegions: false };
+    var _regionScanCache = { mapId: null, tilesetId: null, hasRegions: false };
+    var _screenPtScratch = { x: 0, y: 0 };
     var _decalStack = [];
     var _pendingDecals = null;
     var _decalInPush = false;
@@ -140,9 +144,13 @@
     function tilesetHasTargetRegions() {
         if (typeof $gameMap === 'undefined' || !$gameMap) return false;
         if (typeof $gameMap.tileset !== 'function' || !$gameMap.tileset()) return false;
-        // M21: full-map region scan cached per map, not per frame.
+        // M21/C2: full-map region scan cached per (mapId, tilesetId).
         var mapId = $gameMap.mapId ? $gameMap.mapId() : null;
-        if (_regionScanCache.mapId === mapId) return _regionScanCache.hasRegions;
+        var tilesetId = $gameMap.tilesetId ? $gameMap.tilesetId() : null;
+        if (_regionScanCache.mapId === mapId &&
+                _regionScanCache.tilesetId === tilesetId) {
+            return _regionScanCache.hasRegions;
+        }
         var w = $gameMap.width ? $gameMap.width() : 0;
         var h = $gameMap.height ? $gameMap.height() : 0;
         var found = false;
@@ -155,6 +163,7 @@
             }
         }
         _regionScanCache.mapId = mapId;
+        _regionScanCache.tilesetId = tilesetId;
         _regionScanCache.hasRegions = found;
         return found;
     }
@@ -179,7 +188,14 @@
         if (!filename) return null;
         var clean = String(filename).trim().replace(/\.(png|jpg|jpeg)$/i, '');
         if (!clean) return null;
-        if (_bitmapCache[clean]) return _bitmapCache[clean];
+        if (_bitmapCache[clean]) {
+            var hitIdx = _bitmapCacheOrder.indexOf(clean);
+            if (hitIdx >= 0 && hitIdx !== _bitmapCacheOrder.length - 1) {
+                _bitmapCacheOrder.splice(hitIdx, 1);
+                _bitmapCacheOrder.push(clean);
+            }
+            return _bitmapCache[clean];
+        }
 
         var bmp = (window.ParticleCore && typeof window.ParticleCore.loadBitmap === 'function')
             ? window.ParticleCore.loadBitmap(clean)
@@ -188,12 +204,12 @@
         if (!DECAL_SMOOTH_RENDERING && bmp && bmp.baseTexture && typeof PIXI !== 'undefined') {
             bmp.baseTexture.scaleMode = PIXI.SCALE_MODES.NEAREST;
         }
-        // m4: bound cache; decal image set is tiny by design.
-        var cacheKeys = Object.keys(_bitmapCache);
-        if (cacheKeys.length >= 32) {
-            delete _bitmapCache[cacheKeys[0]];
-        }
+        // C5: bounded LRU (32 entries) with hit refresh.
         _bitmapCache[clean] = bmp;
+        _bitmapCacheOrder.push(clean);
+        while (_bitmapCacheOrder.length > 32) {
+            delete _bitmapCache[_bitmapCacheOrder.shift()];
+        }
         return bmp;
     }
 
@@ -258,12 +274,22 @@
     // ================================================================
     function findPlayerSprite(scene) {
         if (!scene || !scene._spriteset) return null;
+        if (_cachedPlayerSprite &&
+                typeof $gamePlayer !== 'undefined' &&
+                _cachedPlayerSprite._character === $gamePlayer &&
+                _cachedPlayerSprite.parent) {
+            return _cachedPlayerSprite;
+        }
         var charSprites = scene._spriteset._characterSprites;
         if (!Array.isArray(charSprites)) return null;
         for (var i = 0; i < charSprites.length; i++) {
             var cs = charSprites[i];
-            if (cs && typeof $gamePlayer !== 'undefined' && cs._character === $gamePlayer) return cs;
+            if (cs && typeof $gamePlayer !== 'undefined' && cs._character === $gamePlayer) {
+                _cachedPlayerSprite = cs;
+                return cs;
+            }
         }
+        _cachedPlayerSprite = null;
         return null;
     }
 
@@ -274,7 +300,8 @@
         if (!_decalLayer) return;
         var playerSprite = findPlayerSprite(scene);
         var playerZ = (playerSprite && typeof playerSprite.z === 'number') ? playerSprite.z : 3;
-        _decalLayer.z = playerZ - 0.5;
+        var targetZ = playerZ - 0.5;
+        if (_decalLayer.z !== targetZ) _decalLayer.z = targetZ;
     }
 
     function decalLayerPlacement(scene) {
@@ -329,6 +356,8 @@
         }
         _decalLayer = null;
         _attachedMapId = null;
+        _attachedTilemap = null;
+        _cachedPlayerSprite = null;
     }
 
     function ensureDecalLayer(scene) {
@@ -342,33 +371,38 @@
         if (!_decalLayer) {
             _decalLayer = new Sprite();
             _decalLayer.name = 'ParticleDecals_GroundLayer';
+            _attachedTilemap = null;
         }
 
-        // Parent identity is part of validity. A same-scene spriteset
-        // rebuild can leave the layer under a detached old tilemap;
-        // move the existing layer and its live decal children to the
-        // current player/tilemap parent.
-        var placement = decalLayerPlacement(scene);
-        if (_decalLayer.parent !== placement.parent) {
-            if (_decalLayer.parent) {
-                _decalLayer.parent.removeChild(_decalLayer);
+        // C1/C2: only recompute insertion placement when the layer is
+        // detached or the scene's tilemap changed (spriteset rebuild).
+        var curTilemap = scene._spriteset._tilemap || scene._spriteset;
+        if (!_decalLayer.parent || _attachedTilemap !== curTilemap) {
+            var placement = decalLayerPlacement(scene);
+            if (_decalLayer.parent !== placement.parent) {
+                if (_decalLayer.parent) {
+                    _decalLayer.parent.removeChild(_decalLayer);
+                }
+                placement.parent.addChildAt(_decalLayer,
+                    Math.min(placement.index, placement.parent.children.length));
             }
-            placement.parent.addChildAt(_decalLayer,
-                Math.min(placement.index, placement.parent.children.length));
+            _attachedTilemap = curTilemap;
         }
         syncLayerBelowPlayer(scene);
         return _decalLayer;
     }
 
-    function worldToMapLayerCoords(worldX, worldY) {
+    function worldToMapLayerCoords(worldX, worldY, out) {
+        var target = out || _screenPtScratch;
         if (typeof $gameMap === 'undefined' || !$gameMap) {
-            return { x: worldX, y: worldY };
+            target.x = worldX; target.y = worldY;
+            return target;
         }
         var tw = $gameMap.tileWidth ? $gameMap.tileWidth() : 48;
         var th = $gameMap.tileHeight ? $gameMap.tileHeight() : 48;
-        var sx = typeof $gameMap.adjustX === 'function' ? ($gameMap.adjustX(worldX / tw) * tw) : worldX;
-        var sy = typeof $gameMap.adjustY === 'function' ? ($gameMap.adjustY(worldY / th) * th) : worldY;
-        return { x: sx, y: sy };
+        target.x = typeof $gameMap.adjustX === 'function' ? ($gameMap.adjustX(worldX / tw) * tw) : worldX;
+        target.y = typeof $gameMap.adjustY === 'function' ? ($gameMap.adjustY(worldY / th) * th) : worldY;
+        return target;
     }
 
     // ================================================================
@@ -569,9 +603,10 @@
             _pendingDecals = null;
             restoreDecals(pending);
         }
-        // M21: manual decals age/fade even on region-free maps; only
-        // step tracking requires target regions.
+        // M21/C3: manual decals age/fade even on region-free maps; only
+        // step tracking requires target regions. Exit early if neither.
         var hasRegions = tilesetHasTargetRegions();
+        if (!hasRegions && _activeDecals.length === 0) return;
 
         var layer = ensureDecalLayer(scene);
         if (!layer) return;
@@ -594,7 +629,9 @@
             for (var e = 0; e < events.length; e++) {
                 var ev = events[e];
                 if (ev) {
-                    updateCharacterStepTracker(ev, 'ev_' + ev.eventId());
+                    var evKey = ev._pdTrackerKey ||
+                        (ev._pdTrackerKey = 'ev_' + ev.eventId());
+                    updateCharacterStepTracker(ev, evKey);
                 }
             }
         }
@@ -613,19 +650,25 @@
                 continue;
             }
 
-            var pt = worldToMapLayerCoords(entry.worldX, entry.worldY);
-            entry.sprite.x = pt.x;
-            entry.sprite.y = pt.y;
+            var pt = worldToMapLayerCoords(entry.worldX, entry.worldY, _screenPtScratch);
+            var rx = Math.round(pt.x);
+            var ry = Math.round(pt.y);
+            if (entry.sprite.x !== rx) entry.sprite.x = rx;
+            if (entry.sprite.y !== ry) entry.sprite.y = ry;
 
             if (entry.maxLife > 0) {
                 var lifeT = Math.max(0, Math.min(1, entry.age / entry.maxLife));
+                // A4: eased fade/settle (easeOutQuad scale, easeInQuad opacity).
+                var scaleT = 1 - (1 - lifeT) * (1 - lifeT);
+                var opT = lifeT * lifeT;
                 var scale = entry.scaleStart +
-                    (entry.scaleEnd - entry.scaleStart) * lifeT;
-                entry.sprite.scale.x = scale;
-                entry.sprite.scale.y = scale;
-                entry.sprite.opacity = Math.max(0, Math.min(255, Math.round(
+                    (entry.scaleEnd - entry.scaleStart) * scaleT;
+                if (entry.sprite.scale.x !== scale) entry.sprite.scale.x = scale;
+                if (entry.sprite.scale.y !== scale) entry.sprite.scale.y = scale;
+                var nextOp = Math.max(0, Math.min(255, Math.round(
                     entry.baseOpacity +
-                    (entry.endOpacity - entry.baseOpacity) * lifeT)));
+                    (entry.endOpacity - entry.baseOpacity) * opT)));
+                if (entry.sprite.opacity !== nextOp) entry.sprite.opacity = nextOp;
             }
         }
     }

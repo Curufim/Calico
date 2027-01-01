@@ -220,20 +220,61 @@
         grayBlue: '#94b0c2', slate: '#566c86', darkSlate: '#333c57',
         ink: '#262b44'
     };
+    function hexToRgbArr(hex) {
+        var n = parseInt(String(hex).slice(1), 16);
+        return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    }
+    function rgbToHex(r, g, b) {
+        var rr = Math.round(clamp(r, 0, 255)).toString(16);
+        var gg = Math.round(clamp(g, 0, 255)).toString(16);
+        var bb = Math.round(clamp(b, 0, 255)).toString(16);
+        return '#' + (rr.length < 2 ? '0' : '') + rr +
+            (gg.length < 2 ? '0' : '') + gg +
+            (bb.length < 2 ? '0' : '') + bb;
+    }
+    var _whiteRgb = hexToRgbArr(PALETTE.white);
+    var _inkRgb = hexToRgbArr(PALETTE.ink);
+    function mixRgbArr(a, b, t) {
+        return [
+            Math.round(a[0] + (b[0] - a[0]) * t),
+            Math.round(a[1] + (b[1] - a[1]) * t),
+            Math.round(a[2] + (b[2] - a[2]) * t)
+        ];
+    }
+    function tintHex(hex, amount) {
+        var m = mixRgbArr(hexToRgbArr(hex), _whiteRgb, amount);
+        return rgbToHex(m[0], m[1], m[2]);
+    }
+    function shadeHex(hex, amount) {
+        var m = mixRgbArr(hexToRgbArr(hex), _inkRgb, amount);
+        return rgbToHex(m[0], m[1], m[2]);
+    }
     // Palette cycle for rainbow effects (EXP gauge): hue input
     // selects the nearest palette step instead of raw HSL.
     var PALETTE_CYCLE = [PALETTE.red, PALETTE.orange, PALETTE.yellow,
         PALETTE.lightGreen, PALETTE.green, PALETTE.teal, PALETTE.cyan,
         PALETTE.sky, PALETTE.blue, PALETTE.plum];
-    // Semantic palette (S14). Yellow is the default snake color.
+    var RAINBOW_RGB = [];
+    for (var _ri = 0; _ri < PALETTE_CYCLE.length; _ri++) {
+        RAINBOW_RGB.push(hexToRgbArr(PALETTE_CYCLE[_ri]));
+    }
+    // Semantic palette (P5/S14). All entries are exact PALETTE
+    // colors or palette-derived tints/shades. Yellow is default.
+    var _palRed = hexToRgbArr(PALETTE.red);
+    var _palOrange = hexToRgbArr(PALETTE.orange);
+    var _palYellow = hexToRgbArr(PALETTE.yellow);
+    var _palLightGreen = hexToRgbArr(PALETTE.lightGreen);
+    var _palGreen = hexToRgbArr(PALETTE.green);
+    var _palSky = hexToRgbArr(PALETTE.sky);
+    var _palBlue = hexToRgbArr(PALETTE.blue);
     var COLORS = {
-        yellow: { head: [248, 194, 99], tail: [245, 160, 10] },
-        gold:   { head: [248, 194, 99], tail: [245, 160, 10] },
-        red:    { head: [236, 115, 137],  tail: [213, 43, 74] },
-        green:  { head: [113, 238, 156], tail: [22, 182, 77] },
-        blue:   { head: [145, 204, 250], tail: [83, 119, 236] },
-        modeEquip:   { head: [163, 238, 189], tail: [62, 192, 107] },
-        modeUnlock:  { head: [248, 194, 99], tail: [245, 160, 10] }
+        yellow: { head: _palYellow, tail: mixRgbArr(_palYellow, _palOrange, 0.45) },
+        gold:   { head: _palYellow, tail: mixRgbArr(_palYellow, _palOrange, 0.45) },
+        red:    { head: mixRgbArr(_palRed, _whiteRgb, 0.28), tail: _palRed },
+        green:  { head: _palLightGreen, tail: _palGreen },
+        blue:   { head: mixRgbArr(_palSky, _whiteRgb, 0.28), tail: _palBlue },
+        modeEquip:   { head: _palLightGreen, tail: _palGreen },
+        modeUnlock:  { head: _palYellow, tail: mixRgbArr(_palYellow, _palOrange, 0.45) }
     };
     // Empty item-cell grid line (S10/S14): muted lavender lightened from
     // the shared window-skin accents (142,78,99)/(77,71,131) over the
@@ -249,12 +290,6 @@
             tail: opts.tailRgb || opts.tail || base.tail
         };
     }
-    var RAINBOW_RGB = [
-        [177, 62, 83], [239, 125, 87], [255, 205, 117],
-        [167, 240, 112], [56, 183, 100], [37, 113, 121],
-        [115, 239, 247], [65, 166, 246], [59, 93, 201],
-        [93, 39, 93]
-    ];
     function snakeBandColor(opts, snakeIndex, frac, headDist) {
         if (opts && opts.rainbow) {
             var phase = ((headDist || 0) * 0.012 + snakeIndex * 0.5 +
@@ -518,7 +553,7 @@
     };
 
     // ---- pointer (S16) ----
-    var pointerState = { x: -9999, y: -9999, inside: false, moved: false, listeners: 0 };
+    var pointerState = { x: -9999, y: -9999, inside: false, moved: false };
     var pointerInstalled = false;
     function installPointer() {
         if (pointerInstalled || typeof document === 'undefined') return;
@@ -537,7 +572,10 @@
     var pointer = {
         x: function() { return pointerState.x; },
         y: function() { return pointerState.y; },
-        pos: function() { return { x: pointerState.x, y: pointerState.y }; },
+        pos: function(out) {
+            if (out) { out.x = pointerState.x; out.y = pointerState.y; return out; }
+            return { x: pointerState.x, y: pointerState.y };
+        },
         inside: function() { return pointerState.inside; },
         // True once after each real mousemove; consumers poll per frame.
         consumeMoved: function() {
@@ -801,7 +839,7 @@
             return cachedBitmap('queue|' + size + '|' + (numeral || ''),
                 size, size, function(bmp, ctx) {
                     diamondPath(ctx, size / 2, size / 2, size / 2 - 0.5, size / 2 - 0.5);
-                    ctx.fillStyle = '#f6b544';
+                    ctx.fillStyle = PALETTE.yellow;
                     ctx.fill();
                     ctx.strokeStyle = '#262b44';
                     ctx.lineWidth = 2;
@@ -817,16 +855,16 @@
         }
     };
 
-    // ---- gauge ----
+    // ---- gauge (P5 palette-derived) ----
     var GAUGE_PALETTES = {
-        hp: ['#ee7c91', '#df4d67', '#5e1a26'],
-        mp: ['#91f4fa', '#32e1ec', '#19545b'],
-        action: ['#fbdca5', '#f6b544', '#93620b'],
-        haste: ['#fbb59e', '#f66433', '#882a0a'],
-        slow: ['#d0cef7', '#7573e8', '#2b2a7b'],
-        exp: ['#f4f4f4', '#94b0c2', '#566c86'],
-        tp: ['#fce4bb', '#f5a61b', '#782408'],
-        boss: ['#ee7c91', '#df4d67', '#5e1a26']
+        hp:     [tintHex(PALETTE.red, 0.35),    PALETTE.red,      shadeHex(PALETTE.red, 0.50)],
+        mp:     [tintHex(PALETTE.cyan, 0.35),   PALETTE.cyan,     PALETTE.teal],
+        action: [tintHex(PALETTE.yellow, 0.40), PALETTE.yellow,   shadeHex(PALETTE.orange, 0.45)],
+        haste:  [tintHex(PALETTE.orange, 0.35), PALETTE.orange,   shadeHex(PALETTE.red, 0.50)],
+        slow:   [tintHex(PALETTE.blue, 0.45),   PALETTE.blue,     PALETTE.navy],
+        exp:    [PALETTE.white,                 PALETTE.grayBlue, PALETTE.slate],
+        tp:     [tintHex(PALETTE.yellow, 0.45), PALETTE.orange,   shadeHex(PALETTE.red, 0.45)],
+        boss:   [tintHex(PALETTE.red, 0.35),    PALETTE.red,      shadeHex(PALETTE.red, 0.50)]
     };
     function gaugePolygon(ctx, x, y, w, h, skew) {
         ctx.beginPath();
@@ -899,34 +937,69 @@
     var MINI_GAUGE_W = 90, MINI_GAUGE_H = 10, MINI_STAR = 8;
     var MINI_STAR_GAP = 2; // 1px wider than original 1px gap (OP)
     var miniBitmapReady = {};
+    var miniBitmapDesat = {};
     function miniBitmap(name) {
-        // C2: once a mini asset is ready it never changes;
-        // cache the bitmap instead of a skin-cache string-key
-        // lookup per star per refresh. Not-ready retries load.
+        // C2: once a mini asset is ready or errored it never
+        // changes; cache the bitmap (or false on error) instead
+        // of repeating skin-cache lookup or retrying forever.
         var cached = miniBitmapReady[name];
-        if (cached) return cached;
+        if (cached !== undefined) return cached || null;
         var bmp = loadSkin('img/shared/', name);
-        if (bmp && bmp.isReady && bmp.isReady() && bmp.width > 0) {
+        if (!bmp) { miniBitmapReady[name] = false; return null; }
+        if (bmp.isError && bmp.isError()) {
+            miniBitmapReady[name] = false;
+            return null;
+        }
+        if (bmp.isReady && bmp.isReady() && bmp.width > 0) {
             miniBitmapReady[name] = bmp;
             return bmp;
         }
         return null;
     }
+    function miniDesatCanvas(name, sheet) {
+        if (!sheet) return null;
+        var cached = miniBitmapDesat[name];
+        if (cached) return cached;
+        if (typeof document === 'undefined') return null;
+        var w = sheet.width, h = sheet.height;
+        if (!(w > 0) || !(h > 0)) return null;
+        var canvas = document.createElement('canvas');
+        canvas.width = w; canvas.height = h;
+        var ctx = canvas.getContext('2d');
+        if (!ctx) return null;
+        ctx.drawImage(sheet._canvas || sheet._image, 0, 0);
+        try {
+            var img = ctx.getImageData(0, 0, w, h);
+            var d = img.data;
+            for (var i = 0; i < d.length; i += 4) {
+                var lum = Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+                d[i] = lum; d[i + 1] = lum; d[i + 2] = lum;
+            }
+            ctx.putImageData(img, 0, 0);
+        } catch (e) {
+            return null;
+        }
+        miniBitmapDesat[name] = canvas;
+        return canvas;
+    }
     function drawMiniStar(ctx, x, y, state, desaturated, alpha, sheet) {
         if (sheet === undefined) sheet = miniBitmap('mana_star_mini');
-        ctx.save();
-        ctx.globalAlpha = alpha != null ? alpha : 1;
-        if (desaturated && 'filter' in ctx) ctx.filter = 'grayscale(1)';
+        var a = alpha != null ? alpha : 1;
+        var prevAlpha = ctx.globalAlpha;
+        var restoreAlpha = a !== 1;
+        if (restoreAlpha) ctx.globalAlpha = a;
         if (sheet) {
-            ctx.drawImage(sheet._canvas || sheet._image, state * MINI_STAR, 0,
+            var src = desaturated ? (miniDesatCanvas('mana_star_mini', sheet) ||
+                sheet._canvas || sheet._image) : (sheet._canvas || sheet._image);
+            ctx.drawImage(src, state * MINI_STAR, 0,
                 MINI_STAR, MINI_STAR, Math.round(x), Math.round(y), MINI_STAR, MINI_STAR);
         } else {
             diamondPath(ctx, x + 4, y + 4, 3.5, 3.5);
-            ctx.fillStyle = desaturated ? '#566c86' :
-                (state === 2 ? '#41a6f6' : (state === 1 ? '#3b5dc9' : '#29366f'));
+            ctx.fillStyle = desaturated ? PALETTE.slate :
+                (state === 2 ? PALETTE.sky : (state === 1 ? PALETTE.blue : PALETTE.navy));
             ctx.fill();
         }
-        ctx.restore();
+        if (restoreAlpha) ctx.globalAlpha = prevAlpha;
     }
     function drawMiniGauge(bmp, x, y, actor, opts) {
         opts = opts || {};
@@ -1011,10 +1084,11 @@
         bmp.outlineWidth = 2;
         bmp.drawText(label, x, y, labelW + 2, 18, 'left');
         var ctx = bmp._context;
+        var starSheet = miniBitmap('mana_star_mini');
         for (var i = 0; i < stars; i++) {
             var state = (cost - i * 2 >= 2) ? 2 : 1;
             drawMiniStar(ctx, x + labelW + 3 + i * MINI_STAR, y + 5,
-                state, !enabled, enabled ? 1 : 0.72);
+                state, !enabled, enabled ? 1 : 0.72, starSheet);
         }
         bmp._setDirty();
         return groupW;
@@ -1099,8 +1173,8 @@
                 ctx.moveTo(4, 0); ctx.lineTo(8, 0);
                 ctx.lineTo(4, h - 1); ctx.lineTo(0, h - 1);
                 ctx.closePath();
-                ctx.fillStyle = '#262b44'; ctx.fill();
-                ctx.strokeStyle = '#84442e'; ctx.lineWidth = 2; ctx.stroke();
+                ctx.fillStyle = PALETTE.ink; ctx.fill();
+                ctx.strokeStyle = PALETTE.darkSlate; ctx.lineWidth = 2; ctx.stroke();
             });
         },
         ticks: function(w, h, ratios) {
@@ -1151,7 +1225,7 @@
             ctx.fillRect(0, h - Math.max(2, Math.floor(h * 0.28)), w, h);
             ctx.restore();
             if (!borderless) {
-                ctx.strokeStyle = '#5c3021'; ctx.lineWidth = 2; ctx.stroke();
+                ctx.strokeStyle = PALETTE.darkSlate; ctx.lineWidth = 2; ctx.stroke();
                 ctx.strokeStyle = 'rgba(38,43,68,0.9)'; ctx.lineWidth = 1; ctx.stroke();
             }
             ctx.restore();
@@ -1176,9 +1250,9 @@
         return cachedBitmap('skinFallback|' + kind + '|' + size, size, size,
             function(bmp, ctx) {
                 var fills = {
-                    status: ['rgba(40,49,91,0.92)', 'rgba(126,151,229,0.75)'],
-                    grid: ['rgba(13,25,35,0.92)', 'rgba(95,211,135,0.75)'],
-                    item: ['rgba(39,47,83,0.92)', 'rgba(180,199,211,0.65)']
+                    status: ['rgba(41,54,111,0.92)', 'rgba(65,166,246,0.75)'],
+                    grid: ['rgba(38,43,68,0.92)', 'rgba(56,183,100,0.75)'],
+                    item: ['rgba(51,60,87,0.92)', 'rgba(148,176,194,0.65)']
                 };
                 var f = fills[kind] || fills.item;
                 ctx.fillStyle = f[0];
@@ -1285,18 +1359,25 @@
     };
     Sprite_DoctrineNineSlice.prototype.update = function() {
         updateForeignChildren(this);
-        // C3: settled + both sources ready = nothing can change
-        // until setSize marks dirty.
+        // C2/C3: settled + both sources ready/errored = nothing
+        // can change until setSize marks dirty.
         if (!this._dirty && this._srcReady && this._innerReady) return;
-        var srcReady = this._srcBmp && this._srcBmp.isReady &&
-            this._srcBmp.isReady();
-        var innerReady = !this._innerBmp || (this._innerBmp.isReady &&
+        var srcErr = !this._srcBmp || (this._srcBmp.isError &&
+            this._srcBmp.isError());
+        var srcReady = !!(this._srcBmp && this._srcBmp.isReady &&
+            this._srcBmp.isReady());
+        var innerErr = !this._innerBmp || (this._innerBmp.isError &&
+            this._innerBmp.isError());
+        var innerReady = !this._innerBmp || !!(this._innerBmp.isReady &&
             this._innerBmp.isReady());
         if (this._dirty || (srcReady && !this._srcReady) ||
                 (innerReady && !this._innerReady)) {
-            if (srcReady) this._srcReady = true;
-            if (innerReady) this._innerReady = true;
+            if (srcReady || srcErr) this._srcReady = true;
+            if (innerReady || innerErr) this._innerReady = true;
             this._layout();
+        } else {
+            if (srcErr) this._srcReady = true;
+            if (innerErr) this._innerReady = true;
         }
     };
     // Draw nine-slice into a bitmap (static panels / end screen).
@@ -1321,11 +1402,14 @@
         if (!src) return;
         var sh = srcH || src.height;
         bmp.blt(src, 0, 0, leftW, sh, x, y, leftW, h);
-        var midDstW = Math.max(1, w - leftW - rightW);
-        var repeats = Math.max(1, Math.round(midDstW / midW));
-        var tileW = midDstW / repeats;
-        for (var i = 0; i < repeats; i++) {
-            bmp.blt(src, leftW, 0, midW, sh, x + leftW + i * tileW, y, tileW, h);
+        // S23: repeat middle at native midW; clip the final tile
+        // if midDstW is not an exact multiple (zero stretching).
+        var midDstW = Math.max(0, w - leftW - rightW);
+        var drawn = 0;
+        while (drawn < midDstW) {
+            var chunk = Math.min(midW, midDstW - drawn);
+            bmp.blt(src, leftW, 0, chunk, sh, x + leftW + drawn, y, chunk, h);
+            drawn += chunk;
         }
         bmp.blt(src, leftW + midW, 0, rightW, sh, x + w - rightW, y, rightW, h);
     }
@@ -1364,7 +1448,50 @@
         } else { x = 0; y = h - thick - (d - 2 * (w - thick) - (h - thick)); }
         return { x: x, y: y };
     }
-    function drawRectSnake(ctx, w, h, headDist, opts) {
+    // C1/S24: shared per-instance style cache for non-rainbow
+    // snakes; eliminates rgba(...) string allocation per pixel
+    // (drawRectSnake) and per band (drawContourSnake) each frame.
+    function getSnakeStyles(cache, opts, snakeIndex, len, centerOffset) {
+        if (!cache || (opts && opts.rainbow)) return null;
+        var pair = opts && opts.snakeColors &&
+            opts.snakeColors[snakeIndex % opts.snakeColors.length];
+        var head, tail;
+        if (pair) {
+            head = pair.head; tail = pair.tail;
+        } else {
+            var base = (opts && COLORS[opts.color]) || COLORS.yellow;
+            head = (opts && (opts.headRgb || opts.head)) || base.head;
+            tail = (opts && (opts.tailRgb || opts.tail)) || base.tail;
+        }
+        var hr = Array.isArray(head) ? head[0] : head.r;
+        var hg = Array.isArray(head) ? head[1] : head.g;
+        var hb = Array.isArray(head) ? head[2] : head.b;
+        var tr = Array.isArray(tail) ? tail[0] : tail.r;
+        var tg = Array.isArray(tail) ? tail[1] : tail.g;
+        var tb = Array.isArray(tail) ? tail[2] : tail.b;
+        var slot = cache[snakeIndex];
+        if (slot && slot.len === len && slot.center === centerOffset &&
+                slot.hr === hr && slot.hg === hg && slot.hb === hb &&
+                slot.tr === tr && slot.tg === tg && slot.tb === tb) {
+            return slot.styles;
+        }
+        var styles = new Array(len);
+        for (var i = 0; i < len; i++) {
+            var frac = centerOffset ? ((i + 0.5) / len) : (i / len);
+            var r = Math.round(hr + (tr - hr) * frac);
+            var g = Math.round(hg + (tg - hg) * frac);
+            var b = Math.round(hb + (tb - hb) * frac);
+            styles[i] = 'rgba(' + r + ',' + g + ',' + b + ',' +
+                (1 - frac * 0.86) + ')';
+        }
+        cache[snakeIndex] = {
+            len: len, center: centerOffset,
+            hr: hr, hg: hg, hb: hb, tr: tr, tg: tg, tb: tb,
+            styles: styles
+        };
+        return styles;
+    }
+    function drawRectSnake(ctx, w, h, headDist, opts, styleCache) {
         opts = opts || {};
         var thick = Math.max(1, Math.round(opts.thickness || CFG.snakeThickness));
         var length = opts.length || CFG.rectSnakeLength;
@@ -1374,8 +1501,8 @@
         var sideW = w - thick, sideH = h - thick;
         for (var s = 0; s < count; s++) {
             var start = headDist + perim * s / count;
+            var styles = getSnakeStyles(styleCache, opts, s, len, false);
             for (var i = 0; i < len; i++) {
-                var frac = i / len;
                 // Inline snakePointAtDistance (no {x,y} alloc
                 // per pixel per frame, C1); identical geometry.
                 var d = (((start - i) % perim) + perim) % perim;
@@ -1388,8 +1515,9 @@
                 } else {
                     px = 0; py = sideH - (d - 2 * sideW - sideH);
                 }
-                ctx.fillStyle = snakeBandStyle(opts, s, frac,
-                    headDist, 1 - frac * 0.86);
+                ctx.fillStyle = styles ? styles[i] :
+                    snakeBandStyle(opts, s, i / len, headDist,
+                        1 - (i / len) * 0.86);
                 ctx.fillRect(Math.round(px), Math.round(py), thick, thick);
             }
         }
@@ -2018,45 +2146,46 @@
         owner._contourPath = path;
         return path;
     }
+    var _contourPointScratch = { x: 0, y: 0 };
+    function contourPointAt(path, focusW, focusH, offsetX, offsetY, distance, out) {
+        var perim = path.perimeter;
+        distance = ((distance % perim) + perim) % perim;
+        var sample = distance / path.spacing;
+        var index = Math.floor(sample) % path.count;
+        var nextIndex = (index + 1) % path.count;
+        var t = sample - Math.floor(sample);
+        var px = offsetX +
+            (path.x[index] + (path.x[nextIndex] - path.x[index]) * t) *
+            focusW;
+        var py = offsetY +
+            (path.y[index] + (path.y[nextIndex] - path.y[index]) * t) *
+            focusH;
+        var nx = path.nx[index] +
+            (path.nx[nextIndex] - path.nx[index]) * t;
+        var ny = path.ny[index] +
+            (path.ny[nextIndex] - path.ny[index]) * t;
+        var normalLength = Math.sqrt(nx * nx + ny * ny);
+        if (normalLength > 0.0001) {
+            nx /= normalLength;
+            ny /= normalLength;
+        }
+        // Center the stroke 0.5px outside the alpha boundary.
+        // A 2px stroke therefore overlaps the sprite by 0.5px
+        // and extends 1.5px outward, closing diagonal notches
+        // left by axis-aligned square stamps.
+        out.x = px + nx * 0.5;
+        out.y = py + ny * 0.5;
+    }
     function drawContourSnake(ctx, path, focusW, focusH, offsetX, offsetY,
-            headDist, opts) {
+            headDist, opts, styleCache) {
         var thick = Math.max(1, Math.round(opts.thickness ||
             CFG.snakeThickness));
         var length = opts.length || CFG.rectSnakeLength;
-        var colors = resolveSnakeColors(opts);
         var perim = path.perimeter;
         var len = Math.max(1, Math.min(length,
             Math.floor(perim * 0.45)));
         var count = opts.count || 2;
-        var point = { x: 0, y: 0 };
-        function pointAt(distance) {
-            distance = ((distance % perim) + perim) % perim;
-            var sample = distance / path.spacing;
-            var index = Math.floor(sample) % path.count;
-            var nextIndex = (index + 1) % path.count;
-            var t = sample - Math.floor(sample);
-            var px = offsetX +
-                (path.x[index] + (path.x[nextIndex] - path.x[index]) * t) *
-                focusW;
-            var py = offsetY +
-                (path.y[index] + (path.y[nextIndex] - path.y[index]) * t) *
-                focusH;
-            var nx = path.nx[index] +
-                (path.nx[nextIndex] - path.nx[index]) * t;
-            var ny = path.ny[index] +
-                (path.ny[nextIndex] - path.ny[index]) * t;
-            var normalLength = Math.sqrt(nx * nx + ny * ny);
-            if (normalLength > 0.0001) {
-                nx /= normalLength;
-                ny /= normalLength;
-            }
-            // Center the stroke 0.5px outside the alpha boundary.
-            // A 2px stroke therefore overlaps the sprite by 0.5px
-            // and extends 1.5px outward, closing diagonal notches
-            // left by axis-aligned square stamps.
-            point.x = px + nx * 0.5;
-            point.y = py + ny * 0.5;
-        }
+        var point = _contourPointScratch;
         ctx.lineWidth = thick;
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
@@ -2068,7 +2197,8 @@
         var bands = 20;
         for (var s = 0; s < count; s++) {
             var start = headDist + perim * s / count;
-            pointAt(start);
+            var styles = getSnakeStyles(styleCache, opts, s, bands, true);
+            contourPointAt(path, focusW, focusH, offsetX, offsetY, start, point);
             var prevX = point.x, prevY = point.y;
             var activeBand = -1;
             for (var i = 0; i < segments; i++) {
@@ -2077,12 +2207,14 @@
                     (i * step + tailDist) * 0.5 / len);
                 var band = Math.min(bands - 1,
                     Math.floor(frac * bands));
-                pointAt(start - tailDist);
+                contourPointAt(path, focusW, focusH, offsetX, offsetY,
+                    start - tailDist, point);
                 if (band !== activeBand) {
                     if (activeBand >= 0) ctx.stroke();
                     var bandFrac = (band + 0.5) / bands;
-                    ctx.strokeStyle = snakeBandStyle(opts, s,
-                        bandFrac, headDist, 1 - bandFrac * 0.86);
+                    ctx.strokeStyle = styles ? styles[band] :
+                        snakeBandStyle(opts, s, bandFrac, headDist,
+                            1 - bandFrac * 0.86);
                     ctx.beginPath();
                     ctx.moveTo(prevX, prevY);
                     activeBand = band;
@@ -2111,11 +2243,17 @@
         this._contourKey = null;
         this._contourPath = null;
         this._contourPad = 0;
+        this._snakeStyleCache = [];
+        this._optsDirty = true;
+        this._lastRedrawHead = -1;
+        this._glideX = 0;
+        this._glideY = 0;
         this.visible = false;
     };
     Sprite_DoctrineRectSnake.prototype.setOptions = function(opts) {
         var o = this._opts;
         for (var k in opts) o[k] = opts[k];
+        this._optsDirty = true;
     };
     Sprite_DoctrineRectSnake.prototype.setColors = function(head, tail) {
         // C4: settled same-value writes skip opts churn.
@@ -2125,12 +2263,14 @@
         this._opts.headRgb = head; this._opts.tailRgb = tail;
         delete this._opts.snakeColors;
         delete this._opts.rainbow;
+        this._optsDirty = true;
     };
     Sprite_DoctrineRectSnake.prototype.setSnakeColors = function(colors) {
         if (this._opts.snakeColors === colors &&
                 !this._opts.rainbow) return;
         this._opts.snakeColors = colors;
         delete this._opts.rainbow;
+        this._optsDirty = true;
     };
     Sprite_DoctrineRectSnake.prototype.setRainbow = function(enabled) {
         var next = !!enabled;
@@ -2138,6 +2278,7 @@
                 (!next || !this._opts.snakeColors)) return;
         this._opts.rainbow = next;
         if (enabled) delete this._opts.snakeColors;
+        this._optsDirty = true;
     };
     Sprite_DoctrineRectSnake.prototype.setColor = function(name) {
         if (this._opts.color === name && !this._opts.headRgb &&
@@ -2146,12 +2287,22 @@
         this._opts.color = name;
         delete this._opts.headRgb; delete this._opts.tailRgb;
         delete this._opts.snakeColors; delete this._opts.rainbow;
+        this._optsDirty = true;
     };
     Sprite_DoctrineRectSnake.prototype.setSize = function(thickness, length) {
-        if (thickness) this._opts.thickness = thickness;
-        if (length) this._opts.length = length;
+        if (thickness && this._opts.thickness !== thickness) {
+            this._opts.thickness = thickness;
+            this._optsDirty = true;
+        }
+        if (length && this._opts.length !== length) {
+            this._opts.length = length;
+            this._optsDirty = true;
+        }
     };
-    Sprite_DoctrineRectSnake.prototype.resetTrail = function() { this._headDist = 0; };
+    Sprite_DoctrineRectSnake.prototype.resetTrail = function() {
+        this._headDist = 0;
+        this._lastRedrawHead = -1;
+    };
     // Place over rect (x,y,w,h) in parent space; pad expands outward.
     // Optional target is the focused display object: its largest
     // visible alpha body becomes the snake path and focus changes snap.
@@ -2182,14 +2333,20 @@
             this._contourPad = contourPad;
         }
         if (snap || target || !this.visible) {
-            var snapX = tx - contourPad, snapY = ty - contourPad;
+            var snapX = Math.round(tx - contourPad);
+            var snapY = Math.round(ty - contourPad);
+            this._glideX = snapX; this._glideY = snapY;
             if (this.x !== snapX) this.x = snapX;
             if (this.y !== snapY) this.y = snapY;
             if (this._rectW !== tw) this._rectW = tw;
             if (this._rectH !== th) this._rectH = th;
         } else {
-            this.x += (tx - contourPad - this.x) * this._glide;
-            this.y += (ty - contourPad - this.y) * this._glide;
+            this._glideX += (tx - contourPad - this._glideX) * this._glide;
+            this._glideY += (ty - contourPad - this._glideY) * this._glide;
+            var gx = Math.round(this._glideX);
+            var gy = Math.round(this._glideY);
+            if (this.x !== gx) this.x = gx;
+            if (this.y !== gy) this.y = gy;
             this._rectW += (tw - this._rectW) * this._glide;
             this._rectH += (th - this._rectH) * this._glide;
         }
@@ -2207,6 +2364,7 @@
         this._contourHash = null;
         this._contourPath = null;
         this._contourPad = 0;
+        this._lastRedrawHead = -1;
         releaseRectSnakeBitmap(this);
     };
     Sprite_DoctrineRectSnake.prototype.destroy = function(options) {
@@ -2221,22 +2379,42 @@
         var bh = Math.max(12, Math.round(this._rectH + contourPad * 2));
         var bmp = acquireRectSnakeBitmap(this, bw, bh);
         if (this.bitmap !== bmp) this.bitmap = bmp;
-        bmp.clear();
         var speed = this._opts.speed != null ? this._opts.speed : CFG.snakeSpeed;
         var thick = Math.max(1, Math.round(this._opts.thickness || CFG.snakeThickness));
         var perim = this._contourPath ? this._contourPath.perimeter :
             2 * (bw + bh) - 4 * thick;
         this._headDist = (this._headDist + speed) % Math.max(1, perim);
+        // C3/C4: skip clear/redraw/upload when the stamped integer
+        // head position and all visual inputs are unchanged.
+        var drawHead = Math.floor(this._headDist);
+        if (!this._optsDirty &&
+                this._lastRedrawHead === drawHead &&
+                this._lastRedrawBmp === bmp &&
+                this._lastRedrawPath === this._contourPath &&
+                this._lastRedrawThick === thick &&
+                this._lastRedrawFocusW === this._focusW &&
+                this._lastRedrawFocusH === this._focusH) {
+            return;
+        }
+        bmp.clear();
         if (this._contourPath) {
             drawContourSnake(bmp._context, this._contourPath,
                 this._focusW, this._focusH,
                 contourPad + (this._opts.pad || 0),
                 contourPad + (this._opts.pad || 0),
-                this._headDist, this._opts);
+                this._headDist, this._opts, this._snakeStyleCache);
         } else {
-            drawRectSnake(bmp._context, bw, bh, this._headDist, this._opts);
+            drawRectSnake(bmp._context, bw, bh, this._headDist,
+                this._opts, this._snakeStyleCache);
         }
         bmp._setDirty();
+        this._optsDirty = false;
+        this._lastRedrawHead = drawHead;
+        this._lastRedrawBmp = bmp;
+        this._lastRedrawPath = this._contourPath;
+        this._lastRedrawThick = thick;
+        this._lastRedrawFocusW = this._focusW;
+        this._lastRedrawFocusH = this._focusH;
     };
     Sprite_DoctrineRectSnake.prototype.update = function() {
         updateForeignChildren(this);
@@ -2284,23 +2462,26 @@
         }
     };
 
+    Sprite_BattlerEdgeSnake.prototype.destroy = function(options) {
+        if (this._bitmapCache) {
+            for (var k in this._bitmapCache) {
+                if (Object.prototype.hasOwnProperty.call(this._bitmapCache, k)) {
+                    disposeOwnedBitmap(this._bitmapCache[k]);
+                }
+            }
+            this._bitmapCache = null;
+        }
+        this._bitmapCacheOrder = [];
+        this.bitmap = null;
+        if (Sprite.prototype.destroy) {
+            return Sprite.prototype.destroy.call(this, options);
+        }
+    };
+
     Sprite_BattlerEdgeSnake.prototype._isSubmenuOpen = function() {
         var scene = SceneManager && SceneManager._scene;
         var sub = scene && scene._subMenuWindow;
         return !!(sub && sub.visible && (!sub.isOpen || sub.isOpen()));
-    };
-
-    Sprite_BattlerEdgeSnake.prototype._frameRect = function(battlerSprite) {
-        if (battlerSprite && battlerSprite._frame &&
-            battlerSprite._frame.width > 0 && battlerSprite._frame.height > 0) {
-            var f = battlerSprite._frame;
-            return { x: f.x, y: f.y, width: f.width, height: f.height };
-        }
-        if (battlerSprite && battlerSprite.bitmap && battlerSprite.bitmap.isReady() &&
-            battlerSprite.bitmap.width > 0 && battlerSprite.bitmap.height > 0) {
-            return { x: 0, y: 0, width: battlerSprite.bitmap.width, height: battlerSprite.bitmap.height };
-        }
-        return { x: 0, y: 0, width: 48, height: 48 };
     };
 
     Sprite_BattlerEdgeSnake.prototype._ensureBoxSize =
@@ -2365,9 +2546,13 @@
             data = bmp._context.getImageData(Math.floor(frameX), Math.floor(frameY), fw, fh).data;
         } catch (e) { return null; }
         var W = fw + 2, H = fh + 2; // transparent padding border
-        var mask = new Array(W * H);
+        var total = W * H;
+        if (!this._traceMaskScratch || this._traceMaskScratch.length < total) {
+            this._traceMaskScratch = new Uint8Array(total);
+        }
+        var mask = this._traceMaskScratch;
         var i, x, y;
-        for (i = 0; i < W * H; i++) mask[i] = 0;
+        for (i = 0; i < total; i++) mask[i] = 0;
         for (y = 0; y < fh; y++) {
             for (x = 0; x < fw; x++) {
                 if (data[(y * fw + x) * 4 + 3] > 16) mask[(y + 1) * W + (x + 1)] = 1;
@@ -2569,12 +2754,11 @@
 
     Sprite_BattlerEdgeSnake.prototype.updateSnake = function(battlerSprite, active, showDuringSubmenu) {
         if ((!showDuringSubmenu && this._isSubmenuOpen()) || !active || !battlerSprite || !battlerSprite.visible || battlerSprite.opacity <= 0) {
-            this.visible = false;
+            if (this.visible) this.visible = false;
             this._snakeDrawnHead = -1;
             return;
         }
-        // Scalar frame read (no _frameRect object per frame, C1);
-        // same fallback chain as _frameRect.
+        // Scalar frame read (no object alloc per frame, C1).
         var frameX = 0, frameY = 0, frameW = 48, frameH = 48;
         var bf = battlerSprite._frame;
         if (bf && bf.width > 0 && bf.height > 0) {
@@ -2700,23 +2884,36 @@
         this._flickerFrame = 0;
         this._contourKey = null;
         this._contourPath = null;
+        this._singleEntry = { x: 0, y: 0, w: 0, h: 0, target: null };
+        this._singleEntryArr = [this._singleEntry];
+        this._preparedScratch = [];
         this.visible = false;
     };
     Sprite_DoctrineNeonHighlight.prototype.setColor = function(color) {
         if (this._opts.color === color) return;
         this._opts.color = color;
         this._signature = null;
+        this._lastSinglePath = undefined;
     };
     Sprite_DoctrineNeonHighlight.prototype.hide = function() {
-        this.visible = false;
+        if (this.visible) this.visible = false;
         this._signature = null;
         this._rectCacheW = null;
+        this._lastSinglePath = undefined;
+    };
+    Sprite_DoctrineNeonHighlight.prototype.destroy = function(options) {
+        disposeOwnedBitmap(this.bitmap);
+        this.bitmap = null;
+        if (Sprite.prototype.destroy) {
+            return Sprite.prototype.destroy.call(this, options);
+        }
     };
     Sprite_DoctrineNeonHighlight.prototype.showRect =
             function(x, y, w, h, target) {
         // C3: targetless rect with unchanged geometry/colors is
         // already rendered; skip entry alloc + bitmap redraw.
-        // Target contours keep the hash-validated path.
+        // Target contours reuse a scratch entry and early-exit
+        // when the cached contour path and geometry match.
         if (!target && this.visible && this.bitmap &&
                 this._rectCacheX === x && this._rectCacheY === y &&
                 this._rectCacheW === w && this._rectCacheH === h &&
@@ -2730,8 +2927,9 @@
         this._rectCacheColor = this._opts.color;
         this._rectCacheCore = this._opts.coreColor;
         this._rectCacheThick = this._opts.thickness;
-        this.showTargets([{ x: x, y: y, w: w, h: h, target: target }],
-            null);
+        var se = this._singleEntry;
+        se.x = x; se.y = y; se.w = w; se.h = h; se.target = target || null;
+        this.showTargets(this._singleEntryArr, null);
     };
     Sprite_DoctrineNeonHighlight.prototype._traceEntry =
             function(ctx, entry, originX, originY) {
@@ -2783,17 +2981,22 @@
         var pad = 5;
         var minX = Infinity, minY = Infinity;
         var maxX = -Infinity, maxY = -Infinity;
-        var prepared = [];
+        var prepared = this._preparedScratch;
+        prepared.length = 0;
         for (var i = 0; i < entries.length; i++) {
             var e = entries[i];
             if (!e || !(e.w > 0) || !(e.h > 0)) continue;
-            var item = {
-                x: e.x, y: e.y, w: e.w, h: e.h,
-                points: e.points || null,
-                path: e.target ? getMenuContour(this, e.target,
-                    Math.max(12, Math.round(e.w)),
-                    Math.max(12, Math.round(e.h))) : null
-            };
+            var path = e.target ? getMenuContour(this, e.target,
+                Math.max(12, Math.round(e.w)),
+                Math.max(12, Math.round(e.h))) : null;
+            var item = prepared[prepared.length];
+            if (!item) {
+                item = { x: e.x, y: e.y, w: e.w, h: e.h,
+                    points: e.points || null, path: path };
+            } else {
+                item.x = e.x; item.y = e.y; item.w = e.w; item.h = e.h;
+                item.points = e.points || null; item.path = path;
+            }
             prepared.push(item);
             minX = Math.min(minX, e.x);
             minY = Math.min(minY, e.y);
@@ -2803,6 +3006,30 @@
         if (!prepared.length) {
             this.hide();
             return;
+        }
+        // C3: single-target contour fast-exit when cached path,
+        // geometry, and style are unchanged (signature == null).
+        if (prepared.length === 1 && !prepared[0].points) {
+            var s0 = prepared[0];
+            if (this.visible && this.bitmap &&
+                    this._lastSinglePath === s0.path &&
+                    this._lastSingleX === s0.x &&
+                    this._lastSingleY === s0.y &&
+                    this._lastSingleW === s0.w &&
+                    this._lastSingleH === s0.h &&
+                    this._lastSingleColor === this._opts.color &&
+                    this._lastSingleCore === this._opts.coreColor &&
+                    this._lastSingleThick === this._opts.thickness) {
+                return;
+            }
+            this._lastSinglePath = s0.path;
+            this._lastSingleX = s0.x; this._lastSingleY = s0.y;
+            this._lastSingleW = s0.w; this._lastSingleH = s0.h;
+            this._lastSingleColor = this._opts.color;
+            this._lastSingleCore = this._opts.coreColor;
+            this._lastSingleThick = this._opts.thickness;
+        } else {
+            this._lastSinglePath = undefined;
         }
         var bw = Math.max(1, Math.ceil(maxX - minX) + pad * 2);
         var bh = Math.max(1, Math.ceil(maxY - minY) + pad * 2);
@@ -2891,6 +3118,13 @@
         this._hoverFrames = 0;
     };
     Sprite_DoctrineTooltip.prototype.reset = Sprite_DoctrineTooltip.prototype.hide;
+    Sprite_DoctrineTooltip.prototype.destroy = function(options) {
+        disposeOwnedBitmap(this.bitmap);
+        this.bitmap = null;
+        if (Sprite.prototype.destroy) {
+            return Sprite.prototype.destroy.call(this, options);
+        }
+    };
     // Call each frame with hovered key+text (null key hides). Returns visible.
     Sprite_DoctrineTooltip.prototype.updateHover = function(key, str, px, py) {
         if (key == null || !str) { this.hide(); return false; }
@@ -2970,14 +3204,14 @@
             var bmp = this.bitmap, ctx = bmp._context;
             bmp.clear();
             ctx.save();
-            ctx.fillStyle = 'rgba(38,43,70,0.94)';
+            ctx.fillStyle = 'rgba(38,43,68,0.94)';
             ctx.fillRect(0, 0, boxW, boxH);
-            ctx.strokeStyle = this._opts.border || '#f7b643';
+            ctx.strokeStyle = this._opts.border || PALETTE.yellow;
             ctx.lineWidth = 1;
             ctx.strokeRect(0.5, 0.5, boxW - 1, boxH - 1);
             ctx.restore();
             bmp.fontSize = fontSize;
-            bmp.textColor = this._opts.color || '#f4f4f4';
+            bmp.textColor = this._opts.color || PALETTE.white;
             bmp.outlineColor = 'rgba(38,43,68,0.92)';
             bmp.outlineWidth = 2;
             for (var di = 0; di < lines.length; di++) {
@@ -3005,23 +3239,45 @@
     Sprite_DoctrineDim.prototype.initialize = function(opts) {
         Sprite.prototype.initialize.call(this);
         opts = opts || {};
-        this.bitmap = gauge.solid(opts.color || '#262b44');
+        this.bitmap = gauge.solid(opts.color || PALETTE.ink);
         this.scale.x = Graphics.width;
         this.scale.y = Graphics.height;
         this.opacity = opts.opacity != null ? opts.opacity : 0;
+        this._startOpacity = this.opacity;
         this._targetOpacity = this.opacity;
-        this._fadeSpeed = opts.fadeSpeed || 14;
+        this._fadeDuration = opts.duration != null ?
+            Math.max(1, Math.round(opts.duration)) : CFG.standard;
+        this._fadeFrame = this._fadeDuration;
     };
     Sprite_DoctrineDim.prototype.setTarget = function(opacity, instant) {
-        this._targetOpacity = clamp(Math.round(opacity), 0, 255);
-        if (instant) this.opacity = this._targetOpacity;
+        var next = clamp(Math.round(opacity), 0, 255);
+        if (instant) {
+            this._startOpacity = next;
+            this._targetOpacity = next;
+            this._fadeFrame = this._fadeDuration;
+            if (this.opacity !== next) this.opacity = next;
+            var ivis = next > 0;
+            if (this.visible !== ivis) this.visible = ivis;
+            return;
+        }
+        if (this._targetOpacity !== next) {
+            this._startOpacity = this.opacity;
+            this._targetOpacity = next;
+            this._fadeFrame = 0;
+        }
     };
     Sprite_DoctrineDim.prototype.update = function() {
         updateForeignChildren(this);
         if (this.opacity !== this._targetOpacity) {
-            var d = this._targetOpacity - this.opacity;
-            var step = clamp(d, -this._fadeSpeed, this._fadeSpeed);
-            this.opacity += step;
+            this._fadeFrame++;
+            var t = clamp01(this._fadeFrame / this._fadeDuration);
+            // S1/S20: ease-out on fade in, ease-in on fade out.
+            var eased = this._targetOpacity > this._startOpacity ?
+                motion.easeOutCubic(t) : motion.easeInCubic(t);
+            var next = t >= 1 ? this._targetOpacity :
+                Math.round(this._startOpacity +
+                    (this._targetOpacity - this._startOpacity) * eased);
+            if (this.opacity !== next) this.opacity = next;
         }
         var vis = this.opacity > 0;
         if (this.visible !== vis) this.visible = vis;
@@ -3034,7 +3290,7 @@
     // ---- sparkle factory ----
     var sparkle = {
         bitmap: function(size, color) {
-            return diamond.bitmap(size || 12, color || '#fbdca5', true, 'rgba(38,43,68,0)');
+            return diamond.bitmap(size || 12, color || PALETTE.yellow, true, 'rgba(38,43,68,0)');
         },
         create: function(opts) {
             opts = opts || {};
@@ -3047,8 +3303,10 @@
                 this._sparklePhase += this._sparkleSpeed;
                 var wave = Math.sin(this._sparklePhase);
                 var s = 0.7 + 0.3 * wave;
-                this.scale.x = s; this.scale.y = s;
-                this.opacity = Math.round(150 + 105 * wave);
+                if (this.scale.x !== s) this.scale.x = s;
+                if (this.scale.y !== s) this.scale.y = s;
+                var op = Math.round(150 + 105 * wave);
+                if (this.opacity !== op) this.opacity = op;
             };
             return spr;
         }
@@ -3078,21 +3336,33 @@
         opts = opts || {};
         this._opts = opts;
         this._label = opts.label || '';
-        this._baseX = 0; this._baseY = 0;
+        this._baseX = 0; this._baseY = 0; this._posY = 0;
         this._hovered = false; this._pressed = false; this._enabled = true;
         this._pressFrames = 0;
+        this._destroyed = false;
         // S22: canonical sheet by default; opts.sheet === null opts out.
         this._sheet = opts.sheet === null ? null :
             loadSkin(opts.dir || BTN_DIR, opts.sheet || BTN_SHEET);
         if (this._sheet && this._sheet.addLoadListener) {
             var self = this;
-            this._sheet.addLoadListener(function() { self._redraw(); });
+            this._sheet.addLoadListener(function() {
+                if (!self._destroyed) self._redraw();
+            });
         }
         this._redraw();
     };
+    Sprite_DoctrineButton.prototype.destroy = function(options) {
+        this._destroyed = true;
+        disposeOwnedBitmap(this.bitmap);
+        this.bitmap = null;
+        if (Sprite.prototype.destroy) {
+            return Sprite.prototype.destroy.call(this, options);
+        }
+    };
     Sprite_DoctrineButton.prototype.setBasePos = function(x, y) {
-        this._baseX = x; this._baseY = y;
-        this.x = x; this.y = y;
+        this._baseX = x; this._baseY = y; this._posY = y;
+        if (this.x !== x) this.x = x;
+        if (this.y !== y) this.y = y;
     };
     Sprite_DoctrineButton.prototype.setLabel = function(label) {
         if (this._label === label && this.bitmap) return;
@@ -3104,6 +3374,7 @@
         this._enabled = next;
         this._enabledApplied = true;
         state.apply(this, next ? 'normal' : 'disabled');
+        state.setTone(this, (this._hovered && next) ? 13 : 0);
     };
     Sprite_DoctrineButton.prototype._redraw = function() {
         var o = this._opts;
@@ -3128,7 +3399,7 @@
             ctx.save();
             ctx.fillStyle = 'rgba(41,54,111,0.95)';
             ctx.fillRect(0, 0, w, h);
-            ctx.strokeStyle = 'rgba(222,228,248,0.8)';
+            ctx.strokeStyle = 'rgba(244,244,244,0.8)';
             ctx.lineWidth = 2;
             ctx.strokeRect(1, 1, w - 2, h - 2);
             ctx.restore();
@@ -3151,8 +3422,12 @@
         bmp._setDirty();
     };
     Sprite_DoctrineButton.prototype.setHovered = function(hovered) {
-        if (hovered && !this._hovered && this._enabled) audio.hover();
-        this._hovered = !!hovered;
+        var next = !!hovered;
+        if (next && !this._hovered && this._enabled) audio.hover();
+        if (this._hovered !== next) {
+            this._hovered = next;
+            state.setTone(this, (next && this._enabled) ? 13 : 0);
+        }
     };
     Sprite_DoctrineButton.prototype.press = function() {
         if (!this._enabled) { audio.buzzer(); return; }
@@ -3170,10 +3445,13 @@
         } else if (this._hovered && this._enabled) {
             targetY -= CFG.hoverLift;
         }
-        if (this.y !== targetY) {
-            this.y += (targetY - this.y) * 0.5;
-            if (Math.abs(targetY - this.y) < 0.5) this.y = targetY;
+        if (this._posY !== targetY) {
+            this._posY += (targetY - this._posY) * 0.5;
+            if (Math.abs(targetY - this._posY) < 0.5) this._posY = targetY;
         }
+        // S13: snap rendered y to whole pixels while keeping smooth lerp state.
+        var ry = Math.round(this._posY);
+        if (this.y !== ry) this.y = ry;
         if (this.x !== this._baseX) this.x = this._baseX;
     };
     var button = {
@@ -3198,8 +3476,8 @@
         // centered on it so filled cells align with grid slots and
         // hover scale/lift pivot on the cell center.
         this._plate = new Sprite(skin.fallbackRect(this._size, this._size,
-            opts.plateFill || 'rgba(40,50,96,0.95)',
-            opts.plateStroke || 'rgba(191,203,239,0.65)'));
+            opts.plateFill || 'rgba(41,54,111,0.95)',
+            opts.plateStroke || 'rgba(148,176,194,0.65)'));
         this._plate.x = -this._size / 2;
         this._plate.y = -this._size / 2;
         this._plate._doctrineOwned = true;
@@ -3240,7 +3518,7 @@
         bmp.clear();
         if (qty != null && qty !== '') {
             bmp.fontSize = 11;
-            bmp.textColor = '#f7b643';
+            bmp.textColor = PALETTE.yellow;
             bmp.outlineColor = 'rgba(38,43,68,0.92)';
             bmp.outlineWidth = 3;
             bmp.drawText(String(qty), 2, 0, this._size - 4, 13, 'left');
@@ -3248,28 +3526,32 @@
         bmp._setDirty();
     };
     Sprite_DoctrineIconCell.prototype.setHovered = function(hovered) {
-        this._hovered = !!hovered;
+        var next = !!hovered;
+        // S9: pair hover visual feedback with audio (opt out via silent:true).
+        if (next && !this._hovered && !this._opts.silent) audio.hover();
+        if (this._hovered !== next) {
+            this._hovered = next;
+            // S7: +5% brightness tone alongside hover lift.
+            var tone = next ? 13 : 0;
+            state.setTone(this._plate, tone);
+            state.setTone(this._icon, tone);
+        }
     };
     Sprite_DoctrineIconCell.prototype.update = function() {
         updateForeignChildren(this);
         var target = this._hovered ? 1 : 0;
+        var targetY = this._baseY - target * CFG.hoverLift;
         // C3: settled hover state writes nothing (many cells).
-        // External scale/y changes break the equality and are
-        // re-asserted below, matching prior behavior.
-        var settledScale = 1 + target * 0.14;
-        if (this._hoverT === target &&
-                this.scale.x === settledScale &&
-                this.scale.y === settledScale &&
-                this.y === this._baseY - target * 4) {
+        // S13/S23: native integer scale (no settled 1.14 fractional zoom).
+        if (this._hoverT === target && this.y === Math.round(targetY)) {
             return;
         }
         this._hoverT += (target - this._hoverT) * 0.35;
-        if (Math.abs(target - this._hoverT) < 0.001) {
+        if (Math.abs(target - this._hoverT) < 0.01) {
             this._hoverT = target;
         }
-        var s = 1 + this._hoverT * 0.14;
-        this.scale.x = s; this.scale.y = s;
-        this.y = this._baseY - this._hoverT * 4;
+        var ry = Math.round(this._baseY - this._hoverT * CFG.hoverLift);
+        if (this.y !== ry) this.y = ry;
     };
     // Empty-slot grid: 1px cell outlines (+ faint recessed fill) for a
     // cols x rows block, drawn under filled cells so every slot reads
@@ -3602,7 +3884,7 @@
 
 
     window.DoctrineCore = {
-        version: '1.0.1',
+        version: '1.0.2',
         config: CFG,
         colors: COLORS,
         palette: PALETTE,

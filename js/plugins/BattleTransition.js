@@ -215,6 +215,28 @@
     var flashBitmapCache = null;
     var bossFlashBitmapCache = null;
     var bossRuneBitmapCache = null;
+    var _prewarmState = 0; // 0=idle, 1=scheduled, 2=done
+
+    function schedulePrewarm() {
+        if (_prewarmState !== 0 || typeof setTimeout !== 'function') return;
+        _prewarmState = 1;
+        // Stagger cold bitmap builds across idle map ticks so
+        // launchBattle frame 0 never pays for radial gradients
+        // or the 18 boss rune glyphs.
+        var steps = [
+            function() { if (!pendingTransition) flashBitmap(false); },
+            function() { if (!pendingTransition) flashBitmap(true); },
+            function() { if (!pendingTransition) bossRuneBitmaps(); }
+        ];
+        var idx = 0;
+        function next() {
+            if (pendingTransition) { _prewarmState = 0; return; }
+            if (idx >= steps.length) { _prewarmState = 2; return; }
+            steps[idx++]();
+            setTimeout(next, 16);
+        }
+        setTimeout(next, 150);
+    }
 
     function clamp(value, min, max) {
         return Math.max(min, Math.min(max, value));
@@ -338,6 +360,11 @@
 
     function makeStars(boss) {
         var stars = [];
+        var colorCount = (boss ? BOSS_STAR_COLORS : STAR_COLORS).length;
+        var buckets = [];
+        for (var bc = 0; bc < colorCount; bc++) {
+            buckets.push([[], [], []]);
+        }
         for (var i = 0; i < STAR_COUNT; i++) {
             var weights = boss ? BOSS_STAR_COLOR_WEIGHTS : STAR_COLOR_WEIGHTS;
             var roll = Math.random();
@@ -348,15 +375,24 @@
                     break;
                 }
             }
-            stars.push({
-                angle: Math.random() * Math.PI * 2,
+            var angle = Math.random() * Math.PI * 2;
+            var depth = 0.35 + Math.random() * 0.65;
+            var bucket = Math.min(2, Math.floor(depth * 3));
+            var star = {
+                angle: angle,
+                cosA: Math.cos(angle),
+                sinA: Math.sin(angle),
                 phase: 0.04 + Math.random() * 0.96,
                 speed: 0.55 + Math.random() * 0.95,
-                depth: 0.35 + Math.random() * 0.65,
+                depth: depth,
+                bucket: bucket,
                 bend: (Math.random() - 0.5) * 10,
                 colorIndex: colorIndex
-            });
+            };
+            stars.push(star);
+            buckets[colorIndex][bucket].push(star);
         }
+        stars._buckets = buckets;
         return stars;
     }
 
@@ -545,7 +581,13 @@
         container.addChild(target);
         container._targetSprite = target;
 
+        // C4: draw full-screen navy/white rects once; animate alpha/visible only.
         var navy = new PIXI.Graphics();
+        navy.beginFill(NAVY, 1);
+        navy.drawRect(0, 0, transition.width, transition.height);
+        navy.endFill();
+        navy.alpha = 0;
+        navy.visible = false;
         container.addChild(navy);
         container._navyGraphics = navy;
 
@@ -553,12 +595,19 @@
         // stars and runes. Streak alpha is coupled inversely to
         // white alpha during settle and stays zero in reveal.
         var white = new PIXI.Graphics();
+        white.beginFill(0xf4f4f4, 1);
+        white.drawRect(0, 0, transition.width, transition.height);
+        white.endFill();
+        white.alpha = 0;
+        white.visible = false;
         container.addChild(white);
         container._whiteGraphics = white;
 
         var stars = new PIXI.Graphics();
         container.addChild(stars);
         container._starGraphics = stars;
+        container._starsDrawn = false;
+        container._runesHidden = true;
 
         container._runeSprites = [];
         if (transition.boss) {
@@ -595,24 +644,28 @@
 
     function drawStars(transition, display, length, alpha) {
         var gfx = display._starGraphics;
+        if (alpha <= 0.003 || length <= 0) {
+            if (display._starsDrawn) {
+                gfx.clear();
+                display._starsDrawn = false;
+            }
+            return;
+        }
         gfx.clear();
-        if (alpha <= 0.003 || length <= 0) return;
+        display._starsDrawn = true;
         var cx = transition.centerX;
         var cy = transition.centerY;
         var maxRadius = transition.maxRadius;
         var clock = transition.starClock;
-        // Batch by color, then width bucket, so lineStyle state
-        // changes stay bounded regardless of star count.
+        var buckets = transition.stars._buckets;
+        // C1: pre-bucketed by (color, width) — visits each star once.
         for (var c = 0; c < transition.starColors.length; c++) {
             for (var bucket = 0; bucket < 3; bucket++) {
-                var width = bucket + 1;
-                var started = false;
-                for (var i = 0; i < transition.stars.length; i++) {
-                    var star = transition.stars[i];
-                    if (star.colorIndex !== c) continue;
-                    if (Math.min(2, Math.floor(star.depth * 3)) !== bucket) {
-                        continue;
-                    }
+                var list = buckets[c][bucket];
+                if (!list || !list.length) continue;
+                gfx.lineStyle(bucket + 1, transition.starColors[c], alpha);
+                for (var i = 0; i < list.length; i++) {
+                    var star = list[i];
                     var phase = star.phase + clock * star.speed;
                     phase = phase - Math.floor(phase);
                     var radius = 12 + phase * (maxRadius - 12);
@@ -620,39 +673,36 @@
                         (0.35 + phase * 0.85);
                     var tailRadius = Math.max(4, radius - streak);
                     var midRadius = (radius + tailRadius) * 0.5;
-                    var headAngle = star.angle;
-                    var tailAngle = star.angle;
-                    var midAngle = star.angle;
+                    var headX, headY, tailX, tailY, midCos, midSin;
                     if (transition.boss) {
-                        // Head, midpoint, and tail sit at successive
-                        // angles along one spiral, so the streak
-                        // itself curves around the center instead
-                        // of pointing purely radially.
                         var tailPhase = clamp(
                             (tailRadius - 12) / (maxRadius - 12), 0, 1
                         );
                         var midPhase = clamp(
                             (midRadius - 12) / (maxRadius - 12), 0, 1
                         );
-                        headAngle += phase * BOSS_SPIRAL_SWEEP;
-                        tailAngle += tailPhase * BOSS_SPIRAL_SWEEP;
-                        midAngle += midPhase * BOSS_SPIRAL_SWEEP;
+                        var headAngle = star.angle + phase * BOSS_SPIRAL_SWEEP;
+                        var tailAngle = star.angle + tailPhase * BOSS_SPIRAL_SWEEP;
+                        var midAngle = star.angle + midPhase * BOSS_SPIRAL_SWEEP;
+                        headX = cx + Math.cos(headAngle) * radius;
+                        headY = cy + Math.sin(headAngle) * radius;
+                        tailX = cx + Math.cos(tailAngle) * tailRadius;
+                        tailY = cy + Math.sin(tailAngle) * tailRadius;
+                        midCos = Math.cos(midAngle);
+                        midSin = Math.sin(midAngle);
+                    } else {
+                        midCos = star.cosA;
+                        midSin = star.sinA;
+                        headX = cx + midCos * radius;
+                        headY = cy + midSin * radius;
+                        tailX = cx + midCos * tailRadius;
+                        tailY = cy + midSin * tailRadius;
                     }
-                    var headX = cx + Math.cos(headAngle) * radius;
-                    var headY = cy + Math.sin(headAngle) * radius;
-                    var tailX = cx + Math.cos(tailAngle) * tailRadius;
-                    var tailY = cy + Math.sin(tailAngle) * tailRadius;
                     // Quadratic Bezier span (A26): control point
                     // bowed perpendicular for a soft swirl.
                     var bend = star.bend * (streak / 90);
-                    var midCos = Math.cos(midAngle);
-                    var midSin = Math.sin(midAngle);
                     var controlX = cx + midCos * midRadius - midSin * bend;
                     var controlY = cy + midSin * midRadius + midCos * bend;
-                    if (!started) {
-                        gfx.lineStyle(width, transition.starColors[c], alpha);
-                        started = true;
-                    }
                     gfx.moveTo(tailX, tailY);
                     gfx.quadraticCurveTo(controlX, controlY, headX, headY);
                 }
@@ -663,6 +713,16 @@
 
     function drawRunes(transition, display) {
         var sprites = display._runeSprites || [];
+        if (transition.runeOpacity <= 0) {
+            if (!display._runesHidden) {
+                for (var h = 0; h < sprites.length; h++) {
+                    if (sprites[h].visible) sprites[h].visible = false;
+                }
+                display._runesHidden = true;
+            }
+            return;
+        }
+        display._runesHidden = false;
         for (var i = 0; i < sprites.length; i++) {
             var sprite = sprites[i];
             var angle = transition.runeAngle +
@@ -674,12 +734,14 @@
             sprite.y = transition.centerY +
                 sin * transition.runeRadius * 0.72;
             var scale = transition.runeScale * (0.72 + 0.38 * depth);
-            sprite.scale.x = scale;
-            sprite.scale.y = scale;
-            sprite.opacity = Math.round(
+            if (sprite.scale.x !== scale) sprite.scale.x = scale;
+            if (sprite.scale.y !== scale) sprite.scale.y = scale;
+            var op = Math.round(
                 transition.runeOpacity * (0.45 + 0.55 * depth)
             );
-            sprite.visible = sprite.opacity > 0;
+            if (sprite.opacity !== op) sprite.opacity = op;
+            var vis = op > 0;
+            if (sprite.visible !== vis) sprite.visible = vis;
         }
     }
 
@@ -816,33 +878,30 @@
             }
         }
 
-        source.scale.x = sourceScale;
-        source.scale.y = sourceScale;
-        source.opacity = sourceOpacity;
-        source.visible = sourceOpacity > 0;
+        if (source.scale.x !== sourceScale) source.scale.x = sourceScale;
+        if (source.scale.y !== sourceScale) source.scale.y = sourceScale;
+        if (source.opacity !== sourceOpacity) source.opacity = sourceOpacity;
+        var srcVis = sourceOpacity > 0;
+        if (source.visible !== srcVis) source.visible = srcVis;
 
         if (transition.targetSnapshot &&
                 target.bitmap !== transition.targetSnapshot) {
             target.bitmap = transition.targetSnapshot;
         }
-        target.scale.x = targetScale;
-        target.scale.y = targetScale;
-        target.opacity = targetOpacity;
-        target.visible = targetOpacity > 0 && !!transition.targetSnapshot;
+        if (target.scale.x !== targetScale) target.scale.x = targetScale;
+        if (target.scale.y !== targetScale) target.scale.y = targetScale;
+        if (target.opacity !== targetOpacity) target.opacity = targetOpacity;
+        var tgtVis = targetOpacity > 0 && !!transition.targetSnapshot;
+        if (target.visible !== tgtVis) target.visible = tgtVis;
 
-        navy.clear();
-        if (navyAlpha > 0.003) {
-            navy.beginFill(NAVY, navyAlpha);
-            navy.drawRect(0, 0, transition.width, transition.height);
-            navy.endFill();
-        }
+        // C4: animate alpha/visible only (rects drawn once in makeDisplay).
+        var navyVis = navyAlpha > 0.003;
+        if (navy.visible !== navyVis) navy.visible = navyVis;
+        if (navyVis && navy.alpha !== navyAlpha) navy.alpha = navyAlpha;
 
-        white.clear();
-        if (whiteAlpha > 0.003) {
-            white.beginFill(0xf4f4f4, whiteAlpha);
-            white.drawRect(0, 0, transition.width, transition.height);
-            white.endFill();
-        }
+        var whiteVis = whiteAlpha > 0.003;
+        if (white.visible !== whiteVis) white.visible = whiteVis;
+        if (whiteVis && white.alpha !== whiteAlpha) white.alpha = whiteAlpha;
         transition.currentWhiteAlpha = whiteAlpha;
 
         transition.currentStarLength = starLength;
@@ -860,10 +919,18 @@
         drawStars(transition, display, starLength, starAlpha);
         if (transition.boss) drawRunes(transition, display);
 
-        flash.opacity = flashOpacity;
-        flash.scale.x = flashScale;
-        flash.scale.y = flashScale;
-        flash.visible = flashOpacity > 0;
+        if (flash.opacity !== flashOpacity) flash.opacity = flashOpacity;
+        if (flash.scale.x !== flashScale) flash.scale.x = flashScale;
+        if (flash.scale.y !== flashScale) flash.scale.y = flashScale;
+        var flashVis = flashOpacity > 0;
+        if (flash.visible !== flashVis) flash.visible = flashVis;
+    }
+
+    function disposeSnapshot(bmp) {
+        if (bmp && bmp._baseTexture &&
+                typeof bmp._baseTexture.destroy === 'function') {
+            bmp._baseTexture.destroy();
+        }
     }
 
     function attachTransitionOverlay(scene, transition) {
@@ -881,13 +948,20 @@
     }
 
     function clearTransition(scene) {
+        var tr = (scene && scene._battleTransition) || pendingTransition;
         if (scene && scene._battleTransitionOverlay) {
-            if (scene._battleTransitionOverlay.parent) {
-                scene._battleTransitionOverlay.parent.removeChild(
-                    scene._battleTransitionOverlay
-                );
-            }
+            var ov = scene._battleTransitionOverlay;
+            if (ov._sourceSprite) ov._sourceSprite.bitmap = null;
+            if (ov._targetSprite) ov._targetSprite.bitmap = null;
+            if (ov.parent) ov.parent.removeChild(ov);
             scene._battleTransitionOverlay = null;
+        }
+        // C5: release owned Bitmap.snap() GPU textures (~2MB each).
+        if (tr) {
+            disposeSnapshot(tr.sourceSnapshot);
+            disposeSnapshot(tr.targetSnapshot);
+            tr.sourceSnapshot = null;
+            tr.targetSnapshot = null;
         }
         if (scene) scene._battleTransition = null;
         pendingTransition = null;
@@ -1064,7 +1138,11 @@
         pendingTransition = makeTransition(
             'map-to-battle', null, snapshot, bossVariantForBattle()
         );
-        this._encounterEffectDuration = pendingTransition.warpFrames;
+        // Gate Scene_Battle creation behind solid white (whiteAlpha === 1):
+        // warp-in AND the white ramp both finish on Scene_Map before MV
+        // switches into Scene_Battle.
+        this._encounterEffectDuration = pendingTransition.warpFrames +
+            pendingTransition.battleSettleFramesRequired;
         attachTransitionOverlay(this, pendingTransition);
     };
 
@@ -1072,15 +1150,19 @@
         Scene_Map.prototype.updateEncounterEffect;
     Scene_Map.prototype.updateEncounterEffect = function() {
         if (this._battleTransition && this._encounterEffectDuration > 0) {
+            var tr = this._battleTransition;
             this._encounterEffectDuration--;
-            this._battleTransition.frame++;
-            this._battleTransition.warpFrame++;
-            if (this._battleTransition.warpFrame >=
-                    this._battleTransition.warpFrames) {
-                this._battleTransition.phase = 'battle-settle';
+            tr.frame++;
+            if (tr.phase === 'warp-in') {
+                tr.warpFrame++;
+                if (tr.warpFrame >= tr.warpFrames) {
+                    tr.phase = 'battle-settle';
+                }
+            } else if (tr.phase === 'battle-settle') {
+                tr.battleSettleFrame++;
             }
             renderTransition(
-                this._battleTransition,
+                tr,
                 this._battleTransitionOverlay,
                 true
             );
@@ -1112,6 +1194,7 @@
         if (_BT_Scene_Map_start) _BT_Scene_Map_start.call(this);
         if (!pendingTransition ||
                 pendingTransition.direction !== 'battle-to-map') {
+            schedulePrewarm();
             return;
         }
         if (this._fadeSprite) this._fadeSprite.opacity = 0;
@@ -1357,6 +1440,12 @@
     window.BattleTransition = {
         isActive: function() {
             return !!pendingTransition;
+        },
+        prewarm: function() {
+            flashBitmap(false);
+            flashBitmap(true);
+            bossRuneBitmaps();
+            _prewarmState = 2;
         },
         state: function() {
             if (!pendingTransition) return null;

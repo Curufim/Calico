@@ -68,15 +68,15 @@
 
     var PRESETS = {
         cliffstream: {
-            far:  { image: 'cliffstream_far_sky',     depth: 0.25, drift:  0.12 },
+            far:  { image: 'cliffstream_far_sky',     depth: 0.25, drift:  0.12, alphaBand: false },
             back: { image: '',                        depth: 0.45, drift:  0.05 },
-            mid:  { image: 'cliffstream_mid_day',   depth: 0,    drift:  0 },
-            near: { image: 'cliffstream_near_clouds', depth: 1.0,  drift: -0.15 },
+            mid:  { image: 'cliffstream_mid_day',   depth: 0,    drift:  0,    alphaBand: false },
+            near: { image: 'cliffstream_near_clouds', depth: 1.0,  drift: -0.15, alphaBand: false },
         },
         cliffstream_night: {
             far:  { image: '',     depth: 0.25, drift:  0.12 },
             back: { image: '',                        depth: 0.45, drift:  0.05 },
-            mid:  { image: 'cliffstream_mid_night',   depth: 0,    drift:  0 },
+            mid:  { image: 'cliffstream_mid_night',   depth: 0,    drift:  0,    alphaBand: false },
             near: { image: '', depth: 1.0,  drift: -0.15 },
             // Sparse ambient fireflies, mostly across the top sky
             // strip and slightly fewer along the bottom cloud strip.
@@ -207,8 +207,29 @@
         scene._bbFogStarted = true;
     }
 
+    var _prewarmedPresets = Object.create(null);
+
     function loadLayerBitmap(name) {
         return ImageManager.loadBitmap('img/battlebacks/', name, 0, true);
+    }
+
+    // Preload preset layer images during map idle so the first
+    // battle does not wait on disk/decode during BattleTransition.
+    function prewarmPreset(name) {
+        var preset = name ? PRESETS[name] : null;
+        if (!preset || _prewarmedPresets[name]) return;
+        _prewarmedPresets[name] = true;
+        var order = ['far', 'back', 'mid', 'near'];
+        for (var i = 0; i < order.length; i++) {
+            var cfg = preset[order[i]];
+            if (cfg && cfg.image) loadLayerBitmap(cfg.image);
+        }
+    }
+
+    function presetNameForMap() {
+        var note = ($dataMap && $dataMap.note) ? String($dataMap.note) : '';
+        var m = note.match(/<BattleBack:\s*([A-Za-z0-9_-]+)\s*>/i);
+        return m ? m[1] : DEFAULT_PRESET;
     }
 
     // Ambient fireflies belong to the battleback preset, not the
@@ -299,7 +320,8 @@
         var near = scene ? scene._bbNearLayer : null;
         var field = scene ? scene._battleField : null;
         if (!near || !field || !field.children) return;
-        var sprites = scene._battlerSprites || [];
+        var sprites = scene._battlerSprites;
+        if (!sprites) return;
         var rosterStale = scene._bbFlaggedSource !== sprites ||
             !scene._bbFlaggedSprites ||
             scene._bbFlaggedSprites.length !== sprites.length;
@@ -409,15 +431,9 @@
         bmp._bbAlphaBand = band;
         return band;
     }
-    function cropLayerToAlphaBand(layer) {
-        if (layer._bbBandCropped) return;
-        var bmp = layer.bitmap;
-        if (!bmp || !bmp.isReady || !bmp.isReady() ||
-                bmp.width <= 0 || bmp.height <= 0) return;
-        layer._bbBandCropped = true;
-        var band = alphaBandOf(bmp);
+    function applyAlphaBand(layer, bmp, band) {
         if (!band || band.height >= bmp.height) return;
-        if (layer instanceof TilingSprite) {
+        if (layer._bbIsTiling) {
             if (bmp.height !== Graphics.height) return;
             layer.setFrame(0, band.top, bmp.width, band.height);
             layer.move(layer.x, band.top, Graphics.width, band.height);
@@ -425,6 +441,36 @@
             layer.setFrame(0, band.top, bmp.width, band.height);
             layer.y = band.top;
         }
+    }
+    function cropLayerToAlphaBand(layer) {
+        if (layer._bbBandCropped) return;
+        var cfg = layer._bbCfg;
+        // Full-bleed layers skip getImageData completely.
+        if (cfg && cfg.alphaBand === false) {
+            layer._bbBandCropped = true;
+            return;
+        }
+        var bmp = layer.bitmap;
+        if (!bmp || !bmp.isReady || !bmp.isReady() ||
+                bmp.width <= 0 || bmp.height <= 0) return;
+        if (cfg && cfg.alphaBand && typeof cfg.alphaBand === 'object') {
+            layer._bbBandCropped = true;
+            applyAlphaBand(layer, bmp, cfg.alphaBand);
+            return;
+        }
+        // Defer fallback full-screen getImageData behind solid white
+        // while BattleTransition is actively animating streaks.
+        if (window.BattleTransition &&
+                typeof BattleTransition.isActive === 'function' &&
+                BattleTransition.isActive() &&
+                typeof BattleTransition.state === 'function') {
+            var bt = BattleTransition.state();
+            if (bt && bt.phase !== 'reveal' && (bt.whiteAlpha || 0) < 0.999) {
+                return;
+            }
+        }
+        layer._bbBandCropped = true;
+        applyAlphaBand(layer, bmp, alphaBandOf(bmp));
     }
 
     var _BB_createBattleField = Scene_Battle.prototype.createBattleField;
@@ -465,6 +511,7 @@
             }
             spr._bbCfg = cfg;
             spr._bbKey = order[i];
+            spr._bbIsTiling = (spr instanceof TilingSprite);
             if (order[i] === 'near') {
                 // Deferred: inserted above battler sprites once they exist
                 // (createBattlerSprites wrapper / update reassert below).
@@ -538,14 +585,19 @@
         } else {
             // Slow ambient ease (~0.5s settle): focus changes read as
             // parallax, not as the foreground being pushed.
-            this._bbFocusX +=
-                (this._bbFocusTargetX - this._bbFocusX) * 0.035;
+            // C3: snap when settled so sub-pixel drift stops.
+            var diff = this._bbFocusTargetX - this._bbFocusX;
+            if (Math.abs(diff) < 0.001) {
+                this._bbFocusX = this._bbFocusTargetX;
+            } else {
+                this._bbFocusX += diff * 0.035;
+            }
         }
         for (var i = 0; i < this._bbLayers.length; i++) {
             var layer = this._bbLayers[i];
             var cfg = layer._bbCfg;
-            cropLayerToAlphaBand(layer);
-            if (layer instanceof TilingSprite) {
+            if (!layer._bbBandCropped) cropLayerToAlphaBand(layer);
+            if (layer._bbIsTiling) {
                 if (cfg.drift) layer.origin.x += cfg.drift;
                 var layerBmp = layer.bitmap;
                 if (layerBmp && layerBmp.width > 0 &&
@@ -574,11 +626,32 @@
         this._battleFog = null;
         this._bbLayers = null;
         this._bbNearLayer = null;
+        this._bbFocusBattler = null;
+        this._bbFocusSprite = null;
+        this._bbFlaggedSprites = null;
+        this._bbFlaggedSource = null;
         if (_BB_terminate) _BB_terminate.call(this);
     };
 
+    if (typeof Scene_Map !== 'undefined' && Scene_Map.prototype &&
+            typeof Scene_Map.prototype.start === 'function') {
+        var _BB_Scene_Map_start = Scene_Map.prototype.start;
+        Scene_Map.prototype.start = function() {
+            _BB_Scene_Map_start.call(this);
+            var presetName = presetNameForMap();
+            if (presetName && !_prewarmedPresets[presetName]) {
+                if (typeof setTimeout === 'function') {
+                    setTimeout(function() { prewarmPreset(presetName); }, 100);
+                } else {
+                    prewarmPreset(presetName);
+                }
+            }
+        };
+    }
+
     window.BattleBack = {
         presets: PRESETS,
+        prewarmPreset: prewarmPreset,
         currentPresetName: function() {
             var scene = SceneManager._scene;
             return scene ? (scene._battleBackPresetName || '') : '';
