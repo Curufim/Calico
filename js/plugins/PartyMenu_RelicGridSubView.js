@@ -4053,9 +4053,18 @@
     // Scene_PartyMenu Hook
     // ================================================================
     var _PMRG_Scene_PartyMenu_create = Scene_PartyMenu.prototype.create;
+    function makePartyMenu_RelicGridSubViewController(scene) {
+        scene._relicGridSubView = new PartyMenu_RelicGridSubViewController(scene);
+    }
     Scene_PartyMenu.prototype.create = function() {
         _PMRG_Scene_PartyMenu_create.call(this);
-        this._relicGridSubView = new PartyMenu_RelicGridSubViewController(this);
+        // PartyMenuPrewarm may defer this construction to an
+        // idle Scene_Map slice (same order, same z-order).
+        if (!(window.PartyMenuPrewarm &&
+                window.PartyMenuPrewarm.defer(this, 'relic',
+                    makePartyMenu_RelicGridSubViewController))) {
+            makePartyMenu_RelicGridSubViewController(this);
+        }
     };
 
     var _PMRG_Scene_PartyMenu_terminate = Scene_PartyMenu.prototype.terminate;

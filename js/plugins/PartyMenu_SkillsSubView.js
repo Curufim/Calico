@@ -2063,9 +2063,18 @@
     // Scene_PartyMenu Hook
     // ================================================================
     var _PMSS_Scene_PartyMenu_create = Scene_PartyMenu.prototype.create;
+    function makePartyMenu_SkillsSubViewController(scene) {
+        scene._skillsSubView = new PartyMenu_SkillsSubViewController(scene);
+    }
     Scene_PartyMenu.prototype.create = function() {
         _PMSS_Scene_PartyMenu_create.call(this);
-        this._skillsSubView = new PartyMenu_SkillsSubViewController(this);
+        // PartyMenuPrewarm may defer this construction to an
+        // idle Scene_Map slice (same order, same z-order).
+        if (!(window.PartyMenuPrewarm &&
+                window.PartyMenuPrewarm.defer(this, 'skills',
+                    makePartyMenu_SkillsSubViewController))) {
+            makePartyMenu_SkillsSubViewController(this);
+        }
     };
 
     var _PMSS_Scene_PartyMenu_terminate = Scene_PartyMenu.prototype.terminate;

@@ -2129,9 +2129,18 @@
     // Hook Scene_PartyMenu for 'item' Sub-Panel
     // ================================================================
     var _PMIS_Scene_PartyMenu_create = Scene_PartyMenu.prototype.create;
+    function makePartyMenu_ItemSubViewController(scene) {
+        scene._itemSubView = new PartyMenu_ItemSubViewController(scene);
+    }
     Scene_PartyMenu.prototype.create = function() {
         _PMIS_Scene_PartyMenu_create.call(this);
-        this._itemSubView = new PartyMenu_ItemSubViewController(this);
+        // PartyMenuPrewarm may defer this construction to an
+        // idle Scene_Map slice (same order, same z-order).
+        if (!(window.PartyMenuPrewarm &&
+                window.PartyMenuPrewarm.defer(this, 'item',
+                    makePartyMenu_ItemSubViewController))) {
+            makePartyMenu_ItemSubViewController(this);
+        }
     };
 
     var _PMIS_Scene_PartyMenu_terminate = Scene_PartyMenu.prototype.terminate;

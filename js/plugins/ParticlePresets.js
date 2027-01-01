@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.5.1 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.
+ * @plugindesc v2.5.2 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.
  * @help
  * ParticlePresets registers reusable ParticleCore presets and provides
  * start/stop handles for continuous effects.
@@ -386,6 +386,8 @@
                 scaleStart:0.25,scaleEnd:0.5,opacityStart:95,opacityEnd:45,colorStart:0xfce7c3,colorEnd:0xd9a242},
             // One short initial burst (BattleDashFX dash start);
             // fixed origin, backward drift supplied by caller.
+            // Peak opacity 190: 120 read too faint against bright
+            // battlebacks; still under the A12 secondary body cap.
             dust_puff: {images:['dust_a','dust_b'],imageMode:'random',
                 layer:'world',space:'screen',blend:'normal',
                 interval:2,burstCount:5,duration:7,maxParticles:20,
@@ -394,7 +396,7 @@
                 damping:0.94,gravityY:0.004,rotation:0,
                 rotMin:-35,rotMax:35,vRotMin:-0.45,vRotMax:0.45,
                 scaleStart:0.34,scaleEnd:0.92,
-                opacityStart:120,opacityEnd:0,
+                opacityStart:190,opacityEnd:0,
                 colorStart:0x94b0c2,colorEnd:0x566c86,
                 priority:'low',fieldResponse:0},
             leaf_drift: {images:['leaf','leaf_a','leaf_b','leaf_c'],layer:'world',space:'world',

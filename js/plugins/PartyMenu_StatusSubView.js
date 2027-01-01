@@ -1153,9 +1153,18 @@
     // Scene_PartyMenu Hook
     // ================================================================
     var _PMST_Scene_PartyMenu_create = Scene_PartyMenu.prototype.create;
+    function makePartyMenu_StatusSubViewController(scene) {
+        scene._statusSubView = new PartyMenu_StatusSubViewController(scene);
+    }
     Scene_PartyMenu.prototype.create = function() {
         _PMST_Scene_PartyMenu_create.call(this);
-        this._statusSubView = new PartyMenu_StatusSubViewController(this);
+        // PartyMenuPrewarm may defer this construction to an
+        // idle Scene_Map slice (same order, same z-order).
+        if (!(window.PartyMenuPrewarm &&
+                window.PartyMenuPrewarm.defer(this, 'status',
+                    makePartyMenu_StatusSubViewController))) {
+            makePartyMenu_StatusSubViewController(this);
+        }
     };
 
     var _PMST_Scene_PartyMenu_terminate = Scene_PartyMenu.prototype.terminate;

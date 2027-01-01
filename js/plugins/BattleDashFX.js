@@ -1,9 +1,9 @@
 /*:
- * @plugindesc v2.5 Ally melee dash-to-target; default attacks stay visible and hold attack row, other melee fades. Requires BattleEngine.
+ * @plugindesc v2.6 Ally melee dash-to-target; default attacks stay visible and hold attack row, other melee fades. Requires BattleEngine.
  * @author
  *
  * @help
- * BattleDashFX.js (v2.5)
+ * BattleDashFX.js (v2.6)
  * ======================
  * Handles ally melee presentation (skills tagged $melee): smooth dash
  * toward target stopping X pixels away, trailing afterimage echoes,
@@ -27,8 +27,14 @@
  * BattleDashFX movement; BattleSprite plays their dashing row once in
  * place. Ranged skills/attacks default to ranged (no dash FX). Items use
  * their own animation.
- * Hit-stop stays in BattleEngine.js. A faint dust_puff burst marks
+ * Hit-stop stays in BattleEngine.js. A dust_puff burst marks
  * outbound dash start only; $nodust in the skill/item note opts out.
+ * For the whole dash sequence (outbound, attack hold, return) every
+ * aura the dasher carries is hidden via
+ * ParticleBattle.setDashAuraSuppressed (counter ring, stun stars,
+ * boss runes, generic status emitters) and restored when the dash
+ * concludes or is cancelled. A final-kill goal hold keeps them
+ * hidden until the hold ends or the battle terminates.
  */
 (function() {
     'use strict';
@@ -198,6 +204,20 @@
         return scene ? scene._currentBattler : null;
     }
 
+    // ParticleBattle loads after BattleDashFX, so resolve its API
+    // at dash time, never at load. Absent/disabled ParticleBattle
+    // makes hide/restore a no-op; the per-sprite flag still pairs
+    // the calls so a later-loaded API cannot see an unpaired
+    // release from this dash.
+    function _setDashAurasSuppressed(sprite, suppressed) {
+        var scene = (typeof SceneManager !== 'undefined')
+            ? SceneManager._scene : null;
+        var pb = window.ParticleBattle;
+        if (!scene || !sprite || !sprite._battler || !pb ||
+                typeof pb.setDashAuraSuppressed !== 'function') return;
+        pb.setDashAuraSuppressed(scene, sprite._battler, suppressed);
+    }
+
     function _easeInOutSine(t) {
         var c = t < 0 ? 0 : (t > 1 ? 1 : t);
         return -(Math.cos(Math.PI * c) - 1) / 2;
@@ -256,6 +276,7 @@
             this._dashHomeIndex = -1;
             this._dashOverlayActive = false;
             this._dashFinalGoalHold = false;
+            this._dashAuraSuppressed = false;
         };
 
         BattlerSV.prototype._ensureDashEchoSprites = function() {
@@ -437,6 +458,13 @@
             this._dashFlipActive = false;
             this._dashVisibleAttack = !!visibleAttack;
             this._dashFinalGoalHold = false;
+            // Hide the dasher's auras for the whole sequence.
+            // Flag-guarded: a dash restarted without an intervening
+            // cancel must not double-count the suppression.
+            if (!this._dashAuraSuppressed) {
+                this._dashAuraSuppressed = true;
+                _setDashAurasSuppressed(this, true);
+            }
             this._clearDashEchoSprites();
             this._raiseDashLayer();
             if (typeof this.playState === 'function') {
@@ -501,7 +529,11 @@
                 if (noActiveEnemies) {
                     // Turn-end/reset during death outro must not
                     // snap the final-kill attacker home or restore
-                    // its layer before victory.
+                    // its layer before victory. Auras stay hidden
+                    // too: the attacker still holds at the goal, so
+                    // a home-pinned ring would mark an empty spot.
+                    // Battle terminate clears suppression with the
+                    // auras themselves (ParticleBattle.clear).
                     this._clearDashEchoSprites();
                     if (typeof this.stopAttackAnimation === 'function') {
                         this.stopAttackAnimation();
@@ -509,6 +541,13 @@
                     return;
                 }
                 this._dashFinalGoalHold = false;
+            }
+            // Dash concluded/cancelled (return complete, reset,
+            // death): restore auras exactly once, on every path
+            // past the goal-hold early return above.
+            if (this._dashAuraSuppressed) {
+                this._dashAuraSuppressed = false;
+                _setDashAurasSuppressed(this, false);
             }
             var wasDashActive = !!(this._dashPhase ||
                 this._attackAnimActive || this._dashVisibleAttack);

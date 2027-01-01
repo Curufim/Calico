@@ -1,9 +1,9 @@
 /*:
- * @plugindesc v2.3.3 Battle particle presets, boss rune orbit, counter-state aura, and stun stars; other skill/status effects are manual-authoring only.
+ * @plugindesc v2.3.4 Battle particle presets, boss rune orbit, counter-state aura, and stun stars; other skill/status effects are manual-authoring only.
  * @author
  *
  * @help
- * ParticleBattle.js v2.3.2
+ * ParticleBattle.js v2.3.4
  * ===================================
  * Load order:
  *   ParticleCore.js -> ParticleBeams.js -> ParticleDecals.js ->
@@ -49,6 +49,15 @@
  *                       staggered swell, twist, and collapse inside
  *                       this same preset. Silent; $nostunstars
  *                       opts out.
+ *   Dash aura hide      setDashAuraSuppressed(scene, battler, true)
+ *                       hides every aura the battler carries (counter
+ *                       ring, stun stars, boss runes, generic status
+ *                       emitters) while BattleDashFX moves it; the
+ *                       matching false call restores them. Refcounted
+ *                       per battler for overlapping dashes. Aura age,
+ *                       fade and geometry keep updating while hidden,
+ *                       so restore has no pop or jump; auras created
+ *                       or ended mid-dash obey the same state.
  *   Battle cleanup      Manual ParticleBattle effects are cleared on
  *                       battle end/terminate.
  *
@@ -84,6 +93,7 @@
  *   reconcileBossAmbience(scene)  stopBossAmbience(scene)
    reconcileCounterAuras(scene)  stopCounterAuras(scene, battler)
  *   reconcileStunAuras(scene)     stopStunAuras(scene, battler)
+ *   setDashAuraSuppressed(scene, battler, suppressed)  refcounted
  *   clear(scene)  getStats(scene)  elementForAction(action, attacker)
  * scene may be omitted from most calls; SceneManager._scene is used.
  *
@@ -400,6 +410,7 @@
                 boss: {},          // uid -> handle
                 counter: {},       // uid -> counter aura handle
                 stun: {},          // uid -> stun star handle
+                dashAuraSuppress: {}, // uid -> dash hide refcount
                 residue: {},       // uid -> [handles]
                 deathSeen: {},     // uid -> true
                 tags: {},          // tag -> true (cleanup registry)
@@ -411,6 +422,9 @@
         if (!scene._particleBattleState.residue) scene._particleBattleState.residue = {};
         if (!scene._particleBattleState.counter) scene._particleBattleState.counter = {};
         if (!scene._particleBattleState.stun) scene._particleBattleState.stun = {};
+        if (!scene._particleBattleState.dashAuraSuppress) {
+            scene._particleBattleState.dashAuraSuppress = {};
+        }
         return scene._particleBattleState;
     }
 
@@ -418,6 +432,112 @@
         var st = sceneState(scene);
         if (st && tag) st.tags[tag] = true;
         return tag;
+    }
+
+    // ================================================================
+    // Dash aura suppression (BattleDashFX)
+    // While a battler dashes, every aura it carries is hidden: the
+    // counter ring is pinned to home feet and would mark an empty
+    // spot, stun/boss orbits would trail the travel, and generic
+    // status emitters would stream along the dash path. Refcounted
+    // per battler uid so overlapping dashes of the same battler
+    // restore only after the last one concludes; different
+    // battlers are independent. Event-driven only (C2/C3): the
+    // per-frame cost is one map read in each aura update, and
+    // handles created mid-dash are gated by that same read.
+    // ================================================================
+    function auraSuppressed(st, uid) {
+        return !!(st && uid && st.dashAuraSuppress &&
+            st.dashAuraSuppress[uid] > 0);
+    }
+
+    function setAuraLayerVisible(handle, visible) {
+        if (!handle || handle.destroyed) return;
+        if (handle.rear && handle.rear.visible !== visible) {
+            handle.rear.visible = visible;
+        }
+        if (handle.front && handle.front.visible !== visible) {
+            handle.front.visible = visible;
+        }
+    }
+
+    // Generic status auras are ParticleCore emitters: no pause
+    // exists (active=false unregisters the emitter), so hiding
+    // stops the emitter and kills its live particles, and restore
+    // recreates it on the same follow anchor. The handle itself
+    // survives, so stop/death/clear during a dash still find and
+    // remove it and restore never resurrects a stopped aura.
+    function suspendGenericAura(handle) {
+        if (!handle || handle._dashSuspended) return;
+        handle._dashSuspended = true;
+        var pc = core();
+        if (handle.emitter && pc &&
+                typeof pc.stopEmitter === 'function') {
+            pc.stopEmitter(handle.emitter, true);
+        }
+        handle.emitter = null;
+    }
+
+    function resumeGenericAura(scene, handle) {
+        if (!handle || !handle._dashSuspended) return;
+        handle._dashSuspended = false;
+        var pc = core();
+        if (!pc || typeof pc.createEmitter !== 'function' ||
+                !handle.anchor) return;
+        var pos = anchorPos(scene, handle.battler,
+            handle.anchorName, false);
+        handle.anchor.x = pos.x;
+        handle.anchor.y = pos.y;
+        handle.emitter = pc.createEmitter(
+            'particlebattle_status_' + handle.tag, {
+                x: pos.x, y: pos.y, layer: 'world', space: 'world',
+                tag: registerTag(scene,
+                    'particlebattle:aura:' + handle.tag),
+                follow: handle.anchor
+            });
+    }
+
+    function setDashAuraSuppressed(scene, battler, suppressed) {
+        scene = resolveScene(scene);
+        if (!scene || !battler) return 0;
+        var st = sceneState(scene);
+        var uid = battlerUid(scene, battler);
+        if (!uid) return 0;
+        var prev = st.dashAuraSuppress[uid] || 0;
+        var count = suppressed ? prev + 1 : Math.max(0, prev - 1);
+        if (count > 0) st.dashAuraSuppress[uid] = count;
+        else delete st.dashAuraSuppress[uid];
+        var tag;
+        if (suppressed) {
+            setAuraLayerVisible(st.counter[uid], false);
+            setAuraLayerVisible(st.stun[uid], false);
+            setAuraLayerVisible(st.boss[uid], false);
+            var generic = st.auras[uid];
+            if (generic) {
+                for (tag in generic) {
+                    if (Object.prototype.hasOwnProperty.call(
+                            generic, tag)) {
+                        suspendGenericAura(generic[tag]);
+                    }
+                }
+            }
+        } else if (prev > 0 && count === 0) {
+            // Restore only handles still registered: an aura that
+            // ended or was destroyed mid-dash stays gone.
+            setAuraLayerVisible(st.counter[uid], true);
+            setAuraLayerVisible(st.stun[uid], true);
+            setAuraLayerVisible(st.boss[uid], true);
+            var held = st.auras[uid];
+            if (held) {
+                for (tag in held) {
+                    if (Object.prototype.hasOwnProperty.call(
+                            held, tag)) {
+                        resumeGenericAura(scene, held[tag]);
+                    }
+                }
+            }
+        }
+        return count;
     }
 
     // Stable depth bands for the three battler-straddling auras.
@@ -1633,7 +1753,7 @@
         return ensureAuraLayers(scene, handle);
     }
 
-    function updateCounterAura(scene, handle) {
+    function updateCounterAura(scene, handle, uid, st) {
         if (!handle || handle.destroyed) return false;
         handle.age++;
         var targetFade = handle.dying ? 0 : 1;
@@ -1644,6 +1764,9 @@
             destroyCounterAura(handle);
             return false;
         }
+        // Dash hide: full update continues (fade/geometry/pulse)
+        // so restore is seamless; only the layers are invisible.
+        setAuraLayerVisible(handle, !auraSuppressed(st, uid));
         var spr = ensureCounterAuraLayers(scene, handle);
         var bounds = null;
         if (spr && window.DoctrineCore && DoctrineCore.anchor &&
@@ -1783,7 +1906,7 @@
             if (!Object.prototype.hasOwnProperty.call(st.counter, uid)) {
                 continue;
             }
-            if (!updateCounterAura(scene, st.counter[uid])) {
+            if (!updateCounterAura(scene, st.counter[uid], uid, st)) {
                 delete st.counter[uid];
             }
         }
@@ -2056,9 +2179,11 @@
         to.addChild(item.sprite);
     }
 
-    function updateStunAura(scene, handle) {
+    function updateStunAura(scene, handle, uid, st) {
         if (!handle || handle.destroyed) return false;
         handle.age++;
+        // Dash hide: orbit/pop keep advancing while invisible.
+        setAuraLayerVisible(handle, !auraSuppressed(st, uid));
         if (handle.dying) {
             // Disappear pop, inside this preset: stars swell,
             // twist, and collapse staggered; no separate preset.
@@ -2243,7 +2368,9 @@
         if (!st) return;
         for (var uid in st.stun) {
             if (!Object.prototype.hasOwnProperty.call(st.stun, uid)) continue;
-            if (!updateStunAura(scene, st.stun[uid])) delete st.stun[uid];
+            if (!updateStunAura(scene, st.stun[uid], uid, st)) {
+                delete st.stun[uid];
+            }
         }
     }
 
@@ -2372,15 +2499,20 @@
         var def = STATUS_AURAS[tag];
         var pos = anchorPos(scene, battler, def.anchor, false);
         var anchor = { x: pos.x, y: pos.y };
-        var emitter = pc.createEmitter('particlebattle_status_' + tag, {
-            x: pos.x, y: pos.y, layer: 'world', space: 'world',
-            tag: registerTag(scene, 'particlebattle:aura:' + tag),
-            follow: anchor
-        });
-        if (!emitter) return null;
+        // Started mid-dash: register the handle suspended with no
+        // emitter; dash restore creates it (resumeGenericAura).
+        var suppressed = auraSuppressed(st, uid);
+        var emitter = suppressed ? null :
+            pc.createEmitter('particlebattle_status_' + tag, {
+                x: pos.x, y: pos.y, layer: 'world', space: 'world',
+                tag: registerTag(scene, 'particlebattle:aura:' + tag),
+                follow: anchor
+            });
+        if (!suppressed && !emitter) return null;
         var handle = {
             emitter: emitter, anchor: anchor, battler: battler,
-            tag: tag, anchorName: def.anchor
+            tag: tag, anchorName: def.anchor,
+            _dashSuspended: suppressed
         };
         st.auras[uid][tag] = handle;
         var statusElement = {poison:'poison',regen:'heal',fury:'fire',haste:'air',slow:'water',blind:'shadow',silence:'shadow'}[tag];
@@ -2710,7 +2842,7 @@
         handle.swaps++;
     }
 
-    function updateBossRuneAura(scene, handle) {
+    function updateBossRuneAura(scene, handle, uid, st) {
         if (!handle || handle.destroyed) return false;
         handle.age++;
         var targetFade = handle.dying ? 0 : 1;
@@ -2721,6 +2853,8 @@
             destroyBossRuneAura(handle);
             return false;
         }
+        // Dash hide: orbit/fade keep advancing while invisible.
+        setAuraLayerVisible(handle, !auraSuppressed(st, uid));
         var spr = ensureBossRuneLayers(scene, handle);
         var bitmaps = bossRuneBitmaps();
         var centerX, centerY, radiusX, radiusY;
@@ -2941,7 +3075,9 @@
         if (!st) return;
         for (var uid in st.boss) {
             if (!Object.prototype.hasOwnProperty.call(st.boss, uid)) continue;
-            if (!updateBossRuneAura(scene, st.boss[uid])) delete st.boss[uid];
+            if (!updateBossRuneAura(scene, st.boss[uid], uid, st)) {
+                delete st.boss[uid];
+            }
         }
     }
 
@@ -3016,6 +3152,7 @@
         }
         st.tags = {};
         st.deathSeen = {};
+        st.dashAuraSuppress = {};
         st.activeProjectiles = 0;
         st.lastProjectileAction = null;
     }
@@ -3225,6 +3362,7 @@
         stopCounterAuras: stopCounterAuras,
         reconcileStunAuras: reconcileStunAuras,
         stopStunAuras: stopStunAuras,
+        setDashAuraSuppressed: setDashAuraSuppressed,
         hasStunStatus: hasStunStatus,
         hasCounterStance: hasCounterStance,
         clear: clear,

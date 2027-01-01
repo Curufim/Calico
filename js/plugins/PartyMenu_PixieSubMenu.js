@@ -1050,9 +1050,18 @@
     // Scene_PartyMenu Hook
     // ================================================================
     var _PMPX_Scene_PartyMenu_create = Scene_PartyMenu.prototype.create;
+    function makePixieSubMenuController(scene) {
+        scene._pixieSubMenu = new PixieSubMenuController(scene);
+    }
     Scene_PartyMenu.prototype.create = function() {
         _PMPX_Scene_PartyMenu_create.call(this);
-        this._pixieSubMenu = new PixieSubMenuController(this);
+        // PartyMenuPrewarm may defer this construction to an
+        // idle Scene_Map slice (same order, same z-order).
+        if (!(window.PartyMenuPrewarm &&
+                window.PartyMenuPrewarm.defer(this, 'pixieSubMenu',
+                    makePixieSubMenuController))) {
+            makePixieSubMenuController(this);
+        }
     };
 
     var _PMPX_Scene_PartyMenu_activateTargetKey =

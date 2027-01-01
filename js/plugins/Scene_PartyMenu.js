@@ -619,6 +619,14 @@
     };
 
     Scene_PartyMenu.prototype.create = function() {
+        // PartyMenuPrewarm (loaded after RelicGridSubView) may
+        // queue these exact steps as idle-frame slices while
+        // prebuilding the persistent menu on Scene_Map. Absent
+        // or inactive prewarm = stock synchronous create.
+        if (window.PartyMenuPrewarm &&
+                window.PartyMenuPrewarm.deferMainCreate(this)) {
+            return;
+        }
         Scene_Base.prototype.create.call(this);
         this._clampTabIndex();
         this._createBackground();

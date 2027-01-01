@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.0.2 PixieAI: elemental ability decisioning, tier fallback, restrictions, per-ability cooldowns.
+ * @plugindesc v1.0.3 PixieAI: elemental ability decisioning, tier fallback, restrictions, per-ability cooldowns.
  * @author
  *
  * @param Fallback Skill ID
@@ -58,7 +58,7 @@
  * Load after PixieCore, before PixieBattle. PixieCore owns
  * allocation, element charge and element priority (tier weight
  * + charge x2 + the element's selected valid skill cooldown
- * an authored cooldown, tie water > earth > fire, anti-repeat).
+ * turns, tie water > earth > fire, anti-repeat).
  * PixieAI owns which ability inside the chosen element is used.
  *
  * Ability table (database skill IDs, editable in parameters):
