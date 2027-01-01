@@ -1,11 +1,10 @@
 {
   "name": "<slime2>",
   "rules": [
-    "IF 1 ally present USE flee",
-    "IF ally dead present USE skill 6 ON dead ally",
-    "IF turn = 3 USE skill 8 ON formation",
-    "IF turn = 2 USE skill 8 ON formation",
-    "IF turn = 1 USE skill 10 ON self"
+    "IF turn = 3 USE skill 27 ON formation",
+    "IF turn = 2 USE skill 27 ON formation",
+    "IF turn = 1 USE skill 10 ON self",
+    "IF ally dead present USE skill 6 ON dead ally"
   ],
   "fallback": "USE skill 25 ON formation"
 }
