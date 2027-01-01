@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v4.2 Starfield Warp between Scene_Map and Scene_Battle, with a boss variant.
+ * @plugindesc v4.4 Starfield Warp loading screen between Scene_Map and Scene_Battle, with a boss variant.
  * Requires BattleEngine. Load order: after BattleTarget and
  * BattleBack, before TopMessageStrip and BattleEndScreen
  * (BattleEndScreen registers last and wraps finishBattle/update/
@@ -18,19 +18,21 @@
  * @default 48
  *
  * @param Battle Settle Frames
- * @desc Minimum opaque starfield hold while Scene_Battle fully
- * renders underneath. Reveal also waits for assets, battlers,
- * and start phase completion.
+ * @desc Minimum opaque starfield loading-screen hold while
+ * Scene_Battle fully renders underneath. Reveal waits
+ * indefinitely for assets, battlers, and start phase completion;
+ * readiness is never forced by a timeout.
  * @default 42
  *
  * @param Map Settle Frames
- * @desc Minimum opaque starfield hold while Scene_Map fully
- * renders underneath after battle ends. Reveal also waits for
- * map assets and sprites.
+ * @desc Minimum opaque starfield loading-screen hold while
+ * Scene_Map fully renders underneath after battle ends. Reveal
+ * waits indefinitely for map assets and sprites; readiness is
+ * never forced by a timeout.
  * @default 30
  *
  * @param Reveal Frames
- * @desc White center flash and target-scene expansion time.
+ * @desc Full-white fade-out and target-scene expansion time.
  * Star streaks keep lengthening until the scene locks.
  * 60 frames = 1000ms at 60 FPS.
  * @default 60
@@ -49,12 +51,12 @@
  * @default 60
  *
  * @param Boss Battle Settle Frames
- * @desc Minimum opaque navy hold before a boss battle reveals.
- * Readiness gates still apply after this minimum.
+ * @desc Minimum opaque navy loading-screen hold before a boss
+ * battle reveals. Readiness gates apply indefinitely after it.
  * @default 66
  *
  * @param Boss Reveal Frames
- * @desc Deep-red flash and slower boss battle expansion time.
+ * @desc Full-white fade-out and slower boss battle expansion.
  * @default 84
  *
  * @param Boss Warp SE
@@ -77,11 +79,15 @@
  *   5. The battle scene is allowed to settle and render completely:
  *      assets ready, BattleBack layers ready, battler slide-in
  *      complete, battler opacity complete, and start phase finished.
- *      The readiness hold is never static: streak speed, streak
- *      length, and the center glow keep increasing throughout it,
- *      so a slow scene masks as continued warp rather than a freeze.
- *   6. A white center flash fires and the captured battle scene
- *      expands outward from center to native size.
+ *      This phase is a loading screen, not a timed gate: it
+ *      waits indefinitely until every readiness check passes and
+ *      never reveals on a timeout. Streaks keep travelling and
+ *      lengthening throughout, so a slow scene remains covered
+ *      by animated warp instead of advancing unfinished.
+ *   6. The loading screen whitens progressively as streaks
+ *      lengthen, reaching full white by the minimum settle.
+ *      Reveal is that white fading out over the captured battle
+ *      scene as it expands outward from center to native size.
  *   7. Star streaks keep lengthening and accelerating until the
  *      final reveal frame, fading only as the scene locks.
  *      Live battle updates pause during the captured reveal,
@@ -93,15 +99,16 @@
  *   turn gold/orange/red and spiral instead of travelling purely
  *   radially; the same twelve ancient Semitic-inspired glyphs as
  *   the boss aura orbit the center and collapse inward; the navy
- *   readiness hold is longer; a deep-red flash reveals the battle
- *   through a slower expansion while runes burst outward and fade.
+ *   readiness hold is longer; the screen likewise whitens to
+ *   full white, then that white fades out through a slower
+ *   expansion while runes burst outward and fade.
  *   The return to the map uses the normal warp.
  *
  * Battle end runs the same warp in reverse for victory, escape,
  * and defeat when the party can lose and return to the map:
- * battle collapses into the starfield, Scene_Map settles under
- * the opaque navy, then the map expands outward through the
- * flash while streaks lengthen to their maximum. Defeat without
+ * battle collapses into the starfield, Scene_Map settles while
+ * the screen whitens to full white, then the map is revealed by
+ * that white fading out as it expands and streaks lengthen. Defeat without
  * can-lose still goes to Scene_Gameover without the map return
  * transition.
  *
@@ -170,7 +177,9 @@
     );
     var BOSS_WARP_SE = String(params['Boss Warp SE'] || '');
 
-    var READINESS_TIMEOUT_FRAMES = 240;
+    // Diagnostic only: after this many settle frames, log the
+    // unmet readiness checks once. It never advances reveal.
+    var READINESS_WARNING_FRAMES = 600;
     var NAVY = 0x262b44;
     var STAR_COLORS = [0xf4f4f4, 0x73eff7, 0x41a6f6, 0xffcd75];
     // Star color weights: mostly white/cyan, rare gold.
@@ -467,6 +476,7 @@
             runeScale: 0.78,
             revealRuneRadius: 0,
             currentStarLength: 0,
+            currentWhiteAlpha: 0,
             currentStarSpeed: 0,
             revealStarLength: 0,
             revealStarSpeed: 0,
@@ -474,7 +484,7 @@
             mapReady: false,
             targetReady: false,
             readiness: null,
-            readinessTimedOut: false,
+            readinessWarningLogged: false,
             warpSePlayed: false,
             deferredFinish: null,
             deferredFinishFrame: 0
@@ -501,6 +511,15 @@
             SETTLE_STAR_SPEED_GAIN * settleCurve(frame);
     }
 
+    function settleWhiteAlpha(transition) {
+        var required = transition.direction === 'battle-to-map'
+            ? transition.mapSettleFramesRequired
+            : transition.battleSettleFramesRequired;
+        return easeInOutCubic(
+            settleFrameOf(transition) / Math.max(1, required)
+        );
+    }
+
     function makeDisplay(transition) {
         var container = new Sprite();
         container._transition = transition;
@@ -525,6 +544,13 @@
         var navy = new PIXI.Graphics();
         container.addChild(navy);
         container._navyGraphics = navy;
+
+        // Full-screen white sits above navy/target but below
+        // stars and runes: settle whitens progressively while
+        // streaks remain visible, reveal fades this layer out.
+        var white = new PIXI.Graphics();
+        container.addChild(white);
+        container._whiteGraphics = white;
 
         var stars = new PIXI.Graphics();
         container.addChild(stars);
@@ -658,6 +684,7 @@
         var source = display._sourceSprite;
         var target = display._targetSprite;
         var navy = display._navyGraphics;
+        var white = display._whiteGraphics;
         var flash = display._flashSprite;
         var phase = transition.phase;
 
@@ -667,6 +694,7 @@
         var targetScale = collapseScale;
         var targetOpacity = 0;
         var navyAlpha = 0;
+        var whiteAlpha = 0;
         var starSpeed = 0;
         var starLength = 0;
         var starAlpha = 0;
@@ -722,12 +750,15 @@
             starLength = WARP_END_STAR_LENGTH +
                 SETTLE_STAR_LENGTH_GAIN * settleT;
             starAlpha = transition.boss ? 0.98 : 0.95;
-            flashOpacity = transition.boss
-                ? Math.round(72 + 92 * settleT)
-                : Math.round(46 + 64 * settleT);
+            whiteAlpha = settleWhiteAlpha(transition);
+            // Entry glow hands off to the full-screen white;
+            // no radial flash remains once white takes over.
+            flashOpacity = Math.round(
+                (transition.boss ? 225 : 190) * (1 - whiteAlpha)
+            );
             flashScale = transition.boss
-                ? 1.25 + 0.45 * settleT
-                : 1.15 + 0.30 * settleT;
+                ? 1.30 + 0.45 * settleT
+                : 1.30 + 0.30 * settleT;
             if (transition.boss) {
                 // Asymptotic collapse: runes keep orbiting inward
                 // for however long readiness takes.
@@ -746,10 +777,9 @@
             transition.revealProgress = reveal;
             sourceOpacity = 0;
             targetScale = collapseScale + (1 - collapseScale) * reveal;
-            targetOpacity = transition.boss
-                ? Math.round(105 + 150 * reveal)
-                : Math.round(120 + 135 * reveal);
-            navyAlpha = 1 - easeInOutCubic(rt);
+            targetOpacity = 255;
+            navyAlpha = 0;
+            whiteAlpha = 1 - easeInOutCubic(rt);
             // Reveal continues from the exact settle endpoint and
             // lengthens/accelerates to its maximum on the final
             // frame; alpha alone fades as the scene locks.
@@ -764,14 +794,8 @@
                 REVEAL_STAR_LENGTH_GAIN * lengthT;
             starAlpha = (transition.boss ? 0.98 : 0.95) *
                 (1 - easeInOutCubic(clamp((rt - 0.50) / 0.50, 0, 1)));
-            flashOpacity = transition.boss
-                ? Math.round(255 *
-                    Math.pow(1 - clamp(rt / 0.42, 0, 1), 2))
-                : Math.round(235 *
-                    Math.pow(1 - clamp(rt / 0.34, 0, 1), 2));
-            flashScale = transition.boss
-                ? 0.75 + 1.9 * easeOutCubic(clamp(rt / 0.45, 0, 1))
-                : 0.8 + 1.5 * easeOutCubic(clamp(rt / 0.4, 0, 1));
+            flashOpacity = 0;
+            flashScale = 1;
             if (transition.boss) {
                 var runeBaseRadius = transition.revealRuneRadius ||
                     transition.runeRadius;
@@ -806,6 +830,14 @@
             navy.drawRect(0, 0, transition.width, transition.height);
             navy.endFill();
         }
+
+        white.clear();
+        if (whiteAlpha > 0.003) {
+            white.beginFill(0xf4f4f4, whiteAlpha);
+            white.drawRect(0, 0, transition.width, transition.height);
+            white.endFill();
+        }
+        transition.currentWhiteAlpha = whiteAlpha;
 
         transition.currentStarLength = starLength;
         transition.currentStarSpeed = starSpeed;
@@ -923,6 +955,34 @@
         return checks;
     }
 
+    function readinessWaitingFor(readiness) {
+        var waiting = [];
+        if (!readiness) return waiting;
+        for (var key in readiness) {
+            if (key !== 'ready' &&
+                    Object.prototype.hasOwnProperty.call(readiness, key) &&
+                    !readiness[key]) {
+                waiting.push(key);
+            }
+        }
+        return waiting;
+    }
+
+    function warnIfReadinessStalled(transition, settleFrame) {
+        if (transition.readinessWarningLogged ||
+                settleFrame < READINESS_WARNING_FRAMES ||
+                !transition.readiness || transition.readiness.ready) {
+            return;
+        }
+        transition.readinessWarningLogged = true;
+        if (window.console && console.warn) {
+            console.warn(
+                'BattleTransition loading screen still waiting for: ' +
+                readinessWaitingFor(transition.readiness).join(', ')
+            );
+        }
+    }
+
     function playWarpSe(transition) {
         var seName = transition.boss && BOSS_WARP_SE
             ? BOSS_WARP_SE
@@ -938,7 +998,7 @@
         }
     }
 
-    function beginReveal(scene, transition, timedOut) {
+    function beginReveal(scene, transition) {
         var snapshot = captureScene(scene, false);
         snapshot.smooth = true;
         transition.targetSnapshot = snapshot;
@@ -952,12 +1012,11 @@
         transition.revealProgress = 0;
         transition.battleReady = true;
         transition.targetReady = true;
-        transition.readinessTimedOut = !!timedOut;
         renderTransition(transition, scene._battleTransitionOverlay);
         playWarpSe(transition);
     }
 
-    function beginReturnReveal(scene, transition, timedOut) {
+    function beginReturnReveal(scene, transition) {
         var snapshot = captureScene(scene, false);
         snapshot.smooth = true;
         transition.targetSnapshot = snapshot;
@@ -970,7 +1029,6 @@
         transition.revealProgress = 0;
         transition.mapReady = true;
         transition.targetReady = true;
-        transition.readinessTimedOut = !!timedOut;
         renderTransition(transition, scene._battleTransitionOverlay);
         playWarpSe(transition);
     }
@@ -1072,11 +1130,12 @@
             pendingTransition.readiness =
                 mapReadiness(this, pendingTransition);
             if (pendingTransition.readiness.ready) {
-                beginReturnReveal(this, pendingTransition, false);
-            } else if (pendingTransition.mapSettleFrame >=
-                    READINESS_TIMEOUT_FRAMES) {
-                beginReturnReveal(this, pendingTransition, true);
+                beginReturnReveal(this, pendingTransition);
             } else {
+                warnIfReadinessStalled(
+                    pendingTransition,
+                    pendingTransition.mapSettleFrame
+                );
                 renderTransition(
                     pendingTransition,
                     this._battleTransitionOverlay,
@@ -1243,15 +1302,14 @@
         if (pendingTransition.phase === 'map-settle') {
             pendingTransition.frame++;
             pendingTransition.deferredFinishFrame++;
+            // Loading screen remains until Scene_Map actually
+            // takes over. A slow scene switch is never forced by
+            // clearing the warp or resuming battle underneath it.
             renderTransition(
                 pendingTransition,
                 this._battleTransitionOverlay,
                 true
             );
-            if (pendingTransition.deferredFinishFrame > 10) {
-                clearTransition(this);
-                if (_BT_Scene_Battle_update) _BT_Scene_Battle_update.call(this);
-            }
             return;
         }
 
@@ -1261,10 +1319,12 @@
         pendingTransition.readiness = battleReadiness(this, pendingTransition);
 
         if (pendingTransition.readiness.ready) {
-            beginReveal(this, pendingTransition, false);
-        } else if (pendingTransition.battleSettleFrame >= READINESS_TIMEOUT_FRAMES) {
-            beginReveal(this, pendingTransition, true);
+            beginReveal(this, pendingTransition);
         } else {
+            warnIfReadinessStalled(
+                pendingTransition,
+                pendingTransition.battleSettleFrame
+            );
             renderTransition(
                 pendingTransition,
                 this._battleTransitionOverlay,
@@ -1316,13 +1376,18 @@
                 starCount: pendingTransition.stars.length,
                 starLength: pendingTransition.currentStarLength,
                 starSpeed: pendingTransition.currentStarSpeed,
+                whiteAlpha: pendingTransition.currentWhiteAlpha,
                 runeRadius: pendingTransition.runeRadius,
                 runeOpacity: pendingTransition.runeOpacity,
                 battleReady: pendingTransition.battleReady,
                 mapReady: pendingTransition.mapReady,
                 targetReady: pendingTransition.targetReady,
                 readiness: pendingTransition.readiness,
-                readinessTimedOut: pendingTransition.readinessTimedOut,
+                loading: pendingTransition.phase === 'battle-settle' ||
+                    pendingTransition.phase === 'map-settle',
+                waitingFor: readinessWaitingFor(
+                    pendingTransition.readiness
+                ),
                 centerX: pendingTransition.centerX,
                 centerY: pendingTransition.centerY
             };
