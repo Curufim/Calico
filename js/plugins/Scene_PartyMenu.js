@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.4.7 DoctrineCore Phase 2 Scene_PartyMenu: Dedicated sprite-driven party scene with seamless drifting starfield background, 9-slice windows, tiled 3-slice buttons, breathing arrow.png tabs, 2px chasing snake focus, gold inventory cells, and full mouse support.
+ * @plugindesc v1.4.8 DoctrineCore Phase 2 Scene_PartyMenu: Dedicated sprite-driven party scene with seamless drifting starfield background, 9-slice windows, tiled 3-slice buttons, breathing arrow.png tabs, 2px chasing snake focus, gold inventory cells, and full mouse support.
  * @author
  *
  * @param Image Directory
@@ -44,7 +44,8 @@
  *
  * FORMATION PORTRAIT: $portrait:<name> -> img/faces/<name>_mini.png;
  *   no tag -> img/faces/actor<id>_mini.png; missing mini = frame only
- *   (no fallback to the full portrait or to actor1).
+ *   (no fallback to the full portrait or to actor1). Dead actors
+ *   render full grayscale.
  * STATUS PORTRAITS: join order (independent of formation), fixed
  *   slots, $portrait:<name> -> img/faces/<name>_full.png (248x248,
  *   center 185px strip shown). Selected tab actor is full color and
@@ -1703,6 +1704,19 @@
             var row = this._formationRowsById[id];
             if (row._portraitBmp && !row._portraitSpr.visible) {
                 this._applyFormationPortrait(row);
+            }
+            // Dead actor: formation portrait full grayscale, matching
+            // the status portrait. Dirty-checked; revive/death while
+            // the menu is open reflects on the next frame (S24).
+            var fActor = window.$gameActors ?
+                $gameActors.actor(Number(id)) : null;
+            var fDead = !!(fActor &&
+                ((fActor.isDead && fActor.isDead()) ||
+                    fActor.hp <= 0));
+            if (row._portraitDead !== fDead) {
+                row._portraitDead = fDead;
+                DC.state.setDesaturation(row._portraitSpr,
+                    fDead ? 1 : 0);
             }
             var dragging = this._formationDrag &&
                 this._formationDrag.actorId === row._actorId;

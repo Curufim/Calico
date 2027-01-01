@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.4 DoctrineCore Phase 3 (Part 1) Party Menu Item Sub-View: projected HP/MP delta gauge overlay, editable item_frame typography (white text), $portrait note-tag mini portraits in img/faces/ (<name>_mini.png), and 1px grid.
+ * @plugindesc v1.5 DoctrineCore Phase 3 (Part 1) Party Menu Item Sub-View: projected HP/MP delta gauge overlay, editable item_frame typography (white text), $portrait note-tag mini portraits in img/faces/ (<name>_mini.png), and 1px grid.
  * @author
  *
  * @param Image Directory
@@ -26,6 +26,7 @@
  * ACTOR NOTE TAG:
  *   $portrait:actor1   -> loads img/faces/actor1_mini.png
  *   (no tag -> img/faces/actor<id>_mini.png; missing mini = frame only)
+ *   Dead actors render full grayscale.
  *
  * SPRITES (in img/menu/ or img/shared/ by default, with automatic fallbacks):
  *   item_window.png        - 96x96 px (32x32 corners)
@@ -402,6 +403,16 @@
             this._portraitSpr.visible = true;
         } else {
             this._portraitSpr.visible = false;
+        }
+        // Dead actor: portrait full grayscale, matching the status
+        // and formation portraits. refresh() runs per frame, so the
+        // toggle is dirty-checked (S24); revive items reflect live.
+        var portraitDead = !!((actor.isDead && actor.isDead()) ||
+            actor.hp <= 0);
+        if (this._portraitDead !== portraitDead) {
+            this._portraitDead = portraitDead;
+            DC.state.setDesaturation(this._portraitSpr,
+                portraitDead ? 1 : 0);
         }
 
         this._pulsePhase = (this._pulsePhase + 0.14) % (Math.PI * 2);

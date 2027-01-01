@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.11 DoctrineCore Phase 4 Party Menu Relic Grid Sub-View: fixed relic states, icon-or-color mode, locked fixed relics, equip-mode cell desaturation and neon handling highlights, smooth open transitions, wheel scroll, live snake cursor, and compact tooltip.
+ * @plugindesc v1.12 DoctrineCore Phase 4 Party Menu Relic Grid Sub-View: fixed relic states, icon-or-color mode, locked fixed relics, equip-mode cell desaturation and neon handling highlights, smooth open transitions, wheel scroll, live snake cursor, and compact tooltip.
  * @author
  *
  * @param Image Directory
@@ -26,6 +26,7 @@
  * PORTRAIT: $portrait:<name> -> img/faces/<name>_mini.png in
  * empty_icon_frame_mini.png (img/shared/, 48x48); no tag ->
  * img/faces/actor<id>_mini.png; missing mini = frame only.
+ * Dead actors render full grayscale.
  * Inventory and description are separate navy windows bordered by
  * img/menu/panel_border_001.png (48x48 nine-slice, 16px slices),
  * with a 4px gap between them. Their heights animate inversely
@@ -2313,6 +2314,15 @@
             this._portraitSpr.visible = true;
         } else {
             this._portraitSpr.visible = false;
+        }
+        // Dead actor: portrait full grayscale, matching the status
+        // and formation portraits. Dirty-checked (S24).
+        var portraitDead = !!(actor &&
+            ((actor.isDead && actor.isDead()) || actor.hp <= 0));
+        if (this._portraitDead !== portraitDead) {
+            this._portraitDead = portraitDead;
+            DC.state.setDesaturation(this._portraitSpr,
+                portraitDead ? 1 : 0);
         }
 
         var pBmp = this._pointsBmp;

@@ -1,7 +1,7 @@
 /*:
  * @plugindesc DevTools — F1 development menu, persistent FPS, skip/fast-start tools. DevMode only.
  * @author Calico
- * @version 2.0
+ * @version 2.0.1
  *
  * @param DevMode
  * @desc RELEASE GATE. false disables menu, FPS, skip/fast-start behavior, and plugin overrides.
@@ -206,8 +206,10 @@
         this.checkPlayerLocation();
         var loaded = false, lastId = 0, i;
         if (settings.autoContinue) {
-            for (i = 1; i <= DataManager.maxSavefiles(); i++) {
-                if (DataManager.savefileExists(i)) lastId = i;
+            // Stock MV per-slot validity is isThisGameFile
+            // (the same check loadGame uses).
+            for (i = DataManager.maxSavefiles(); i >= 1; i--) {
+                if (DataManager.isThisGameFile(i)) { lastId = i; break; }
             }
             if (lastId > 0 && DataManager.loadGame(lastId)) loaded = true;
         }
@@ -535,7 +537,7 @@
 
     function saveRows() {
         var max = DataManager.maxSavefiles();
-        var exists = DataManager.savefileExists(settings.saveSlot);
+        var exists = DataManager.isThisGameFile(settings.saveSlot);
         return [
             row('Save slot', settings.saveSlot + (exists ? ' · exists' : ' · empty'),
                 null, function(d) {

@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.9 Battle UI: TP gauge, integrated actor plates, boss HP gauge, announcement banner, combo counter, diamond action menu, hover tooltips, and ally highlight/dimming.
+ * @plugindesc v1.9.3 Battle UI: TP gauge, integrated actor plates, boss HP gauge, announcement banner, combo counter, diamond action menu, hover tooltips, and ally highlight/dimming.
  * @author
  *
  * @param Ally Ready SE
@@ -152,10 +152,12 @@
 
     // Diamond action menu positioning: bottom-right ring per the
     // rearrangement screenshot (Attack top, Magic left, Special
-    // right, Items bottom). With the shipped params (center
-    // 480,450, radii 64,48) the offsets place the effective ring
-    // center at 700,437 with radii 64x56: Attack anchor 700,381,
-    // Magic 636,437, Special 764,437, Items 700,493.
+    // right, Items bottom). Actions retain their original places
+    // on the compass cardinals; the compass is a layer behind
+    // them and the long needle is a layer above them. With the
+    // shipped params the ring center is 700,437 with radii
+    // 64x56: Attack anchor 700,381, Magic 636,437, Special
+    // 764,437, Items 700,493.
     var DIAMOND_CENTER_X = Number(params['Diamond Center X'] || 480);
     var DIAMOND_CENTER_Y = Number(params['Diamond Center Y'] || 450);
     var DIAMOND_RADIUS_X = Number(params['Diamond Radius X'] || 64);
@@ -177,9 +179,14 @@
     var COMPASS_FILE                 = 'compass';
     var COMPASS_SIZE                 = 128;
     var COMPASS_POINTER_FILE         = 'compass_pointer';
+    // Needle authored 28x88: tip reaches 68px from the pivot
+    // (past the 64px compass radius), tail extends 19px behind it.
+    // Anchor Y is the pivot row, so rotation is about compass center.
     var COMPASS_POINTER_W            = 28;
-    var COMPASS_POINTER_H            = 32;
-    var COMPASS_POINTER_REACH_OFFSET = 0;
+    var COMPASS_POINTER_H            = 88;
+    var COMPASS_POINTER_PIVOT_Y      = 68;
+    var ESCAPE_HINT_H                = 16;
+    var ESCAPE_HINT_OFFSET_Y         = 24;
 
     var EMPTY_FRAME_FILE = 'empty_icon_frame';
 
@@ -395,17 +402,19 @@
     var PAGE_SLIDE_X     = 24;
     var MODE_TINT_LERP   = 0.24;
 
-    // Compass dial drift & pointer motion tuning
-    var COMPASS_DRIFT_SPEED       = 0.0025;
+    // Compass dial & needle motion tuning. Drift is zero: the
+    // cardinal gems must stay aligned with the four action options.
+    var COMPASS_DRIFT_SPEED       = 0;
     var COMPASS_BREATHE_SPEED     = 0.04;
     var COMPASS_BREATHE_MIN_ALPHA = 215;
     var COMPASS_BREATHE_MAX_ALPHA = 255;
 
-    var POINTER_POS_LERP       = 0.36;
     var POINTER_ROT_LERP       = 0.38;
-    var POINTER_NUDGE_DIST     = 4;
+    // Nudge/recoil scale the needle about its center pivot instead
+    // of translating it, so the pivot never leaves compass center.
+    var POINTER_NUDGE_SCALE    = 0.06;
     var POINTER_NUDGE_FRAMES   = 6;
-    var POINTER_CONFIRM_RECOIL = 4;
+    var POINTER_CONFIRM_RECOIL = 0.05;
 
     // Node idle float, focus shift, vibration, bounce, wiggle, dim/desaturate & confirm
     var NODE_IDLE_FLOAT_AMP      = 1.25;
@@ -3668,8 +3677,6 @@
         this._targetModeTint = [247, 182, 67];
 
         this._pointerInitialized = false;
-        this._pointerCurrentX = 0;
-        this._pointerCurrentY = 0;
         this._pointerCurrentRot = 0;
         this._lastPointerIndex = -1;
         this._pointerNudgeTimer = 0;
@@ -3697,6 +3704,8 @@
         this._diamondCenterY = cy;
         this._diamondRadiusX = rx;
         this._diamondRadiusY = ry;
+        this._diamondLeftExtent = rx;
+        this._diamondRightExtent = rx;
 
         this._compassSprite = new Sprite(COMPASS_BMP);
         this._compassSprite.anchor.x = 0.5;
@@ -3708,6 +3717,16 @@
             this._compassSprite.scale.y = COMPASS_SIZE / COMPASS_BMP.height;
         }
         this._nodesContainer.addChild(this._compassSprite);
+
+        // Needle sprite is created here but added after the
+        // action nodes below: compass behind actions, needle
+        // above actions (OP layer order).
+        this._pointerSprite = new Sprite(COMPASS_POINTER_BMP);
+        this._pointerSprite.anchor.x = 0.5;
+        this._pointerSprite.anchor.y =
+            COMPASS_POINTER_PIVOT_Y / COMPASS_POINTER_H;
+        this._pointerSprite.x = cx;
+        this._pointerSprite.y = cy;
 
         var nodeDefs = [
             { symbol: 'attack',  label: 'Attack',  iconId: 1, flipSide: true,  x: cx,      y: cy - ry, angle: 0,               radius: ry, idlePhase: 0 },
@@ -3726,10 +3745,6 @@
             self._nodesContainer.addChild(n);
             self._nodes.push(n);
         }
-
-        this._pointerSprite = new Sprite(COMPASS_POINTER_BMP);
-        this._pointerSprite.anchor.x = 0.5;
-        this._pointerSprite.anchor.y = 1.0;
         this._nodesContainer.addChild(this._pointerSprite);
 
         this._tooltipSpr = DoctrineCore.tooltip.create({
@@ -3740,14 +3755,16 @@
         this.addChild(this._tooltipSpr);
 
         this._escapeHintSpr = new Sprite(DoctrineCore.text.bitmap(
-            160, 16, 'F \u2014 Escape', 12, 'rgba(218,224,242,0.85)', 'center'));
+            160, ESCAPE_HINT_H, 'F \u2014 Escape', 12,
+            'rgba(218,224,242,0.85)', 'center'));
         this._escapeHintSpr.anchor.x = 0.5;
         this._escapeHintSpr.x = cx;
-        this._escapeHintSpr.y = cy + ry + 22;
+        this._escapeHintSpr.y = cy + ry + ESCAPE_HINT_OFFSET_Y;
         this._escapeHintSpr.visible = false;
         this._nodesContainer.addChild(this._escapeHintSpr);
 
         this._syncEqualNodeLengths();
+        this._layoutDiamondMenu(cx, cy, rx, ry);
         this._bindDocumentListeners();
         this.deactivate();
         this.close();
@@ -3850,6 +3867,38 @@
         }
     };
 
+    // Original ring placement. No needle-driven radius floor
+    // and no screen clamp: configured center/radii are used
+    // verbatim so actions stay on the compass cardinals.
+    // Runs once at init: no per-frame cost (S24).
+    Window_BattleCommand.prototype._layoutDiamondMenu =
+            function(cx, cy, rx, ry) {
+        this._diamondCenterX = cx;
+        this._diamondCenterY = cy;
+        this._diamondRadiusX = rx;
+        this._diamondRadiusY = ry;
+        this._diamondLeftExtent = rx;
+        this._diamondRightExtent = rx;
+        this._compassSprite.x = cx;
+        this._compassSprite.y = cy;
+        this._pointerSprite.x = cx;
+        this._pointerSprite.y = cy;
+        var anchors = [
+            [cx, cy - ry, ry], [cx - rx, cy, rx],
+            [cx + rx, cy, rx], [cx, cy + ry, ry]
+        ];
+        for (var n = 0; n < this._nodes.length; n++) {
+            var node = this._nodes[n];
+            node._baseX = anchors[n][0];
+            node._baseY = anchors[n][1];
+            node.x = node._baseX;
+            node.y = node._baseY;
+            node._pointerRadius = anchors[n][2];
+        }
+        this._escapeHintSpr.x = cx;
+        this._escapeHintSpr.y = cy + ry + ESCAPE_HINT_OFFSET_Y;
+    };
+
     Window_BattleCommand.prototype._normalizeAngleDiff = function(target, current) {
         var diff = (target - current) % (Math.PI * 2);
         if (diff > Math.PI) diff -= Math.PI * 2;
@@ -3874,7 +3923,8 @@
         var p = this._openProgress;
         var eased = DoctrineCore.motion.easeOutCubic(p);
         this._nodesContainer.opacity = Math.round(255 * eased);
-        this._nodesContainer.x = Math.round((1 - eased) * PAGE_SLIDE_X);
+        this._nodesContainer.x = Math.round(
+            (1 - eased) * PAGE_SLIDE_X);
     };
 
     Window_BattleCommand.prototype._updateCompassDial = function() {
@@ -3907,54 +3957,49 @@
 
     Window_BattleCommand.prototype._updateCompassPointer = function() {
         if (!this._pointerSprite) return;
-        if (COMPASS_POINTER_BMP && COMPASS_POINTER_BMP.isReady() && COMPASS_POINTER_BMP.width > 0 && COMPASS_POINTER_BMP.height > 0) {
-            this._pointerSprite.scale.x = COMPASS_POINTER_W / COMPASS_POINTER_BMP.width;
-            this._pointerSprite.scale.y = COMPASS_POINTER_H / COMPASS_POINTER_BMP.height;
-        }
 
         var idx = this._selectedIndex;
         var node = this._nodes[idx] || this._nodes[0];
         var targetAngle = node ? node._pointerAngle : 0;
-        var targetRad = node ? node._pointerRadius : this._diamondRadiusY;
 
         if (idx !== this._lastPointerIndex) {
             this._lastPointerIndex = idx;
             this._pointerNudgeTimer = POINTER_NUDGE_FRAMES;
         }
 
-        var nudgeOffset = 0;
+        var scalePulse = 0;
         if (this._pointerNudgeTimer > 0) {
             this._pointerNudgeTimer--;
             var nt = this._pointerNudgeTimer / POINTER_NUDGE_FRAMES;
-            nudgeOffset = Math.sin(nt * Math.PI) * POINTER_NUDGE_DIST;
+            scalePulse += Math.sin(nt * Math.PI) * POINTER_NUDGE_SCALE;
         }
-
-        var recoilOffset = 0;
         if (this._pointerRecoilTimer > 0) {
             this._pointerRecoilTimer--;
             var rt = this._pointerRecoilTimer / Math.max(1, CONFIRM_ANIM_FRAMES);
-            recoilOffset = -Math.sin(rt * Math.PI) * POINTER_CONFIRM_RECOIL;
+            scalePulse -= Math.sin(rt * Math.PI) * POINTER_CONFIRM_RECOIL;
         }
 
-        var baseDist = Math.max(0, targetRad - COMPASS_POINTER_H + COMPASS_POINTER_REACH_OFFSET + nudgeOffset + recoilOffset);
-        var dx = Math.sin(targetAngle);
-        var dy = -Math.cos(targetAngle);
-        var goalX = this._diamondCenterX + dx * baseDist;
-        var goalY = this._diamondCenterY + dy * baseDist;
-
         if (!this._pointerInitialized) {
-            this._pointerCurrentX = goalX;
-            this._pointerCurrentY = goalY;
             this._pointerCurrentRot = targetAngle;
             this._pointerInitialized = true;
         } else {
-            this._pointerCurrentX += (goalX - this._pointerCurrentX) * POINTER_POS_LERP;
-            this._pointerCurrentY += (goalY - this._pointerCurrentY) * POINTER_POS_LERP;
             this._pointerCurrentRot += this._normalizeAngleDiff(targetAngle, this._pointerCurrentRot) * POINTER_ROT_LERP;
         }
 
-        this._pointerSprite.x = this._pointerCurrentX;
-        this._pointerSprite.y = this._pointerCurrentY;
+        // Pivot fixed at compass center; only rotation and the
+        // transient scale pulse move. Settled scale is native 1.0x
+        // for the authored 28x88 needle.
+        var baseScaleX = 1;
+        var baseScaleY = 1;
+        if (COMPASS_POINTER_BMP && COMPASS_POINTER_BMP.isReady() && COMPASS_POINTER_BMP.width > 0 && COMPASS_POINTER_BMP.height > 0) {
+            baseScaleX = COMPASS_POINTER_W / COMPASS_POINTER_BMP.width;
+            baseScaleY = COMPASS_POINTER_H / COMPASS_POINTER_BMP.height;
+        }
+        var pulseScale = 1 + scalePulse;
+        this._pointerSprite.scale.x = baseScaleX * pulseScale;
+        this._pointerSprite.scale.y = baseScaleY * pulseScale;
+        this._pointerSprite.x = this._diamondCenterX;
+        this._pointerSprite.y = this._diamondCenterY;
         this._pointerSprite.rotation = this._pointerCurrentRot;
     };
 

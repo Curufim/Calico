@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.2 PixiePartyMenu: non-interactive elemental summary block for Scene_PartyMenu.
+ * @plugindesc v1.2.1 PixiePartyMenu: non-interactive elemental summary block for Scene_PartyMenu.
  * @author
  *
  * @help
@@ -15,10 +15,11 @@
  * pie shows three elemental wedges and tier arcs by color
  * identity only, no glyphs, sockets, or label. Its only dynamic
  * value is the yellow available-point count at the exact center.
- * While points are available, paired soft wavy ribbons flow
- * circularly inside the mini pie (same direction, rim-weighted,
- * hub kept clear); speed and opacity rise with the count and
- * the flow fades out at zero.
+ * While points are available, three short additive soft wavy
+ * ribbons flow circularly inside the mini pie (same direction,
+ * rim-weighted, hub kept clear), each wiggling gently as it
+ * moves; speed and opacity rise with the count and the flow
+ * fades out at zero.
  *
  * In the allocation subview the center gems are tier 1. Point
  * tier 2 has 2 square slots and tier 3 has 3 five-point-
@@ -1478,91 +1479,93 @@
         this._updateEffects();
     };
 
-    // Paired soft flow ribbons for the mini pie, pre-rendered
-    // once into a block-sized bitmap and rotated as one sprite:
-    // circular flow with zero per-frame redraw (S24). Each line
-    // is a tapered ribbon following a wavy circular path built
-    // from quadratic Bezier spans (A26), crest/trough phase
-    // offset between the pair like paired wave lines. Radii stay
-    // rim-weighted (36..50) so the hub number remains clear and
-    // the lines never leave the 128px pie (radius 56).
-    var _flowBitmap = null;
-    function flowBitmap() {
-        if (_flowBitmap) return _flowBitmap;
+    // Three short additive flow ribbons for the mini pie, each
+    // pre-rendered once into its own block-sized bitmap so it can
+    // wiggle independently while all three travel the same
+    // circular direction. Each line is a tapered ribbon following
+    // a wavy circular path built from quadratic Bezier spans
+    // (A26), crest/trough phase offset between lines like stacked
+    // wave lines. Spans stay short (about 86..103 degrees) and
+    // radii rim-weighted (35..48) so the hub number remains clear
+    // and the lines never leave the 128px pie (radius 56), even
+    // at the extremes of the wiggle scale.
+    var FLOW_LINES = [
+        { radius: 48, wave: 2.0, phase: 0, start: -2.7,
+          span: 1.8, width: 3.2, wigglePhase: 0 },
+        { radius: 42, wave: 1.8, phase: 2.1, start: -0.55,
+          span: 1.65, width: 2.8, wigglePhase: 2.2 },
+        { radius: 36, wave: 1.6, phase: 4.2, start: 1.55,
+          span: 1.5, width: 2.4, wigglePhase: 4.4 }
+    ];
+    var _flowBitmaps = [null, null, null];
+    function flowBitmap(index) {
+        if (_flowBitmaps[index]) return _flowBitmaps[index];
         var size = 150, c = 75;
         var bmp = new Bitmap(size, size);
         var ctx = bmp._context;
-        var lines = [
-            { radius: 46, wave: 2.6, phase: 0, start: -2.4,
-              span: 3.6, width: 3.4 },
-            { radius: 39, wave: 2.2, phase: 1.9, start: 0.7,
-              span: 3.6, width: 2.6 }
-        ];
+        var line = FLOW_LINES[index];
         var passes = [
             { grow: 3.2, color: 'rgba(115,239,247,0.16)' },
             { grow: 1.4, color: 'rgba(115,239,247,0.30)' },
             { grow: 0, color: 'rgba(244,244,244,0.85)' }
         ];
-        function pointAt(line, t) {
+        function pointAt(t) {
             var a = line.start + line.span * t;
             var r = line.radius +
                 Math.sin(a * 3 + line.phase) * line.wave;
             return { x: c + Math.cos(a) * r,
                      y: c + Math.sin(a) * r, a: a };
         }
-        for (var li = 0; li < lines.length; li++) {
-            var line = lines[li];
-            var steps = 36, pts = [], i, t;
+        var steps = 28, pts = [], i, t;
+        for (i = 0; i <= steps; i++) {
+            pts.push(pointAt(i / steps));
+        }
+        for (var pi = 0; pi < passes.length; pi++) {
+            var pass = passes[pi];
+            ctx.beginPath();
             for (i = 0; i <= steps; i++) {
-                pts.push(pointAt(line, i / steps));
-            }
-            for (var pi = 0; pi < passes.length; pi++) {
-                var pass = passes[pi];
-                ctx.beginPath();
-                for (i = 0; i <= steps; i++) {
-                    t = i / steps;
-                    var w = (line.width + pass.grow) *
-                        Math.sin(Math.PI * Math.min(1,
-                            Math.max(0, t))) ;
-                    w = Math.max(0.01, w);
-                    var nx = Math.cos(pts[i].a), ny = Math.sin(pts[i].a);
-                    var x = pts[i].x + nx * w / 2;
-                    var y = pts[i].y + ny * w / 2;
-                    if (i === 0) ctx.moveTo(x, y);
-                    else {
-                        var prev = pts[i - 1];
-                        var mx = (prev.x + pts[i].x) / 2 +
-                            Math.cos((prev.a + pts[i].a) / 2) * w / 2;
-                        var my = (prev.y + pts[i].y) / 2 +
-                            Math.sin((prev.a + pts[i].a) / 2) * w / 2;
-                        ctx.quadraticCurveTo(mx, my, x, y);
-                    }
+                t = i / steps;
+                var w = (line.width + pass.grow) *
+                    Math.sin(Math.PI * Math.min(1,
+                        Math.max(0, t)));
+                w = Math.max(0.01, w);
+                var nx = Math.cos(pts[i].a), ny = Math.sin(pts[i].a);
+                var x = pts[i].x + nx * w / 2;
+                var y = pts[i].y + ny * w / 2;
+                if (i === 0) ctx.moveTo(x, y);
+                else {
+                    var prev = pts[i - 1];
+                    var mx = (prev.x + pts[i].x) / 2 +
+                        Math.cos((prev.a + pts[i].a) / 2) * w / 2;
+                    var my = (prev.y + pts[i].y) / 2 +
+                        Math.sin((prev.a + pts[i].a) / 2) * w / 2;
+                    ctx.quadraticCurveTo(mx, my, x, y);
                 }
-                for (i = steps; i >= 0; i--) {
-                    t = i / steps;
-                    var w2 = (line.width + pass.grow) *
-                        Math.sin(Math.PI * Math.min(1,
-                            Math.max(0, t)));
-                    w2 = Math.max(0.01, w2);
-                    var x2 = pts[i].x - Math.cos(pts[i].a) * w2 / 2;
-                    var y2 = pts[i].y - Math.sin(pts[i].a) * w2 / 2;
-                    if (i === steps) ctx.lineTo(x2, y2);
-                    else {
-                        var nxt = pts[i + 1];
-                        var mx2 = (nxt.x + pts[i].x) / 2 -
-                            Math.cos((nxt.a + pts[i].a) / 2) * w2 / 2;
-                        var my2 = (nxt.y + pts[i].y) / 2 -
-                            Math.sin((nxt.a + pts[i].a) / 2) * w2 / 2;
-                        ctx.quadraticCurveTo(mx2, my2, x2, y2);
-                    }
-                }
-                ctx.closePath();
-                ctx.fillStyle = pass.color;
-                ctx.fill();
             }
+            for (i = steps; i >= 0; i--) {
+                t = i / steps;
+                var w2 = (line.width + pass.grow) *
+                    Math.sin(Math.PI * Math.min(1,
+                        Math.max(0, t)));
+                w2 = Math.max(0.01, w2);
+                var x2 = pts[i].x - Math.cos(pts[i].a) * w2 / 2;
+                var y2 = pts[i].y - Math.sin(pts[i].a) * w2 / 2;
+                if (i === steps) ctx.lineTo(x2, y2);
+                else {
+                    var nxt = pts[i + 1];
+                    var mx2 = (nxt.x + pts[i].x) / 2 -
+                        Math.cos((nxt.a + pts[i].a) / 2) * w2 / 2;
+                    var my2 = (nxt.y + pts[i].y) / 2 -
+                        Math.sin((nxt.a + pts[i].a) / 2) * w2 / 2;
+                    ctx.quadraticCurveTo(mx2, my2, x2, y2);
+                }
+            }
+            ctx.closePath();
+            ctx.fillStyle = pass.color;
+            ctx.fill();
         }
         bmp._setDirty();
-        _flowBitmap = bmp;
+        _flowBitmaps[index] = bmp;
         return bmp;
     }
 
@@ -1596,16 +1599,25 @@
         this.miniPieSprite.y = Math.floor((this.height - 128) / 2);
         this.root.addChild(this.miniPieSprite);
 
-        // Circular flow overlay: above the pie, below the count.
-        this.flowSprite = new Sprite(flowBitmap());
-        this.flowSprite.anchor.x = 0.5;
-        this.flowSprite.anchor.y = 0.5;
-        this.flowSprite.x = this.centerX;
-        this.flowSprite.y = this.centerY;
-        this.flowSprite.opacity = 0;
-        this.flowSprite.visible = false;
+        // Circular flow overlay: three additive lines above the
+        // pie, below the count. Separate sprites so each line can
+        // wiggle on its own phase while travelling together.
+        this.flowSprites = [];
+        for (var fi = 0; fi < FLOW_LINES.length; fi++) {
+            var flowSprite = new Sprite(flowBitmap(fi));
+            flowSprite.anchor.x = 0.5;
+            flowSprite.anchor.y = 0.5;
+            flowSprite.x = this.centerX;
+            flowSprite.y = this.centerY;
+            flowSprite.blendMode = 1;
+            flowSprite.opacity = 0;
+            flowSprite.visible = false;
+            this.flowSprites.push(flowSprite);
+            this.root.addChild(flowSprite);
+        }
         this._flowOpacity = 0;
-        this.root.addChild(this.flowSprite);
+        this._flowRotation = 0;
+        this._flowTick = 0;
 
         this.bitmap = new Bitmap(this.width, this.height);
         this.content = new Sprite(this.bitmap);
@@ -1746,9 +1758,12 @@
     PixieBlock.prototype.update = function() {
         this.syncFromCore(false);
         // Flow only while unlocked with points to allocate.
-        // Speed/opacity scale with the available count; both
-        // ribbons rotate together in one direction. Scalar
-        // rotation/opacity only, no redraw (S24).
+        // Speed/opacity scale with the available count; all three
+        // ribbons rotate together in one direction, each with a
+        // soft independent wiggle: a small phase-offset rotation
+        // sway plus radial breathing, so the lines undulate as
+        // they travel. Scalar rotation/scale/opacity only on the
+        // three cached sprites, no redraw (S24).
         var available = this._unlocked ?
             (this._pointsAvailable || 0) : 0;
         var target = available > 0 ?
@@ -1757,12 +1772,26 @@
         if (Math.abs(target - this._flowOpacity) < 1) {
             this._flowOpacity = target;
         }
-        this.flowSprite.visible = this._flowOpacity > 0.5;
-        if (this.flowSprite.visible) {
-            this.flowSprite.opacity =
-                Math.round(this._flowOpacity);
-            this.flowSprite.rotation +=
+        var flowVisible = this._flowOpacity > 0.5;
+        if (flowVisible) {
+            this._flowTick++;
+            this._flowRotation +=
                 0.004 + Math.min(available, 10) * 0.0009;
+        }
+        for (var fi = 0; fi < this.flowSprites.length; fi++) {
+            var flowSprite = this.flowSprites[fi];
+            flowSprite.visible = flowVisible;
+            if (!flowVisible) continue;
+            var phase = FLOW_LINES[fi].wigglePhase;
+            var sway = Math.sin(this._flowTick * 0.045 + phase);
+            var breathe = Math.sin(
+                this._flowTick * 0.045 + phase + 1.1);
+            flowSprite.opacity = Math.round(this._flowOpacity);
+            flowSprite.rotation =
+                this._flowRotation + sway * 0.035;
+            var flowScale = 1 + breathe * 0.018;
+            flowSprite.scale.x = flowScale;
+            flowSprite.scale.y = flowScale;
         }
     };
 
