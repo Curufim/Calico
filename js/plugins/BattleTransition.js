@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v4.0 Starfield Warp between Scene_Map and Scene_Battle.
+ * @plugindesc v4.2 Starfield Warp between Scene_Map and Scene_Battle, with a boss variant.
  * Requires BattleEngine. Load order: after BattleTarget and
  * BattleBack, before TopMessageStrip and BattleEndScreen
  * (BattleEndScreen registers last and wraps finishBattle/update/
@@ -14,26 +14,26 @@
  * @param Warp Frames
  * @desc Source-scene collapse time. Map darkens to navy, stars
  * stretch radially, and the frozen scene scales toward center.
- * 36 frames = 600ms at 60 FPS.
- * @default 36
+ * 48 frames = 800ms at 60 FPS.
+ * @default 48
  *
  * @param Battle Settle Frames
  * @desc Minimum opaque starfield hold while Scene_Battle fully
  * renders underneath. Reveal also waits for assets, battlers,
  * and start phase completion.
- * @default 30
+ * @default 42
  *
  * @param Map Settle Frames
  * @desc Minimum opaque starfield hold while Scene_Map fully
  * renders underneath after battle ends. Reveal also waits for
  * map assets and sprites.
- * @default 18
+ * @default 30
  *
  * @param Reveal Frames
  * @desc White center flash and target-scene expansion time.
- * Star streaks shorten and settle as the scene locks.
- * 48 frames = 800ms at 60 FPS.
- * @default 48
+ * Star streaks keep lengthening until the scene locks.
+ * 60 frames = 1000ms at 60 FPS.
+ * @default 60
  *
  * @param Star Count
  * @desc Radial star streaks drawn during the warp.
@@ -41,6 +41,25 @@
  *
  * @param Warp SE
  * @desc Optional SE played when the reveal flash begins.
+ * @default
+ *
+ * @param Boss Warp Frames
+ * @desc Boss variant source-scene collapse time. Gold/red stars
+ * spiral inward while twelve boss runes orbit and collapse.
+ * @default 60
+ *
+ * @param Boss Battle Settle Frames
+ * @desc Minimum opaque navy hold before a boss battle reveals.
+ * Readiness gates still apply after this minimum.
+ * @default 66
+ *
+ * @param Boss Reveal Frames
+ * @desc Deep-red flash and slower boss battle expansion time.
+ * @default 84
+ *
+ * @param Boss Warp SE
+ * @desc Optional SE for the boss reveal flash. Blank falls back
+ * to Warp SE at a lower pitch.
  * @default
  *
  * @help
@@ -58,28 +77,47 @@
  *   5. The battle scene is allowed to settle and render completely:
  *      assets ready, BattleBack layers ready, battler slide-in
  *      complete, battler opacity complete, and start phase finished.
+ *      The readiness hold is never static: streak speed, streak
+ *      length, and the center glow keep increasing throughout it,
+ *      so a slow scene masks as continued warp rather than a freeze.
  *   6. A white center flash fires and the captured battle scene
  *      expands outward from center to native size.
- *   7. Star streaks shorten, slow, and fade as the scene locks.
+ *   7. Star streaks keep lengthening and accelerating until the
+ *      final reveal frame, fading only as the scene locks.
  *      Live battle updates pause during the captured reveal,
  *      preventing a visual jump when the native scene resumes.
+ *
+ * Boss variant:
+ *   A living, visible $boss enemy in the incoming troop selects
+ *   the boss warp automatically before Scene_Battle exists. Stars
+ *   turn gold/orange/red and spiral instead of travelling purely
+ *   radially; the same twelve ancient Semitic-inspired glyphs as
+ *   the boss aura orbit the center and collapse inward; the navy
+ *   readiness hold is longer; a deep-red flash reveals the battle
+ *   through a slower expansion while runes burst outward and fade.
+ *   The return to the map uses the normal warp.
  *
  * Battle end runs the same warp in reverse for victory, escape,
  * and defeat when the party can lose and return to the map:
  * battle collapses into the starfield, Scene_Map settles under
  * the opaque navy, then the map expands outward through the
- * flash while streaks settle. Defeat without can-lose still
- * goes to Scene_Gameover without the map return transition.
+ * flash while streaks lengthen to their maximum. Defeat without
+ * can-lose still goes to Scene_Gameover without the map return
+ * transition.
  *
  * Map or troop note tags:
  *   <BattleTransition: starfield>
  *   <BattleTransition: warp>
  *   <BattleTransition: starfield-warp>
+ *   <BattleTransition: boss>
+ *   <BattleTransition: normal>
  *   <BattleTransition: off>
  *   <BattleTransition: stock>
  *
- * Legacy pixel-dither tags remain accepted as aliases for the
- * current transition so authored notes keep their intent.
+ * The boss tag forces the boss variant; normal suppresses the
+ * automatic $boss selection without disabling the warp. Legacy
+ * pixel-dither tags remain accepted as aliases for the current
+ * transition so authored notes keep their intent.
  * Troop tag overrides map tag. No tag uses the Enabled parameter.
  * The same tag controls both directions.
  *
@@ -111,26 +149,60 @@
     }
 
     var ENABLED = boolParam('Enabled', true);
-    var WARP_FRAMES = Math.round(numberParam('Warp Frames', 36, 8, 120));
+    var WARP_FRAMES = Math.round(numberParam('Warp Frames', 48, 8, 120));
     var BATTLE_SETTLE_FRAMES = Math.round(
-        numberParam('Battle Settle Frames', 30, 6, 180)
+        numberParam('Battle Settle Frames', 42, 6, 180)
     );
     var MAP_SETTLE_FRAMES = Math.round(
-        numberParam('Map Settle Frames', 18, 6, 180)
+        numberParam('Map Settle Frames', 30, 6, 180)
     );
-    var REVEAL_FRAMES = Math.round(numberParam('Reveal Frames', 48, 12, 180));
+    var REVEAL_FRAMES = Math.round(numberParam('Reveal Frames', 60, 12, 180));
     var STAR_COUNT = Math.round(numberParam('Star Count', 140, 24, 320));
     var WARP_SE = String(params['Warp SE'] || params['Dissolve SE'] || '');
+    var BOSS_WARP_FRAMES = Math.round(
+        numberParam('Boss Warp Frames', 60, 8, 180)
+    );
+    var BOSS_BATTLE_SETTLE_FRAMES = Math.round(
+        numberParam('Boss Battle Settle Frames', 66, 6, 240)
+    );
+    var BOSS_REVEAL_FRAMES = Math.round(
+        numberParam('Boss Reveal Frames', 84, 12, 240)
+    );
+    var BOSS_WARP_SE = String(params['Boss Warp SE'] || '');
 
     var READINESS_TIMEOUT_FRAMES = 240;
     var NAVY = 0x262b44;
     var STAR_COLORS = [0xf4f4f4, 0x73eff7, 0x41a6f6, 0xffcd75];
     // Star color weights: mostly white/cyan, rare gold.
     var STAR_COLOR_WEIGHTS = [0.52, 0.80, 0.94, 1.00];
+    var BOSS_STAR_COLORS = [0xffcd75, 0xef7d57, 0xb13e53, 0xf4f4f4];
+    var BOSS_STAR_COLOR_WEIGHTS = [0.42, 0.72, 0.92, 1.00];
     var COLLAPSE_SCALE = 0.70;
+    var BOSS_COLLAPSE_SCALE = 0.62;
+    var BOSS_RUNE_COUNT = 12;
+    var BOSS_RUNE_START_RADIUS = 196;
+    var BOSS_RUNE_WARP_END_RADIUS = 96;
+    var BOSS_RUNE_SETTLE_END_RADIUS = 58;
+    var BOSS_RUNE_REVEAL_END_RADIUS = 216;
+    var BOSS_RUNE_TINTS = [0xffcd75, 0xef7d57, 0xb13e53];
+    // Radians of angular travel across a star's full spiral path.
+    var BOSS_SPIRAL_SWEEP = 1.18;
+    // Streak length/speed are monotonic across warp, readiness
+    // settle, and reveal. The settle curves are asymptotic, so
+    // they keep increasing for however long readiness takes
+    // instead of plateauing into a visible freeze.
+    var WARP_END_STAR_LENGTH = 96;
+    var SETTLE_STAR_LENGTH_GAIN = 54;
+    var REVEAL_STAR_LENGTH_GAIN = 54;
+    var WARP_END_STAR_SPEED = 1.65;
+    var SETTLE_STAR_SPEED_GAIN = 0.45;
+    var REVEAL_STAR_SPEED_GAIN = 0.35;
+    var SETTLE_CURVE_FRAMES = 42;
 
     var pendingTransition = null;
     var flashBitmapCache = null;
+    var bossFlashBitmapCache = null;
+    var bossRuneBitmapCache = null;
 
     function clamp(value, min, max) {
         return Math.max(min, Math.min(max, value));
@@ -158,29 +230,78 @@
         return [troop ? troop.note : '', $dataMap ? $dataMap.note : ''];
     }
 
-    function styleForBattle() {
+    function transitionTagValue() {
         var notes = transitionNotes();
         for (var i = 0; i < notes.length; i++) {
             var match = String(notes[i] || '').match(
                 /<BattleTransition(?:\s*:\s*([^>]*))?>/i
             );
             if (!match) continue;
-            var value = String(match[1] || '')
+            return String(match[1] || '')
                 .replace(/^\s+|\s+$/g, '')
                 .toLowerCase()
                 .replace(/[\s_]+/g, '-');
-            if (!value || value === 'on' || value === 'true' || value === '1' ||
-                    value === 'starfield' || value === 'warp' ||
-                    value === 'starfield-warp' ||
-                    // Legacy aliases keep authored intent after the swap.
-                    value === 'pixel' || value === 'dither' ||
-                    value === 'dissolve' || value === 'pixel-dither' ||
-                    value === 'pixel-dither-dissolve') {
-                return 'starfield-warp';
-            }
-            return '';
         }
-        return ENABLED ? 'starfield-warp' : '';
+        return null;
+    }
+
+    function styleForBattle() {
+        var value = transitionTagValue();
+        if (value === null) return ENABLED ? 'starfield-warp' : '';
+        if (!value || value === 'on' || value === 'true' || value === '1' ||
+                value === 'starfield' || value === 'warp' ||
+                value === 'starfield-warp' ||
+                value === 'boss' || value === 'boss-warp' ||
+                value === 'boss-starfield' ||
+                value === 'normal' || value === 'standard' ||
+                value === 'no-boss' ||
+                // Legacy aliases keep authored intent after the swap.
+                value === 'pixel' || value === 'dither' ||
+                value === 'dissolve' || value === 'pixel-dither' ||
+                value === 'pixel-dither-dissolve') {
+            return 'starfield-warp';
+        }
+        return '';
+    }
+
+    function battleHasBoss() {
+        if (typeof $gameTroop === 'undefined' || !$gameTroop ||
+                typeof $gameTroop.members !== 'function') {
+            return false;
+        }
+        var members = $gameTroop.members() || [];
+        for (var i = 0; i < members.length; i++) {
+            var enemy = members[i];
+            if (!enemy) continue;
+            if (typeof enemy.isAlive === 'function' && !enemy.isAlive()) {
+                continue;
+            }
+            if (typeof enemy.isHidden === 'function' && enemy.isHidden()) {
+                continue;
+            }
+            var data = null;
+            if (typeof enemy.enemy === 'function') data = enemy.enemy();
+            if (!data && typeof $dataEnemies !== 'undefined' &&
+                    $dataEnemies && enemy._enemyId) {
+                data = $dataEnemies[enemy._enemyId];
+            }
+            var note = data && data.note ? String(data.note) : '';
+            if (/\$boss(?![\w:])/i.test(note)) return true;
+        }
+        return false;
+    }
+
+    function bossVariantForBattle() {
+        var value = transitionTagValue();
+        if (value === 'boss' || value === 'boss-warp' ||
+                value === 'boss-starfield') {
+            return true;
+        }
+        if (value === 'normal' || value === 'standard' ||
+                value === 'no-boss') {
+            return false;
+        }
+        return battleHasBoss();
     }
 
     function captureScene(scene, hideWindows) {
@@ -203,13 +324,14 @@
         }
     }
 
-    function makeStars() {
+    function makeStars(boss) {
         var stars = [];
         for (var i = 0; i < STAR_COUNT; i++) {
+            var weights = boss ? BOSS_STAR_COLOR_WEIGHTS : STAR_COLOR_WEIGHTS;
             var roll = Math.random();
-            var colorIndex = STAR_COLORS.length - 1;
-            for (var c = 0; c < STAR_COLOR_WEIGHTS.length; c++) {
-                if (roll <= STAR_COLOR_WEIGHTS[c]) {
+            var colorIndex = weights.length - 1;
+            for (var c = 0; c < weights.length; c++) {
+                if (roll <= weights[c]) {
                     colorIndex = c;
                     break;
                 }
@@ -226,8 +348,9 @@
         return stars;
     }
 
-    function flashBitmap() {
-        if (flashBitmapCache) return flashBitmapCache;
+    function flashBitmap(boss) {
+        if (boss && bossFlashBitmapCache) return bossFlashBitmapCache;
+        if (!boss && flashBitmapCache) return flashBitmapCache;
         var size = 384;
         var bitmap = new Bitmap(size, size);
         var ctx = bitmap.context;
@@ -235,19 +358,69 @@
             size * 0.5, size * 0.5, 0,
             size * 0.5, size * 0.5, size * 0.5
         );
-        gradient.addColorStop(0, 'rgba(244,244,244,1)');
-        gradient.addColorStop(0.28, 'rgba(115,239,247,0.55)');
-        gradient.addColorStop(0.62, 'rgba(65,166,246,0.16)');
-        gradient.addColorStop(1, 'rgba(65,166,246,0)');
+        if (boss) {
+            gradient.addColorStop(0, 'rgba(244,244,244,1)');
+            gradient.addColorStop(0.20, 'rgba(255,205,117,0.78)');
+            gradient.addColorStop(0.48, 'rgba(239,125,87,0.42)');
+            gradient.addColorStop(0.78, 'rgba(177,62,83,0.20)');
+            gradient.addColorStop(1, 'rgba(177,62,83,0)');
+        } else {
+            gradient.addColorStop(0, 'rgba(244,244,244,1)');
+            gradient.addColorStop(0.28, 'rgba(115,239,247,0.55)');
+            gradient.addColorStop(0.62, 'rgba(65,166,246,0.16)');
+            gradient.addColorStop(1, 'rgba(65,166,246,0)');
+        }
         ctx.fillStyle = gradient;
         ctx.fillRect(0, 0, size, size);
         bitmap.smooth = true;
         bitmap._setDirty();
-        flashBitmapCache = bitmap;
+        if (boss) bossFlashBitmapCache = bitmap;
+        else flashBitmapCache = bitmap;
         return bitmap;
     }
 
-    function makeTransition(direction, result, sourceSnapshot) {
+    function bossRuneBitmaps() {
+        if (bossRuneBitmapCache) return bossRuneBitmapCache;
+        // Same clean ancient Semitic-inspired glyph set as the
+        // boss aura, rendered once at 32x32 and cached for every
+        // boss transition. No image asset is required.
+        var strokes = [
+            [[3,13],[8,3],[13,13],[5,9],[11,9]], [[8,3],[8,13],[8,8],[13,5]],
+            [[4,4],[12,4],[12,12],[4,12],[4,4]], [[8,3],[13,8],[8,13],[3,8],[8,3]],
+            [[4,13],[4,4],[12,8],[4,13]], [[12,4],[5,8],[12,12]],
+            [[8,3],[8,13],[4,7],[12,7]], [[4,4],[12,12],[12,4],[4,12]],
+            [[5,13],[5,5],[8,3],[11,5],[11,13]], [[4,8],[12,8],[8,4],[8,12]],
+            [[13,5],[6,5],[6,11],[13,11]], [[8,13],[8,6],[4,3],[12,3],[8,6]],
+            [[4,13],[8,4],[12,13],[8,9],[4,13]], [[5,4],[11,4],[8,9],[11,13],[5,13]],
+            [[12,3],[5,8],[12,13],[8,8],[12,3]], [[4,6],[8,3],[12,6],[12,11],[8,13],[4,11],[4,6]],
+            [[8,4],[12,12],[4,12],[8,4],[8,9]], [[5,13],[11,4],[5,4],[11,13]]
+        ];
+        var out = [];
+        for (var i = 0; i < strokes.length; i++) {
+            var bitmap = new Bitmap(32, 32);
+            bitmap.smooth = false;
+            var ctx = bitmap.context || bitmap._context;
+            if (ctx) {
+                ctx.strokeStyle = '#f4f4f4';
+                ctx.lineWidth = 3;
+                ctx.lineCap = 'square';
+                ctx.lineJoin = 'miter';
+                ctx.beginPath();
+                var pts = strokes[i];
+                ctx.moveTo(pts[0][0] * 2, pts[0][1] * 2);
+                for (var j = 1; j < pts.length; j++) {
+                    ctx.lineTo(pts[j][0] * 2, pts[j][1] * 2);
+                }
+                ctx.stroke();
+            }
+            if (bitmap._setDirty) bitmap._setDirty();
+            out.push(bitmap);
+        }
+        bossRuneBitmapCache = out;
+        return out;
+    }
+
+    function makeTransition(direction, result, sourceSnapshot, boss) {
         var width = Graphics.width;
         var height = Graphics.height;
         var centerX = width * 0.5;
@@ -256,8 +429,11 @@
             centerX * centerX + centerY * centerY
         );
         sourceSnapshot.smooth = true;
+        boss = !!boss && direction === 'map-to-battle';
         return {
             style: 'starfield-warp',
+            variant: boss ? 'boss' : 'normal',
+            boss: boss,
             direction: direction,
             result: result,
             phase: direction === 'map-to-battle' ? 'warp-in' : 'return-warp-in',
@@ -268,17 +444,32 @@
             maxRadius: maxRadius,
             frame: 0,
             warpFrame: 0,
-            warpFrames: WARP_FRAMES,
+            warpFrames: boss ? BOSS_WARP_FRAMES : WARP_FRAMES,
             battleSettleFrame: 0,
+            battleSettleFramesRequired: boss
+                ? BOSS_BATTLE_SETTLE_FRAMES
+                : BATTLE_SETTLE_FRAMES,
             mapSettleFrame: 0,
+            mapSettleFramesRequired: MAP_SETTLE_FRAMES,
             revealFrame: 0,
-            revealFrames: REVEAL_FRAMES,
+            revealFrames: boss ? BOSS_REVEAL_FRAMES : REVEAL_FRAMES,
+            collapseScale: boss ? BOSS_COLLAPSE_SCALE : COLLAPSE_SCALE,
             revealProgress: 0,
             warpProgress: 0,
             sourceSnapshot: sourceSnapshot,
             targetSnapshot: null,
-            stars: makeStars(),
+            stars: makeStars(boss),
+            starColors: boss ? BOSS_STAR_COLORS : STAR_COLORS,
             starClock: 0,
+            runeAngle: 0,
+            runeRadius: BOSS_RUNE_START_RADIUS,
+            runeOpacity: 0,
+            runeScale: 0.78,
+            revealRuneRadius: 0,
+            currentStarLength: 0,
+            currentStarSpeed: 0,
+            revealStarLength: 0,
+            revealStarSpeed: 0,
             battleReady: direction === 'battle-to-map',
             mapReady: false,
             targetReady: false,
@@ -288,6 +479,26 @@
             deferredFinish: null,
             deferredFinishFrame: 0
         };
+    }
+
+    function settleFrameOf(transition) {
+        return transition.direction === 'battle-to-map'
+            ? transition.mapSettleFrame
+            : transition.battleSettleFrame;
+    }
+
+    function settleCurve(frame) {
+        return 1 - Math.exp(-Math.max(0, frame) / SETTLE_CURVE_FRAMES);
+    }
+
+    function settleStarLength(frame) {
+        return WARP_END_STAR_LENGTH +
+            SETTLE_STAR_LENGTH_GAIN * settleCurve(frame);
+    }
+
+    function settleStarSpeed(frame) {
+        return WARP_END_STAR_SPEED +
+            SETTLE_STAR_SPEED_GAIN * settleCurve(frame);
     }
 
     function makeDisplay(transition) {
@@ -319,7 +530,27 @@
         container.addChild(stars);
         container._starGraphics = stars;
 
-        var flash = new Sprite(flashBitmap());
+        container._runeSprites = [];
+        if (transition.boss) {
+            var runeBitmaps = bossRuneBitmaps();
+            for (var r = 0; r < BOSS_RUNE_COUNT; r++) {
+                var rune = new Sprite();
+                rune.anchor.x = 0.5;
+                rune.anchor.y = 0.5;
+                rune.blendMode = 1;
+                rune.tint = BOSS_RUNE_TINTS[r % BOSS_RUNE_TINTS.length];
+                rune.opacity = 0;
+                rune.visible = false;
+                rune.bitmap = runeBitmaps[
+                    Math.floor(r * runeBitmaps.length / BOSS_RUNE_COUNT) %
+                        runeBitmaps.length
+                ];
+                container.addChild(rune);
+                container._runeSprites.push(rune);
+            }
+        }
+
+        var flash = new Sprite(flashBitmap(transition.boss));
         flash.anchor.x = 0.5;
         flash.anchor.y = 0.5;
         flash.x = transition.centerX;
@@ -342,7 +573,7 @@
         var clock = transition.starClock;
         // Batch by color, then width bucket, so lineStyle state
         // changes stay bounded regardless of star count.
-        for (var c = 0; c < STAR_COLORS.length; c++) {
+        for (var c = 0; c < transition.starColors.length; c++) {
             for (var bucket = 0; bucket < 3; bucket++) {
                 var width = bucket + 1;
                 var started = false;
@@ -358,20 +589,38 @@
                     var streak = length * (0.35 + star.depth * 0.85) *
                         (0.35 + phase * 0.85);
                     var tailRadius = Math.max(4, radius - streak);
-                    var cos = Math.cos(star.angle);
-                    var sin = Math.sin(star.angle);
-                    var headX = cx + cos * radius;
-                    var headY = cy + sin * radius;
-                    var tailX = cx + cos * tailRadius;
-                    var tailY = cy + sin * tailRadius;
+                    var midRadius = (radius + tailRadius) * 0.5;
+                    var headAngle = star.angle;
+                    var tailAngle = star.angle;
+                    var midAngle = star.angle;
+                    if (transition.boss) {
+                        // Head, midpoint, and tail sit at successive
+                        // angles along one spiral, so the streak
+                        // itself curves around the center instead
+                        // of pointing purely radially.
+                        var tailPhase = clamp(
+                            (tailRadius - 12) / (maxRadius - 12), 0, 1
+                        );
+                        var midPhase = clamp(
+                            (midRadius - 12) / (maxRadius - 12), 0, 1
+                        );
+                        headAngle += phase * BOSS_SPIRAL_SWEEP;
+                        tailAngle += tailPhase * BOSS_SPIRAL_SWEEP;
+                        midAngle += midPhase * BOSS_SPIRAL_SWEEP;
+                    }
+                    var headX = cx + Math.cos(headAngle) * radius;
+                    var headY = cy + Math.sin(headAngle) * radius;
+                    var tailX = cx + Math.cos(tailAngle) * tailRadius;
+                    var tailY = cy + Math.sin(tailAngle) * tailRadius;
                     // Quadratic Bezier span (A26): control point
                     // bowed perpendicular for a soft swirl.
-                    var midRadius = (radius + tailRadius) * 0.5;
                     var bend = star.bend * (streak / 90);
-                    var controlX = cx + cos * midRadius - sin * bend;
-                    var controlY = cy + sin * midRadius + cos * bend;
+                    var midCos = Math.cos(midAngle);
+                    var midSin = Math.sin(midAngle);
+                    var controlX = cx + midCos * midRadius - midSin * bend;
+                    var controlY = cy + midSin * midRadius + midCos * bend;
                     if (!started) {
-                        gfx.lineStyle(width, STAR_COLORS[c], alpha);
+                        gfx.lineStyle(width, transition.starColors[c], alpha);
                         started = true;
                     }
                     gfx.moveTo(tailX, tailY);
@@ -382,6 +631,28 @@
         gfx.lineStyle(0);
     }
 
+    function drawRunes(transition, display) {
+        var sprites = display._runeSprites || [];
+        for (var i = 0; i < sprites.length; i++) {
+            var sprite = sprites[i];
+            var angle = transition.runeAngle +
+                i * Math.PI * 2 / BOSS_RUNE_COUNT;
+            var sin = Math.sin(angle);
+            var depth = (sin + 1) * 0.5;
+            sprite.x = transition.centerX +
+                Math.cos(angle) * transition.runeRadius;
+            sprite.y = transition.centerY +
+                sin * transition.runeRadius * 0.72;
+            var scale = transition.runeScale * (0.72 + 0.38 * depth);
+            sprite.scale.x = scale;
+            sprite.scale.y = scale;
+            sprite.opacity = Math.round(
+                transition.runeOpacity * (0.45 + 0.55 * depth)
+            );
+            sprite.visible = sprite.opacity > 0;
+        }
+    }
+
     function renderTransition(transition, display, advanceClock) {
         if (!display) return;
         var source = display._sourceSprite;
@@ -390,9 +661,10 @@
         var flash = display._flashSprite;
         var phase = transition.phase;
 
+        var collapseScale = transition.collapseScale || COLLAPSE_SCALE;
         var sourceScale = 1;
         var sourceOpacity = 255;
-        var targetScale = COLLAPSE_SCALE;
+        var targetScale = collapseScale;
         var targetOpacity = 0;
         var navyAlpha = 0;
         var starSpeed = 0;
@@ -400,29 +672,72 @@
         var starAlpha = 0;
         var flashOpacity = 0;
         var flashScale = 1;
+        var runeRadius = transition.runeRadius;
+        var runeOpacity = 0;
+        var runeScale = transition.runeScale;
+        var runeAngularSpeed = 0;
 
         if (phase === 'warp-in' || phase === 'return-warp-in') {
             var t = clamp(transition.warpFrame / transition.warpFrames, 0, 1);
             var eased = easeInCubic(t);
             transition.warpProgress = eased;
-            sourceScale = 1 - (1 - COLLAPSE_SCALE) * eased;
-            sourceOpacity = Math.round(255 - 165 * eased);
-            navyAlpha = 0.92 * easeInOutCubic(t);
-            starSpeed = 0.10 + 1.55 * eased;
-            starLength = 6 + 104 * eased;
-            starAlpha = 0.95 * easeOutCubic(clamp(t * 1.6, 0, 1));
-            flashOpacity = Math.round(190 * Math.pow(clamp((t - 0.82) / 0.18, 0, 1), 2));
-            flashScale = 0.55 + 0.75 * eased;
+            sourceScale = 1 - (1 - collapseScale) * eased;
+            sourceOpacity = Math.round(
+                255 - (transition.boss ? 190 : 165) * eased
+            );
+            navyAlpha = (transition.boss ? 0.96 : 0.92) *
+                easeInOutCubic(t);
+            starSpeed = 0.10 + (WARP_END_STAR_SPEED - 0.10) * eased;
+            starLength = 6 + (WARP_END_STAR_LENGTH - 6) * eased;
+            starAlpha = (transition.boss ? 0.98 : 0.95) *
+                easeOutCubic(clamp(t * 1.6, 0, 1));
+            flashOpacity = Math.round(
+                (transition.boss ? 225 : 190) *
+                Math.pow(clamp((t - 0.82) / 0.18, 0, 1), 2)
+            );
+            flashScale = transition.boss
+                ? 0.45 + 0.85 * eased
+                : 0.55 + 0.75 * eased;
+            if (transition.boss) {
+                runeRadius = BOSS_RUNE_START_RADIUS +
+                    (BOSS_RUNE_WARP_END_RADIUS - BOSS_RUNE_START_RADIUS) *
+                    easeInOutCubic(t);
+                runeOpacity = 235 *
+                    easeOutCubic(clamp(t * 1.35, 0, 1));
+                runeScale = 0.78 + 0.34 * eased;
+                runeAngularSpeed = 0.006 + 0.018 * eased;
+            }
         } else if (phase === 'battle-settle' || phase === 'map-settle') {
+            var settleFrame = settleFrameOf(transition);
+            var settleT = settleCurve(settleFrame);
             transition.warpProgress = 1;
-            sourceScale = COLLAPSE_SCALE;
+            sourceScale = collapseScale;
             sourceOpacity = 0;
             navyAlpha = 1;
-            starSpeed = 0.55;
-            starLength = 86;
-            starAlpha = 0.88;
-            flashOpacity = 46;
-            flashScale = 1.15;
+            // Readiness wait keeps accelerating/lengthening from
+            // the warp endpoint; no speed or length drop, no
+            // static flash, so the hold cannot read as a freeze.
+            starSpeed = WARP_END_STAR_SPEED +
+                SETTLE_STAR_SPEED_GAIN * settleT;
+            starLength = WARP_END_STAR_LENGTH +
+                SETTLE_STAR_LENGTH_GAIN * settleT;
+            starAlpha = transition.boss ? 0.98 : 0.95;
+            flashOpacity = transition.boss
+                ? Math.round(72 + 92 * settleT)
+                : Math.round(46 + 64 * settleT);
+            flashScale = transition.boss
+                ? 1.25 + 0.45 * settleT
+                : 1.15 + 0.30 * settleT;
+            if (transition.boss) {
+                // Asymptotic collapse: runes keep orbiting inward
+                // for however long readiness takes.
+                runeRadius = BOSS_RUNE_WARP_END_RADIUS +
+                    (BOSS_RUNE_SETTLE_END_RADIUS -
+                        BOSS_RUNE_WARP_END_RADIUS) * settleT;
+                runeOpacity = 235 + 20 * settleT;
+                runeScale = 1.12 + 0.18 * settleT;
+                runeAngularSpeed = 0.024 + 0.010 * settleT;
+            }
         } else if (phase === 'reveal' || phase === 'return-reveal') {
             var rt = clamp(
                 transition.revealFrame / transition.revealFrames, 0, 1
@@ -430,14 +745,45 @@
             var reveal = easeOutCubic(rt);
             transition.revealProgress = reveal;
             sourceOpacity = 0;
-            targetScale = COLLAPSE_SCALE + (1 - COLLAPSE_SCALE) * reveal;
-            targetOpacity = Math.round(120 + 135 * reveal);
+            targetScale = collapseScale + (1 - collapseScale) * reveal;
+            targetOpacity = transition.boss
+                ? Math.round(105 + 150 * reveal)
+                : Math.round(120 + 135 * reveal);
             navyAlpha = 1 - easeInOutCubic(rt);
-            starSpeed = 1.45 * (1 - reveal) + 0.08;
-            starLength = 104 * (1 - reveal) + 5;
-            starAlpha = 0.95 * (1 - easeInOutCubic(clamp((rt - 0.25) / 0.75, 0, 1)));
-            flashOpacity = Math.round(235 * Math.pow(1 - clamp(rt / 0.34, 0, 1), 2));
-            flashScale = 0.8 + 1.5 * easeOutCubic(clamp(rt / 0.4, 0, 1));
+            // Reveal continues from the exact settle endpoint and
+            // lengthens/accelerates to its maximum on the final
+            // frame; alpha alone fades as the scene locks.
+            var revealBaseLength = transition.revealStarLength ||
+                settleStarLength(settleFrameOf(transition));
+            var revealBaseSpeed = transition.revealStarSpeed ||
+                settleStarSpeed(settleFrameOf(transition));
+            var lengthT = easeInCubic(rt);
+            starSpeed = revealBaseSpeed +
+                REVEAL_STAR_SPEED_GAIN * lengthT;
+            starLength = revealBaseLength +
+                REVEAL_STAR_LENGTH_GAIN * lengthT;
+            starAlpha = (transition.boss ? 0.98 : 0.95) *
+                (1 - easeInOutCubic(clamp((rt - 0.50) / 0.50, 0, 1)));
+            flashOpacity = transition.boss
+                ? Math.round(255 *
+                    Math.pow(1 - clamp(rt / 0.42, 0, 1), 2))
+                : Math.round(235 *
+                    Math.pow(1 - clamp(rt / 0.34, 0, 1), 2));
+            flashScale = transition.boss
+                ? 0.75 + 1.9 * easeOutCubic(clamp(rt / 0.45, 0, 1))
+                : 0.8 + 1.5 * easeOutCubic(clamp(rt / 0.4, 0, 1));
+            if (transition.boss) {
+                var runeBaseRadius = transition.revealRuneRadius ||
+                    transition.runeRadius;
+                runeRadius = runeBaseRadius +
+                    (BOSS_RUNE_REVEAL_END_RADIUS - runeBaseRadius) *
+                    easeOutCubic(rt);
+                runeOpacity = 255 * (1 - easeInOutCubic(
+                    clamp((rt - 0.18) / 0.72, 0, 1)
+                ));
+                runeScale = 1.30 + 0.55 * easeOutCubic(rt);
+                runeAngularSpeed = 0.034 * (1 - rt * 0.35);
+            }
         }
 
         source.scale.x = sourceScale;
@@ -461,8 +807,19 @@
             navy.endFill();
         }
 
-        if (advanceClock) transition.starClock += starSpeed / 60;
+        transition.currentStarLength = starLength;
+        transition.currentStarSpeed = starSpeed;
+        transition.runeRadius = runeRadius;
+        transition.runeOpacity = runeOpacity;
+        transition.runeScale = runeScale;
+        if (advanceClock) {
+            transition.starClock += starSpeed / 60;
+            if (transition.boss) {
+                transition.runeAngle += runeAngularSpeed;
+            }
+        }
         drawStars(transition, display, starLength, starAlpha);
+        if (transition.boss) drawRunes(transition, display);
 
         flash.opacity = flashOpacity;
         flash.scale.x = flashScale;
@@ -499,7 +856,8 @@
 
     function battleReadiness(scene, transition) {
         var checks = {
-            settleFrames: transition.battleSettleFrame >= BATTLE_SETTLE_FRAMES,
+            settleFrames: transition.battleSettleFrame >=
+                transition.battleSettleFramesRequired,
             imagesReady: !window.ImageManager || ImageManager.isReady(),
             battleField: !!scene._battleField,
             startPhaseComplete: !!scene._phase && scene._phase !== 'start',
@@ -536,7 +894,8 @@
 
     function mapReadiness(scene, transition) {
         var checks = {
-            settleFrames: transition.mapSettleFrame >= MAP_SETTLE_FRAMES,
+            settleFrames: transition.mapSettleFrame >=
+                transition.mapSettleFramesRequired,
             imagesReady: !window.ImageManager || ImageManager.isReady(),
             mapLoaded: !!scene._mapLoaded,
             spritesetReady: !!scene._spriteset,
@@ -565,11 +924,14 @@
     }
 
     function playWarpSe(transition) {
-        if (WARP_SE && !transition.warpSePlayed) {
+        var seName = transition.boss && BOSS_WARP_SE
+            ? BOSS_WARP_SE
+            : WARP_SE;
+        if (seName && !transition.warpSePlayed) {
             AudioManager.playSe({
-                name: WARP_SE,
-                volume: 90,
-                pitch: 100,
+                name: seName,
+                volume: transition.boss ? 95 : 90,
+                pitch: transition.boss && !BOSS_WARP_SE ? 72 : 100,
                 pan: 0
             });
             transition.warpSePlayed = true;
@@ -581,6 +943,11 @@
         snapshot.smooth = true;
         transition.targetSnapshot = snapshot;
         transition.phase = 'reveal';
+        transition.revealStarLength =
+            settleStarLength(settleFrameOf(transition));
+        transition.revealStarSpeed =
+            settleStarSpeed(settleFrameOf(transition));
+        transition.revealRuneRadius = transition.runeRadius;
         transition.revealFrame = 0;
         transition.revealProgress = 0;
         transition.battleReady = true;
@@ -595,6 +962,10 @@
         snapshot.smooth = true;
         transition.targetSnapshot = snapshot;
         transition.phase = 'return-reveal';
+        transition.revealStarLength =
+            settleStarLength(settleFrameOf(transition));
+        transition.revealStarSpeed =
+            settleStarSpeed(settleFrameOf(transition));
         transition.revealFrame = 0;
         transition.revealProgress = 0;
         transition.mapReady = true;
@@ -625,8 +996,10 @@
         SoundManager.playBattleStart();
         if (this._mapNameWindow) this._mapNameWindow.hide();
 
-        pendingTransition = makeTransition('map-to-battle', null, snapshot);
-        this._encounterEffectDuration = WARP_FRAMES;
+        pendingTransition = makeTransition(
+            'map-to-battle', null, snapshot, bossVariantForBattle()
+        );
+        this._encounterEffectDuration = pendingTransition.warpFrames;
         attachTransitionOverlay(this, pendingTransition);
     };
 
@@ -922,6 +1295,8 @@
             if (!pendingTransition) return null;
             return {
                 style: pendingTransition.style,
+                variant: pendingTransition.variant,
+                boss: pendingTransition.boss,
                 direction: pendingTransition.direction,
                 result: pendingTransition.result,
                 phase: pendingTransition.phase,
@@ -930,13 +1305,19 @@
                 warpFrames: pendingTransition.warpFrames,
                 warpProgress: pendingTransition.warpProgress,
                 battleSettleFrame: pendingTransition.battleSettleFrame,
-                battleSettleFramesRequired: BATTLE_SETTLE_FRAMES,
+                battleSettleFramesRequired:
+                    pendingTransition.battleSettleFramesRequired,
                 mapSettleFrame: pendingTransition.mapSettleFrame,
-                mapSettleFramesRequired: MAP_SETTLE_FRAMES,
+                mapSettleFramesRequired:
+                    pendingTransition.mapSettleFramesRequired,
                 revealFrame: pendingTransition.revealFrame,
                 revealFrames: pendingTransition.revealFrames,
                 revealProgress: pendingTransition.revealProgress,
                 starCount: pendingTransition.stars.length,
+                starLength: pendingTransition.currentStarLength,
+                starSpeed: pendingTransition.currentStarSpeed,
+                runeRadius: pendingTransition.runeRadius,
+                runeOpacity: pendingTransition.runeOpacity,
                 battleReady: pendingTransition.battleReady,
                 mapReady: pendingTransition.mapReady,
                 targetReady: pendingTransition.targetReady,
