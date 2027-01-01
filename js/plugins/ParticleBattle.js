@@ -1,9 +1,9 @@
 /*:
- * @plugindesc v2.3.0 Battle particle presets, boss rune orbit, counter-state aura, and stun stars; other skill/status effects are manual-authoring only.
+ * @plugindesc v2.3.1 Battle particle presets, boss rune orbit, counter-state aura, and stun stars; other skill/status effects are manual-authoring only.
  * @author
  *
  * @help
- * ParticleBattle.js v2.3.0
+ * ParticleBattle.js v2.3.1
  * ===================================
  * Load order:
  *   ParticleCore.js -> ParticleBeams.js -> ParticleDecals.js ->
@@ -255,8 +255,15 @@
     var _stunStarBitmap = null;
     var _stunTrailBitmap = null;
     var COUNTER_AURA_ISO_RATIO = 0.32;    // low top-down ellipse
+    // Ring bitmaps are authored per 4px radius bucket and corrected
+    // to the exact smoothed radius by sprite transform, so radius
+    // convergence cannot churn size-keyed bitmaps: radius is clamped
+    // 32..84, giving at most 14 buckets x 3 parts = 42 bitmaps.
+    var COUNTER_RING_BUCKET_STEP = 4;
+    var COUNTER_RING_CACHE_MAX = 64;
     var _counterRingBitmaps = {};
     var _counterRingBitmapCount = 0;
+    var _counterRingEvicted = [];
     var _bossRuneBitmaps = null;
     var CAST_RING_INTERVAL = 36;
 
@@ -1285,15 +1292,54 @@
         return false;
     }
 
+    function counterRingBucket(radiusX) {
+        return clamp(Math.round(radiusX / COUNTER_RING_BUCKET_STEP) *
+            COUNTER_RING_BUCKET_STEP, 32, 84);
+    }
+
+    function counterRingBucketRadiusY(bucket) {
+        return Math.max(11, Math.round(bucket * COUNTER_AURA_ISO_RATIO));
+    }
+
+    // Evicted bitmaps may still be referenced by aura sprites until
+    // their next update reassigns them, so destruction is deferred
+    // to the start of updateCounterAuras: every live aura reassigns
+    // its bitmaps during that pass, before the frame renders.
+    function destroyEvictedCounterRingBitmaps() {
+        for (var i = 0; i < _counterRingEvicted.length; i++) {
+            var bmp = _counterRingEvicted[i];
+            if (bmp._baseTexture &&
+                    typeof bmp._baseTexture.destroy === 'function') {
+                bmp._baseTexture.destroy();
+            }
+            if (bmp._canvas) {
+                bmp._canvas.width = 0;
+                bmp._canvas.height = 0;
+            }
+            bmp._baseTexture = null;
+            bmp._canvas = null;
+            bmp._context = null;
+        }
+        _counterRingEvicted.length = 0;
+    }
+
     // part: 'glow' | 'rear' | 'front'. Rear/front are the two halves
     // of one authored ellipse, drawn as arcs so the battler feet sit
     // inside the ring plane; no texture is cut or reassembled.
-    function counterRingBitmap(radiusX, radiusY, part) {
-        var rx = Math.max(30, Math.round(radiusX / 2) * 2);
-        var ry = Math.max(10, Math.round(radiusY));
-        var key = rx + 'x' + ry + ':' + part;
+    // bucket is a counterRingBucket radius; the caller scales the
+    // sprite by exactRadius/bucket so geometry stays exact.
+    function counterRingBitmap(bucket, part) {
+        var rx = bucket;
+        var ry = counterRingBucketRadiusY(bucket);
+        var key = rx + ':' + part;
         if (_counterRingBitmaps[key]) return _counterRingBitmaps[key];
-        if (_counterRingBitmapCount >= 64) {
+        if (_counterRingBitmapCount >= COUNTER_RING_CACHE_MAX) {
+            for (var oldKey in _counterRingBitmaps) {
+                if (Object.prototype.hasOwnProperty.call(
+                        _counterRingBitmaps, oldKey)) {
+                    _counterRingEvicted.push(_counterRingBitmaps[oldKey]);
+                }
+            }
             _counterRingBitmaps = {};
             _counterRingBitmapCount = 0;
         }
@@ -1500,12 +1546,11 @@
                 !(spr._flashTimer > 0)) {
             dimFactor = Math.max(0.35, spr.opacity / 255);
         }
-        var glowBitmap = counterRingBitmap(
-            handle.radiusX, handle.radiusY, 'glow');
-        var rearBitmap = counterRingBitmap(
-            handle.radiusX, handle.radiusY, 'rear');
-        var frontBitmap = counterRingBitmap(
-            handle.radiusX, handle.radiusY, 'front');
+        var ringBucket = counterRingBucket(handle.radiusX);
+        var ringBucketRadiusY = counterRingBucketRadiusY(ringBucket);
+        var glowBitmap = counterRingBitmap(ringBucket, 'glow');
+        var rearBitmap = counterRingBitmap(ringBucket, 'rear');
+        var frontBitmap = counterRingBitmap(ringBucket, 'front');
         if (handle.glow.bitmap !== glowBitmap) {
             handle.glow.bitmap = glowBitmap;
         }
@@ -1522,11 +1567,16 @@
             Math.PI / 2);
         handle.pulse = pulse;
         var scale = 0.94 + pulse * 0.12;
+        // Bucket correction: authored bucket radius scaled to the
+        // exact smoothed radius (within ~6% of 1), composed with
+        // the pulse swell the sprite already carried.
+        var scaleX = scale * handle.radiusX / ringBucket;
+        var scaleY = scale * handle.radiusY / ringBucketRadiusY;
         var parts = [handle.glow, handle.rearRing, handle.frontRing];
         for (var pi = 0; pi < parts.length; pi++) {
             parts[pi].x = handle.centerX;
             parts[pi].y = handle.centerY;
-            parts[pi].scale.set(scale, scale);
+            parts[pi].scale.set(scaleX, scaleY);
         }
         handle.glow.opacity = Math.round(
             (18 + pulse * 22) * handle.fade * dimFactor);
@@ -1549,6 +1599,7 @@
     }
 
     function updateCounterAuras(scene) {
+        destroyEvictedCounterRingBitmaps();
         var st = sceneState(scene);
         if (!st) return;
         for (var uid in st.counter) {

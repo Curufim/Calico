@@ -380,13 +380,13 @@ helix_rise is a sequenced preset, 216 frames total by default:
 two green lines (#38b764 and #a7f070) draw upward from opposite
 sides of the base as a narrowing double helix and touch at the
 top after 120f, bursting into 24 motes. Each line is one
-continuous tapered ribbon (PIXI.Graphics filled bands with
+continuous tapered ribbon (merged prebuilt strip paths with
 shared boundaries and soft outer/mid/core/white passes, the
 pixie_fire_dash missile-tail construction), sampled from
 chained quadratic Bezier spans (doctrine A26) with band
 orientation from the Bezier tangent. It is not built from
 sampled segment sprites; helix_segment remains only as a
-fallback when Graphics/the layer container is unavailable. The motes flare outward
+fallback when Strip/the layer container is unavailable. The motes flare outward
 briefly, then curve back along quadratic Bezier paths into the
 battler center, shrinking and fading only in the final approach
 as they are absorbed; per-mote arrival times vary and every
@@ -440,10 +440,10 @@ Authoring constraints:
   first queued hit (the touch, by default); the database
   animation is suppressed while the preset spawns.
 - All-target cost: one helix spawns ~26 particles (24 motes +
-  flash + conductor) plus two Graphics ribbons redrawn per
-  frame during the rise. Simultaneous all-target helices no
-  longer threaten the spawn cap; ribbon redraw is the main
-  cost and stops 16f after the touch.
+  flash + conductor) plus two strip ribbons whose prebuilt
+  geometry only rewrites window vertices per frame during
+  the rise. Simultaneous all-target helices no longer
+  threaten the spawn cap; ribbon cost stops 16f after touch.
 - Resolve tail: the action wait extends past the latest
   $multihit trigger, so $multihit:[30:1] holds the action
   ~255f against the 216f preset; counter/victory/next action
@@ -534,7 +534,7 @@ $multihit on a damage/heal action that split is synthesized
 automatically (revive/buff/scope-0 suppress the preset).
 New tintable textures: slash_straight 128x32, helix_segment
 64x8 (helix_rise fallback line segment only; the line itself
-is a continuous Graphics ribbon, core ~4.5px -> ~1.5px),
+is a continuous strip ribbon, core ~4.5px -> ~1.5px),
 claw_rake 128x128, pierce_lance 128x32, impact_star 128x128.
 claw_rake/pierce_lance stay registered as known textures for
 future presets but are not preloaded while unused.

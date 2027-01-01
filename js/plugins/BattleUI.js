@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.9.3 Battle UI: TP gauge, integrated actor plates, boss HP gauge, announcement banner, combo counter, diamond action menu, hover tooltips, and ally highlight/dimming.
+ * @plugindesc v1.9.5 Battle UI: TP gauge, integrated actor plates, boss HP gauge, announcement banner, combo counter, diamond action menu, hover tooltips, and ally highlight/dimming.
  * @author
  *
  * @param Ally Ready SE
@@ -234,64 +234,6 @@
     var LOW_HP_OPACITY_DELTA  = 35;
     var HURT_PORTRAIT_FADE_FRAMES = 12; // 200ms standard transition
 
-    // Action gauge soft flow: two translucent sine bands travel
-    // left-to-right inside the fill (pre-rendered tiles on
-    // TilingSprites, no per-frame redraw), speed rising near full
-    // and stronger while casting; leading-edge glow pulses.
-    // Full-charge falling particles removed (OP order).
-    var ACTION_FLOW_TILE_W    = 64;
-    // action_bar_full.png visible alpha bounds inside its
-    // 128x15 canvas. Flow/glow stay inside this exact rect,
-    // intersected with the fill sprite's current clip width.
-    var ACTION_FILL_X = 7;
-    var ACTION_FILL_Y = 5;
-    var ACTION_FILL_W = 113;
-    var ACTION_FILL_H = 4;
-    var ACTION_FLOW_BASE_SPEED = 0.35; // px/frame
-    var ACTION_FLOW_NEAR_FULL  = 1.10; // added at ratio 1 (cubed)
-    var ACTION_FLOW_CAST_MULT  = 2.2;
-    var _actionFlowTileCache = {};
-    function actionFlowTile(height, phase) {
-        var key = height + '|' + phase;
-        if (_actionFlowTileCache[key]) return _actionFlowTileCache[key];
-        var bmp = new Bitmap(ACTION_FLOW_TILE_W, height);
-        var ctx = bmp._context;
-        var img = ctx.createImageData(ACTION_FLOW_TILE_W, height);
-        for (var x = 0; x < ACTION_FLOW_TILE_W; x++) {
-            var wave = (Math.sin((x / ACTION_FLOW_TILE_W) *
-                Math.PI * 2 + phase) + 1) * 0.5;
-            var band = Math.pow(wave, 2.2);
-            for (var y = 0; y < height; y++) {
-                var vMask = Math.sin(Math.PI * (y + 0.5) / height);
-                var i = (y * ACTION_FLOW_TILE_W + x) * 4;
-                img.data[i] = 255; img.data[i + 1] = 255;
-                img.data[i + 2] = 255;
-                img.data[i + 3] = Math.round(255 * band * vMask);
-            }
-        }
-        ctx.putImageData(img, 0, 0);
-        bmp._setDirty();
-        _actionFlowTileCache[key] = bmp;
-        return bmp;
-    }
-    var _actionGlowBmp = null;
-    function actionGlowBitmap(height) {
-        if (_actionGlowBmp && _actionGlowBmp.height === height) {
-            return _actionGlowBmp;
-        }
-        var bmp = new Bitmap(18, height);
-        var ctx = bmp._context;
-        var grad = ctx.createRadialGradient(9, height / 2, 0.5,
-            9, height / 2, 9);
-        grad.addColorStop(0, 'rgba(255,255,255,0.95)');
-        grad.addColorStop(0.45, 'rgba(255,255,255,0.38)');
-        grad.addColorStop(1, 'rgba(255,255,255,0)');
-        ctx.fillStyle = grad;
-        ctx.fillRect(0, 0, 18, height);
-        bmp._setDirty();
-        _actionGlowBmp = bmp;
-        return bmp;
-    }
     var RATIO_EPSILON         = 0.001;
 
     // Status icons below action gauge at 24x24 (OP order; 32 was
@@ -497,6 +439,7 @@
         if (!window.BattlePresentationSelector ||
                 typeof BattlePresentationSelector.select !== 'function' ||
                 typeof BattlePresentationSelector.battler !== 'function' ||
+                typeof BattlePresentationSelector.dimming !== 'function' ||
                 typeof BattlePresentationSelector.dispatchInputIntent !==
                     'function') {
             throw new Error('[BattleUI] BattlePresentationSelector ' +
@@ -509,6 +452,13 @@
         return requireBattlePresentationSelector().select(scene);
     }
 
+    // Post-phase dimming/highlight facts only. Unlike
+    // battlePresentation(), this never forces the full HUD fact
+    // graph to rebuild after Scene_Battle's phase mutation.
+    function battleDimming(scene) {
+        return requireBattlePresentationSelector().dimming(scene);
+    }
+
     function battlerPresentation(battler) {
         return requireBattlePresentationSelector().battler(battler);
     }
@@ -519,7 +469,7 @@
     }
 
     function targetDimContext(scene) {
-        return battlePresentation(scene).participantDimming;
+        return battleDimming(scene).participantDimming;
     }
 
     function isTargetDimParticipant(ctx, battler) {
@@ -605,59 +555,67 @@
     // Filter-area bounds for empty container sprites. Shipped PIXI
     // Sprite.getBounds measures only the sprite's own texture frame
     // and ignores children; a bitmap-less container (party plate
-    // portrait/mana/HP-bar, diamond node) therefore reports 0x0.
-    // WebGLFilterManager
-    // uses getBounds as the filter area, so attaching the
-    // DoctrineCore desaturation filter to such a container rendered
-    // every child into a 0x0 filter texture: unselected diamond
-    // options and non-turn party plates vanished, while the
-    // selected/active one (desaturation 0, filter detached) stayed
-    // visible. Override getBounds on those containers with the
-    // recursive union of visible descendant leaf bounds so the
-    // filter area covers the whole plate/node (S10: dimmed state
-    // stays legible; S15: area stays element-sized, not fullscreen).
+    // group/mana stars, diamond node) therefore reports 0x0.
+    // WebGLFilterManager uses getBounds as the filter area, so
+    // attaching the DoctrineCore desaturation filter to such a
+    // container rendered every child into a 0x0 filter texture:
+    // unselected diamond options and non-turn party plates
+    // vanished, while the selected/active one (desaturation 0,
+    // filter detached) stayed visible. Override getBounds on
+    // those containers so the filter area covers the whole
+    // plate/node (S10: dimmed state stays legible; S15: area
+    // stays element-sized, not fullscreen).
+    //
+    // S24 (item 05): containers with fixed authored geometry pass
+    // a local rect; getBounds then transforms its four corners by
+    // worldTransform only -- no descendant traversal, no per-leaf
+    // PIXI.Rectangle allocation. The rect object is read live, so
+    // owners with rebuildable geometry (diamond node label width)
+    // mutate it in place. Containers with genuinely dynamic
+    // extents (mana-star glow scale) keep the recursive union,
+    // computed analytically from frame/anchor/worldTransform
+    // instead of PIXI.Sprite.prototype.getBounds (one Rectangle
+    // allocation per leaf per call, plus a negative-scale mirror
+    // correction: shipped PIXI 2.2.9 takes abs() of a negative
+    // world scale in its axis-aligned branch, so a flipped sprite
+    // reports bounds mirrored to the wrong side of its origin.
+    // True-corner transform below is exact for flipped and
+    // rotated leaves alike).
     function collectLeafBounds(node, acc) {
         if (!node || node.visible === false) return;
         var frame = node.texture && node.texture.frame;
-        if (frame && frame.width > 0 && frame.height > 0 &&
-                typeof PIXI !== 'undefined' && PIXI.Sprite) {
-            var b = PIXI.Sprite.prototype.getBounds.call(node);
-            var bx1 = Math.min(b.x, b.x + b.width);
-            var bx2 = Math.max(b.x, b.x + b.width);
-            var by1 = Math.min(b.y, b.y + b.height);
-            var by2 = Math.max(b.y, b.y + b.height);
-            // Shipped PIXI (2.2.9) Sprite.getBounds takes the
-            // absolute value of a negative world scale in its
-            // axis-aligned branch, so a flipped sprite (diamond
-            // left cap, scale.x = -1, anchor 0) reports bounds
-            // mirrored to the wrong side of its origin: the cap
-            // renders at [tx - width, tx] but reports
-            // [tx, tx + width]. The filter area then starts
-            // inside the cap and clips its left edge while the
-            // node is unselected/desaturated (selected nodes
-            // detach the filter, so hover looked correct).
-            // Mirror the reported interval back around the
-            // world origin on any negative axis. The rotated
-            // branch (b/c nonzero) already uses true corners.
-            var wt = node.worldTransform;
-            if (wt && wt.b === 0 && wt.c === 0) {
-                if (wt.a < 0) {
-                    var mx1 = 2 * wt.tx - bx2;
-                    bx2 = 2 * wt.tx - bx1;
-                    bx1 = mx1;
-                }
-                if (wt.d < 0) {
-                    var my1 = 2 * wt.ty - by2;
-                    by2 = 2 * wt.ty - by1;
-                    by1 = my1;
-                }
-            }
-            if (bx2 > bx1 && by2 > by1) {
-                if (bx1 < acc.minX) acc.minX = bx1;
-                if (by1 < acc.minY) acc.minY = by1;
-                if (bx2 > acc.maxX) acc.maxX = bx2;
-                if (by2 > acc.maxY) acc.maxY = by2;
-            }
+        var wt = node.worldTransform;
+        if (frame && frame.width > 0 && frame.height > 0 && wt) {
+            var anchor = node.anchor;
+            var x1 = -(anchor ? anchor.x : 0) * frame.width;
+            var x2 = x1 + frame.width;
+            var y1 = -(anchor ? anchor.y : 0) * frame.height;
+            var y2 = y1 + frame.height;
+            var cx, cy;
+            cx = wt.a * x1 + wt.c * y1 + wt.tx;
+            cy = wt.b * x1 + wt.d * y1 + wt.ty;
+            if (cx < acc.minX) acc.minX = cx;
+            if (cx > acc.maxX) acc.maxX = cx;
+            if (cy < acc.minY) acc.minY = cy;
+            if (cy > acc.maxY) acc.maxY = cy;
+            cx = wt.a * x2 + wt.c * y1 + wt.tx;
+            cy = wt.b * x2 + wt.d * y1 + wt.ty;
+            if (cx < acc.minX) acc.minX = cx;
+            if (cx > acc.maxX) acc.maxX = cx;
+            if (cy < acc.minY) acc.minY = cy;
+            if (cy > acc.maxY) acc.maxY = cy;
+            cx = wt.a * x2 + wt.c * y2 + wt.tx;
+            cy = wt.b * x2 + wt.d * y2 + wt.ty;
+            if (cx < acc.minX) acc.minX = cx;
+            if (cx > acc.maxX) acc.maxX = cx;
+            if (cy < acc.minY) acc.minY = cy;
+            if (cy > acc.maxY) acc.maxY = cy;
+            cx = wt.a * x1 + wt.c * y2 + wt.tx;
+            cy = wt.b * x1 + wt.d * y2 + wt.ty;
+            if (cx < acc.minX) acc.minX = cx;
+            if (cx > acc.maxX) acc.maxX = cx;
+            if (cy < acc.minY) acc.minY = cy;
+            if (cy > acc.maxY) acc.maxY = cy;
         }
         var kids = node.children || [];
         for (var i = 0; i < kids.length; i++) {
@@ -665,14 +623,51 @@
         }
     }
 
-    function installFilterBounds(sprite) {
+    function installFilterBounds(sprite, fixedLocalBounds) {
         if (!sprite || sprite._battleUiUnionBounds) return;
         sprite._battleUiUnionBounds = true;
+        // Reused accumulator: getBounds runs per filtered container
+        // per render; the only allocation left is the returned
+        // Rectangle, which PIXI may retain for the filter pass.
+        var acc = { minX: 0, minY: 0, maxX: 0, maxY: 0 };
         sprite.getBounds = function() {
-            var acc = { minX: Infinity, minY: Infinity,
-                        maxX: -Infinity, maxY: -Infinity };
-            collectLeafBounds(this, acc);
-            var rect;
+            acc.minX = Infinity;
+            acc.minY = Infinity;
+            acc.maxX = -Infinity;
+            acc.maxY = -Infinity;
+            if (fixedLocalBounds && this.worldTransform) {
+                var wt = this.worldTransform;
+                var fx1 = fixedLocalBounds.x;
+                var fy1 = fixedLocalBounds.y;
+                var fx2 = fx1 + fixedLocalBounds.width;
+                var fy2 = fy1 + fixedLocalBounds.height;
+                var cx, cy;
+                cx = wt.a * fx1 + wt.c * fy1 + wt.tx;
+                cy = wt.b * fx1 + wt.d * fy1 + wt.ty;
+                acc.minX = acc.maxX = cx;
+                acc.minY = acc.maxY = cy;
+                cx = wt.a * fx2 + wt.c * fy1 + wt.tx;
+                cy = wt.b * fx2 + wt.d * fy1 + wt.ty;
+                if (cx < acc.minX) acc.minX = cx;
+                if (cx > acc.maxX) acc.maxX = cx;
+                if (cy < acc.minY) acc.minY = cy;
+                if (cy > acc.maxY) acc.maxY = cy;
+                cx = wt.a * fx2 + wt.c * fy2 + wt.tx;
+                cy = wt.b * fx2 + wt.d * fy2 + wt.ty;
+                if (cx < acc.minX) acc.minX = cx;
+                if (cx > acc.maxX) acc.maxX = cx;
+                if (cy < acc.minY) acc.minY = cy;
+                if (cy > acc.maxY) acc.maxY = cy;
+                cx = wt.a * fx1 + wt.c * fy2 + wt.tx;
+                cy = wt.b * fx1 + wt.d * fy2 + wt.ty;
+                if (cx < acc.minX) acc.minX = cx;
+                if (cx > acc.maxX) acc.maxX = cx;
+                if (cy < acc.minY) acc.minY = cy;
+                if (cy > acc.maxY) acc.maxY = cy;
+            } else {
+                collectLeafBounds(this, acc);
+            }
+            var rx = 0, ry = 0, rw = 0, rh = 0;
             if (acc.maxX > acc.minX && acc.maxY > acc.minY) {
                 // Integer-snap (N60): fractional bounds oscillate
                 // with animated leaf scale (mana-star glow), and
@@ -681,17 +676,15 @@
                 // dimmed rows. Floor min / ceil max, 2px pad.
                 var snapMinX = Math.floor(acc.minX);
                 var snapMinY = Math.floor(acc.minY);
-                rect = { x: snapMinX - 2, y: snapMinY - 2,
-                         width: Math.ceil(acc.maxX) - snapMinX + 4,
-                         height: Math.ceil(acc.maxY) - snapMinY + 4 };
-            } else {
-                rect = { x: 0, y: 0, width: 0, height: 0 };
+                rx = snapMinX - 2;
+                ry = snapMinY - 2;
+                rw = Math.ceil(acc.maxX) - snapMinX + 4;
+                rh = Math.ceil(acc.maxY) - snapMinY + 4;
             }
             if (typeof PIXI !== 'undefined' && PIXI.Rectangle) {
-                return new PIXI.Rectangle(rect.x, rect.y,
-                    rect.width, rect.height);
+                return new PIXI.Rectangle(rx, ry, rw, rh);
             }
-            return rect;
+            return { x: rx, y: ry, width: rw, height: rh };
         };
     }
 
@@ -1828,8 +1821,6 @@
         this._trailHoldTimer = 0;
         this._wasFull = initialRatio >= 1.0;
         this._pulseFrame = 0;
-        this._flowPhase = Math.random() * ACTION_FLOW_TILE_W;
-        this._actorSprite = null;
         this._previewDelta = 0;
         this._previewTimer = 0;
         this._impactFrom = initialRatio;
@@ -1894,27 +1885,6 @@
             // order (preview above fill, below ghost/ready).
             this.addChild(this._trailSprite);
             this.addChild(this._fillSprite);
-            this._flowSpriteA = new TilingSprite(
-                actionFlowTile(ACTION_FILL_H, 0));
-            this._flowSpriteB = new TilingSprite(
-                actionFlowTile(ACTION_FILL_H, Math.PI));
-            this._flowSpriteA.x = ACTION_FILL_X;
-            this._flowSpriteA.y = ACTION_FILL_Y;
-            this._flowSpriteB.x = ACTION_FILL_X;
-            this._flowSpriteB.y = ACTION_FILL_Y;
-            this._flowSpriteA.blendMode =
-                (window.PIXI && PIXI.BLEND_MODES) ?
-                PIXI.BLEND_MODES.ADD : 0;
-            this._flowSpriteB.blendMode = this._flowSpriteA.blendMode;
-            this._flowSpriteA.visible = false;
-            this._flowSpriteB.visible = false;
-            this.addChild(this._flowSpriteA);
-            this.addChild(this._flowSpriteB);
-            this._flowGlow = new Sprite(actionGlowBitmap(ACTION_FILL_H));
-            this._flowGlow.y = ACTION_FILL_Y;
-            this._flowGlow.blendMode = this._flowSpriteA.blendMode;
-            this._flowGlow.visible = false;
-            this.addChild(this._flowGlow);
             this.addChild(this._previewSprite);
             this.addChild(this._ghostSprite);
             // action_bar_diamond.png 15x15 authored sprite fitted
@@ -2136,8 +2106,8 @@
 
         if (this._kind === 'action') {
             // N53: ready diamond requires a living actor, not
-            // charge alone. Soft flow bands + leading glow replace
-            // the removed full-charge falling particles.
+            // charge alone. Action-gauge flow bands and leading
+            // glow removed (OP order 2027-01-01).
             var isFull = battlerPresentation(this._actor).ready;
             if (this._readyDiamond) {
                 this._readyDiamond.visible = isFull;
@@ -2147,69 +2117,6 @@
                 this._readyDiamond.scale.y = diamondScale;
             }
             this._wasFull = isFull;
-            if (!this._actorSprite) {
-                var scene = SceneManager && SceneManager._scene;
-                var sprites = scene && scene._spriteset &&
-                    scene._spriteset._actorSprites;
-                if (sprites) {
-                    for (var si = 0; si < sprites.length; si++) {
-                        if (sprites[si] &&
-                                sprites[si]._actor === this._actor) {
-                            this._actorSprite = sprites[si];
-                            break;
-                        }
-                    }
-                }
-            }
-            var casting = !!(this._actorSprite &&
-                this._actorSprite._currentState === 'casting');
-            var ratio = Math.max(0, Math.min(1, this._displayRatio));
-            var flowSpeed = ACTION_FLOW_BASE_SPEED +
-                ACTION_FLOW_NEAR_FULL * ratio * ratio * ratio;
-            if (casting) flowSpeed *= ACTION_FLOW_CAST_MULT;
-            this._flowPhase += flowSpeed;
-            var flowTint = hexToTint(
-                ACTION_SPEED_PALETTES[this._speedState][0]);
-            var visibleFillRight = Math.max(ACTION_FILL_X,
-                Math.min(fillW, ACTION_FILL_X + ACTION_FILL_W));
-            var visibleFillW = visibleFillRight - ACTION_FILL_X;
-            var flowOn = visibleFillW > 0;
-            this._flowSpriteA.visible = flowOn;
-            this._flowSpriteB.visible = flowOn;
-            if (flowOn) {
-                this._flowSpriteA.width = visibleFillW;
-                this._flowSpriteA.height = ACTION_FILL_H;
-                this._flowSpriteB.width = visibleFillW;
-                this._flowSpriteB.height = ACTION_FILL_H;
-                this._flowSpriteA.origin.x = -this._flowPhase;
-                this._flowSpriteB.origin.x =
-                    -this._flowPhase * 0.55 - 21;
-                this._flowSpriteA.tint = flowTint;
-                this._flowSpriteB.tint = flowTint;
-                this._flowSpriteA.opacity = casting ? 120 : 72;
-                this._flowSpriteB.opacity = casting ? 80 : 46;
-            }
-            this._flowGlow.visible = flowOn;
-            if (flowOn) {
-                // Glow bitmap is 18px wide with its peak at x9.
-                // Frame only the intersection with visible fill,
-                // so neither halo side spills past the fill area.
-                var glowLeft = Math.max(ACTION_FILL_X,
-                    visibleFillRight - 9);
-                this._flowGlow.setFrame(
-                    glowLeft - (visibleFillRight - 9), 0,
-                    visibleFillRight - glowLeft, ACTION_FILL_H);
-                this._flowGlow.x = glowLeft;
-                this._flowGlow.y = ACTION_FILL_Y;
-                this._flowGlow.tint = flowTint;
-                var glowPulse = 0.72 + 0.28 *
-                    Math.sin(Graphics.frameCount * 0.16);
-                this._flowGlow.opacity = Math.round(
-                    (casting ? 215 : 150) * glowPulse *
-                    (0.45 + 0.55 * ratio));
-                this._flowGlow.scale.x = 1;
-                this._flowGlow.scale.y = 1;
-            }
         }
     };
 
@@ -2867,10 +2774,28 @@
             container.z = 2;
             this.addChild(container);
 
+            // Desaturation groups (S24 item 05): four filter
+            // roots per row instead of seven. Left group =
+            // portrait + queue pip (pip lies inside the frame
+            // bounds); right group = HP bar + action frame +
+            // status icons; mana stars keep their own root
+            // (dynamic glow bounds); the action ready diamond
+            // stays a leaf root because it must render above
+            // the exempt action fill. Group children keep
+            // row-relative coordinates (groups sit at 0,0), and
+            // no grouped part overlaps an exempt part, so the
+            // container order left < mana < right < action
+            // preserves every previous overlap: portrait
+            // overlay sliver under the gauges, mana glow under
+            // the HP bar, action frame under fill/trail/
+            // preview/ghost, queue pip over the portrait.
+            var desatLeft = new Sprite();
+            container.addChild(desatLeft);
+            var desatRight = new Sprite();
             var portrait = new Sprite_AllyPortrait(actor);
             portrait.x = 0;
             portrait.y = 0;
-            container.addChild(portrait);
+            desatLeft.addChild(portrait);
 
             // Mana stars above health bar, right-aligned to its
             // right edge (indented right per example). No party
@@ -2883,7 +2808,8 @@
             var hpBar = new Sprite_AllyBar(actor, 'hp');
             hpBar.x = GAUGE_X;
             hpBar.y = BAR_HP_OFFSET_Y;
-            container.addChild(hpBar);
+            container.addChild(desatRight);
+            desatRight.addChild(hpBar);
 
             var actionBar = new Sprite_AllyBar(actor, 'action');
             actionBar.x = GAUGE_X;
@@ -2897,7 +2823,7 @@
             // Bottom point flush with frame bottom, filling the
             // center gap between the frame bottom ornaments.
             queueSprite.y = FRAME_H - 24;
-            container.addChild(queueSprite);
+            desatLeft.addChild(queueSprite);
 
             // Status icons below the action gauge, 24x24.
             var statusW = STATUS_MAX_ICONS * STATUS_ICON_SIZE +
@@ -2906,28 +2832,54 @@
                 new Bitmap(statusW, STATUS_ICON_SIZE));
             statusSprite.x = GAUGE_X + STATUS_OFFSET_X;
             statusSprite.y = actionBar.y + BAR_ACT_H + STATUS_OFFSET_Y;
-            container.addChild(statusSprite);
+            desatRight.addChild(statusSprite);
 
             // OP order: desaturation is never applied to
             // action_bar_full.png, only to the action frame.
-            // Dimming therefore targets each plate part
-            // individually instead of filtering the whole row
-            // container (which desaturated the fill/trail with
-            // everything else). Exempt: action fill + trail
-            // (action_bar_full), and the preview/ghost/FX
-            // segments riding over the fill. Desaturated:
-            // portrait, mana stars, HP bar, action frame
-            // (action_bar_empty) + its ready diamond, queue
-            // pip and status icons. Container targets need
-            // union filter bounds; leaf sprites use their own.
-            // Targets/caches are built once per row rebuild;
-            // the per-frame update only compares cached amounts.
-            installFilterBounds(portrait);
+            // Filtering the whole row container would
+            // desaturate the fill/trail with everything else,
+            // so the exempt parts (action fill + trail, and
+            // the preview/ghost/FX segments riding over the
+            // fill) stay outside every group. The action frame
+            // (action_bar_empty) moves from the action bar into
+            // the right group at the same row-relative position;
+            // Sprite_AllyBar only tints it (white), never
+            // repositions it. Desaturated leaf set is identical
+            // to the former seven-target list: portrait, queue
+            // pip, mana stars, HP bar, action frame, status
+            // icons, ready diamond. The desaturation matrix is
+            // linear with unit row sums and identity alpha, so
+            // applying it after group compositing equals
+            // applying it per part before compositing (modulo
+            // 8-bit render-target rounding); the canvas
+            // fallback tones the same descendant leaf set via
+            // the group roots. Fixed group bounds cover the
+            // portrait overlay/guard badge/reaction offsets
+            // (left) and HP/action-frame/status extents
+            // (right); mana bounds stay recursive for the
+            // animated glow. Targets/caches are built once per
+            // row rebuild; the per-frame update only compares
+            // cached amounts.
+            actionBar._bgSprite.x = GAUGE_X;
+            actionBar._bgSprite.y = actionBar.y;
+            desatRight.addChild(actionBar._bgSprite);
+            // Exact authored extents; installFilterBounds adds
+            // the standard integer snap + 2px pad. Left: the
+            // portrait overlay bitmap (FRAME_W+8 x FRAME_H+8 at
+            // -4,-4) already covers frame/face/guard badge/
+            // ready diamond/reaction offsets and the queue pip.
+            installFilterBounds(desatLeft, {
+                x: -4, y: -4,
+                width: FRAME_W + 8, height: FRAME_H + 8
+            });
             installFilterBounds(manaStars);
-            installFilterBounds(hpBar);
-            var desatTargets = [portrait, manaStars, hpBar,
-                actionBar._bgSprite, actionBar._readyDiamond,
-                queueSprite, statusSprite];
+            installFilterBounds(desatRight, {
+                x: GAUGE_X, y: BAR_HP_OFFSET_Y,
+                width: BAR_HP_W,
+                height: PARTY_ROW_CONTENT_H - BAR_HP_OFFSET_Y
+            });
+            var desatTargets = [desatLeft, manaStars, desatRight,
+                actionBar._readyDiamond];
             var desatCaches = [];
             for (var di = 0; di < desatTargets.length; di++) {
                 desatCaches.push({ lastSat: null, filter: null });
@@ -2943,6 +2895,8 @@
                 actionBar: actionBar,
                 queueSprite: queueSprite,
                 statusSprite: statusSprite,
+                desatLeft: desatLeft,
+                desatRight: desatRight,
                 desatTargets: desatTargets,
                 desatCaches: desatCaches,
                 baseX: 0,
@@ -3194,7 +3148,13 @@
 
     Sprite_DiamondActionNode.prototype.initialize = function(config) {
         Sprite.prototype.initialize.call(this);
-        installFilterBounds(this);
+        // Fixed local filter bounds, mutated by _rebuildBar when
+        // the label width changes (S24 item 05): getBounds then
+        // transforms four corners instead of traversing parts.
+        this._filterLocalBounds = { x: -ACTION_SPRITE_H / 2,
+            y: -ACTION_SPRITE_H / 2,
+            width: ACTION_SPRITE_H, height: ACTION_SPRITE_H };
+        installFilterBounds(this, this._filterLocalBounds);
         this._symbol   = config.symbol;
         this._label    = config.label || '';
         this._iconId   = config.iconId || 1;
@@ -3446,6 +3406,18 @@
 
         var totalBodyW = repeatCount * ACTION_BODY_W;
         var halfIcon = ACTION_SPRITE_H * 0.5;
+        // Icon/skill/flash span the centered ACTION_SPRITE_H
+        // square; body tiles + border extend one side. Matches
+        // getFocusBounds geometry.
+        if (this._filterLocalBounds) {
+            this._filterLocalBounds.x = this._flipSide
+                ? -(halfIcon + totalBodyW + ACTION_BORDER_W)
+                : -halfIcon;
+            this._filterLocalBounds.y = -halfIcon;
+            this._filterLocalBounds.width = ACTION_SPRITE_H +
+                totalBodyW + ACTION_BORDER_W;
+            this._filterLocalBounds.height = ACTION_SPRITE_H;
+        }
         var sheetBmp = this._sheetReady()
             ? ACTION_MENU_SHEET_BMP
             : DoctrineCore.skin.fallbackRect(ACTION_BODY_W + ACTION_BORDER_W, ACTION_SPRITE_H, 'rgba(40,51,98,0.9)', '#acb9e2');
@@ -4468,7 +4440,7 @@
     };
 
     Scene_Battle.prototype._isAllySelectionActive = function() {
-        return battlePresentation(this).allySelectionActive;
+        return battleDimming(this).allySelectionActive;
     };
 
     Scene_Battle.prototype._applyBattlerDim = function(sp, state, factor, desat, tint) {
@@ -4493,8 +4465,9 @@
         }
     };
 
-    Scene_Battle.prototype._updateAllyTurnHighlightAndDimming = function() {
-        var presentation = battlePresentation(this);
+    Scene_Battle.prototype._updateAllyTurnHighlightAndDimming =
+            function(dimming) {
+        var presentation = dimming || battleDimming(this);
         var activeHighlightAlly = presentation.activeHighlightAlly;
         var turnBattler = presentation.turnHighlightBattler;
 
@@ -4503,11 +4476,11 @@
         }
 
         var dimCtx = presentation.participantDimming;
-        for (var i = 0; i < presentation.battleParty.length; i++) {
-            var memberFacts = presentation.battleParty[i];
-            var member = memberFacts.battler;
+        for (var i = 0; i < presentation.battleMembers.length; i++) {
+            var member = presentation.battleMembers[i];
             var sp = (member && this._spriteFor) ? this._spriteFor(member) : null;
-            if (!sp || sp._deathStarted || memberFacts.dead) continue;
+            if (!sp || sp._deathStarted ||
+                    (member.isDead && member.isDead())) continue;
 
             var dimState = this._ensureBattlerDimState(sp);
             if (dimCtx.active) {
@@ -4518,7 +4491,8 @@
                     TARGET_DIM_TINT);
             } else {
                 var shouldDim = !!(activeHighlightAlly &&
-                    member !== activeHighlightAlly && memberFacts.alive);
+                    member !== activeHighlightAlly &&
+                    member.isAlive && member.isAlive());
                 this._applyBattlerDim(sp, dimState,
                     shouldDim ? ALLY_DIM_FACTOR : 1,
                     shouldDim ? ALLY_DIM_DESAT : 0,
@@ -4542,14 +4516,15 @@
         return sprite._enemyTargetDimState;
     };
 
-    Scene_Battle.prototype._updateEnemyTargetDimming = function() {
-        var presentation = battlePresentation(this);
+    Scene_Battle.prototype._updateEnemyTargetDimming =
+            function(dimming) {
+        var presentation = dimming || battleDimming(this);
         var dimCtx = presentation.participantDimming;
-        for (var i = 0; i < presentation.troop.length; i++) {
-            var enemyFacts = presentation.troop[i];
-            var enemy = enemyFacts.battler;
+        for (var i = 0; i < presentation.troopMembers.length; i++) {
+            var enemy = presentation.troopMembers[i];
             var sp = (enemy && this._spriteFor) ? this._spriteFor(enemy) : null;
-            if (!sp || sp._deathStarted || enemyFacts.dead) continue;
+            if (!sp || sp._deathStarted ||
+                    (enemy.isDead && enemy.isDead())) continue;
             var state = this._ensureEnemyTargetDimState(sp);
             var participant = !dimCtx.active ||
                 isTargetDimParticipant(dimCtx, enemy);
@@ -4590,8 +4565,11 @@
     var _BUI_Scene_Battle_update = Scene_Battle.prototype.update;
     Scene_Battle.prototype.update = function() {
         if (typeof _BUI_Scene_Battle_update === 'function') _BUI_Scene_Battle_update.call(this);
-        this._updateAllyTurnHighlightAndDimming();
-        this._updateEnemyTargetDimming();
+        // One lightweight live snapshot serves both dimming passes;
+        // no second full presentation build after the phase update.
+        var dimming = battleDimming(this);
+        this._updateAllyTurnHighlightAndDimming(dimming);
+        this._updateEnemyTargetDimming(dimming);
     };
 
     window.Window_TPGauge           = Window_TPGauge;

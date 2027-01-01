@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.3 Troop sprite-fragment death animations, gauge fade on KO, and battle intro slide-in. Requires DoctrineCore (load first) and BattleEngine.
+ * @plugindesc v2.4 Troop sprite-fragment death animations, gauge fade on KO, and battle intro slide-in. Requires DoctrineCore (load first) and BattleEngine.
  * @author
  *
  * @param Death Style
@@ -43,7 +43,7 @@
  * @default 0
  *
  * @help
- * BattleDeathAnim.js (v2.3)
+ * BattleDeathAnim.js (v2.4)
  * =========================
  * Handles battler battle-start slide-in and KO/death visual animations
  * while leaving CRT transitions to BattleCamera.js.
@@ -383,6 +383,26 @@
     var _fragmentCacheMisses = 0;
     var _lastFragmentStats = null;
 
+    function touchCacheOrder(order, key) {
+        var index = order.indexOf(key);
+        if (index >= 0) order.splice(index, 1);
+        order.push(key);
+    }
+
+    function buildSilhouetteBitmap(data, frameW, frameH) {
+        var out = new Bitmap(frameW, frameH);
+        var target = out._context.createImageData(frameW, frameH);
+        for (var i = 0; i < data.length; i += 4) {
+            target.data[i] = 244;
+            target.data[i + 1] = 244;
+            target.data[i + 2] = 244;
+            target.data[i + 3] = data[i + 3];
+        }
+        out._context.putImageData(target, 0, 0);
+        out._setDirty();
+        return out;
+    }
+
     function fragmentRectStats(data, frameW, x, y, w, h) {
         var count = 0;
         var alphaMass = 0;
@@ -491,13 +511,13 @@
         return result;
     }
 
-    function getFragmentDescriptors(sprite, cap) {
+    function getFragmentDescriptors(sprite, cap, frameOverride) {
         if (!window.PIXI || !PIXI.Sprite || !PIXI.Texture ||
                 !PIXI.Rectangle || !sprite || sprite._usePlaceholder) {
             return null;
         }
         var bmp = sprite.bitmap;
-        var frame = sprite._frame;
+        var frame = frameOverride || sprite._frame;
         if (!bmp || !bmp.isReady || !bmp.isReady() || !bmp._context ||
                 !bmp.baseTexture || !frame || frame.width <= 0 ||
                 frame.height <= 0) {
@@ -515,6 +535,7 @@
             frameW + ',' + frameH + '|' + cap;
         if (url && _fragmentDescriptorCache.hasOwnProperty(key)) {
             _fragmentCacheHits++;
+            touchCacheOrder(_fragmentDescriptorOrder, key);
             return _fragmentDescriptorCache[key];
         }
         _fragmentCacheMisses++;
@@ -573,8 +594,18 @@
             frameW: frameW,
             frameH: frameH,
             baseTexture: bmp.baseTexture,
-            bitmap: bmp
+            bitmap: bmp,
+            silhouetteBitmap: null
         };
+        try {
+            // Share the descriptor alpha pass: the flash overlay
+            // silhouette is built from the same getImageData result
+            // instead of rescanning the frame at death time.
+            info.silhouetteBitmap = buildSilhouetteBitmap(
+                data, frameW, frameH);
+        } catch (e2) {
+            info.silhouetteBitmap = null;
+        }
         if (url) {
             _fragmentDescriptorCache[key] = info;
             _fragmentDescriptorOrder.push(key);
@@ -594,23 +625,28 @@
         var key = url + '|' + info.frameX + ',' + info.frameY + ',' +
             info.frameW + ',' + info.frameH;
         if (url && _silhouetteCache.hasOwnProperty(key)) {
+            touchCacheOrder(_silhouetteOrder, key);
             return _silhouetteCache[key];
         }
-        var out = new Bitmap(info.frameW, info.frameH);
+        if (info.silhouetteBitmap) {
+            if (url) {
+                _silhouetteCache[key] = info.silhouetteBitmap;
+                touchCacheOrder(_silhouetteOrder, key);
+                while (_silhouetteOrder.length >
+                        SILHOUETTE_CACHE_MAX) {
+                    var oldSharedKey = _silhouetteOrder.shift();
+                    delete _silhouetteCache[oldSharedKey];
+                }
+            }
+            return info.silhouetteBitmap;
+        }
+        var out;
         try {
             var source = bmp._context.getImageData(
                 info.frameX, info.frameY,
                 info.frameW, info.frameH);
-            var target = out._context.createImageData(
-                info.frameW, info.frameH);
-            for (var i = 0; i < source.data.length; i += 4) {
-                target.data[i] = 244;
-                target.data[i + 1] = 244;
-                target.data[i + 2] = 244;
-                target.data[i + 3] = source.data[i + 3];
-            }
-            out._context.putImageData(target, 0, 0);
-            out._setDirty();
+            out = buildSilhouetteBitmap(
+                source.data, info.frameW, info.frameH);
         } catch (e) {
             return null;
         }
@@ -623,6 +659,41 @@
             }
         }
         return out;
+    }
+
+    // Precompute the frozen dead-row descriptors + silhouette during
+    // battle intro so the first KO does not pay the synchronous
+    // frame scan. BattleSprite dead row is row 13, held on its last
+    // frame; legacy/no-dead-row sheets keep the death-time path
+    // because their frozen frame is not known in advance.
+    function prewarmDeathFragments(sprite) {
+        if (!sprite || !sprite._isEnemy || sprite._usePlaceholder ||
+                sprite._deathFragmentsPrewarmed) {
+            return !!(sprite && sprite._deathFragmentsPrewarmed);
+        }
+        if (!sprite.bitmap || !sprite.bitmap.isReady ||
+                !sprite.bitmap.isReady() ||
+                typeof sprite._hasStateRow !== 'function' ||
+                !sprite._hasStateRow('dead') ||
+                typeof sprite._computeFrameSize !== 'function' ||
+                typeof sprite._stateFrameCount !== 'function') {
+            return false;
+        }
+        var fs = sprite._computeFrameSize();
+        if (!fs || !fs.fw || !fs.fh) return false;
+        var frames = Math.max(1, sprite._stateFrameCount('dead'));
+        var cap = isBossBattler(sprite._battler) ?
+            BOSS_FRAGMENT_CAP : FRAGMENT_CAP;
+        var info = getFragmentDescriptors(sprite, cap, {
+            x: (frames - 1) * fs.fw,
+            y: 13 * fs.fh,
+            width: fs.fw,
+            height: fs.fh
+        });
+        if (!info) return false;
+        getSilhouetteBitmap(sprite, info);
+        sprite._deathFragmentsPrewarmed = true;
+        return true;
     }
 
     function getRingBitmap(color, boss) {
@@ -738,6 +809,9 @@
         this._fragments = [];
         this._fragmentBatch = null;
         this._fragmentMode = false;
+        this._fragmentVisualDone = false;
+        this._visualDone = false;
+        this._ringDone = false;
         this._fragmentsCounted = false;
         this._fragmentInfo = null;
         this._flashOverlay = null;
@@ -1023,6 +1097,7 @@
                 state.v = v;
                 state.distNorm = distNorm;
                 state.settled = false;
+                state.done = false;
                 sprite.position.x = Math.round(homeX);
                 sprite.position.y = Math.round(homeY);
                 sprite.scale.x = this._baseScaleX;
@@ -1259,17 +1334,40 @@
 
         var t = Math.min(1, this._frame / this._duration);
         var sp = this._targetSprite;
-        if (this._fragmentMode) {
+        if (this._fragmentMode || this._fragmentVisualDone) {
             if (sp) {
                 sp.visible = false;
                 sp.opacity = 0;
             }
-            this._updateFragments();
+            if (!this._fragmentVisualDone) {
+                this._updateFragments();
+                if (this._frame >= this._duration) {
+                    // Fragments/overlay are fully faded at duration;
+                    // release them to the pools instead of integrating
+                    // invisible fragments through the soul tail.
+                    this._fragmentVisualDone = true;
+                    this._releaseFragments();
+                }
+            }
+        } else if (this._isEnemy && this._frame > this._duration) {
+            // Fallback shard path: same tail rule. Hide once, then
+            // skip battler-motion/mote integration while soul plays.
+            if (!this._visualDone) {
+                this._visualDone = true;
+                if (sp) {
+                    sp.visible = false;
+                    sp.opacity = 0;
+                }
+                for (var mi = 0; mi < this._motes.length; mi++) {
+                    this._motes[mi].sprite.opacity = 0;
+                    this._motes[mi].sprite.visible = false;
+                }
+            }
         } else {
             if (sp) this._applyBattlerMotion(sp, t);
             this._updateMotes();
         }
-        this._updateRing();
+        if (!this._ringDone) this._updateRing();
 
         if (this._frame >= this._totalDuration) {
             this._finish();
@@ -1343,6 +1441,7 @@
 
         for (var i = 0; i < this._fragments.length; i++) {
             var m = this._fragments[i];
+            if (m.done) continue;
             var sprite = m.sprite;
             var renderX = m.x;
             var renderY = m.y;
@@ -1498,6 +1597,11 @@
             sprite.rotation = m.rotation;
             sprite.alpha = Math.max(0, Math.min(1, alpha));
             sprite.visible = sprite.alpha > 0.003;
+            if (!sprite.visible && fadeT >= 1) {
+                // Permanently faded: skip all later integration and
+                // transform writes for this fragment.
+                m.done = true;
+            }
         }
     };
 
@@ -1645,6 +1749,7 @@
         var ringT = stageT(this._frame, this._anticipation, Math.round(this._duration * 0.45));
         if (ringT <= 0 || ringT >= 1) {
             this._ringSprite.opacity = 0;
+            if (ringT >= 1) this._ringDone = true;
             return;
         }
         var ease = Ease.outCubic(ringT);
@@ -1864,6 +1969,8 @@
                 sprite._deathFinished = false;
                 sprite._deathEffect = null;
                 sprite._pendingShatter = false;
+                sprite._deathFragmentsPrewarmed = false;
+                prewarmDeathFragments(sprite);
                 var startX = sprite._targetX + (sprite._isEnemy ? START_ANIM_OFFSET : -START_ANIM_OFFSET);
                 sprite.x = startX;
                 sprite.opacity = 0;
@@ -1885,6 +1992,10 @@
             var frame = this._startAnimFrame;
             this._battlerSprites.forEach(function(sprite, index) {
                 if (!sprite || sprite._deathStarted) return;
+                // Bitmap may finish loading during intro; retry the
+                // bounded troop prewarm until it lands, still before
+                // battle input opens.
+                prewarmDeathFragments(sprite);
                 // Small per-sprite stagger compressed inside the same
                 // total window: every battler lands by the final frame.
                 var delay = Math.min(index * 2, Math.floor(START_ANIM_FRAMES * 0.25));
@@ -2146,6 +2257,7 @@
             var scene = SceneManager._scene;
             return !!(scene && scene.isDeathAnimPlaying && scene.isDeathAnimPlaying());
         },
-        fragmentStats: fragmentStats
+        fragmentStats: fragmentStats,
+        prewarm: prewarmDeathFragments
     };
 })();

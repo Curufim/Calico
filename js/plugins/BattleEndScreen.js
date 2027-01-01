@@ -654,7 +654,9 @@
     };
     EndScreen.prototype.fadeNode = function(node, dimT, depth) {
         if (!node || depth > 6 || node._bbKey) return; // parallax layer
-        if (node.opacity != null) {
+        // Submenu-grayscale HUD layer is an identity grouping root:
+        // fade its children only, never double-fade through it.
+        if (!node._subMenuGrayHudLayer && node.opacity != null) {
             if (node._besFadeOp == null) node._besFadeOp = node.opacity;
             node.opacity = Math.round(node._besFadeOp * (1 - dimT));
         }

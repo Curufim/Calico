@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.2.1 Target selection, single/all scope resolution, and floating target cursor controller. Requires BattleEngine.
+ * @plugindesc v1.2.3 Target selection, single/all scope resolution, and floating target cursor controller. Requires BattleEngine.
  * @author
  *
  * Target highlight is the edge snake (red enemy / blue ally) plus
@@ -9,7 +9,7 @@
  * were removed (MAJOR-05).
  *
  * @help
- * BattleTarget.js (v1.1.1)
+ * BattleTarget.js (v1.2.3)
  * ========================
  * Owns target selection state, single/all target scoping (enemies & allies),
  * command/submenu target-selection entry points, and the floating target cursor.
@@ -33,7 +33,7 @@
                 typeof window.BattleEngine.getSkillTpCost !== 'function' ||
                 typeof window.BattleEngine.dispatchInputIntent !== 'function' ||
                 !window.BattlePresentationSelector ||
-                typeof BattlePresentationSelector.select !== 'function') {
+                typeof BattlePresentationSelector.dimming !== 'function') {
             errors.push('BattleEngine target APIs are unavailable');
         }
         if (typeof Scene_Battle === 'undefined' ||
@@ -204,6 +204,36 @@
     var TARGET_LINE_RED = 0xb13e53;
     var TARGET_LINE_BLUE = 0x41a6f6;
     var TARGET_DOT_CENTER = 0xf4f4f4;
+    var TARGET_LINE_SEGMENTS = 40;
+    // Segment alpha depends only on pulse phase and segment index,
+    // never on geometry. Precompute the full 80f x 40 table once
+    // (identical formula/arithmetic) so the per-frame draw does no
+    // exponential/trigonometric work and allocates no segment data.
+    var TARGET_LINE_ALPHA = (function() {
+        var table = new Array(TARGET_LINE_CYCLE * TARGET_LINE_SEGMENTS);
+        for (var phase = 0; phase < TARGET_LINE_CYCLE; phase++) {
+            var inPulse = phase < TARGET_LINE_PULSE_FRAMES;
+            var front = inPulse ? phase / (TARGET_LINE_PULSE_FRAMES - 1) : 1;
+            var envelope = inPulse
+                ? Math.pow(Math.sin(Math.PI *
+                    Math.min(1, phase / TARGET_LINE_PULSE_FRAMES)), 0.5)
+                : Math.max(0, 1 - (phase - TARGET_LINE_PULSE_FRAMES) / 12);
+            for (var j = 1; j <= TARGET_LINE_SEGMENTS; j++) {
+                var um = j / TARGET_LINE_SEGMENTS -
+                    0.5 / TARGET_LINE_SEGMENTS;
+                var band = Math.exp(-Math.pow((um - front) / 0.16, 2));
+                var trail = (inPulse && um <= front)
+                    ? Math.exp(-(front - um) * 2.2) * 0.35 : 0;
+                var originFade = Math.min(1, um / 0.10);
+                originFade = originFade * originFade *
+                    (3 - 2 * originFade);
+                table[phase * TARGET_LINE_SEGMENTS + j - 1] =
+                    (0.10 + 0.75 * band + 0.35 * trail) *
+                    envelope * originFade;
+            }
+        }
+        return table;
+    })();
 
     function Sprite_TargetLines() {
         this.initialize.apply(this, arguments);
@@ -215,64 +245,38 @@
         Sprite.prototype.initialize.call(this);
         this._gfx = new PIXI.Graphics();
         this.addChild(this._gfx);
+        this._scene = null;
         this._caster = null;
-        this._targets = [];
+        this._targets = []; // reused; length = active target count
         this._mode = '';
         this._once = false;
+        this._allMode = false;
         this._phase = 0;
-        this._endpoints = []; // {x,y,vx,vy,target}
+        this._endpoints = []; // pooled {x,y,vx,vy,target}, never shrunk
+        this._endpointCount = 0;
+        this._segmentPool = [];
+        for (var i = 0; i < TARGET_LINE_SEGMENTS; i++) {
+            this._segmentPool.push({ x1: 0, y1: 0, x2: 0, y2: 0, alpha: 0 });
+        }
+        this._originPoint = { x: 0, y: 0 };
+        this._destPoint = { x: 0, y: 0 };
+        this._syncPoint = { x: 0, y: 0 };
         this.visible = false;
     };
 
-    Sprite_TargetLines.prototype._spritePoint = function(scene, battler, chest) {
+    // Fills the caller-owned scratch point; returns false when the
+    // battler has no sprite. No per-call point allocation.
+    Sprite_TargetLines.prototype._spritePoint = function(scene, battler, chest, out) {
         var sp = scene && scene._spriteFor ? scene._spriteFor(battler) : null;
-        if (!sp) return null;
+        if (!sp) return false;
         var fh = (sp._frame && sp._frame.height) ? sp._frame.height : (sp.height || 96);
         fh *= Math.abs(sp.scale.y || 1);
-        return { x: sp.x, y: sp.y - fh * (chest ? 0.48 : 0.5) };
+        out.x = sp.x;
+        out.y = sp.y - fh * (chest ? 0.48 : 0.5);
+        return true;
     };
 
-    Sprite_TargetLines.prototype.show = function(scene, caster, targets, opts) {
-        opts = opts || {};
-        targets = (targets || []).filter(Boolean);
-        if (!scene || !caster || targets.length === 0) { this.hide(); return; }
-        var mode = opts.mode || 'selection';
-        var sameCaster = this._caster === caster && this._mode === mode;
-        this._scene = scene;
-        this._caster = caster;
-        this._targets = targets.slice();
-        this._mode = mode;
-        this._once = !!opts.once;
-        this._allMode = !!opts.allMode || targets.length > 1;
-        if (!sameCaster) {
-            this._phase = 0;
-            this._endpoints = [];
-        }
-        // Endpoint slots persist across retargets so the dot springs
-        // to the new target instead of vanishing and reappearing.
-        while (this._endpoints.length < targets.length) {
-            var pt = this._spritePoint(scene, targets[this._endpoints.length], false);
-            this._endpoints.push({
-                x: pt ? pt.x : 0,
-                y: pt ? pt.y : 0,
-                vx: 0,
-                vy: 0,
-                target: targets[this._endpoints.length]
-            });
-        }
-        this._endpoints.length = targets.length;
-        for (var e = 0; e < targets.length; e++) {
-            var endpoint = this._endpoints[e];
-            var endpointTarget = endpoint.target;
-            if (endpointTarget !== targets[e]) {
-                var targetPt = this._spritePoint(scene, targets[e], false);
-                endpoint.target = targets[e];
-                endpoint.x = targetPt ? targetPt.x : endpoint.x;
-                endpoint.y = targetPt ? targetPt.y : endpoint.y;
-                endpoint.vx = 0;
-                endpoint.vy = 0;
-            }
-        }
+    Sprite_TargetLines.prototype._ensureParent = function(scene) {
         var parent = scene._battleField || scene;
         if (this.parent !== parent) {
             if (this.parent) this.parent.removeChild(this);
@@ -281,16 +285,96 @@
             parent.removeChild(this);
             parent.addChild(this);
         }
+    };
+
+    // State sync only; never draws. Scene_Battle.update ticks this
+    // sprite once, after target-selection sync/input, so each frame
+    // renders exactly one draw with the final caster/target state.
+    // Identical re-syncs (the steady selection frame) exit after the
+    // identity check and parent-front check.
+    Sprite_TargetLines.prototype._sync = function(scene, caster, targets, mode, once, allMode) {
+        if (!scene || !caster || !targets) { this.hide(); return; }
+        var count = 0;
+        var i;
+        for (i = 0; i < targets.length; i++) {
+            if (targets[i]) count++;
+        }
+        if (count === 0) { this.hide(); return; }
+        mode = mode || 'selection';
+        once = !!once;
+        allMode = !!allMode || count > 1;
+        if (this.visible && this._scene === scene &&
+                this._caster === caster && this._mode === mode &&
+                this._once === once && this._allMode === allMode &&
+                this._targets.length === count) {
+            var idx = 0;
+            var same = true;
+            for (i = 0; i < targets.length; i++) {
+                if (!targets[i]) continue;
+                if (this._targets[idx] !== targets[i]) { same = false; break; }
+                idx++;
+            }
+            if (same) {
+                this._ensureParent(scene);
+                return;
+            }
+        }
+        var sameCaster = this._caster === caster && this._mode === mode;
+        var prevEndpointCount = this._endpointCount;
+        idx = 0;
+        for (i = 0; i < targets.length; i++) {
+            if (targets[i]) this._targets[idx++] = targets[i];
+        }
+        this._targets.length = count;
+        this._scene = scene;
+        this._caster = caster;
+        this._mode = mode;
+        this._once = once;
+        this._allMode = allMode;
+        if (!sameCaster) this._phase = 0;
+        // Endpoint slots persist across retargets so the dot springs
+        // to the new target instead of vanishing and reappearing.
+        // Pooled slots beyond the active count are retained for reuse.
+        for (var e = 0; e < count; e++) {
+            while (this._endpoints.length <= e) {
+                this._endpoints.push({ x: 0, y: 0, vx: 0, vy: 0, target: null });
+            }
+            var endpoint = this._endpoints[e];
+            var fresh = !sameCaster || e >= prevEndpointCount;
+            if (fresh || endpoint.target !== this._targets[e]) {
+                var found = this._spritePoint(scene, this._targets[e],
+                    false, this._syncPoint);
+                endpoint.target = this._targets[e];
+                if (found) {
+                    endpoint.x = this._syncPoint.x;
+                    endpoint.y = this._syncPoint.y;
+                } else if (fresh) {
+                    endpoint.x = 0;
+                    endpoint.y = 0;
+                }
+                endpoint.vx = 0;
+                endpoint.vy = 0;
+            }
+        }
+        this._endpointCount = count;
+        this._ensureParent(scene);
         this.visible = true;
-        this._draw();
+    };
+
+    Sprite_TargetLines.prototype.show = function(scene, caster, targets, opts) {
+        opts = opts || {};
+        this._sync(scene, caster, targets, opts.mode, opts.once, opts.allMode);
     };
 
     Sprite_TargetLines.prototype.hide = function() {
+        if (!this.visible && !this._caster && this._mode === '') return;
         this.visible = false;
         this._caster = null;
-        this._targets = [];
+        this._targets.length = 0;
         this._mode = '';
-        this._endpoints = [];
+        this._once = false;
+        this._allMode = false;
+        this._endpointCount = 0;
         if (this._gfx) this._gfx.clear();
     };
 
@@ -319,27 +403,32 @@
     Sprite_TargetLines.prototype._draw = function() {
         var gfx = this._gfx;
         gfx.clear();
-        var origin = this._spritePoint(this._scene, this._caster, true);
-        if (!origin) return;
-        var phase = this._phase;
-        var inPulse = phase < TARGET_LINE_PULSE_FRAMES;
-        var front = inPulse ? phase / (TARGET_LINE_PULSE_FRAMES - 1) : 1;
-        var envelope = inPulse
-            ? Math.pow(Math.sin(Math.PI * Math.min(1, phase / TARGET_LINE_PULSE_FRAMES)), 0.5)
-            : Math.max(0, 1 - (phase - TARGET_LINE_PULSE_FRAMES) / 12);
+        var origin = this._originPoint;
+        if (!this._spritePoint(this._scene, this._caster, true, origin)) return;
+        var dest = this._destPoint;
+        var phase = Math.min(this._phase, TARGET_LINE_CYCLE - 1);
+        var alphaBase = phase * TARGET_LINE_SEGMENTS;
+        // Selection endpoints previously integrated twice per frame
+        // (tick draw + sync draw, second overwriting the first).
+        // Keep both spring steps inside the single draw so the
+        // endpoint trajectory is unchanged; once-mode integrated
+        // once per frame and still does.
+        var springSteps = this._mode === 'selection' ? 2 : 1;
         for (var i = 0; i < this._targets.length; i++) {
             var target = this._targets[i];
-            var dest = this._spritePoint(this._scene, target, false);
-            if (!dest) continue;
+            if (!this._spritePoint(this._scene, target, false, dest)) continue;
             var ep = this._endpoints[i];
             if (this._allMode) {
                 ep.x = dest.x; ep.y = dest.y; ep.vx = 0; ep.vy = 0;
             } else {
-                ep.vx = (ep.vx + (dest.x - ep.x) * 0.32) * 0.52;
-                ep.vy = (ep.vy + (dest.y - ep.y) * 0.32) * 0.52;
-                ep.x += ep.vx; ep.y += ep.vy;
-                if (Math.abs(dest.x - ep.x) < 0.5 && Math.abs(dest.y - ep.y) < 0.5) {
-                    ep.x = dest.x; ep.y = dest.y; ep.vx = 0; ep.vy = 0;
+                for (var step = 0; step < springSteps; step++) {
+                    ep.vx = (ep.vx + (dest.x - ep.x) * 0.32) * 0.52;
+                    ep.vy = (ep.vy + (dest.y - ep.y) * 0.32) * 0.52;
+                    ep.x += ep.vx; ep.y += ep.vy;
+                    if (Math.abs(dest.x - ep.x) < 0.5 &&
+                            Math.abs(dest.y - ep.y) < 0.5) {
+                        ep.x = dest.x; ep.y = dest.y; ep.vx = 0; ep.vy = 0;
+                    }
                 }
             }
             var hostile = !!(this._caster.isEnemy && target.isEnemy &&
@@ -355,35 +444,30 @@
             var lift = Math.max(24, Math.min(72, dist * 0.18));
             var cx = (origin.x + ep.x) / 2;
             var cy = Math.min(origin.y, ep.y) - lift;
-            var segments = 40;
-            var lineSegments = [];
-            var prev = null;
-            for (var j = 0; j <= segments; j++) {
-                var u = j / segments;
+            // Quadratic Bezier (A26), 40 segments retained: segment
+            // count sets pulse-band/trail alpha granularity and arc
+            // faceting, so reduction would change the rendered line.
+            var retained = 0;
+            var prevX = origin.x;
+            var prevY = origin.y;
+            for (var j = 1; j <= TARGET_LINE_SEGMENTS; j++) {
+                var u = j / TARGET_LINE_SEGMENTS;
                 var mt = 1 - u;
                 var px = mt * mt * origin.x + 2 * mt * u * cx + u * u * ep.x;
                 var py = mt * mt * origin.y + 2 * mt * u * cy + u * u * ep.y;
-                if (prev) {
-                    var um = u - 0.5 / segments;
-                    var band = Math.exp(-Math.pow((um - front) / 0.16, 2));
-                    var trail = (inPulse && um <= front)
-                        ? Math.exp(-(front - um) * 2.2) * 0.35 : 0;
-                    var originFade = Math.min(1, um / 0.10);
-                    originFade = originFade * originFade * (3 - 2 * originFade);
-                    var alpha = (0.10 + 0.75 * band + 0.35 * trail) *
-                        envelope * originFade;
-                    if (alpha > 0.01) {
-                        lineSegments.push({
-                            x1: prev.x, y1: prev.y, x2: px, y2: py,
-                            alpha: alpha
-                        });
-                    }
+                var alpha = TARGET_LINE_ALPHA[alphaBase + j - 1];
+                if (alpha > 0.01) {
+                    var seg = this._segmentPool[retained++];
+                    seg.x1 = prevX; seg.y1 = prevY;
+                    seg.x2 = px; seg.y2 = py;
+                    seg.alpha = alpha;
                 }
-                prev = { x: px, y: py };
+                prevX = px;
+                prevY = py;
             }
             // Color-coded 2px border around a 3px white core.
-            for (var c = 0; c < lineSegments.length; c++) {
-                var coreSeg = lineSegments[c];
+            for (var c = 0; c < retained; c++) {
+                var coreSeg = this._segmentPool[c];
                 gfx.lineStyle(7, color, Math.min(0.9, coreSeg.alpha));
                 gfx.moveTo(coreSeg.x1, coreSeg.y1);
                 gfx.lineTo(coreSeg.x2, coreSeg.y2);
@@ -417,22 +501,22 @@
     };
 
     Scene_Battle.prototype._isInTargetSelectionPhase = function() {
-        return BattlePresentationSelector.select(this)
+        return BattlePresentationSelector.dimming(this)
             .targetSelection.active;
     };
 
     Scene_Battle.prototype._getActiveSelectionBattler = function() {
-        return BattlePresentationSelector.select(this).inputBattler;
+        return BattlePresentationSelector.dimming(this).inputBattler;
     };
 
+    // Post-phase target reads use the lightweight dimming selector:
+    // settled target identity/scope without rebuilding full HUD
+    // facts or evaluating damage previews. Actual input intents
+    // still validate against fresh full presentation in
+    // BattleEngine.dispatchInputIntent.
     var _BT_Scene_Battle_update = Scene_Battle.prototype.update;
     Scene_Battle.prototype.update = function() {
         if (typeof _BT_Scene_Battle_update === 'function') _BT_Scene_Battle_update.call(this);
-        // Line sprite lives in _battleField; field children are not
-        // auto-updated, so tick it here (pulse phase + endpoint spring).
-        if (this._targetLineSprite && this._targetLineSprite.visible) {
-            this._targetLineSprite.update();
-        }
         if (this._isInTargetSelectionPhase()) {
             this.updateTargetSelectPhase();
         } else if (this._targetCursorSprite) {
@@ -440,6 +524,14 @@
             if (this._targetLineSprite && this._targetLineSprite._mode === 'selection') {
                 this._targetLineSprite.hide();
             }
+        }
+        // Line sprite lives in _battleField; field children are not
+        // auto-updated, so tick it here (pulse phase + endpoint
+        // spring). Ticked last, after selection sync/input, and
+        // show/_sync never draw: exactly one line draw per frame,
+        // with the final caster/target state for that frame.
+        if (this._targetLineSprite && this._targetLineSprite.visible) {
+            this._targetLineSprite.update();
         }
     };
 
@@ -554,7 +646,7 @@
     };
 
     Scene_Battle.prototype._moveTargetCursor = function(delta) {
-        var targetSelection = BattlePresentationSelector.select(this)
+        var targetSelection = BattlePresentationSelector.dimming(this)
             .targetSelection;
         if (!targetSelection.canMove) return;
         var len = targetSelection.pool.length;
@@ -563,7 +655,7 @@
     };
 
     Scene_Battle.prototype._setTargetSelectionIndex = function(index) {
-        var targetSelection = BattlePresentationSelector.select(this)
+        var targetSelection = BattlePresentationSelector.dimming(this)
             .targetSelection;
         if (!targetSelection.active || targetSelection.allMode ||
                 index < 0 || index >= targetSelection.pool.length ||
@@ -577,7 +669,7 @@
 
     Scene_Battle.prototype._updateTargetCursor = function() {
         if (!this._targetCursorSprite) return;
-        var targetSelection = BattlePresentationSelector.select(this)
+        var targetSelection = BattlePresentationSelector.dimming(this)
             .targetSelection;
         if (!targetSelection.active) {
             this._targetCursorSprite.hideAll();
@@ -589,17 +681,15 @@
             if (targetSelection.scope === 0) {
                 this._targetLineSprite.hide();
             } else {
-                this._targetLineSprite.show(this, targetSelection.caster,
-                    activeTargets, {
-                        mode: 'selection',
-                        allMode: targetSelection.allMode
-                    });
+                this._targetLineSprite._sync(this, targetSelection.caster,
+                    activeTargets, 'selection', false,
+                    targetSelection.allMode);
             }
         }
     };
 
     Scene_Battle.prototype._targetIndexAtPoint = function(tx, ty) {
-        var pool = BattlePresentationSelector.select(this)
+        var pool = BattlePresentationSelector.dimming(this)
             .targetSelection.pool;
         for (var i = 0; i < pool.length; i++) {
             var sp = this._spriteFor(pool[i]);
@@ -645,7 +735,7 @@
             return;
         }
 
-        var targetSelection = BattlePresentationSelector.select(this)
+        var targetSelection = BattlePresentationSelector.dimming(this)
             .targetSelection;
 
         // Hover follows selection without click; click confirms.
@@ -728,7 +818,7 @@
 
         var chosenTargets = (this._targetAutoTargets && this._targetAutoTargets.length > 0)
             ? this._targetAutoTargets.slice()
-            : BattlePresentationSelector.select(this)
+            : BattlePresentationSelector.dimming(this)
                 .targetSelection.selectedTargets.slice();
         this._targetAutoTargets = null;
 
@@ -912,8 +1002,8 @@
         cycleFrames: TARGET_LINE_CYCLE,
         showOnce: function(scene, caster, targets) {
             if (scene && scene._targetLineSprite) {
-                scene._targetLineSprite.show(scene, caster, targets,
-                    { mode: 'once', once: true, allMode: targets && targets.length > 1 });
+                scene._targetLineSprite._sync(scene, caster, targets,
+                    'once', true, targets && targets.length > 1);
             }
         },
         hide: function(scene) {

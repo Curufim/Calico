@@ -130,6 +130,19 @@
  *   opacity/opacityStart/End, opacityPulseAmp/Freq,
  *   rotation/rotMin/Max, faceVelocity, vRot/vRotMin/Max,
  *   skewX/Y, skewXEnd/YEnd, onSpawn(p,emitter), onUpdate(p,t).
+ *   dormantUntil: age threshold for sequenced presets that spawn a
+ *   particle upfront but keep it invisible until a start frame
+ *   (life includes the delay). While age < dormantUntil the particle
+ *   still occupies its pool slot and every budget/tag/priority count
+ *   exactly as a normal spawn, but the update loop only advances age:
+ *   no physics, fields, collision, onUpdate, tint/sprite writes or
+ *   frame application. It wakes on the first update where
+ *   age >= dormantUntil and runs the full update that same frame, so
+ *   wake/death frames are unchanged. Contract: pre-wake onUpdate must
+ *   be inert (opacity 0 only) and wake-frame onUpdate must author
+ *   position/opacity/scale/tint from age. Ignored when the config
+ *   carries trail, subEmitters, audio, collide or embedded fields,
+ *   whose interval/death/spawn side effects must keep their timing.
  *
  * Examples:
  *   ParticleCore.spawn({
@@ -288,6 +301,22 @@
     var _timeScaleCache = Object.create(null);
     var _rampCache = Object.create(null);
     var _rampCacheCount = 0;
+    // Spawn-path resolution caches (pure functions of their key;
+    // bounded, cleared wholesale when full). Rejected spawns never
+    // reach these: budget gates run before merge/parse (see
+    // spawnInternal).
+    var _colorParseCache = Object.create(null);
+    var _colorParseCacheCount = 0;
+    var _blendCache = Object.create(null);
+    var _blendCacheCount = 0;
+    var _bitmapNameCache = Object.create(null);
+    var _bitmapNameCacheCount = 0;
+    // Maintained count of unprotected active particles per tag, the
+    // exact recycle-candidate set acquireParticle scans for. Lets a
+    // spawn facing an exhausted pool fail before merge/clone instead
+    // of scanning every active particle. Per-emitter equivalent is
+    // emitter._recyclableCount. Mirrors _tagCounts maintenance.
+    var _tagRecyclableCounts = Object.create(null);
     var _posScratch = {x:0, y:0};
     var _shadowScratch = {x:0, y:0};
     var _screenBounds = {x:0, y:0, width:960, height:540};
@@ -426,18 +455,30 @@
             return Math.max(0, Math.min(0xffffff, Math.floor(value)));
         }
         if (typeof value !== 'string') return null;
+        if (Object.prototype.hasOwnProperty.call(_colorParseCache, value)) {
+            return _colorParseCache[value];
+        }
+        var result = null;
         var text = value.replace(/^\s+|\s+$/g, '');
         var match = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(text);
         if (!match) {
             match = /^0x([0-9a-f]{6})$/i.exec(text);
-            if (!match) return null;
         }
-        var hex = match[1];
-        if (hex.length === 3) {
-            hex = hex.charAt(0) + hex.charAt(0) + hex.charAt(1) + hex.charAt(1) +
-                hex.charAt(2) + hex.charAt(2);
+        if (match) {
+            var hex = match[1];
+            if (hex.length === 3) {
+                hex = hex.charAt(0) + hex.charAt(0) + hex.charAt(1) + hex.charAt(1) +
+                    hex.charAt(2) + hex.charAt(2);
+            }
+            result = parseInt(hex, 16);
         }
-        return parseInt(hex, 16);
+        if (_colorParseCacheCount >= 512) {
+            _colorParseCache = Object.create(null);
+            _colorParseCacheCount = 0;
+        }
+        _colorParseCache[value] = result;
+        _colorParseCacheCount++;
+        return result;
     }
 
     function mixColor(a, b, t) {
@@ -499,11 +540,29 @@
         return mixColor(ramp.mid, ramp.end, (t - ramp.midPoint) / (1 - ramp.midPoint));
     }
 
+    // Exact equivalent of String(value).trim() !== '' without the
+    // regex: true iff some character is outside the \s set. Normal
+    // names decide on the first character.
+    function isNonBlankName(value) {
+        if (value == null) return false;
+        var text = String(value);
+        for (var i = 0; i < text.length; i++) {
+            var c = text.charCodeAt(i);
+            if (c > 32 && c !== 160 && c !== 5760 &&
+                    !(c >= 8192 && c <= 8202) && c !== 8232 && c !== 8233 &&
+                    c !== 8239 && c !== 8287 && c !== 12288 && c !== 65279) {
+                return true;
+            }
+            if (c < 9 || (c > 13 && c < 32)) return true;
+        }
+        return false;
+    }
+
     function validImageNames(images) {
         var out = [];
         if (!images || Object.prototype.toString.call(images) !== '[object Array]') return out;
         for (var i = 0; i < images.length; i++) {
-            if (images[i] != null && String(images[i]).replace(/^\s+|\s+$/g, '') !== '') {
+            if (isNonBlankName(images[i])) {
                 out.push(String(images[i]));
             }
         }
@@ -515,7 +574,7 @@
         var sourceWeights = [];
         if (cfg.images && Object.prototype.toString.call(cfg.images) === '[object Array]') {
             for (var n = 0; n < cfg.images.length; n++) {
-                if (cfg.images[n] != null && String(cfg.images[n]).replace(/^\s+|\s+$/g, '') !== '') {
+                if (isNonBlankName(cfg.images[n])) {
                     names.push(String(cfg.images[n]));
                     sourceWeights.push(cfg.imageWeights ? cfg.imageWeights[n] : null);
                 }
@@ -593,11 +652,27 @@
     // invisible; the game boots and every other preset is unaffected.
     // Any stale ImageManager cache entry for the same path (loaded by
     // other code before this fix) is evicted when it is in error state.
+    function cacheBitmapName(filename, bmp) {
+        if (typeof filename !== 'string') return bmp;
+        if (_bitmapNameCacheCount >= 512) {
+            _bitmapNameCache = Object.create(null);
+            _bitmapNameCacheCount = 0;
+        }
+        _bitmapNameCache[filename] = bmp;
+        _bitmapNameCacheCount++;
+        return bmp;
+    }
     function loadParticleBitmap(filename) {
         if (!filename) return null;
+        // Raw-name hit skips trim/extension-strip on every spawn;
+        // _bitmapCache itself is never invalidated, so neither is this.
+        if (typeof filename === 'string' &&
+                Object.prototype.hasOwnProperty.call(_bitmapNameCache, filename)) {
+            return _bitmapNameCache[filename];
+        }
         var clean = String(filename).trim().replace(/\.(png|jpg|jpeg)$/i, '');
-        if (!clean) return null;
-        if (_bitmapCache[clean]) return _bitmapCache[clean];
+        if (!clean) return cacheBitmapName(filename, null);
+        if (_bitmapCache[clean]) return cacheBitmapName(filename, _bitmapCache[clean]);
         if (clean === 'pixel') {
             // Procedural exact 1x1 white particle. Tint supplies
             // color; no git-ignored texture is required.
@@ -609,7 +684,7 @@
             }
             if (pixel._setDirty) pixel._setDirty();
             _bitmapCache[clean] = pixel;
-            return pixel;
+            return cacheBitmapName(filename, pixel);
         }
 
         var path = IMAGE_FOLDER + encodeURIComponent(clean) + '.png';
@@ -642,23 +717,39 @@
             };
         }
         _bitmapCache[clean] = bmp;
-        return bmp;
+        return cacheBitmapName(filename, bmp);
     }
 
     function normalizeBlendMode(blend) {
         if (typeof PIXI === 'undefined' || !PIXI.BLEND_MODES) return 0;
         if (typeof blend === 'number') return blend;
-        switch (String(blend || 'normal').toLowerCase().trim()) {
+        var key = String(blend || 'normal');
+        if (Object.prototype.hasOwnProperty.call(_blendCache, key)) {
+            return _blendCache[key];
+        }
+        var mode;
+        switch (key.toLowerCase().trim()) {
             case 'add':
             case 'additive':
-                return PIXI.BLEND_MODES.ADD;
+                mode = PIXI.BLEND_MODES.ADD;
+                break;
             case 'multiply':
-                return PIXI.BLEND_MODES.MULTIPLY;
+                mode = PIXI.BLEND_MODES.MULTIPLY;
+                break;
             case 'screen':
-                return PIXI.BLEND_MODES.SCREEN;
+                mode = PIXI.BLEND_MODES.SCREEN;
+                break;
             default:
-                return PIXI.BLEND_MODES.NORMAL;
+                mode = PIXI.BLEND_MODES.NORMAL;
+                break;
         }
+        if (_blendCacheCount >= 64) {
+            _blendCache = Object.create(null);
+            _blendCacheCount = 0;
+        }
+        _blendCache[key] = mode;
+        _blendCacheCount++;
+        return mode;
     }
 
     function normalizeFrameCount(frames) {
@@ -858,7 +949,11 @@
             _inFree: false,
             _counted: false,
             _trailToken: null,
+            _recyclableTag: null,
+            _recyclableEmitter: null,
             _subEmitterConfig: null,
+            _dormantUntil: 0,
+            _dormant: false,
             _soulCore: false
         };
     }
@@ -946,6 +1041,18 @@
             if (p.tag && _tagCounts[p.tag]) _tagCounts[p.tag] = Math.max(0, _tagCounts[p.tag] - 1);
             if (_priorityCounts[p.priority] > 0) _priorityCounts[p.priority]--;
             if (p.emitter && p.emitter._particleCount > 0) p.emitter._particleCount--;
+            if (p._recyclableTag) {
+                if (_tagRecyclableCounts[p._recyclableTag] > 0) {
+                    _tagRecyclableCounts[p._recyclableTag]--;
+                }
+                p._recyclableTag = null;
+            }
+            if (p._recyclableEmitter) {
+                if (p._recyclableEmitter._recyclableCount > 0) {
+                    p._recyclableEmitter._recyclableCount--;
+                }
+                p._recyclableEmitter = null;
+            }
         }
         if (p._trailToken) {
             p._trailToken.alive = Math.max(0, p._trailToken.alive - 1);
@@ -979,6 +1086,8 @@
         p.depthOpacity = null;
         p.shadow = null;
         p.audio = null;
+        p._dormantUntil = 0;
+        p._dormant = false;
         p.priority = 'normal';
         p._rng = null;
         p._lastTrailStep = 0;
@@ -1330,15 +1439,23 @@
     // ================================================================
     // Phase 3: time, performance, audio, validation, debug
     // ================================================================
-    function priorityOf(cfg) {
-        var p = String((cfg && cfg.priority) || '').toLowerCase();
-        if (['critical','high','normal','low','ambient','residue'].indexOf(p) >= 0) return p;
-        var tag = String((cfg && (cfg.tag || cfg.owner)) || '');
+    function priorityOfValues(priorityValue, tagValue) {
+        var p = String(priorityValue || '').toLowerCase();
+        switch (p) {
+            case 'critical': case 'high': case 'normal':
+            case 'low': case 'ambient': case 'residue':
+                return p;
+        }
+        var tag = String(tagValue || '');
         if (tag === 'godrays' || tag.indexOf('particlebattle:boss') === 0 || tag.indexOf('boss') >= 0) return 'critical';
         if (tag.indexOf('residue') >= 0) return 'residue';
         if (tag.indexOf('ambient') >= 0 || tag.indexOf('particlemap') === 0 || tag.indexOf('weather') >= 0) return 'ambient';
         if (tag.indexOf('particlepreset:') === 0) return 'low';
         return 'normal';
+    }
+    function priorityOf(cfg) {
+        return priorityOfValues(cfg && cfg.priority,
+            cfg && (cfg.tag || cfg.owner));
     }
     var QUALITY_TABLE = {
         trail:[1,0.5,0.25,0], subemitter:[1,0.7,0.4,0.2],
@@ -1689,6 +1806,17 @@
             }
         }
         return out;
+    }
+
+    // Effective merged value of one field without building the merged
+    // config: opts own-property wins over base, exactly as
+    // mergeConfig copies them. Lets spawnInternal run every budget
+    // gate before paying merge/clone for a rejected spawn.
+    function mergedField(base, opts, key) {
+        if (opts && Object.prototype.hasOwnProperty.call(opts, key)) {
+            return opts[key];
+        }
+        return base ? base[key] : undefined;
     }
 
     function queueDescendant(config, opts, ownerEmitter, delay, depth, trailToken, rng) {
@@ -2235,15 +2363,25 @@
     }
 
     function spawnInternal(presetOrConfig, opts, ownerEmitter, internalContext) {
-        if (typeof presetOrConfig === 'string' &&
-            !_presets[String(presetOrConfig).trim()]) {
+        var base = typeof presetOrConfig === 'string'
+            ? _presets[String(presetOrConfig).trim()]
+            : presetOrConfig;
+        if (typeof presetOrConfig === 'string' && !base) {
             console.warn('[ParticleCore] Unknown preset "' + presetOrConfig + '"; spawn skipped.');
             _statsDropped++;
             return null;
         }
-        var cfg = mergeConfig(presetOrConfig, opts);
-        var priority = priorityOf(cfg);
-        var spawnTag = cfg.tag || cfg.owner || null;
+        // Budget gates run on the effective priority/tag/layer read
+        // straight from base+opts, in the original order, so a
+        // rejected spawn pays no merge/clone/parse and consumes the
+        // deterministic accept roll exactly when it did before.
+        // Recycling cannot bypass a gate: gates precede acquire, as
+        // before, so a spawn at its priority/tag/reserve cap drops
+        // even when a same-tag particle could have been recycled.
+        var spawnTag = mergedField(base, opts, 'tag') ||
+            mergedField(base, opts, 'owner') || null;
+        var priority = priorityOfValues(
+            mergedField(base, opts, 'priority'), spawnTag);
         // MAJOR-11: every priority is budgeted. Critical gets the
         // largest frame/scene allowance and is exempt only from the
         // quality accept roll (it degrades last, S15); explicit tag
@@ -2272,7 +2410,7 @@
             var acceptKind = priority === 'ambient' ? 'ambient' : (priority === 'residue' ? 'residue' : priority);
             if (!deterministicAccept(qualityFactor(acceptKind, priority))) { _statsDropped++; return null; }
         }
-        var layerName = cfg.layer || 'overlay';
+        var layerName = mergedField(base, opts, 'layer') || 'overlay';
         var container = getLayerContainer(layerName);
         if (!container) { _statsDropped++; return null; }
 
@@ -2284,7 +2422,21 @@
             }
         }
 
-        var p = acquireParticle(ownerEmitter, cfg.tag || cfg.owner || null);
+        // Pool exhaustion with no recycle candidate is a definite
+        // rejection: fail here instead of merging, then scanning
+        // every active particle inside acquireParticle. When a
+        // candidate exists acquire still scans and recycles the
+        // same first match as before.
+        initPool();
+        if (_freeParticles.length === 0 &&
+                !(ownerEmitter && ownerEmitter._recyclableCount > 0) &&
+                !(spawnTag && _tagRecyclableCounts[spawnTag] > 0)) {
+            _statsDropped++;
+            return null;
+        }
+
+        var cfg = mergeConfig(presetOrConfig, opts);
+        var p = acquireParticle(ownerEmitter, spawnTag);
         if (!p) { _statsDropped++; return null; }
         var spr = p.sprite;
 
@@ -2457,10 +2609,21 @@
         p.depthOpacity = cfg.depthOpacity ? cfg.depthOpacity : null;
         p.shadow = cfg.shadow && typeof cfg.shadow === 'object' && qualityFactor('shadow', priority) > 0 ? cfg.shadow : null;
         p.baseZIndex = cfg.zIndex != null ? Number(cfg.zIndex) : 0;
+        // Dormant delayed particles (see header): pool/budget
+        // occupancy is identical to a normal spawn; only the
+        // per-frame update work is skipped until the wake age.
+        // Side-effecting attachments keep full updates.
+        p._dormantUntil = (cfg.dormantUntil != null &&
+            !p.trail && !p.subEmitters && !p.audio && !p.collide &&
+            !cfg.fields)
+            ? Math.max(0, Number(cfg.dormantUntil) || 0) : 0;
+        p._dormant = p._dormantUntil > 0;
+        if (p._dormant) p.opacity = 0;
 
         p.active = true;
-        spr.visible = true;
-        spr.opacity = Math.max(0, Math.min(255, Math.round(p.startOpacity)));
+        spr.visible = !p._dormant;
+        spr.opacity = p._dormant ? 0 :
+            Math.max(0, Math.min(255, Math.round(p.startOpacity)));
         spr.rotation = p.rotation;
         spr.scale.x = p.startScaleX;
         spr.scale.y = p.startScaleY;
@@ -2489,9 +2652,10 @@
             var shadowContainer = getLayerContainer(shadowLayer);
             p.shadowSprite.bitmap = loadParticleBitmap(p.shadow.image || 'glow');
             p.shadowSprite.anchor.x = 0.5; p.shadowSprite.anchor.y = 0.5;
-            p.shadowSprite.tint = parseColor(p.shadow.tint) != null ? parseColor(p.shadow.tint) : 0x000000;
+            var shadowTint = parseColor(p.shadow.tint);
+            p.shadowSprite.tint = shadowTint != null ? shadowTint : 0x000000;
             p.shadowSprite.blendMode = normalizeBlendMode(p.shadow.blend || 'normal');
-            p.shadowSprite.visible = true;
+            p.shadowSprite.visible = !p._dormant;
             if (shadowContainer) {
                 if (shadowContainer.sortableChildren !== undefined) shadowContainer.sortableChildren = true;
                 shadowContainer.addChild(p.shadowSprite);
@@ -2503,6 +2667,21 @@
         _priorityCounts[priority]++;
         if (ownerEmitter) ownerEmitter._particleCount = (ownerEmitter._particleCount || 0) + 1;
         if (p.tag) _tagCounts[p.tag] = (_tagCounts[p.tag] || 0) + 1;
+        if (!p.protected) {
+            p._recyclableTag = p.tag || null;
+            p._recyclableEmitter = ownerEmitter || null;
+            if (p._recyclableTag) {
+                _tagRecyclableCounts[p._recyclableTag] =
+                    (_tagRecyclableCounts[p._recyclableTag] || 0) + 1;
+            }
+            if (p._recyclableEmitter) {
+                p._recyclableEmitter._recyclableCount =
+                    (p._recyclableEmitter._recyclableCount || 0) + 1;
+            }
+        } else {
+            p._recyclableTag = null;
+            p._recyclableEmitter = null;
+        }
         _spawnedThisFrame++;
         if (!ownerEmitter) createEmbeddedFields(cfg, null, p);
         _statsSpawned++;
@@ -2792,6 +2971,7 @@
         _variantState = Object.create(null);
         _variantStateCount = 0;
         _tagCounts = Object.create(null);
+        _tagRecyclableCounts = Object.create(null);
         _priorityCounts = {critical:0, high:0, normal:0, low:0, ambient:0, residue:0};
         // Remove the layer sprites themselves, not only module
         // references. Retained scenes otherwise accumulate one empty
@@ -2900,6 +3080,20 @@
                 }
                 releaseParticle(p, true);
                 continue;
+            }
+
+            if (p._dormant) {
+                // Delayed invisible particle: age (and the death
+                // check above) already advanced exactly as a full
+                // update; everything else is skipped until wake.
+                // The epsilon only guards float thresholds (holy
+                // wings detach*timeScale): waking a hair early is
+                // safe because onUpdate still gates visibility,
+                // waking late would drop the first visible frame.
+                if (p.age < p._dormantUntil - 0.000001) continue;
+                p._dormant = false;
+                p.opacity = null;
+                if (p.sprite) p.sprite.visible = true;
             }
 
             var rawT = Math.max(0, Math.min(1, p.age / p.maxLife));

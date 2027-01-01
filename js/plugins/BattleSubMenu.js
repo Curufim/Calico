@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.8.2 Requires DoctrineCore. Sprite-based 9-slice battle submenus (Magic, Special, Items) with element frame/icons, dynamic grid sizing, chasing two-snake selection border, hover tooltips, micro-animations, and full mouse/keyboard support.
+ * @plugindesc v1.8.4 Requires DoctrineCore. Sprite-based 9-slice battle submenus (Magic, Special, Items) with element frame/icons, dynamic grid sizing, chasing two-snake selection border, hover tooltips, micro-animations, and full mouse/keyboard support.
  * @author
  *
  * @param Image Directory
@@ -74,6 +74,7 @@
                 typeof window.BattleEngine.dispatchInputIntent !== 'function' ||
                 !window.BattlePresentationSelector ||
                 typeof BattlePresentationSelector.select !== 'function' ||
+                typeof BattlePresentationSelector.dimming !== 'function' ||
                 typeof BattlePresentationSelector.battler !== 'function' ||
                 typeof Scene_Battle === 'undefined' ||
                 !Scene_Battle.prototype ||
@@ -213,7 +214,10 @@
     function resolveSubmenuBattler(scene, actorOverride) {
         if (actorOverride) return actorOverride;
         if (scene) {
-            var presentation = BattlePresentationSelector.select(scene);
+            // Only input identity is needed here; the lightweight
+            // selector avoids a full presentation rebuild when a
+            // submenu opens after the phase mutation.
+            var presentation = BattlePresentationSelector.dimming(scene);
             if (presentation.inputBattler) {
                 return presentation.inputBattler;
             }
@@ -1462,7 +1466,86 @@
         }
         if (scene._subMenuGrayTargets.indexOf(target) < 0) {
             scene._subMenuGrayTargets.push(target);
+            // New root must receive the settled amount next update.
+            scene._subMenuGrayAppliedAmount = null;
         }
+    }
+
+    // S24: the five HUD roots share one identity layer so submenu
+    // grayscale costs two filter passes (battlefield + HUD) instead
+    // of six. Layer is an empty Sprite at 0,0: child coordinates,
+    // update propagation, and relative order are unchanged; it is
+    // inserted at the first HUD child's former scene index.
+    var SUBMENU_GRAY_HUD_KEYS = ['_tpGaugeWindow', '_bossHpGauge',
+        '_announcementBanner', '_comboFloating', '_partyStatusWindow'];
+
+    function groupSubMenuGrayHud(scene) {
+        if (!scene || !scene.children || typeof Sprite !== 'function') {
+            return null;
+        }
+        var hud = [], i, child;
+        for (i = 0; i < SUBMENU_GRAY_HUD_KEYS.length; i++) {
+            child = scene[SUBMENU_GRAY_HUD_KEYS[i]];
+            if (child) hud.push(child);
+        }
+        if (!hud.length) return scene._subMenuGrayHudLayer || null;
+        var layer = scene._subMenuGrayHudLayer || null;
+        if (!layer) {
+            layer = new Sprite();
+            layer._subMenuGrayHudLayer = true;
+            scene._subMenuGrayHudLayer = layer;
+        }
+        var grouped = layer.parent === scene &&
+            layer.children.length === hud.length;
+        if (grouped) {
+            for (i = 0; i < hud.length; i++) {
+                if (layer.children[i] !== hud[i]) { grouped = false; break; }
+            }
+        }
+        if (grouped) return layer;
+        var insertIndex = scene.children.length;
+        if (layer.parent === scene) {
+            insertIndex = scene.children.indexOf(layer);
+        } else {
+            for (i = 0; i < hud.length; i++) {
+                if (hud[i].parent === scene) {
+                    var idx = scene.children.indexOf(hud[i]);
+                    if (idx >= 0 && idx < insertIndex) insertIndex = idx;
+                }
+            }
+        }
+        for (i = 0; i < hud.length; i++) layer.addChild(hud[i]);
+        if (layer.parent !== scene) {
+            if (typeof scene.addChildAt === 'function') {
+                scene.addChildAt(layer,
+                    Math.min(insertIndex, scene.children.length));
+            } else {
+                scene.addChild(layer);
+            }
+        }
+        scene._subMenuGrayAppliedAmount = null;
+        return layer;
+    }
+
+    // Cached per-root bounds: PIXI pushFilter mutates filterArea
+    // (padding/clamp), so roots cannot share one Rectangle object;
+    // each root reuses its own, reset only on resize. No per-frame
+    // allocation.
+    function ensureSubMenuGrayBounds(child) {
+        if (!window.PIXI || !PIXI.Rectangle) return;
+        var rect = child._subMenuGrayFilterArea;
+        if (!rect) {
+            rect = child._subMenuGrayFilterArea =
+                new PIXI.Rectangle(0, 0, Graphics.width, Graphics.height);
+        } else if (rect.x !== 0 || rect.y !== 0 ||
+                rect.width !== Graphics.width ||
+                rect.height !== Graphics.height) {
+            rect.x = 0;
+            rect.y = 0;
+            rect.width = Graphics.width;
+            rect.height = Graphics.height;
+        }
+        if (child.filterArea !== rect) child.filterArea = rect;
     }
 
     function updateBattleSubMenuGrayscale(scene) {
@@ -1479,6 +1562,21 @@
         var amount = active ? DC.motion.easeOutCubic(progress)
             : DC.motion.easeInCubic(progress);
         scene._subMenuGrayAmount = amount;
+        // S24 amount guard: settled amount + settled size = no work.
+        // WebGL root filters cover rebuilt descendants automatically;
+        // canvas tone fallback must keep walking while amount > 0 so
+        // rebuilt sprites receive the tone.
+        var webgl = !!(window.PIXI && PIXI.ColorMatrixFilter &&
+            Graphics.isWebGL && Graphics.isWebGL());
+        if (scene._subMenuGrayAppliedAmount === amount &&
+                scene._subMenuGrayAppliedW === Graphics.width &&
+                scene._subMenuGrayAppliedH === Graphics.height &&
+                (webgl || amount <= 0.001)) {
+            return;
+        }
+        scene._subMenuGrayAppliedAmount = amount;
+        scene._subMenuGrayAppliedW = Graphics.width;
+        scene._subMenuGrayAppliedH = Graphics.height;
         // MAJOR-23: desaturation attaches only while amount > 0; the
         // core detaches its filter at 0 (no identity filter pass).
         var targets = scene._subMenuGrayTargets || [];
@@ -1486,16 +1584,19 @@
             var child = targets[i];
             if (!child || child === scene._subMenuWindow) continue;
             if (amount > 0.001) {
-                var filter = DC.state.setDesaturation(child, amount,
-                    child._subMenuGrayFilter || null);
-                if (filter) child._subMenuGrayFilter = filter;
-                child._subMenuGrayActive = true;
-                if (window.PIXI && PIXI.Rectangle) {
-                    child.filterArea = new PIXI.Rectangle(0, 0, Graphics.width, Graphics.height);
+                if (!(webgl && child._subMenuGrayActive &&
+                        child._subMenuGrayAppliedAmount === amount)) {
+                    var filter = DC.state.setDesaturation(child, amount,
+                        child._subMenuGrayFilter || null);
+                    if (filter) child._subMenuGrayFilter = filter;
+                    child._subMenuGrayActive = true;
+                    child._subMenuGrayAppliedAmount = amount;
                 }
+                ensureSubMenuGrayBounds(child);
             } else if (child._subMenuGrayActive) {
                 DC.state.clearDesaturation(child);
                 child._subMenuGrayActive = false;
+                child._subMenuGrayAppliedAmount = 0;
                 child.filterArea = null;
             }
         }
@@ -1510,11 +1611,18 @@
             scene.addChild(scene._subMenuWindow);
         }
         registerSubMenuGrayTarget(scene, scene._battleField);
-        registerSubMenuGrayTarget(scene, scene._partyStatusWindow);
-        registerSubMenuGrayTarget(scene, scene._tpGaugeWindow);
-        registerSubMenuGrayTarget(scene, scene._bossHpGauge);
-        registerSubMenuGrayTarget(scene, scene._announcementBanner);
-        registerSubMenuGrayTarget(scene, scene._comboFloating);
+        var hudLayer = groupSubMenuGrayHud(scene);
+        if (hudLayer) {
+            // Drop any individually registered HUD roots; the layer
+            // is the single HUD filter root now.
+            if (Array.isArray(scene._subMenuGrayTargets)) {
+                scene._subMenuGrayTargets =
+                    scene._subMenuGrayTargets.filter(function(t) {
+                        return t === scene._battleField || t === hudLayer;
+                    });
+            }
+            registerSubMenuGrayTarget(scene, hudLayer);
+        }
     }
 
     var _BSM_Scene_Battle_create = Scene_Battle.prototype.create;
@@ -1539,6 +1647,7 @@
         if (Array.isArray(this._subMenuGrayTargets)) {
             this._subMenuGrayTargets = [];
         }
+        this._subMenuGrayAppliedAmount = null;
         if (typeof _BSM_Scene_Battle_terminate === 'function') {
             _BSM_Scene_Battle_terminate.call(this);
         }

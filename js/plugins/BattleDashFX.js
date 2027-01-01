@@ -337,6 +337,7 @@
                 scene._announcementBanner,
                 scene._comboFloating,
                 scene._partyStatusWindow,
+                scene._subMenuGrayHudLayer,
                 scene._subMenuWindow
             ];
             var insertIndex = scene.children ? scene.children.length : 0;

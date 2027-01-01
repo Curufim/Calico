@@ -546,6 +546,18 @@
                     Graphics.isWebGL && Graphics.isWebGL()) {
                 filter = new PIXI.ColorMatrixFilter();
             }
+            // S24: settled amount with the filter already in the
+            // requested attach state is a no-op; skip matrix and
+            // filters-array allocation. Canvas fallback (no filter)
+            // still walks descendants so rebuilt sprites get toned.
+            if (filter && filter === sprite._doctrineDesatFilter &&
+                    sprite._doctrineDesatAppliedAmount === a) {
+                var attached = Array.isArray(sprite.filters) &&
+                    sprite.filters.indexOf(filter) >= 0;
+                if ((a > 0.001 && attached) || (a <= 0.001 && !attached)) {
+                    return filter;
+                }
+            }
             if (filter) {
                 applyCanvasDesaturation(sprite, 0);
                 filter.matrix = desaturationMatrix(a);
@@ -560,6 +572,7 @@
             } else {
                 applyCanvasDesaturation(sprite, a);
             }
+            sprite._doctrineDesatAppliedAmount = a;
             return filter;
         },
         clearDesaturation: function(sprite) {

@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.9.3 Core battle engine: CTB turn flow, action/turn queue mini-phases, damage/heal/multi-hit execution, counter stance, non-turn-consuming items, hit-stop, $magical cast hold, Flee/Escape & DB animation FX bridge.
+ * @plugindesc v2.9.6 Core battle engine: CTB turn flow, action/turn queue mini-phases, damage/heal/multi-hit execution, counter stance, non-turn-consuming items, hit-stop, $magical cast hold, Flee/Escape & DB animation FX bridge.
  * @author
  *
  * @param Idle Frame Frames
@@ -409,63 +409,6 @@
     var ENEMY_ACTION_EPSILON        = 0.001;
     var ENEMY_ACTION_TIP_COLOR      = '#fbdca5';
     var ENEMY_ACTION_TIP_WIDTH      = 2;
-    // Soft flow bands inside the fill (pre-rendered sine tiles on
-    // TilingSprites); speed rises near full, stronger while
-    // casting. Full-charge falling particles removed (OP order).
-    var ENEMY_FLOW_TILE_W = 64;
-    // enemy_action_full.png visible alpha bounds inside its
-    // 110x13 canvas. Flow/glow stay inside this exact rect,
-    // intersected with the fill sprite's current clip width.
-    var ENEMY_FILL_X = 7;
-    var ENEMY_FILL_Y = 4;
-    var ENEMY_FILL_W = 95;
-    var ENEMY_FILL_H = 4;
-    var ENEMY_FLOW_BASE_SPEED = 0.35;
-    var ENEMY_FLOW_NEAR_FULL = 1.10;
-    var ENEMY_FLOW_CAST_MULT = 2.2;
-    var _enemyFlowTileCache = {};
-    function enemyFlowTile(height, phase) {
-        var key = height + '|' + phase;
-        if (_enemyFlowTileCache[key]) return _enemyFlowTileCache[key];
-        var bmp = new Bitmap(ENEMY_FLOW_TILE_W, height);
-        var ctx = bmp._context;
-        var img = ctx.createImageData(ENEMY_FLOW_TILE_W, height);
-        for (var x = 0; x < ENEMY_FLOW_TILE_W; x++) {
-            var wave = (Math.sin((x / ENEMY_FLOW_TILE_W) *
-                Math.PI * 2 + phase) + 1) * 0.5;
-            var band = Math.pow(wave, 2.2);
-            for (var y = 0; y < height; y++) {
-                var vMask = Math.sin(Math.PI * (y + 0.5) / height);
-                var i = (y * ENEMY_FLOW_TILE_W + x) * 4;
-                img.data[i] = 255; img.data[i + 1] = 255;
-                img.data[i + 2] = 255;
-                img.data[i + 3] = Math.round(255 * band * vMask);
-            }
-        }
-        ctx.putImageData(img, 0, 0);
-        bmp._setDirty();
-        _enemyFlowTileCache[key] = bmp;
-        return bmp;
-    }
-    var _enemyGlowBmp = null;
-    function enemyGlowBitmap(height) {
-        if (_enemyGlowBmp && _enemyGlowBmp.height === height) {
-            return _enemyGlowBmp;
-        }
-        var bmp = new Bitmap(18, height);
-        var ctx = bmp._context;
-        var grad = ctx.createRadialGradient(9, height / 2, 0.5,
-            9, height / 2, 9);
-        grad.addColorStop(0, 'rgba(255,255,255,0.95)');
-        grad.addColorStop(0.45, 'rgba(255,255,255,0.38)');
-        grad.addColorStop(1, 'rgba(255,255,255,0)');
-        ctx.fillStyle = grad;
-        ctx.fillRect(0, 0, 18, height);
-        bmp._setDirty();
-        _enemyGlowBmp = bmp;
-        return bmp;
-    }
-
     var PARTY_FORMATIONS = {
         1: [[215, 290]],
         2: [[225, 260], [195, 325]],
@@ -2230,7 +2173,7 @@
     var _enemyGaugeBitmapCache = {};
 
     function enemyActionSpeedState(battler) {
-        return selectorBattlerFacts(battler).speedState;
+        return selectorEnemyGauge(battler, null).speedState;
     }
     function enemyActionPalette(state) {
         var palettes = window.BattleHUDActionSpeedPalettes || {
@@ -2269,11 +2212,12 @@
         this.anchor.y = 0;
         this._barWidth = ENEMY_ACTION_W;
         this._barHeight = ENEMY_ACTION_H;
+        this._gaugeFacts = { alive: false, fled: false,
+            chargeRatio: 0, speedState: 'normal', queueRank: 0 };
         var initialRatio = this._getTargetRatio();
         this._displayRatio = initialRatio;
         this._lastTargetRatio = initialRatio;
         this._wasFull = initialRatio >= 1.0;
-        this._flowPhase = Math.random() * ENEMY_FLOW_TILE_W;
         this._ghostFrom = initialRatio;
         this._ghostTo = initialRatio;
         this._ghostTimer = 0;
@@ -2303,27 +2247,6 @@
 
         this.addChild(this._prevFillSprite);
         this.addChild(this._fillSprite);
-        this._flowSpriteA = new TilingSprite(
-            enemyFlowTile(ENEMY_FILL_H, 0));
-        this._flowSpriteB = new TilingSprite(
-            enemyFlowTile(ENEMY_FILL_H, Math.PI));
-        this._flowSpriteA.x = -ENEMY_ACTION_W / 2 + ENEMY_FILL_X;
-        this._flowSpriteA.y = ENEMY_FILL_Y;
-        this._flowSpriteB.x = -ENEMY_ACTION_W / 2 + ENEMY_FILL_X;
-        this._flowSpriteB.y = ENEMY_FILL_Y;
-        this._flowSpriteA.blendMode =
-            (window.PIXI && PIXI.BLEND_MODES) ?
-            PIXI.BLEND_MODES.ADD : 0;
-        this._flowSpriteB.blendMode = this._flowSpriteA.blendMode;
-        this._flowSpriteA.visible = false;
-        this._flowSpriteB.visible = false;
-        this.addChild(this._flowSpriteA);
-        this.addChild(this._flowSpriteB);
-        this._flowGlow = new Sprite(enemyGlowBitmap(ENEMY_FILL_H));
-        this._flowGlow.y = ENEMY_FILL_Y;
-        this._flowGlow.blendMode = this._flowSpriteA.blendMode;
-        this._flowGlow.visible = false;
-        this.addChild(this._flowGlow);
         this.addChild(this._ghostSprite);
 
         this._flashSprite = new Sprite(enemySolidBitmap('#f4f4f4'));
@@ -2373,7 +2296,8 @@
     };
 
     Sprite_ChargeGauge.prototype._getTargetRatio = function() {
-        var facts = selectorBattlerFacts(this._battler);
+        var facts = selectorEnemyGauge(this._battler,
+            this._gaugeFacts);
         return facts.fled ? 0 : facts.chargeRatio;
     };
 
@@ -2390,7 +2314,8 @@
 
     Sprite_ChargeGauge.prototype.update = function() {
         Sprite.prototype.update.call(this);
-        var battlerFacts = selectorBattlerFacts(this._battler);
+        var battlerFacts = selectorEnemyGauge(this._battler,
+            this._gaugeFacts);
         if (battlerFacts.fled) {
             this.visible = false;
             return;
@@ -2402,7 +2327,8 @@
             this._speedState = nextSpeedState;
             this._speedTransition = 12;
         }
-        var targetRatio = this._getTargetRatio();
+        var targetRatio = battlerFacts.fled ? 0 :
+            battlerFacts.chargeRatio;
         var targetDelta = targetRatio - this._lastTargetRatio;
         if (Math.abs(targetDelta) > 0.035 && this._lastTargetRatio > 0.001 &&
                 targetRatio > 0.001) {
@@ -2464,55 +2390,6 @@
             this._flashTimer = 12;
         }
         this._wasFull = isFull;
-        var casting = !!(this._battlerSprite &&
-            this._battlerSprite._currentState === 'casting');
-        var flowRatio = Math.max(0, Math.min(1, this._displayRatio));
-        var flowSpeed = ENEMY_FLOW_BASE_SPEED +
-            ENEMY_FLOW_NEAR_FULL * flowRatio * flowRatio * flowRatio;
-        if (casting) flowSpeed *= ENEMY_FLOW_CAST_MULT;
-        this._flowPhase += flowSpeed;
-        var flowTint = enemyHexTint(
-            enemyActionPalette(this._speedState)[0]);
-        var visibleFillRight = Math.max(ENEMY_FILL_X,
-            Math.min(fillW, ENEMY_FILL_X + ENEMY_FILL_W));
-        var visibleFillW = visibleFillRight - ENEMY_FILL_X;
-        var flowOn = visibleFillW > 0;
-        this._flowSpriteA.visible = flowOn;
-        this._flowSpriteB.visible = flowOn;
-        if (flowOn) {
-            this._flowSpriteA.width = visibleFillW;
-            this._flowSpriteA.height = ENEMY_FILL_H;
-            this._flowSpriteB.width = visibleFillW;
-            this._flowSpriteB.height = ENEMY_FILL_H;
-            this._flowSpriteA.origin.x = -this._flowPhase;
-            this._flowSpriteB.origin.x = -this._flowPhase * 0.55 - 21;
-            this._flowSpriteA.tint = flowTint;
-            this._flowSpriteB.tint = flowTint;
-            this._flowSpriteA.opacity = casting ? 120 : 72;
-            this._flowSpriteB.opacity = casting ? 80 : 46;
-        }
-        this._flowGlow.visible = flowOn;
-        if (flowOn) {
-            // Glow bitmap is 18px wide with its peak at x9.
-            // Frame only the intersection with visible fill,
-            // so neither halo side spills past the fill area.
-            var glowLeft = Math.max(ENEMY_FILL_X,
-                visibleFillRight - 9);
-            this._flowGlow.setFrame(
-                glowLeft - (visibleFillRight - 9), 0,
-                visibleFillRight - glowLeft, ENEMY_FILL_H);
-            this._flowGlow.x = -ENEMY_ACTION_W / 2 + glowLeft;
-            this._flowGlow.y = ENEMY_FILL_Y;
-            this._flowGlow.tint = flowTint;
-            var glowPulse = 0.72 + 0.28 *
-                Math.sin(Graphics.frameCount * 0.16);
-            this._flowGlow.opacity = Math.round(
-                (casting ? 215 : 150) * glowPulse *
-                (0.45 + 0.55 * flowRatio));
-            this._flowGlow.scale.x = 1;
-            this._flowGlow.scale.y = 1;
-        }
-
         if (this._flashTimer > 0) {
             this._flashTimer--;
             this._flashSprite.visible = true;
@@ -2525,8 +2402,8 @@
         // OP order 2026-12-24: the enemy action gauge is never
         // participant-dimmed (target selection or another
         // battler's action); only the battler sprite dims.
-        // Authored child fades (speed-state blend, ghost, flash,
-        // flow) and the BattleDeathAnim death fade are distinct
+        // Authored child fades (speed-state blend, ghost, flash)
+        // and the BattleDeathAnim death fade are distinct
         // and retained.
         this.opacity = 255;
 
@@ -5249,9 +5126,11 @@
     Scene_Battle.prototype.update = function() {
         // Presentation facts are cached for one update segment:
         // child/HUD updates share the snapshot taken after this
-        // invalidation, then the phase mutation below invalidates
-        // again so post-update wrappers (target input, dimming)
-        // observe the settled state instead of the pre-phase one.
+        // invalidation. The phase mutation below invalidates again
+        // so no later full-presentation read can reuse pre-phase
+        // facts; post-update dimming/target wrappers use the
+        // lightweight live dimming selector instead of forcing a
+        // second full build.
         invalidateBattlePresentationCache();
         observeBattleState(this, 'update_before', null);
         if (this._updateHitStop()) return;
@@ -8439,16 +8318,23 @@
     // Frame cache: profiling showed consumers reconstructing the
     // full presentation roughly twenty times per battle update,
     // re-reading actor parameters (and therefore relic totals)
-    // hundreds of times. Facts are now built once per update
-    // segment and shared by identity. Scene_Battle.update
-    // invalidates before child updates and again after the phase
-    // mutation; input dispatch invalidates before validation and
-    // after its hook runs; endBattle invalidates around the phase
-    // change. The Graphics.frameCount key also drops snapshots
-    // taken outside an update (render/interpolation, modal
-    // dialogue) on the next rendered frame. Code that mutates
-    // battle state outside those boundaries and immediately reads
-    // presentation facts must call
+    // hundreds of times. Full facts are built once for the
+    // child/HUD update segment and shared by identity.
+    // Scene_Battle.update invalidates before child updates and
+    // again after the phase mutation. Post-phase dimming, target
+    // input, and render-time cursor reads use selectBattleDimming:
+    // live turn/target/participant facts only, with no battler
+    // fact lists, parameter reads, boss/TP/status facts, or
+    // damage previews. That removes the former second full build
+    // after every phase mutation. Input dispatch still invalidates
+    // before validation and after its hook runs, so an actual
+    // intent validates against fresh full facts; endBattle
+    // invalidates around the phase change. The
+    // Graphics.frameCount key also drops snapshots taken outside
+    // an update (render/interpolation, modal dialogue) on the
+    // next rendered frame. Code that mutates battle state outside
+    // those boundaries and immediately reads full presentation
+    // facts must call
     // BattlePresentationSelector.invalidateCache() first.
     // ================================================================
     var _selectorCacheEpoch = 0;
@@ -8706,6 +8592,62 @@
             selectorNumber(battler._charge) >= 0.5 ? index + 1 : 0;
     }
 
+    // Scalar enemy-gauge selector (audit item 02): the gauge
+    // needs five scalars, but formerly built full battler facts
+    // twice per enemy per frame (states/icons/regex/parameter
+    // chains). This reads charge/alive/fled/speed directly and
+    // reuses the event-dirty ranked order. The ranked pool is
+    // rebuilt at most once per frame segment (frame + selector
+    // epoch), shared by every enemy gauge; charge/alive/fled/
+    // speed stay live per gauge. Writes into caller scratch
+    // when supplied: zero allocation on the gauge path.
+    var _enemyGaugeRankMemo = { frame: null, epoch: -1,
+        ranked: null };
+    function selectorEnemyGauge(battler, out) {
+        var facts = out || {};
+        if (!battler) {
+            facts.alive = false;
+            facts.fled = false;
+            facts.chargeRatio = 0;
+            facts.speedState = 'normal';
+            facts.queueRank = 0;
+            return facts;
+        }
+        var charge = selectorNumber(battler._charge);
+        facts.alive = !!(battler.isAlive && battler.isAlive());
+        facts.fled = !!(battler.hasFled && battler.hasFled());
+        facts.chargeRatio = Math.max(0, Math.min(1, charge));
+        facts.speedState = selectorSpeedState(battler);
+        facts.queueRank = 0;
+        if (facts.alive && !facts.fled && !battler._isPixie &&
+                charge >= 0.5) {
+            var frame = selectorFrameCount();
+            if (_enemyGaugeRankMemo.frame !== frame ||
+                    _enemyGaugeRankMemo.epoch !==
+                        _selectorCacheEpoch ||
+                    !_enemyGaugeRankMemo.ranked) {
+                _enemyGaugeRankMemo.frame = frame;
+                _enemyGaugeRankMemo.epoch = _selectorCacheEpoch;
+                _enemyGaugeRankMemo.ranked =
+                    selectorRankedBattlers();
+            }
+            var index = _enemyGaugeRankMemo.ranked
+                .indexOf(battler);
+            if (index < 0) {
+                // Gauge created before roster registration (or
+                // summon): one forced pool rebuild, then memoize.
+                _enemyGaugeRankMemo.ranked =
+                    selectorRankedBattlers();
+                index = _enemyGaugeRankMemo.ranked
+                    .indexOf(battler);
+            }
+            if (index >= 0 && index < 3) {
+                facts.queueRank = index + 1;
+            }
+        }
+        return facts;
+    }
+
     function selectorPortraitName(battler) {
         if (!selectorIsActor(battler) || !battler._actorId ||
                 typeof $dataActors === 'undefined') {
@@ -8947,6 +8889,66 @@
         });
     }
 
+    // Target-preview formula cache (S24): presentation rebuilds
+    // during target selection formerly re-evaluated the damage
+    // formula for every selected target every frame. Entries are
+    // keyed by action/caster/target/database-object identity plus
+    // a stat/status signature, so any HP/MP/TP, state, buff,
+    // param-plus, equipment, level, or referenced-variable change
+    // recomputes. Bounded; cleared when target selection ends.
+    var _previewCache = [];
+    var _previewCacheStats = { hits: 0, misses: 0 };
+
+    function previewCacheStats() {
+        return {
+            hits: _previewCacheStats.hits,
+            misses: _previewCacheStats.misses,
+            entries: _previewCache.length
+        };
+    }
+
+    function selectorPreviewBattlerSignature(battler) {
+        if (!battler) return 'null';
+        var equips = '';
+        if (Array.isArray(battler._equips)) {
+            equips = battler._equips.map(function(equip) {
+                return equip ? (equip._dataClass + ':' +
+                    equip._itemId) : '-';
+            }).join(',');
+        }
+        return [
+            battler._hp, battler._mp, battler._tp,
+            battler._level || 0,
+            Array.isArray(battler._states) ?
+                battler._states.join(',') : '',
+            Array.isArray(battler._buffs) ?
+                battler._buffs.join(',') : '',
+            Array.isArray(battler._paramPlus) ?
+                battler._paramPlus.join(',') : '',
+            equips
+        ].join('|');
+    }
+
+    function selectorPreviewSignature(action, attacker, target, obj) {
+        var formula = obj && obj.damage ?
+            String(obj.damage.formula || '') : '';
+        var variables = '';
+        if ((formula.indexOf('v[') >= 0 ||
+                formula.indexOf('$gameVariables') >= 0) &&
+                typeof $gameVariables !== 'undefined' &&
+                $gameVariables &&
+                Array.isArray($gameVariables._data)) {
+            variables = $gameVariables._data.join('|');
+        }
+        return [
+            action.type || '', action.skillId || 0,
+            action.itemId || 0,
+            selectorPreviewBattlerSignature(attacker),
+            selectorPreviewBattlerSignature(target),
+            variables
+        ].join('~');
+    }
+
     function selectorEstimateActionDelta(action, attacker, target) {
         var result = { hp: 0, mp: 0 };
         if (!action || !target) return Object.freeze(result);
@@ -8962,6 +8964,38 @@
                 attacker.attackSkillId() : 1];
         }
         if (!obj) return Object.freeze(result);
+        var signature = selectorPreviewSignature(
+            action, attacker, target, obj);
+        for (var ci = 0; ci < _previewCache.length; ci++) {
+            var entry = _previewCache[ci];
+            if (entry.action === action &&
+                    entry.attacker === attacker &&
+                    entry.target === target &&
+                    entry.obj === obj &&
+                    entry.signature === signature) {
+                _previewCacheStats.hits++;
+                if (ci > 0) {
+                    _previewCache.splice(ci, 1);
+                    _previewCache.unshift(entry);
+                }
+                return entry.result;
+            }
+        }
+        _previewCacheStats.misses++;
+        var computed = selectorComputeActionDelta(
+            action, attacker, target, obj);
+        _previewCache.unshift({
+            action: action, attacker: attacker, target: target,
+            obj: obj, signature: signature, result: computed
+        });
+        if (_previewCache.length > 32) {
+            _previewCache.length = 32;
+        }
+        return computed;
+    }
+
+    function selectorComputeActionDelta(action, attacker, target, obj) {
+        var result = { hp: 0, mp: 0 };
         if (obj.damage && obj.damage.type > 0) {
             var formula = String(obj.damage.formula || '0');
             var value = 0;
@@ -9088,7 +9122,7 @@
             BattleManager.canEscape && BattleManager.canEscape());
     }
 
-    function selectorTargetSelection(scene) {
+    function selectorTargetSelection(scene, includePreviews) {
         var caster = selectorInputBattler(scene);
         var pool = scene && Array.isArray(scene._targetPool) ?
             scene._targetPool.slice() : [];
@@ -9105,21 +9139,25 @@
         var allMode = !!(active && isAllTargetScope(scope));
         var selectedIndex = scene && isFinite(scene._targetIndex) ?
             Math.floor(scene._targetIndex) : 0;
+        if (!active && _previewCache.length) {
+            _previewCache.length = 0;
+        }
         var selectedTargets = [];
         if (active) {
             selectedTargets = allMode ? pool.slice() :
                 [pool[selectedIndex]].filter(Boolean);
         }
-        var previews = active ? selectedTargets.map(function(target) {
-            var delta = selectorEstimateActionDelta(
-                pending, caster, target);
-            return Object.freeze({
-                target: target,
-                isActor: selectorIsActor(target),
-                hpDelta: delta.hp,
-                mpDelta: delta.mp
-            });
-        }) : [];
+        var previews = (active && includePreviews !== false) ?
+            selectedTargets.map(function(target) {
+                var delta = selectorEstimateActionDelta(
+                    pending, caster, target);
+                return Object.freeze({
+                    target: target,
+                    isActor: selectorIsActor(target),
+                    hpDelta: delta.hp,
+                    mpDelta: delta.mp
+                });
+            }) : [];
         return Object.freeze({
             active: active,
             caster: active ? caster : null,
@@ -9250,19 +9288,77 @@
         };
     }
 
+    function selectorAllySelectionActive(scene) {
+        return !!(scene &&
+            (scene._phase === 'command' ||
+             scene._phase === 'target_select' ||
+             (scene._phase === 'turn_queue' && scene._activeStep &&
+              scene._activeStep.kind === 'action_select_target')));
+    }
+
+    function selectorActiveHighlightAlly(scene, turnOwner,
+            allySelectionActive) {
+        var isAllyTurn = !!(turnOwner && turnOwner.isActor &&
+            turnOwner.isActor() && turnOwner.isAlive &&
+            turnOwner.isAlive());
+        return (isAllyTurn && allySelectionActive) ?
+            turnOwner : null;
+    }
+
+    function selectorTurnHighlightBattler(scene, turnOwner) {
+        return (turnOwner && !turnOwner._isPixie && scene &&
+            scene._phase !== 'end' &&
+            (!turnOwner.isAlive || turnOwner.isAlive()) &&
+            (!turnOwner.hasFled || !turnOwner.hasFled())) ?
+            turnOwner : null;
+    }
+
+    // Lightweight post-phase selector. Dimming and target input
+    // need settled phase/turn/target/participant identity, not
+    // the full HUD fact graph. This intentionally reads live
+    // scene state and member identity only: no selectorBattlerFacts
+    // (hence no mhp/mmp parameter chain, states, icons, portrait
+    // or boss regex), no ranked queue, no boss/TP/announcement/
+    // combo facts, and no target damage-preview formula eval.
+    // Member arrays are the same battleMembers/troopMembers the
+    // full presentation exposes; consumers read isAlive/isDead
+    // directly for the dimming skip/dim decision.
+    function selectBattleDimming(scene) {
+        var turnOwner = scene ? (scene._currentBattler || null) : null;
+        var inputBattler = selectorInputBattler(scene);
+        var targetSelection = selectorTargetSelection(scene, false);
+        var allySelectionActive =
+            selectorAllySelectionActive(scene);
+        var participantDimming = selectorParticipantDimming(
+            scene, targetSelection);
+        Object.freeze(participantDimming.targets);
+        Object.freeze(participantDimming.participants);
+        Object.freeze(participantDimming);
+        return Object.freeze({
+            phase: scene ? (scene._phase || null) : null,
+            turnOwner: turnOwner,
+            inputBattler: inputBattler,
+            selectingBattler: targetSelection.caster,
+            allySelectionActive: allySelectionActive,
+            targetSelection: targetSelection,
+            activeHighlightAlly: selectorActiveHighlightAlly(
+                scene, turnOwner, allySelectionActive),
+            turnHighlightBattler: selectorTurnHighlightBattler(
+                scene, turnOwner),
+            participantDimming: participantDimming,
+            battleMembers: Object.freeze(selectorBattleMembers()),
+            troopMembers: Object.freeze(selectorTroopMembers())
+        });
+    }
+
     function buildBattlePresentation(scene, factCache,
             rankedBattlers) {
         var turnOwner = scene ? (scene._currentBattler || null) : null;
         var inputBattler = selectorInputBattler(scene);
         var targetSelection = selectorTargetSelection(scene);
         var selectingBattler = targetSelection.caster;
-        var allySelectionActive = !!(scene &&
-            (scene._phase === 'command' ||
-             scene._phase === 'target_select' ||
-             (scene._phase === 'turn_queue' && scene._activeStep &&
-              scene._activeStep.kind === 'action_select_target')));
-        var isAllyTurn = !!(turnOwner && turnOwner.isActor &&
-            turnOwner.isActor() && turnOwner.isAlive());
+        var allySelectionActive =
+            selectorAllySelectionActive(scene);
         var participantDimming = selectorParticipantDimming(
             scene, targetSelection);
         Object.freeze(participantDimming.targets);
@@ -9294,14 +9390,10 @@
                 commandAvailable: selectorCommandAvailable(
                     scene, inputBattler, targetSelection),
                 targetSelection: targetSelection,
-                activeHighlightAlly: (isAllyTurn &&
-                    allySelectionActive) ? turnOwner : null,
-                turnHighlightBattler: (turnOwner &&
-                    !turnOwner._isPixie && scene &&
-                    scene._phase !== 'end' &&
-                    (!turnOwner.isAlive || turnOwner.isAlive()) &&
-                    (!turnOwner.hasFled || !turnOwner.hasFled())) ?
-                    turnOwner : null,
+                activeHighlightAlly: selectorActiveHighlightAlly(
+                    scene, turnOwner, allySelectionActive),
+                turnHighlightBattler: selectorTurnHighlightBattler(
+                    scene, turnOwner),
                 participantDimming: participantDimming,
                 partyMembers: Object.freeze(partyMembers),
                 battleMembers: Object.freeze(battleMembers),
@@ -9614,6 +9706,8 @@
 
     var BattlePresentationSelector = Object.freeze({
         select: selectBattlePresentation,
+        dimming: selectBattleDimming,
+        enemyGauge: selectorEnemyGauge,
         battler: selectorBattlerPresentation,
         isBoss: selectorIsBossPresentation,
         findBoss: selectorFindBossPresentation,
@@ -9626,6 +9720,7 @@
         invalidateCache: invalidateBattlePresentationCache,
         invalidateQueueRank: markQueueRankDirty,
         queueRankCacheStats: queueRankCacheStats,
+        previewCacheStats: previewCacheStats,
         dispatchInputIntent: dispatchBattleInputIntent
     });
     window.BattlePresentationSelector = BattlePresentationSelector;
@@ -9677,8 +9772,11 @@
         getCounterStanceForBattler: getCounterStanceForBattler,
         queueRank: battleHudQueueRank,
         queueRankCacheStats: queueRankCacheStats,
+        previewCacheStats: previewCacheStats,
         presentationSelector: BattlePresentationSelector,
         selectPresentation: selectBattlePresentation,
+        selectDimming: selectBattleDimming,
+        selectEnemyGauge: selectorEnemyGauge,
         invalidatePresentationCache:
             invalidateBattlePresentationCache,
         dispatchInputIntent: dispatchBattleInputIntent,

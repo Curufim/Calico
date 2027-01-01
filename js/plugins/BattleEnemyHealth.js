@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.2.3 Enemy HP hearts, layer pips, exact target HP & status icon strip. Requires BattleEngine.
+ * @plugindesc v1.2.4 Enemy HP hearts, layer pips, exact target HP & status icon strip. Requires BattleEngine.
  * @author
  *
  * @param Heart Directory
@@ -71,6 +71,7 @@
         }
         if (!window.BattlePresentationSelector ||
                 typeof BattlePresentationSelector.select !== 'function' ||
+                typeof BattlePresentationSelector.dimming !== 'function' ||
                 typeof BattlePresentationSelector.battler !== 'function' ||
                 typeof BattlePresentationSelector.troopMembers !==
                     'function') {
@@ -792,7 +793,7 @@
 
     Sprite_EnemyHearts.prototype._isTargetedOrHovered = function(scene) {
         if (scene) {
-            var targets = BattlePresentationSelector.select(scene)
+            var targets = BattlePresentationSelector.dimming(scene)
                 .targetSelection.selectedTargets;
             if (targets.indexOf(this._battler) >= 0) return true;
         }

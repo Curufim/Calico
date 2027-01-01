@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.0 Elemental hit residue on battlers (fire: localized scorch + smoke wisps).
+ * @plugindesc v1.1 Elemental hit residue on battlers (fire: localized scorch + smoke wisps).
  * @author Ozma
  *
  * @help
@@ -71,7 +71,9 @@
         smokeStartScale: 0.35,
         smokeEndScale: 0.95,
         smokePeakOpacity: 86,
-        smokeTint: 0x94b0c2        // palette gray-blue
+        smokeTint: 0x94b0c2,       // palette gray-blue
+        frameCacheLimit: 64,       // rendered mark bitmaps per record (LRU)
+        frameDataCacheLimit: 32    // shared alpha/integral frames (LRU)
     };
     // ============================================================
 
@@ -362,42 +364,63 @@
         } catch (e) { return null; }
     }
 
-    function alphaBounds(alpha, fw, fh) {
-        var bounds = { left: fw * 0.25, right: fw * 0.75,
-            top: fh * 0.15, bottom: fh * 0.95 };
-        if (!alpha) return bounds;
-        bounds = { left: fw, right: 0, top: fh, bottom: 0 };
-        for (var y = 0; y < fh; y++) {
-            for (var x = 0; x < fw; x++) {
-                if (alpha[(y * fw + x) * 4 + 3] <= 24) continue;
-                if (x < bounds.left) bounds.left = x;
-                if (x > bounds.right) bounds.right = x;
-                if (y < bounds.top) bounds.top = y;
-                if (y > bounds.bottom) bounds.bottom = y;
-            }
+    // Shared per-frame analysis: RGBA pixels, visible bounds,
+    // alpha integral images (count, sumX, sumY; any window's
+    // opaque fraction + centroid is O(1)), and centroid, built
+    // in ONE pass over the frame. Cached globally by bitmap
+    // identity + frame rect with LRU eviction, so the initial
+    // patch definition and first render share one analysis
+    // (formerly two), and every battler/record showing the same
+    // sheet frame reuses it. Integral sums fit Uint32 at battler
+    // frame sizes (half the former Float64 footprint); oversized
+    // frames fall back to Float64 to stay exact.
+    var _frameDataCache = {};
+    var _frameDataOrder = [];
+    var _bitmapIdSeq = 0;
+
+    function bitmapId(bitmap) {
+        if (!bitmap) return 0;
+        if (!bitmap._residueDataId) {
+            bitmap._residueDataId = ++_bitmapIdSeq;
         }
-        if (bounds.right < bounds.left) {
-            return { left: fw * 0.25, right: fw * 0.75,
-                top: fh * 0.15, bottom: fh * 0.95 };
-        }
-        return bounds;
+        return bitmap._residueDataId;
     }
 
-    // Integral images of the alpha mask (count, sumX, sumY) so
-    // any window's opaque fraction + centroid is O(1). Built
-    // once per distinct frame render, never per update.
-    function alphaIntegral(alpha, fw, fh) {
-        if (!alpha) return null;
+    function touchLru(order, key) {
+        var idx = order.indexOf(key);
+        if (idx >= 0) order.splice(idx, 1);
+        order.push(key);
+    }
+
+    function buildFrameData(sprite, frame) {
+        var fw = frame.width, fh = frame.height;
+        var alpha = frameAlpha(sprite, frame);
+        var bounds = { left: fw * 0.25, right: fw * 0.75,
+            top: fh * 0.15, bottom: fh * 0.95 };
+        if (!alpha) {
+            return { alpha: null, bounds: bounds, integral: null,
+                centroid: { x: (bounds.left + bounds.right) / 2,
+                    y: (bounds.top + bounds.bottom) / 2 } };
+        }
         var w = fw + 1;
-        var count = new Float64Array(w * (fh + 1));
-        var sumX = new Float64Array(w * (fh + 1));
-        var sumY = new Float64Array(w * (fh + 1));
+        var cells = w * (fh + 1);
+        var IntegralArray = fw * fh <= 262144
+            ? Uint32Array : Float64Array;
+        var count = new IntegralArray(cells);
+        var sumX = new IntegralArray(cells);
+        var sumY = new IntegralArray(cells);
+        var left = fw, right = -1, top = fh, bottom = -1;
         for (var y = 0; y < fh; y++) {
             var rowCount = 0, rowX = 0;
+            var rowBase = y * fw * 4;
             for (var x = 0; x < fw; x++) {
-                if (alpha[(y * fw + x) * 4 + 3] > 24) {
+                if (alpha[rowBase + x * 4 + 3] > 24) {
                     rowCount++;
                     rowX += x;
+                    if (x < left) left = x;
+                    if (x > right) right = x;
+                    if (y < top) top = y;
+                    if (y > bottom) bottom = y;
                 }
                 var i = (y + 1) * w + x + 1;
                 var above = y * w + x + 1;
@@ -406,7 +429,38 @@
                 sumY[i] = sumY[above] + rowCount * y;
             }
         }
-        return { w: w, count: count, sumX: sumX, sumY: sumY };
+        if (right >= left) {
+            bounds = { left: left, right: right,
+                top: top, bottom: bottom };
+        }
+        var total = count[fh * w + fw];
+        var centroid = total > 0
+            ? { x: sumX[fh * w + fw] / total,
+                y: sumY[fh * w + fw] / total }
+            : { x: (bounds.left + bounds.right) / 2,
+                y: (bounds.top + bounds.bottom) / 2 };
+        return { alpha: alpha, bounds: bounds,
+            integral: { w: w, count: count, sumX: sumX, sumY: sumY },
+            centroid: centroid };
+    }
+
+    function frameData(sprite, frame) {
+        var key = frameKey(sprite, frame);
+        var cached = _frameDataCache[key];
+        if (cached) {
+            touchLru(_frameDataOrder, key);
+            return cached;
+        }
+        var data = buildFrameData(sprite, frame);
+        // Unready bitmap: do not cache the empty analysis, the
+        // next attempt must re-read once pixels exist.
+        if (!data.alpha) return data;
+        _frameDataCache[key] = data;
+        _frameDataOrder.push(key);
+        while (_frameDataOrder.length > CONFIG.frameDataCacheLimit) {
+            delete _frameDataCache[_frameDataOrder.shift()];
+        }
+        return data;
     }
 
     function integralRect(integral, x0, y0, x1, y1) {
@@ -444,18 +498,6 @@
             dx: rect.sumX / rect.count - cx,
             dy: rect.sumY / rect.count - cy
         };
-    }
-
-    function frameCentroid(integral, fw, fh, bounds) {
-        if (integral) {
-            var rect = integralRect(integral, 0, 0, fw - 1, fh - 1);
-            if (rect.count > 0) {
-                return { x: rect.sumX / rect.count,
-                    y: rect.sumY / rect.count };
-            }
-        }
-        return { x: (bounds.left + bounds.right) / 2,
-            y: (bounds.top + bounds.bottom) / 2 };
     }
 
     function makePatchDef(u, v, r) {
@@ -512,35 +554,44 @@
     // template bounded (169 samples) and matching first-frame-only.
     function captureTemplate(alpha, fw, fh, cx, cy) {
         if (!alpha) return null;
-        var samples = [];
+        // Flat typed arrays: candidate scoring walks these per
+        // candidate, object-per-sample property loads dominated.
+        var count = 169;
+        var template = {
+            count: count,
+            dx: new Int16Array(count), dy: new Int16Array(count),
+            r: new Uint8Array(count), g: new Uint8Array(count),
+            b: new Uint8Array(count), a: new Uint8Array(count)
+        };
+        var n = 0;
         for (var dy = -12; dy <= 12; dy += 2) {
             for (var dx = -12; dx <= 12; dx += 2) {
+                template.dx[n] = dx;
+                template.dy[n] = dy;
                 var x = cx + dx, y = cy + dy;
-                if (x < 0 || y < 0 || x >= fw || y >= fh) {
-                    samples.push({ dx: dx, dy: dy,
-                        r: 0, g: 0, b: 0, a: 0 });
-                    continue;
+                if (x >= 0 && y >= 0 && x < fw && y < fh) {
+                    var i = (y * fw + x) * 4;
+                    template.r[n] = alpha[i];
+                    template.g[n] = alpha[i + 1];
+                    template.b[n] = alpha[i + 2];
+                    template.a[n] = alpha[i + 3];
                 }
-                var i = (y * fw + x) * 4;
-                samples.push({ dx: dx, dy: dy, r: alpha[i],
-                    g: alpha[i + 1], b: alpha[i + 2],
-                    a: alpha[i + 3] });
+                n++;
             }
         }
-        return samples;
+        return template;
     }
 
     // Sample patch anchors from opaque pixels of the frame the
     // hit landed on. Each anchor records its source pixel, its
     // local alpha-mass signature, and the source frame's visible
     // bounds + centroid, so other frames can track it.
-    function definePatches(sprite) {
-        var frame = currentFrame(sprite);
+    function definePatches(sprite, frame, data) {
         var fw = frame.width, fh = frame.height;
-        var alpha = frameAlpha(sprite, frame);
-        var bounds = alphaBounds(alpha, fw, fh);
-        var integral = alphaIntegral(alpha, fw, fh);
-        var centroid = frameCentroid(integral, fw, fh, bounds);
+        var alpha = data.alpha;
+        var bounds = data.bounds;
+        var integral = data.integral;
+        var centroid = data.centroid;
         function opaque(x, y) {
             if (!alpha) return x > fw * 0.25 && x < fw * 0.75 &&
                 y > fh * 0.2 && y < fh * 0.9;
@@ -609,8 +660,8 @@
     }
 
     function frameKey(sprite, frame) {
-        var url = sprite && sprite.bitmap && sprite.bitmap._url;
-        return (url || 'bmp') + '|' + frame.x + ',' + frame.y + ',' +
+        return bitmapId(sprite && sprite.bitmap) + '|' +
+            frame.x + ',' + frame.y + ',' +
             frame.width + 'x' + frame.height;
     }
 
@@ -679,33 +730,82 @@
         var cx = Math.round(predX + (hint ? hint.x : 0));
         var cy = Math.round(predY + (hint ? hint.y : 0));
         var template = def.template || null;
+        // Scaled template offsets are candidate-invariant:
+        // resolve once instead of 338 Math.round calls per
+        // candidate. Scores are memoized per anchor search:
+        // coarse/refine/subpixel stages revisit points, and the
+        // exact same score must come back, so caching is
+        // behavior-identical while skipping the rescore.
+        var sdx = null, sdy = null;
+        if (template) {
+            sdx = new Int16Array(template.count);
+            sdy = new Int16Array(template.count);
+            for (var t = 0; t < template.count; t++) {
+                sdx[t] = Math.round(template.dx[t] * scaleX);
+                sdy[t] = Math.round(template.dy[t] * scaleY);
+            }
+        }
+        var iw = integral.w;
+        var iCount = integral.count;
+        var iSumX = integral.sumX;
+        var iSumY = integral.sumY;
+        var windowR = def.windowR;
+        var scoreMemo = {};
+        var memoStride = fw + 64;
         function candidateScore(px, py) {
+            var memoKey = (py + 32) * memoStride + px + 32;
+            var memoized = scoreMemo[memoKey];
+            if (memoized !== undefined) return memoized;
+            var score = computeScore(px, py);
+            scoreMemo[memoKey] = score;
+            return score;
+        }
+        function computeScore(px, py) {
             if (px < 0 || py < 0 || px >= fw || py >= fh) return 1e18;
             if (alpha[(py * fw + px) * 4 + 3] <= 24) return 1e18;
-            var stats = windowStats(integral, fw, fh, px, py,
-                def.windowR);
-            var cdx = stats.dx - def.srcDx;
-            var cdy = stats.dy - def.srcDy;
-            var fdiff = (stats.fraction - def.srcFraction) * 24;
+            // windowStats inlined scalar: no rect/stats objects
+            // allocated per candidate.
+            var x0 = Math.max(0, px - windowR);
+            var x1 = Math.min(fw - 1, px + windowR);
+            var y0 = Math.max(0, py - windowR);
+            var y1 = Math.min(fh - 1, py + windowR);
+            var a00 = y0 * iw + x0, a10 = y0 * iw + x1 + 1;
+            var a01 = (y1 + 1) * iw + x0, a11 = (y1 + 1) * iw + x1 + 1;
+            var wCount = iCount[a11] - iCount[a10] -
+                iCount[a01] + iCount[a00];
+            var fraction = 0, statsDx = 0, statsDy = 0;
+            if (wCount > 0) {
+                var area = Math.max(1, (x1 - x0 + 1) * (y1 - y0 + 1));
+                fraction = wCount / area;
+                statsDx = (iSumX[a11] - iSumX[a10] -
+                    iSumX[a01] + iSumX[a00]) / wCount - px;
+                statsDy = (iSumY[a11] - iSumY[a10] -
+                    iSumY[a01] + iSumY[a00]) / wCount - py;
+            }
+            var cdx = statsDx - def.srcDx;
+            var cdy = statsDy - def.srcDy;
+            var fdiff = (fraction - def.srcFraction) * 24;
             var score = (cdx * cdx + cdy * cdy + fdiff * fdiff) *
                 (template ? 0.2 : 1);
             if (template) {
                 var diff = 0, weight = 0;
-                for (var s = 0; s < template.length; s++) {
-                    var sample = template[s];
-                    var tx = px + Math.round(sample.dx * scaleX);
-                    var ty = py + Math.round(sample.dy * scaleY);
+                var tr2 = template.r, tg2 = template.g;
+                var tb2 = template.b, ta2 = template.a;
+                for (var s = 0; s < template.count; s++) {
+                    var tx = px + sdx[s];
+                    var ty = py + sdy[s];
                     var tr = 0, tg = 0, tb = 0, ta = 0;
                     if (tx >= 0 && ty >= 0 && tx < fw && ty < fh) {
                         var ti = (ty * fw + tx) * 4;
                         tr = alpha[ti]; tg = alpha[ti + 1];
                         tb = alpha[ti + 2]; ta = alpha[ti + 3];
                     }
-                    var aWeight = Math.max(sample.a, ta) / 255;
-                    var dr = (tr - sample.r) / 255;
-                    var dg = (tg - sample.g) / 255;
-                    var db = (tb - sample.b) / 255;
-                    var da = (ta - sample.a) / 255;
+                    var sa = ta2[s];
+                    var aWeight = Math.max(sa, ta) / 255;
+                    var dr = (tr - tr2[s]) / 255;
+                    var dg = (tg - tg2[s]) / 255;
+                    var db = (tb - tb2[s]) / 255;
+                    var da = (ta - sa) / 255;
                     // Robust cap: one occluding limb/feature does
                     // not outweigh the remaining template.
                     var point = Math.min(1,
@@ -760,14 +860,15 @@
         return result;
     }
 
-    function renderFrameMarks(sprite, frame, patches, source) {
+    function renderFrameMarks(sprite, frame, patches, source, data) {
         var fw = frame.width, fh = frame.height;
         var bmp = new Bitmap(fw, fh);
         var ctx = bmp._context;
-        var alpha = frameAlpha(sprite, frame);
-        var bounds = alphaBounds(alpha, fw, fh);
-        var integral = alphaIntegral(alpha, fw, fh);
-        var centroid = frameCentroid(integral, fw, fh, bounds);
+        data = data || frameData(sprite, frame);
+        var alpha = data.alpha;
+        var bounds = data.bounds;
+        var integral = data.integral;
+        var centroid = data.centroid;
         var placed = [];
         if (!ctx) return { bitmap: bmp, bounds: bounds, placed: placed };
         // Track every mark, then use the median displacement as
@@ -977,11 +1078,14 @@
 
         var sprite = spriteFor(scene, battler);
         if (!sprite || typeof Sprite === 'undefined') return null;
-        var defined = definePatches(sprite);
-        var patches = defined.patches;
         var frame = currentFrame(sprite);
+        // One shared frame analysis feeds both patch definition
+        // and the first render (formerly analyzed twice).
+        var data = frameData(sprite, frame);
+        var defined = definePatches(sprite, frame, data);
+        var patches = defined.patches;
         var rendered = renderFrameMarks(sprite, frame, patches,
-            defined.source);
+            defined.source, data);
         var anchorX = sprite.anchor ? sprite.anchor.x : 0.5;
         var anchorY = sprite.anchor ? sprite.anchor.y : 1;
 
@@ -1066,7 +1170,10 @@
 
     // Swap to the cached mark bitmap for the battler's current
     // animation frame; render+cache on first sight of a frame.
-    // Cache is bounded (idle/graze/hit/crit = 32 frames typical).
+    // Cache is bounded LRU (idle/graze/hit/crit = 32 frames
+    // typical): hits refresh recency, so hot animation frames
+    // are never evicted by a burst of one-off frames (the old
+    // FIFO order evicted them and forced re-renders).
     function syncFrameMarks(record) {
         var sprite = record.sprite;
         if (!sprite) return;
@@ -1075,12 +1182,15 @@
         if (key === record.lastFrameKey) return;
         record.lastFrameKey = key;
         var rendered = record.frameCache[key];
-        if (!rendered) {
+        if (rendered) {
+            touchLru(record.frameCacheOrder, key);
+        } else {
             rendered = renderFrameMarks(sprite, frame, record.patches,
                 record.source);
             record.frameCache[key] = rendered;
             record.frameCacheOrder.push(key);
-            while (record.frameCacheOrder.length > 64) {
+            while (record.frameCacheOrder.length >
+                    CONFIG.frameCacheLimit) {
                 delete record.frameCache[record.frameCacheOrder.shift()];
             }
         }
@@ -1111,15 +1221,22 @@
                 record.scorch.opacity = 0;
             }
         }
-        if (_poolReady && !record.poolDrawn) {
-            // Sheet arrived after a procedural-fallback render:
-            // drop cached frames so marks redraw from the pool.
-            record.poolDrawn = true;
-            record.frameCache = {};
-            record.frameCacheOrder = [];
-            record.lastFrameKey = null;
+        if (!record.expired) {
+            if (_poolReady && !record.poolDrawn) {
+                // Sheet arrived after a procedural-fallback render:
+                // drop cached frames so marks redraw from the pool.
+                record.poolDrawn = true;
+                record.frameCache = {};
+                record.frameCacheOrder = [];
+                record.lastFrameKey = null;
+            }
+            syncFrameMarks(record);
         }
-        syncFrameMarks(record);
+        // Expired: marks are invisible (opacity 0) and no new
+        // smoke spawns, so frame sync/render is skipped entirely
+        // while puffs finish. A same-element refresh clears
+        // expired and the next update re-syncs to the live frame
+        // (pool redraw invalidation included).
         var strength = record.expired ? 0 : strengthOf(record);
         var fadeIn = Math.min(1, record.age / CONFIG.fadeInFrames);
         if (!record.expired) {

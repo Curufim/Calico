@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.0 MouseCursor: contextual sprite cursor (map/event/menu/ally/enemy) replacing the OS cursor.
+ * @plugindesc v1.0.1 MouseCursor: contextual sprite cursor (map/event/menu/ally/enemy) replacing the OS cursor.
  * @author Calico
  *
  * @param Cursor File
@@ -194,8 +194,12 @@
                 scene._targetPool && scene._targetPool.length > 0) {
             // Phase 04: all-mode derived by selector from the
             // pending action scope; no duplicate scene latch.
+            // Render-time read: lightweight selector only, so the
+            // cursor never forces a second full presentation build
+            // after the battle phase mutation.
             var targetSelection = (window.BattlePresentationSelector &&
-                BattlePresentationSelector.select(scene)
+                typeof BattlePresentationSelector.dimming === 'function' &&
+                BattlePresentationSelector.dimming(scene)
                     .targetSelection) || null;
             if (targetSelection && targetSelection.allMode) {
                 return 'enemy';

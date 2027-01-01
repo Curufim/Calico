@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.5.0 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.
+ * @plugindesc v2.5.1 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.
  * @help
  * ParticlePresets registers reusable ParticleCore presets and provides
  * start/stop handles for continuous effects.
@@ -56,8 +56,8 @@
  * skill hookup via the $helix_rise skill note tag): two
  * green lines (#38b764 / #a7f070) draw upward from opposite sides
  * of a 128px-wide base as a narrowing double helix: each
- * line is one continuous tapered PIXI.Graphics ribbon (the
- * pixie_fire_dash missile-tail construction: filled bands with
+ * line is one continuous tapered ribbon (the pixie_fire_dash
+ * missile-tail construction: merged prebuilt strip paths with
  * shared boundaries, soft outer/mid/core/white passes) sampled
  * from chained quadratic Bezier spans, never sampled segment
  * sprites. They touch at the top 144px above the spawn
@@ -254,6 +254,84 @@
         for (k in base) if (Object.prototype.hasOwnProperty.call(base, k)) out[k] = base[k];
         if (extra) for (k in extra) if (Object.prototype.hasOwnProperty.call(extra, k)) out[k] = extra[k];
         return out;
+    }
+    // Prebuilt ribbon strips (helix_rise + prismatic missile):
+    // one merged PIXI.Strip triangle path per soft pass, with
+    // the longitudinal alpha/color profile baked once into a
+    // cached 256x16 gradient texture (u = reveal parameter,
+    // v = cross-section with a narrow soft edge). Per frame
+    // only preallocated vertex/uv arrays are rewritten; no
+    // Graphics clear, polygon triangulation, or geometry
+    // rebuild. Textures are shared across instances by
+    // kind/color/alpha and never redrawn.
+    var _ribbonTextures = {};
+    var _ribbonTextureCount = 0;
+    function ribbonTexture(kind, color, alpha) {
+        if (typeof PIXI === 'undefined' || !PIXI.Strip ||
+                !PIXI.Texture || typeof Bitmap === 'undefined')
+            return null;
+        var key = kind + '|' + color + '|' + alpha;
+        var cached = _ribbonTextures[key];
+        if (cached) return cached;
+        var bmp = new Bitmap(256, 16);
+        bmp.smooth = true;
+        var ctx = bmp._context;
+        if (!ctx || !ctx.createImageData) return null;
+        var img = ctx.createImageData(256, 16);
+        var data = img.data;
+        for (var px = 0; px < 256; px++) {
+            var u = px / 255;
+            var a, col = color;
+            if (kind === 'helix') {
+                a = alpha * Math.pow(u, 0.8);
+                col = helixMixTint(color, 0xf4f4f4,
+                    Math.pow(1 - u, 2) * 0.92);
+            } else {
+                a = alpha * Math.pow(u, 1.25);
+            }
+            var r = (col >> 16) & 255;
+            var g = (col >> 8) & 255;
+            var b = col & 255;
+            for (var py = 0; py < 16; py++) {
+                var t = Math.abs((py + 0.5) / 16 - 0.5) * 2;
+                var edge = t <= 0.88 ? 1 :
+                    Math.max(0, (1 - t) / 0.12);
+                var o = (py * 256 + px) * 4;
+                data[o] = r;
+                data[o + 1] = g;
+                data[o + 2] = b;
+                data[o + 3] = Math.round(255 * a *
+                    Math.sqrt(edge));
+            }
+        }
+        ctx.putImageData(img, 0, 0);
+        if (bmp._setDirty) bmp._setDirty();
+        // Additive blend is SRC_ALPHA: texture RGB must stay
+        // unpremultiplied so contribution = color * alpha,
+        // matching the former Graphics fill exactly.
+        if (bmp.baseTexture)
+            bmp.baseTexture.premultipliedAlpha = false;
+        var texture = new PIXI.Texture(bmp.baseTexture);
+        var entry = {bitmap:bmp, texture:texture};
+        if (_ribbonTextureCount < 96) {
+            _ribbonTextures[key] = entry;
+            _ribbonTextureCount++;
+        }
+        return entry;
+    }
+    function makeRibbonStrip(texture, maxPoints) {
+        var strip = new PIXI.Strip(texture);
+        strip.vertices = new PIXI.Float32Array(maxPoints * 4);
+        strip.uvs = new PIXI.Float32Array(maxPoints * 4);
+        strip.indices = new PIXI.Uint16Array(maxPoints * 2);
+        for (var i = 0; i < maxPoints * 2; i++)
+            strip.indices[i] = i;
+        if (PIXI.BLEND_MODES)
+            strip.blendMode = PIXI.BLEND_MODES.ADD;
+        strip.alpha = 0;
+        strip.visible = false;
+        strip.zIndex = 0;
+        return strip;
     }
     function residue(images, colors, extra) {
         return merge({
@@ -459,7 +537,7 @@
             // Sequenced in spawnHelixRise; registers name/list and
             // base config for validation. 216f total (120f rise +
             // 96f mote explosion), 144px tall, 128px base diameter.
-            // Lines are Graphics ribbons, not particles; particle
+            // Lines are strip ribbons, not particles; particle
             // count is motes (<=64) + flash + conductor.
             helix_rise: {images:['helix_segment','mote','mote_a','mote_b','glow'],
                 layer:'overlay',space:'world',blend:'add',interval:999,
@@ -1301,6 +1379,7 @@
                 var p = pc.spawn({
                     image: images[i % 3],
                     x: x + ox, y: y + oy, life: delay + life,
+                    dormantUntil: delay,
                     layer: 'overlay', space: space,
                     blend: opts.blend || 'normal',
                     tag: tag, priority: opts.priority || 'high',
@@ -1973,7 +2052,7 @@
                 var mote = pc.spawn({
                     image: (i % 3 === 0) ? 'mote' :
                         (i % 3 === 1) ? 'mote_a' : 'mote_b',
-                    x: sx, y: sy, life: total,
+                    x: sx, y: sy, life: total, dormantUntil: delay,
                     layer: 'overlay', space: opts.space || 'screen',
                     blend: 'add', tag: tag, priority: 'high',
                     fieldResponse: 0,
@@ -2825,17 +2904,16 @@
             }
         }
         // Continuous ribbon lines, same construction as the
-        // pixie_fire_dash / prismatic missile tail: one
-        // PIXI.Graphics per line, filled tapered bands whose
-        // adjacent bands share boundary points and widths, soft
-        // outer/mid/core/white additive passes. No sampled
-        // segment sprites, so no gaps or pinch points at any
-        // age. Boundary points/normals/widths are precomputed
-        // once from the quadratic Bezier helix; per frame only
-        // the visible tail/head window, alpha and tail-white
-        // mix change. The segment-sprite line() above remains
-        // only as a fallback when Graphics or the layer
-        // container is unavailable.
+        // pixie_fire_dash / prismatic missile tail: one merged
+        // prebuilt PIXI.Strip triangle path per soft pass
+        // (outer/mid/core/white), longitudinal tail-white fade
+        // baked into cached gradient textures. Boundary
+        // points/normals/widths are precomputed once from the
+        // quadratic Bezier helix in layer pixels; per frame
+        // only the visible tail/head window vertices, reveal
+        // uvs and alpha change. The segment-sprite line()
+        // above remains only as a fallback when Strip or the
+        // layer container is unavailable.
         var ribbons = [];
         var ribbonBands = 80;
         function cancelRibbons() {
@@ -2843,32 +2921,56 @@
                 var rb = ribbons[ri];
                 if (!rb.active) continue;
                 rb.active = false;
-                if (rb.graphics.parent)
-                    rb.graphics.parent.removeChild(rb.graphics);
-                rb.graphics.clear();
+                for (var si = 0; si < rb.strips.length; si++) {
+                    var strip = rb.strips[si];
+                    strip.visible = false;
+                    if (strip.parent)
+                        strip.parent.removeChild(strip);
+                }
             }
             ribbons.length = 0;
         }
         function makeRibbon(phase, color) {
-            if (typeof PIXI === 'undefined' || !PIXI.Graphics ||
+            if (typeof PIXI === 'undefined' || !PIXI.Strip ||
                     !pc.getLayerContainer ||
                     (space === 'world' && !pc.worldToLayerPixels))
                 return null;
             var layer = pc.getLayerContainer('overlay');
             if (!layer) return null;
-            var graphics = new PIXI.Graphics();
-            if (PIXI.BLEND_MODES)
-                graphics.blendMode = PIXI.BLEND_MODES.ADD;
-            graphics.zIndex = 0;
-            layer.addChild(graphics);
+            var passes = [
+                {scale:2.6, alpha:0.20,
+                    color:helixMixTint(color, 0x262b44, 0.35)},
+                {scale:1.7, alpha:0.34, color:color},
+                {scale:1.0, alpha:0.62,
+                    color:helixMixTint(color, white, 0.35)},
+                {scale:0.38, alpha:0.55, color:white}
+            ];
+            var strips = [];
+            for (var pi = 0; pi < passes.length; pi++) {
+                var entry = ribbonTexture('helix',
+                    passes[pi].color, passes[pi].alpha);
+                if (!entry) return null;
+                var strip = makeRibbonStrip(entry.texture,
+                    ribbonBands + 3);
+                layer.addChild(strip);
+                strips.push(strip);
+            }
+            var origin = {x:x, y:y};
+            if (space === 'world')
+                pc.worldToLayerPixels(x, y, 'overlay', origin);
             var pts = [];
+            var pos = {x:0, y:0};
             for (var i = 0; i <= ribbonBands; i++) {
                 var s = i / ribbonBands;
                 var pt = helixPoint(s, phase);
                 var len = Math.sqrt(pt.tangent.x * pt.tangent.x +
                     pt.tangent.y * pt.tangent.y) || 1;
+                pos.x = pt.x; pos.y = pt.y;
+                if (space === 'world')
+                    pc.worldToLayerPixels(pt.x, pt.y,
+                        'overlay', pos);
                 pts.push({
-                    s: s, x: pt.x, y: pt.y,
+                    s: s, x: pos.x, y: pos.y,
                     nx: -pt.tangent.y / len,
                     ny: pt.tangent.x / len,
                     // Core half-width: rendered core ~4.5px at
@@ -2878,24 +2980,16 @@
                 });
             }
             var scratch = [];
-            for (var j = 0; j < ribbonBands + 2; j++)
+            for (var j = 0; j < ribbonBands + 3; j++)
                 scratch.push({s:0, x:0, y:0, nx:0, ny:0, w:0});
             var ribbon = {
-                graphics: graphics, active: true, pts: pts,
-                scratch: scratch,
-                passes: [
-                    {scale:2.6, alpha:0.20,
-                        color:helixMixTint(color, 0x262b44, 0.35)},
-                    {scale:1.7, alpha:0.34, color:color},
-                    {scale:1.0, alpha:0.62,
-                        color:helixMixTint(color, white, 0.35)},
-                    {scale:0.38, alpha:0.55, color:white}
-                ]
+                strips: strips, active: true, pts: pts,
+                scratch: scratch, passes: passes,
+                originX: origin.x, originY: origin.y
             };
             ribbons.push(ribbon);
             return ribbon;
         }
-        var _ribbonPos = {x:0, y:0};
         function ribbonSample(ribbon, s, out) {
             var f = Math.max(0, Math.min(1, s)) * ribbonBands;
             var i = Math.min(ribbonBands - 1, Math.floor(f));
@@ -2910,13 +3004,9 @@
                 out.ny * out.ny) || 1;
             out.nx /= nl; out.ny /= nl;
             out.w = a.w + (b.w - a.w) * t;
-            if (space === 'world') {
-                pc.worldToLayerPixels(out.x, out.y,
-                    'overlay', _ribbonPos);
-                out.x = _ribbonPos.x; out.y = _ribbonPos.y;
-            }
             return out;
         }
+        var _ribbonOrigin = {x:0, y:0};
         function drawRibbons(age) {
             if (!ribbons.length) return;
             var head = headAt(age);
@@ -2926,17 +3016,30 @@
                 var ft = clamp01((age - rise) / 16);
                 lineFade = Math.pow(1 - ft, 1.5);
             }
+            // Camera translation since build (world space on
+            // maps); battle/screen delta is zero.
+            var dx = 0, dy = 0;
+            if (space === 'world' && ribbons[0]) {
+                pc.worldToLayerPixels(x, y, 'overlay',
+                    _ribbonOrigin);
+                dx = _ribbonOrigin.x - ribbons[0].originX;
+                dy = _ribbonOrigin.y - ribbons[0].originY;
+            }
             for (var ri = 0; ri < ribbons.length; ri++) {
                 var ribbon = ribbons[ri];
                 if (!ribbon.active) continue;
-                var g = ribbon.graphics;
-                g.clear();
-                if (lineFade <= 0 || head - tail < 0.004)
+                if (lineFade <= 0 || head - tail < 0.004) {
+                    for (var hi = 0; hi < ribbon.strips.length;
+                            hi++)
+                        ribbon.strips[hi].visible = false;
                     continue;
+                }
                 // Visible boundary samples: exact clipped tail
-                // and head plus every fixed boundary between, so
-                // the ribbon neither overshoots the head nor
-                // lags the dissolving tail.
+                // and head plus every fixed boundary between,
+                // so the ribbon neither overshoots the head
+                // nor lags the dissolving tail. One extra
+                // tapered point past the head replaces the
+                // former per-band head fade.
                 var count = 0;
                 ribbonSample(ribbon, tail,
                     ribbon.scratch[count++]);
@@ -2951,40 +3054,35 @@
                 }
                 ribbonSample(ribbon, head,
                     ribbon.scratch[count++]);
-                if (count < 2) continue;
+                var tip = ribbon.scratch[count];
+                ribbonSample(ribbon,
+                    Math.min(1, head + 0.004), tip);
+                tip.w *= 0.45;
+                count++;
                 for (var pi = 0; pi < ribbon.passes.length;
                         pi++) {
                     var pass = ribbon.passes[pi];
-                    for (var b = 0; b < count - 1; b++) {
-                        var p0 = ribbon.scratch[b];
-                        var p1 = ribbon.scratch[b + 1];
-                        var sm = (p0.s + p1.s) * 0.5;
-                        var tailFade =
-                            clamp01((sm - tail) / 0.20);
-                        var headFade = clamp01(
-                            (head - sm) / 0.012 + 0.55);
-                        var alpha = pass.alpha * lineFade *
-                            Math.pow(tailFade, 0.8) * headFade;
-                        if (alpha < 0.004) continue;
-                        var whiteMix =
-                            Math.pow(1 - tailFade, 2) * 0.92;
+                    var strip = ribbon.strips[pi];
+                    var verts = strip.vertices;
+                    var uvs = strip.uvs;
+                    for (var b = 0; b < ribbonBands + 3; b++) {
+                        var p0 = ribbon.scratch[
+                            Math.min(b, count - 1)];
                         var w0 = p0.w * pass.scale;
-                        var w1 = p1.w * pass.scale;
-                        g.lineStyle(0);
-                        g.beginFill(helixMixTint(pass.color,
-                            white, whiteMix), alpha);
-                        g.drawPolygon([
-                            p0.x + p0.nx * w0,
-                            p0.y + p0.ny * w0,
-                            p1.x + p1.nx * w1,
-                            p1.y + p1.ny * w1,
-                            p1.x - p1.nx * w1,
-                            p1.y - p1.ny * w1,
-                            p0.x - p0.nx * w0,
-                            p0.y - p0.ny * w0
-                        ]);
-                        g.endFill();
+                        var o = b * 4;
+                        verts[o] = p0.x + dx + p0.nx * w0;
+                        verts[o + 1] = p0.y + dy + p0.ny * w0;
+                        verts[o + 2] = p0.x + dx - p0.nx * w0;
+                        verts[o + 3] = p0.y + dy - p0.ny * w0;
+                        var u = clamp01((p0.s - tail) / 0.20);
+                        uvs[o] = u; uvs[o + 1] = 0;
+                        uvs[o + 2] = u; uvs[o + 3] = 1;
                     }
+                    strip.alpha = lineFade;
+                    strip.visible = true;
+                    // PIXI 2.2.9 Strip re-uploads uvs only on
+                    // the dirty path; buffers are ~2KB/strip.
+                    strip.dirty = true;
                 }
             }
         }
@@ -3494,6 +3592,7 @@
                         var sy0 = cy + sinA * along;
                         add({
                             image: 'slash_straight',
+                            dormantUntil: start,
                             frameCols: segments, frameRows: 1,
                             frameIndex: seg,
                             scaleStart: sc, scaleEnd: sc,
@@ -3557,6 +3656,7 @@
                 // default size 128 is unchanged.
                 add({
                     image: 'impact_star', blend: 'add',
+                    dormantUntil: hits[n],
                     scaleStart: 0.5, scaleEnd: 0.5,
                     onUpdate: function(p) {
                         refreshTrack(p.age);
@@ -3837,6 +3937,7 @@
                     // are 40px wide.
                     var settled = 8 + bi * 40;
                     add({image: wi === 0 ? 'wing_left' : 'wing_right',
+                        dormantUntil: (2 + bi * 4) * timeScale,
                         frameCols: 4, frameRows: 1,
                         frameIndex: frameIndex,
                         protected: true, priority: 'critical',
@@ -3871,7 +3972,8 @@
         }
         // Soft center flare at full spread only; no aura ring.
         add({image: 'cross_sparkle', blend: 'add', protected: true,
-            priority: 'critical', onUpdate: function(p) {
+            priority: 'critical', dormantUntil: 54 * timeScale,
+            onUpdate: function(p) {
             refreshTrack(p.age);
             var a = p.age / timeScale;
             p.x = x + trackDx;
@@ -3901,7 +4003,9 @@
                 var rot0 = dir * (0.25 + rnd() * 0.3);
                 var size = 0.46 + rnd() * 0.14;
                 add({image: 'feather_ray', blend: 'normal',
-                    protected: k === 0, onUpdate: function(p) {
+                    protected: k === 0,
+                    dormantUntil: detach * timeScale,
+                    onUpdate: function(p) {
                     refreshTrack(p.age);
                     var a = p.age / timeScale;
                     var age = a - detach;
@@ -3943,6 +4047,7 @@
                 var vy = 0.05 + rnd() * 0.14;
                 var size = 0.20 + rnd() * 0.26;
                 add({image: 'cross_sparkle', blend: 'add',
+                    dormantUntil: startF * timeScale,
                     onUpdate: function(p) {
                     refreshTrack(p.age);
                     var a = p.age / timeScale;
@@ -3971,6 +4076,7 @@
                 var startF = 20 + rnd() * 40;
                 var drift = (rnd() * 2 - 1) * 12;
                 add({image: 'mote', blend: 'add',
+                    dormantUntil: startF * timeScale,
                     onUpdate: function(p) {
                     refreshTrack(p.age);
                     var a = p.age / timeScale;
@@ -4136,6 +4242,7 @@
             var p = pc.spawn({
                 image:image, x:x + ox, y:y + oy,
                 life:delay + particleDelay + life,
+                dormantUntil:delay + particleDelay,
                 layer:layer || 'overlay', space:space,
                 blend:blend || 'add', tag:tag,
                 priority:kind === 'death_residue' ? 'residue' : 'low',
@@ -4469,7 +4576,7 @@
                 }
             }
             var spawnCfg = {
-                image:image, x:x, y:y, life:start + life,
+                image:image, x:x, y:y, life:start + life, dormantUntil:start,
                 layer:'overlay', space:space, blend:blend || 'add', tag:tag,
                 priority:'high', fieldResponse:0,
                 scaleStart:size, scaleEnd:size,
@@ -5114,7 +5221,7 @@
 
     var _pixiePrismaticSeq = 0;
     var _pixiePrismaticRibbons = [];
-    // Ribbon tails are PIXI.Graphics display objects, not sampled
+    // Ribbon tails are PIXI.Strip display objects, not sampled
     // lance/brush particles. A registry plus kill/clear guards
     // keeps them from outliving their missile on tag kill or a
     // scene clear (the same lifecycle rule as helix/teleport).
@@ -5215,7 +5322,7 @@
             }
             var particle = pc.spawn({
                 image:image, x:x, y:y,
-                life:start + delay + life,
+                life:start + delay + life, dormantUntil:start + delay,
                 layer:'overlay', space:space,
                 blend:blend || 'add', tag:tag,
                 priority:'high', fieldResponse:0,
@@ -5248,48 +5355,101 @@
             if (particle) particles.push(particle);
             return particle;
         }
-        // Seamless long tail: one continuous tapered ribbon drawn
-        // as filled bands along the exact flight path. Adjacent
-        // bands share boundary points and widths, so there are no
-        // sampled strokes and no gaps at any travel distance. The
-        // ribbon is rebuilt by an invisible controller particle;
-        // three soft passes (outer/mid/core) give the brush-paint
-        // falloff, and the head flame covers the wide end.
-        var ribbon = null;
+        // Seamless long tail: one merged prebuilt PIXI.Strip
+        // triangle path per soft pass along the exact flight
+        // path, longitudinal alpha profile baked into cached
+        // gradient textures. Adjacent bands share boundary
+        // points and widths, so there are no sampled strokes
+        // and no gaps at any travel distance. Path points and
+        // normals are precomputed once on a dense grid; per
+        // frame only the visible window vertices and alpha
+        // change (uvs are static q, uploaded once).
+        var ribbonStrips = null;
         var ribbonHandle = null;
-        if (typeof PIXI !== 'undefined' && PIXI.Graphics &&
+        var ribbonPasses = [
+            {width:23, color:dark, alpha:0.27},
+            {width:15.5, color:main, alpha:0.43},
+            {width:8.5, color:light, alpha:0.58},
+            {width:3.2, color:0xf4f4f4, alpha:0.62}
+        ];
+        var ribbonBands = 18;
+        var ribbonGrid = [];
+        for (var gi = 0; gi <= 128; gi++) {
+            var gu = gi / 128;
+            var gpos = missilePoint(gu);
+            var gang = missileAngle(gu);
+            ribbonGrid.push({x:gpos.x, y:gpos.y,
+                nx:-Math.sin(gang), ny:Math.cos(gang)});
+        }
+        function ribbonGridSample(u, out) {
+            var f = Math.max(0, Math.min(1, u)) * 128;
+            var i = Math.min(127, Math.floor(f));
+            var t = f - i;
+            var a = ribbonGrid[i], b = ribbonGrid[i + 1];
+            out.x = a.x + (b.x - a.x) * t;
+            out.y = a.y + (b.y - a.y) * t;
+            out.nx = a.nx + (b.nx - a.nx) * t;
+            out.ny = a.ny + (b.ny - a.ny) * t;
+            var nl = Math.sqrt(out.nx * out.nx +
+                out.ny * out.ny) || 1;
+            out.nx /= nl; out.ny /= nl;
+            return out;
+        }
+        if (typeof PIXI !== 'undefined' && PIXI.Strip &&
                 pc.getLayerContainer) {
             var layer = pc.getLayerContainer('overlay');
             if (layer) {
-                ribbon = new PIXI.Graphics();
-                if (PIXI.BLEND_MODES) {
-                    ribbon.blendMode = PIXI.BLEND_MODES.ADD;
-                }
-                ribbon.zIndex = 0;
-                layer.addChild(ribbon);
-                ribbonHandle = {
-                    tag:tag, active:true,
-                    _cancel:function() {
-                        if (!this.active) return;
-                        this.active = false;
-                        if (ribbon.parent) {
-                            ribbon.parent.removeChild(ribbon);
-                        }
-                        ribbon.clear();
-                        var idx = _pixiePrismaticRibbons
-                            .indexOf(this);
-                        if (idx >= 0) {
-                            _pixiePrismaticRibbons.splice(idx, 1);
-                        }
+                ribbonStrips = [];
+                for (var pi = 0; pi < ribbonPasses.length;
+                        pi++) {
+                    var entry = ribbonTexture('prismatic',
+                        ribbonPasses[pi].color,
+                        ribbonPasses[pi].alpha);
+                    if (!entry) { ribbonStrips = null; break; }
+                    var strip = makeRibbonStrip(entry.texture,
+                        ribbonBands + 1);
+                    // Static reveal uvs: u = q along window.
+                    for (var qi = 0; qi <= ribbonBands; qi++) {
+                        var qo = qi * 4;
+                        strip.uvs[qo] = qi / ribbonBands;
+                        strip.uvs[qo + 1] = 0;
+                        strip.uvs[qo + 2] = qi / ribbonBands;
+                        strip.uvs[qo + 3] = 1;
                     }
-                };
-                _pixiePrismaticRibbons.push(ribbonHandle);
+                    layer.addChild(strip);
+                    ribbonStrips.push(strip);
+                }
+                if (ribbonStrips) {
+                    ribbonHandle = {
+                        tag:tag, active:true,
+                        _cancel:function() {
+                            if (!this.active) return;
+                            this.active = false;
+                            for (var si = 0;
+                                    si < ribbonStrips.length;
+                                    si++) {
+                                var st = ribbonStrips[si];
+                                st.visible = false;
+                                if (st.parent)
+                                    st.parent.removeChild(st);
+                            }
+                            var idx = _pixiePrismaticRibbons
+                                .indexOf(this);
+                            if (idx >= 0) {
+                                _pixiePrismaticRibbons
+                                    .splice(idx, 1);
+                            }
+                        }
+                    };
+                    _pixiePrismaticRibbons.push(ribbonHandle);
+                }
             }
         }
         var tailFade = 30;
+        var _ribbonPt = {x:0, y:0, nx:0, ny:0};
         function drawRibbon(age) {
-            if (!ribbon || !ribbonHandle.active) return;
-            ribbon.clear();
+            if (!ribbonStrips || !ribbonHandle ||
+                    !ribbonHandle.active) return;
             if (age < 0) return;
             var headT = Math.min(1, age / travel);
             var tailSpan = 0.64;
@@ -5303,55 +5463,34 @@
                     (1 - tailSpan) + after * tailSpan);
                 fade = Math.max(0, 1 - after);
             }
-            if (headT - tailT < 0.004 || fade <= 0) return;
-            var bands = 18;
-            var passes = [
-                {width:23, color:dark, alpha:0.27},
-                {width:15.5, color:main, alpha:0.43},
-                {width:8.5, color:light, alpha:0.58},
-                {width:3.2, color:0xf4f4f4, alpha:0.62}
-            ];
-            // Precompute band boundary points/normals once, then
-            // reuse them for every pass (S24: no per-pass path
-            // recomputation, no bitmap redraw or texture upload).
-            var pts = [];
-            for (var bi = 0; bi <= bands; bi++) {
-                var u = tailT + (headT - tailT) * bi / bands;
-                var pos = missilePoint(u);
-                var ang = missileAngle(u);
-                pts.push({
-                    x:pos.x, y:pos.y,
-                    nx:-Math.sin(ang), ny:Math.cos(ang),
-                    q:bi / bands
-                });
+            if (headT - tailT < 0.004 || fade <= 0) {
+                for (var hi = 0; hi < ribbonStrips.length;
+                        hi++)
+                    ribbonStrips[hi].visible = false;
+                return;
             }
-            for (var pi = 0; pi < passes.length; pi++) {
-                var pass = passes[pi];
-                for (var b = 0; b < bands; b++) {
-                    var p0 = pts[b], p1 = pts[b + 1];
-                    var qm = (p0.q + p1.q) * 0.5;
-                    var profile = Math.pow(qm, 0.62) *
-                        (0.90 + 0.10 *
-                            Math.sin(qm * Math.PI));
-                    var w0 = pass.width * Math.pow(p0.q, 0.62) *
-                        (0.90 + 0.10 *
-                            Math.sin(p0.q * Math.PI));
-                    var w1 = pass.width * Math.pow(p1.q, 0.62) *
-                        (0.90 + 0.10 *
-                            Math.sin(p1.q * Math.PI));
-                    var alpha = pass.alpha * fade *
-                        Math.pow(qm, 1.25);
-                    if (alpha < 0.004) continue;
-                    ribbon.lineStyle(0);
-                    ribbon.beginFill(pass.color, alpha);
-                    ribbon.drawPolygon([
-                        p0.x + p0.nx * w0, p0.y + p0.ny * w0,
-                        p1.x + p1.nx * w1, p1.y + p1.ny * w1,
-                        p1.x - p1.nx * w1, p1.y - p1.ny * w1,
-                        p0.x - p0.nx * w0, p0.y - p0.ny * w0
-                    ]);
-                    ribbon.endFill();
+            for (var pi = 0; pi < ribbonPasses.length; pi++) {
+                var pass = ribbonPasses[pi];
+                var strip = ribbonStrips[pi];
+                var verts = strip.vertices;
+                for (var b = 0; b <= ribbonBands; b++) {
+                    var q = b / ribbonBands;
+                    var u = tailT + (headT - tailT) * q;
+                    ribbonGridSample(u, _ribbonPt);
+                    var w = pass.width * Math.pow(q, 0.62) *
+                        (0.90 + 0.10 * Math.sin(q * Math.PI));
+                    var o = b * 4;
+                    verts[o] = _ribbonPt.x + _ribbonPt.nx * w;
+                    verts[o + 1] = _ribbonPt.y +
+                        _ribbonPt.ny * w;
+                    verts[o + 2] = _ribbonPt.x - _ribbonPt.nx * w;
+                    verts[o + 3] = _ribbonPt.y -
+                        _ribbonPt.ny * w;
                 }
+                strip.alpha = fade;
+                strip.visible = true;
+                // dirty stays false after first upload: PIXI
+                // 2.2.9 then bufferSubData's vertices only.
             }
         }
         add('mote', 0, travel + tailFade + 2, 0, 0.01,
@@ -5536,7 +5675,7 @@
                 }
             }
             var particle = pc.spawn({
-                image:image, x:x, y:y, life:start + life,
+                image:image, x:x, y:y, life:start + life, dormantUntil:start,
                 layer:'overlay', space:space, blend:'add',
                 tag:tag, priority:'high', fieldResponse:0,
                 scaleStart:size, scaleEnd:size,
@@ -5818,7 +5957,7 @@
                 }
             }
             var particle = pc.spawn({
-                image:image, x:bx, y:by, life:start + life,
+                image:image, x:bx, y:by, life:start + life, dormantUntil:start,
                 layer:'overlay', space:space, blend:'add', tag:tag,
                 priority:'high', fieldResponse:0,
                 scaleStart:size, scaleEnd:size,
@@ -5953,7 +6092,7 @@
                 }
             }
             var p = pc.spawn({
-                image:image, x:x, y:y, life:start + life,
+                image:image, x:x, y:y, life:start + life, dormantUntil:start,
                 layer:'overlay', space:space, blend:'add', tag:tag,
                 priority:'high', fieldResponse:0,
                 scaleStart:size, scaleEnd:size,
