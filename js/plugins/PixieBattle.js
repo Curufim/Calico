@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.5.1 PixieBattle: untargetable fourth party member, hidden CTB gauge, PixieAI database skills, charge dots, glow/glitter, defeat/victory mote sequences.
+ * @plugindesc v1.5.2 PixieBattle: untargetable fourth party member, hidden CTB gauge, PixieAI database skills, charge dots, glow/glitter, defeat/victory mote sequences.
  * @author
  *
  *
@@ -32,9 +32,9 @@
  *     $multihit).
  *   - database MP cost is not deducted: it is the per-ability
  *     cooldown in pixie turns (1 MP = 1 unavailable turn),
- *     counting from the next Pixie turn after use. Every
- *     unlocked ability with a cooldown starts the battle on a
- *     1-turn cooldown. No valid elemental ability (including
+ *     counting from the next Pixie turn after use. Abilities
+ *     start battle off cooldown. No valid elemental ability
+ *     (including
  *     zero allocation after Reset) produces default skill 32,
  *     targeted at the lowest-current-MP living party member
  *     (random tie); if that is also invalid, a no-effect
@@ -1687,9 +1687,8 @@
         return PixieAI.commitDecision(action._pixieDecision);
     }
 
-    // Battle start: PixieAI resets charges and applies the
-    // 1-turn initial cooldown to every unlocked ability whose
-    // database skill has a cooldown (MP cost > 0).
+    // Battle start: PixieAI resets charges and cooldowns;
+    // abilities begin off cooldown.
     function startBattleState() {
         return PixieAI.startBattleState();
     }

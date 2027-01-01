@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.0.1 PixieAI: elemental ability decisioning, tier fallback, restrictions, per-ability cooldowns.
+ * @plugindesc v1.0.2 PixieAI: elemental ability decisioning, tier fallback, restrictions, per-ability cooldowns.
  * @author
  *
  * @param Fallback Skill ID
@@ -79,9 +79,8 @@
  * a $cooldown:N / $pixie_cooldown:N skill note tag, which
  * overrides MP cost. If MP cost is 0, TP cost is read as the
  * cooldown instead. Counting starts from the next Pixie turn
- * after use. Every unlocked ability with cooldown > 0
- * (fallback included) starts battle
- * on a 1-turn cooldown. A lower tier therefore remains usable
+ * after use. Abilities start battle off cooldown. A lower tier
+ * therefore remains usable
  * while its higher tier cools down, and vice versa. Charge is
  * per element (PixieCore): the selected ability consumes the
  * element charge, +100% effect per charge, status duration
@@ -813,26 +812,11 @@
         return true;
     }
 
-    // Battle start: every unlocked ability with a cooldown
-    // (database MP cost > 0) begins on a 1-turn cooldown.
+    // Battle start: charges reset; every ability begins off
+    // cooldown. Cooldown starts only when an ability is used.
     function startBattleState() {
         resetBattleState();
         PixieCore.startBattleState({});
-        var context = buildContext();
-        for (var i = 0; i < ELEMENTS.length; i++) {
-            var element = ELEMENTS[i];
-            for (var tier = 1; tier <= context.tiers[element]; tier++) {
-                var id = skillIdFor(element, tier);
-                if (cooldownTurnsOf(skillById(id)) > 0) {
-                    _cooldowns[id] = 1;
-                    _cooldownFresh[id] = true;
-                }
-            }
-        }
-        if (cooldownTurnsOf(skillById(FALLBACK_SKILL_ID)) > 0) {
-            _cooldowns[FALLBACK_SKILL_ID] = 1;
-            _cooldownFresh[FALLBACK_SKILL_ID] = true;
-        }
         return true;
     }
 
