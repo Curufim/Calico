@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.9.2 Core battle engine: CTB turn flow, action/turn queue mini-phases, damage/heal/multi-hit execution, counter stance, non-turn-consuming items, hit-stop, $magical cast hold, Flee/Escape & DB animation FX bridge.
+ * @plugindesc v2.9.3 Core battle engine: CTB turn flow, action/turn queue mini-phases, damage/heal/multi-hit execution, counter stance, non-turn-consuming items, hit-stop, $magical cast hold, Flee/Escape & DB animation FX bridge.
  * @author
  *
  * @param Idle Frame Frames
@@ -1785,6 +1785,7 @@
             b._chargeJitter = 1 + (Math.random() - 0.5) * 0.3;
         });
         this._active = null;
+        markQueueRankDirty();
     };
 
     BattleCTB.prototype.chargeRate = function(battler) {
@@ -1801,6 +1802,7 @@
                 roster[ri]._itemUsedThisTurn = false;
                 roster[ri]._chargeJitter = roster[ri]._chargeJitter || 1;
                 this._battlers.push(roster[ri]);
+                markQueueRankDirty();
             }
         }
         if (this._active) {
@@ -1814,6 +1816,7 @@
         for (var i = 0; i < this._battlers.length; i++) {
             var b = this._battlers[i];
             if (!b.isActiveCombatant || !b.isActiveCombatant()) {
+                if (b._charge) markQueueRankDirty();
                 b._charge = 0;
                 continue;
             }
@@ -1822,6 +1825,7 @@
         }
         if (ready) {
             this._active = ready;
+            markQueueRankDirty();
             ready._itemUsedThisTurn = false;
             if (ready.incrementBattleTurnCount) {
                 ready.incrementBattleTurnCount();
@@ -1834,6 +1838,7 @@
         if (battler) {
             battler._charge = 0;
             battler._itemUsedThisTurn = false;
+            markQueueRankDirty();
         }
         if (this._active === battler) this._active = null;
     };
@@ -6973,6 +6978,7 @@
             target.gainHp(healAmount);
             target.refresh();
             target._charge = 0;
+            markQueueRankDirty();
             var revSprite = this._spriteFor(target);
             if (revSprite && revSprite.reviveFromDeath) {
                 revSprite.reviveFromDeath();
@@ -8402,6 +8408,7 @@
             $gameParty._groupTp = isFinite(tp) ?
                 Math.max(0, Math.min(999, Math.floor(tp))) : 0;
         }
+        markQueueRankDirty();
     }
     if (typeof DataManager !== 'undefined' && DataManager.makeSaveContents &&
             DataManager.extractSaveContents) {
@@ -8445,6 +8452,47 @@
     // BattlePresentationSelector.invalidateCache() first.
     // ================================================================
     var _selectorCacheEpoch = 0;
+    // Event-dirty queue-rank cache: the ranked battler order
+    // survives presentation-cache invalidation (which happens
+    // once or twice per frame). Mutation events (CTB setup /
+    // consume / ready selection / roster growth, revive charge
+    // reset, save sanitize) set the dirty flag. Between events
+    // a cheap O(n) signature validation proves the cached order
+    // is still exact: same eligible set (alive, not fled) and
+    // adjacent charges still descending (pool order breaks
+    // ties, matching the stable sort). Charge crossing another
+    // battler, death, revive, or flee therefore rebuilds on
+    // the next read even without an explicit event, while the
+    // common case skips the slice/filter/sort allocation.
+    // Queue rank itself (top 3, charge >= 0.5) is still
+    // computed live from the cached order, so crossing the
+    // 0.5 display threshold needs no rebuild.
+    var _queueRankCache = {
+        ranked: null,
+        rankedPoolIndex: null,
+        pool: null,
+        eligible: null,
+        dirty: true,
+        validations: 0,
+        hits: 0,
+        rebuilds: 0
+    };
+
+    function markQueueRankDirty() {
+        _queueRankCache.dirty = true;
+    }
+
+    function queueRankCacheStats() {
+        return Object.freeze({
+            dirty: _queueRankCache.dirty,
+            size: _queueRankCache.ranked ?
+                _queueRankCache.ranked.length : 0,
+            validations: _queueRankCache.validations,
+            hits: _queueRankCache.hits,
+            rebuilds: _queueRankCache.rebuilds
+        });
+    }
+
     var _selectorCache = {
         scene: null,
         frame: null,
@@ -8587,17 +8635,64 @@
         return 'normal';
     }
 
+    function selectorQueueEligible(battler) {
+        return !!(battler && battler.isAlive && battler.isAlive() &&
+            (!battler.hasFled || !battler.hasFled()));
+    }
+
+    function selectorQueueCacheValid(pool) {
+        var ranked = _queueRankCache.ranked;
+        var snapshot = _queueRankCache.pool;
+        if (_queueRankCache.dirty || !ranked || !snapshot ||
+                pool.length !== snapshot.length) {
+            return false;
+        }
+        _queueRankCache.validations++;
+        for (var i = 0; i < pool.length; i++) {
+            if (pool[i] !== snapshot[i] ||
+                    selectorQueueEligible(pool[i]) !==
+                        _queueRankCache.eligible[i]) {
+                return false;
+            }
+        }
+        for (var j = 0; j + 1 < ranked.length; j++) {
+            var chargeA = selectorNumber(ranked[j]._charge);
+            var chargeB = selectorNumber(ranked[j + 1]._charge);
+            if (chargeA < chargeB) return false;
+            // Ties resolve by pool order in the stable sort;
+            // charges converging to equality (e.g. capped at
+            // 1.0) must rebuild if cached tie order differs.
+            if (chargeA === chargeB &&
+                    _queueRankCache.rankedPoolIndex[j] >
+                        _queueRankCache.rankedPoolIndex[j + 1]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     function selectorRankedBattlers(members) {
         var pool = members || selectorBattleMembers()
             .concat(selectorTroopMembers());
-        return pool.slice()
-            .filter(function(battler) {
-                return battler && battler.isAlive && battler.isAlive() &&
-                    (!battler.hasFled || !battler.hasFled());
-            }).sort(function(a, b) {
+        if (selectorQueueCacheValid(pool)) {
+            _queueRankCache.hits++;
+            return _queueRankCache.ranked;
+        }
+        var ranked = pool.slice()
+            .filter(selectorQueueEligible)
+            .sort(function(a, b) {
                 return selectorNumber(b._charge) -
                     selectorNumber(a._charge);
             });
+        _queueRankCache.pool = pool.slice();
+        _queueRankCache.eligible = pool.map(selectorQueueEligible);
+        _queueRankCache.rankedPoolIndex = ranked.map(function(battler) {
+            return pool.indexOf(battler);
+        });
+        _queueRankCache.ranked = Object.freeze(ranked);
+        _queueRankCache.dirty = false;
+        _queueRankCache.rebuilds++;
+        return _queueRankCache.ranked;
     }
 
     function selectorQueueRank(battler, rankedBattlers) {
@@ -9529,6 +9624,8 @@
         troopMembers: selectorTroopMembersPresentation,
         isParticipant: selectorIsParticipant,
         invalidateCache: invalidateBattlePresentationCache,
+        invalidateQueueRank: markQueueRankDirty,
+        queueRankCacheStats: queueRankCacheStats,
         dispatchInputIntent: dispatchBattleInputIntent
     });
     window.BattlePresentationSelector = BattlePresentationSelector;
@@ -9579,6 +9676,7 @@
         styleMultiplier: styleMultiplier,
         getCounterStanceForBattler: getCounterStanceForBattler,
         queueRank: battleHudQueueRank,
+        queueRankCacheStats: queueRankCacheStats,
         presentationSelector: BattlePresentationSelector,
         selectPresentation: selectBattlePresentation,
         invalidatePresentationCache:
