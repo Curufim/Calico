@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.3 RelicGridCore: pivot-anchored shapes, edge nudging, <=6x6 rotatable shapes, swap checks, stat/skill grants, and PartyMenu_RelicGridSubView bridge.
+ * @plugindesc v1.3.1 RelicGridCore: pivot-anchored shapes, edge nudging, <=6x6 rotatable shapes, swap checks, stat/skill grants, and PartyMenu_RelicGridSubView bridge.
  * @author
  *
  * @param Grid Size
@@ -650,6 +650,18 @@
         };
     }
 
+    // Battle selectors may query epochs for any battler. Enemies have
+    // no actorId(), so resolve non-actors to 0 instead of crashing.
+    function resolveActorId(actorOrId) {
+        if (actorOrId && typeof actorOrId === 'object') {
+            if (typeof actorOrId.actorId === 'function') {
+                return actorOrId.actorId();
+            }
+            return Number(actorOrId._actorId) || 0;
+        }
+        return Number(actorOrId) || 0;
+    }
+
     function bumpStateEpoch(actorId) {
         _stateEpochs[actorId] = (_stateEpochs[actorId] || 0) + 1;
         // Keep the validation stamp (shape unchanged by in-place
@@ -978,7 +990,7 @@
     };
 
     RelicGridManager.getActorState = function(actorOrId) {
-        var actorId = typeof actorOrId === 'object' && actorOrId ? actorOrId.actorId() : Number(actorOrId);
+        var actorId = resolveActorId(actorOrId);
         if (!actorId || !$gameSystem) return null;
         if (!$gameSystem._relicGridStates) {
             $gameSystem._relicGridStates = {};
@@ -1028,8 +1040,7 @@
     // every actor revalidates on next access, so authored shape changes
     // reconcile placements instead of leaving stale occupancy behind.
     RelicGridManager.invalidateActorState = function(actorOrId) {
-        var actorId = typeof actorOrId === 'object' && actorOrId
-            ? actorOrId.actorId() : Number(actorOrId);
+        var actorId = resolveActorId(actorOrId);
         _shapeCache = {};
         _metaCache = {};
         _rotatedCache = {};
@@ -1051,8 +1062,7 @@
     // Read-only epochs for UI dirty checks (S24/C2): stateEpoch bumps
     // on every grid mutation, dataEpoch on invalidateActorState.
     RelicGridManager.stateEpoch = function(actorOrId) {
-        var actorId = typeof actorOrId === 'object' && actorOrId
-            ? actorOrId.actorId() : Number(actorOrId);
+        var actorId = resolveActorId(actorOrId);
         return _stateEpochs[actorId] || 0;
     };
 
@@ -1182,8 +1192,7 @@
 
     RelicGridManager.getUnequippedRelics = function(actorOrId) {
         var all = this.getRelics(actorOrId);
-        var actorId = typeof actorOrId === 'object' && actorOrId
-            ? actorOrId.actorId() : Number(actorOrId);
+        var actorId = resolveActorId(actorOrId);
         var entry = _relicsCache[actorId];
         if (entry && entry.list === all) return entry.unequipped;
         return all.filter(function(r) { return r && !r.equipped; });
@@ -1899,8 +1908,7 @@
     // inventory return waiting to flush -- falls back to the full
     // computeParamTotals path, which revalidates and flushes.
     function fastParamTotal(actorOrId, paramId, percent) {
-        var actorId = (typeof actorOrId === 'object' && actorOrId) ?
-            actorOrId.actorId() : Number(actorOrId);
+        var actorId = resolveActorId(actorOrId);
         if (!actorId || typeof $gameSystem === 'undefined' ||
                 !$gameSystem || !$gameSystem._relicGridStates) {
             return _paramTotalFastMiss;
