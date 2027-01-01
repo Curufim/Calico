@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v4.4 Starfield Warp loading screen between Scene_Map and Scene_Battle, with a boss variant.
+ * @plugindesc v4.5 Starfield Warp loading screen between Scene_Map and Scene_Battle, with a boss variant.
  * Requires BattleEngine. Load order: after BattleTarget and
  * BattleBack, before TopMessageStrip and BattleEndScreen
  * (BattleEndScreen registers last and wraps finishBattle/update/
@@ -33,7 +33,7 @@
  *
  * @param Reveal Frames
  * @desc Full-white fade-out and target-scene expansion time.
- * Star streaks keep lengthening until the scene locks.
+ * Star streaks are fully faded before reveal begins.
  * 60 frames = 1000ms at 60 FPS.
  * @default 60
  *
@@ -82,14 +82,15 @@
  *      This phase is a loading screen, not a timed gate: it
  *      waits indefinitely until every readiness check passes and
  *      never reveals on a timeout. Streaks keep travelling and
- *      lengthening throughout, so a slow scene remains covered
- *      by animated warp instead of advancing unfinished.
+ *      lengthening while the screen whitens, so a slow scene
+ *      remains covered instead of advancing unfinished.
  *   6. The loading screen whitens progressively as streaks
- *      lengthen, reaching full white by the minimum settle.
- *      Reveal is that white fading out over the captured battle
- *      scene as it expands outward from center to native size.
- *   7. Star streaks keep lengthening and accelerating until the
- *      final reveal frame, fading only as the scene locks.
+ *      lengthen and fade, reaching full white with streak alpha
+ *      at zero by the minimum settle. Reveal is that white
+ *      fading out over the captured battle scene as it expands
+ *      outward from center to native size.
+ *   7. Star streaks do not reappear during reveal; the white
+ *      layer alone fades as the scene locks.
  *      Live battle updates pause during the captured reveal,
  *      preventing a visual jump when the native scene resumes.
  *
@@ -100,15 +101,17 @@
  *   radially; the same twelve ancient Semitic-inspired glyphs as
  *   the boss aura orbit the center and collapse inward; the navy
  *   readiness hold is longer; the screen likewise whitens to
- *   full white, then that white fades out through a slower
- *   expansion while runes burst outward and fade.
+ *   full white as its streaks fade completely, then that white
+ *   fades out through a slower expansion while runes burst
+ *   outward and fade.
  *   The return to the map uses the normal warp.
  *
  * Battle end runs the same warp in reverse for victory, escape,
  * and defeat when the party can lose and return to the map:
  * battle collapses into the starfield, Scene_Map settles while
- * the screen whitens to full white, then the map is revealed by
- * that white fading out as it expands and streaks lengthen. Defeat without
+ * the screen whitens to full white as streaks fade completely,
+ * then the map is revealed by that white fading out as it
+ * expands. Defeat without
  * can-lose still goes to Scene_Gameover without the map return
  * transition.
  *
@@ -477,6 +480,7 @@
             revealRuneRadius: 0,
             currentStarLength: 0,
             currentWhiteAlpha: 0,
+            currentStarAlpha: 0,
             currentStarSpeed: 0,
             revealStarLength: 0,
             revealStarSpeed: 0,
@@ -546,8 +550,8 @@
         container._navyGraphics = navy;
 
         // Full-screen white sits above navy/target but below
-        // stars and runes: settle whitens progressively while
-        // streaks remain visible, reveal fades this layer out.
+        // stars and runes. Streak alpha is coupled inversely to
+        // white alpha during settle and stays zero in reveal.
         var white = new PIXI.Graphics();
         container.addChild(white);
         container._whiteGraphics = white;
@@ -749,8 +753,11 @@
                 SETTLE_STAR_SPEED_GAIN * settleT;
             starLength = WARP_END_STAR_LENGTH +
                 SETTLE_STAR_LENGTH_GAIN * settleT;
-            starAlpha = transition.boss ? 0.98 : 0.95;
             whiteAlpha = settleWhiteAlpha(transition);
+            // Streaks finish fading exactly when white completes,
+            // in both variants and both travel directions.
+            starAlpha = (transition.boss ? 0.98 : 0.95) *
+                (1 - whiteAlpha);
             // Entry glow hands off to the full-screen white;
             // no radial flash remains once white takes over.
             flashOpacity = Math.round(
@@ -780,9 +787,9 @@
             targetOpacity = 255;
             navyAlpha = 0;
             whiteAlpha = 1 - easeInOutCubic(rt);
-            // Reveal continues from the exact settle endpoint and
-            // lengthens/accelerates to its maximum on the final
-            // frame; alpha alone fades as the scene locks.
+            // Reveal starts from full white after streaks have
+            // already faded completely; they do not reappear as
+            // the white layer fades out.
             var revealBaseLength = transition.revealStarLength ||
                 settleStarLength(settleFrameOf(transition));
             var revealBaseSpeed = transition.revealStarSpeed ||
@@ -792,8 +799,7 @@
                 REVEAL_STAR_SPEED_GAIN * lengthT;
             starLength = revealBaseLength +
                 REVEAL_STAR_LENGTH_GAIN * lengthT;
-            starAlpha = (transition.boss ? 0.98 : 0.95) *
-                (1 - easeInOutCubic(clamp((rt - 0.50) / 0.50, 0, 1)));
+            starAlpha = 0;
             flashOpacity = 0;
             flashScale = 1;
             if (transition.boss) {
@@ -840,6 +846,7 @@
         transition.currentWhiteAlpha = whiteAlpha;
 
         transition.currentStarLength = starLength;
+        transition.currentStarAlpha = starAlpha;
         transition.currentStarSpeed = starSpeed;
         transition.runeRadius = runeRadius;
         transition.runeOpacity = runeOpacity;
@@ -1375,6 +1382,7 @@
                 revealProgress: pendingTransition.revealProgress,
                 starCount: pendingTransition.stars.length,
                 starLength: pendingTransition.currentStarLength,
+                starAlpha: pendingTransition.currentStarAlpha,
                 starSpeed: pendingTransition.currentStarSpeed,
                 whiteAlpha: pendingTransition.currentWhiteAlpha,
                 runeRadius: pendingTransition.runeRadius,
