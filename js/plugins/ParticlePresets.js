@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.5.10 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.
+ * @plugindesc v2.5.11 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.
  * @help
  * ParticlePresets registers reusable ParticleCore presets and provides
  * start/stop handles for continuous effects.
@@ -4321,7 +4321,7 @@
                 zIndex:kind === 'drain_health' ? 80 : 0,
                 blend:blend || 'add', tag:tag,
                 priority:kind === 'death_residue' ? 'residue' :
-                    kind === 'drain_health' ? 'normal' : 'low',
+                    kind === 'drain_health' ? 'high' : 'low',
                 fieldResponse:0,
                 scaleStart:size, scaleEnd:size,
                 opacityStart:0, opacityEnd:0,
@@ -4582,10 +4582,12 @@
                     // ghost/sample sprites.
                     var ribbon = null;
                     var ribbonBands = 24;
+                    // Widths are half-widths: outer pass spans
+                    // exactly 7px total at the mote head.
                     var ribbonPasses = [
-                        {width:9, color:0x5d275d, alpha:0.38},
-                        {width:5.5, color:0xb13e53, alpha:0.82},
-                        {width:1.6, color:0xf4f4f4, alpha:0.75}
+                        {width:3.5, color:0x5d275d, alpha:0.38},
+                        {width:2.2, color:0xb13e53, alpha:0.82},
+                        {width:0.7, color:0xf4f4f4, alpha:0.75}
                     ];
                     if (typeof PIXI !== 'undefined' &&
                             PIXI.Strip && pc.getLayerContainer) {
@@ -4642,7 +4644,7 @@
                     function drawDrainRibbon(age) {
                         if (!ribbon || !ribbon.active || age < 0)
                             return;
-                        if (age >= travel + 12) {
+                        if (age >= travel + 11) {
                             ribbon._cancel();
                             return;
                         }
@@ -4695,9 +4697,9 @@
                             rStrip.dirty = true;
                         }
                     }
-                    // Exact 28px mote (procedural drain_mote at
-                    // scale 1, independent of battler scale) with
-                    // 6px white center; shrink only while being
+                    // Exact 14px soft mote (procedural drain_mote
+                    // at scale 1, independent of battler scale)
+                    // with soft 4px white center; shrink only while being
                     // absorbed. White tint preserves bitmap colors.
                     var moteParticle = add('drain_mote',
                         0, 0, travel + 12, 255, 1,

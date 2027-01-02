@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v4.1.1 Core particles: fields, collision, depth, map-ready presets, time, seeds, adaptive quality, audio, validation/debug.
+ * @plugindesc v4.1.2 Core particles: fields, collision, depth, map-ready presets, time, seeds, adaptive quality, audio, validation/debug.
  * @author
  *
  * @param Pool Size
@@ -848,20 +848,31 @@
         }
 
         if (clean === 'drain_mote') {
-            // Procedural exact drain mote: 28x28 #b13e53 disc
-            // with a 6x6 white center. No git-ignored texture;
-            // spawn scale 1 renders it at exactly 28px.
-            var drainMote = new Bitmap(28, 28);
-            drainMote.smooth = false;
+            // Procedural exact drain mote: 14x14 soft-edged
+            // #b13e53 disc with a soft 4px white center. No
+            // git-ignored texture; spawn scale 1 renders 14px.
+            var drainMote = new Bitmap(14, 14);
+            drainMote.smooth = true;
             if (drainMote._context) {
                 var dctx = drainMote._context;
-                dctx.fillStyle = '#b13e53';
+                var outer = dctx.createRadialGradient(
+                    7, 7, 0, 7, 7, 7);
+                outer.addColorStop(0, 'rgba(177,62,83,1)');
+                outer.addColorStop(0.62, 'rgba(177,62,83,1)');
+                outer.addColorStop(0.86, 'rgba(177,62,83,0.55)');
+                outer.addColorStop(1, 'rgba(177,62,83,0)');
+                dctx.fillStyle = outer;
                 dctx.beginPath();
-                dctx.arc(14, 14, 14, 0, Math.PI * 2);
+                dctx.arc(7, 7, 7, 0, Math.PI * 2);
                 dctx.fill();
-                dctx.fillStyle = '#f4f4f4';
+                var center = dctx.createRadialGradient(
+                    7, 7, 0, 7, 7, 2);
+                center.addColorStop(0, 'rgba(244,244,244,1)');
+                center.addColorStop(0.55, 'rgba(244,244,244,1)');
+                center.addColorStop(1, 'rgba(244,244,244,0)');
+                dctx.fillStyle = center;
                 dctx.beginPath();
-                dctx.arc(14, 14, 3, 0, Math.PI * 2);
+                dctx.arc(7, 7, 2, 0, Math.PI * 2);
                 dctx.fill();
             }
             if (drainMote._setDirty) drainMote._setDirty();
