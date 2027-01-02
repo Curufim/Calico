@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.9.12 Core battle engine: CTB turn flow, action/turn queue mini-phases, damage/heal/multi-hit execution, counter stance, non-turn-consuming items, hit-stop, $magical cast hold, Flee/Escape & DB animation FX bridge.
+ * @plugindesc v2.9.13 Core battle engine: CTB turn flow, action/turn queue mini-phases, damage/heal/multi-hit execution, counter stance, non-turn-consuming items, hit-stop, $magical cast hold, Flee/Escape & DB animation FX bridge.
  * @author
  *
  * @param Idle Frame Frames
@@ -9068,14 +9068,18 @@
         }
         var hpBefore = target.hp || 0;
         target.gainHp(-damage);
-        // HP drain (type 5) transfers only HP actually removed:
-        // overkill beyond remaining HP never counts. The healed
-        // number shows the attacker's actual capped gain, green,
-        // on drain_health mote arrival. Damage number unchanged.
+        // HP drain (type 5) heals 33% of HP actually removed,
+        // minimum 1: overkill beyond remaining HP never counts.
+        // The healed number shows the attacker's actual capped
+        // gain, green, on drain_health mote arrival. Damage
+        // number unchanged.
         if (dmgType === 5 && attacker && attacker.gainHp) {
             var removed = Math.max(0, hpBefore - (target.hp || 0));
             var attackerHpBefore = attacker.hp || 0;
-            if (removed > 0) attacker.gainHp(removed);
+            if (removed > 0) {
+                attacker.gainHp(Math.max(1,
+                    Math.floor(removed * 0.33)));
+            }
             var drainedGain = Math.max(0,
                 (attacker.hp || 0) - attackerHpBefore);
             if (drainedGain > 0) {

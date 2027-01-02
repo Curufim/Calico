@@ -1620,8 +1620,9 @@ Automatic:
   quickly to the attacker along quadratic Bezier arcs with soft ghost
   trails, only when HP drain (damage type 5) actually restores
   attacker HP. Single hit spawns 4 motes; each hit of a multihit
-  spawns exactly 1 mote immediately. Drain transfers only HP actually
-  removed; overkill beyond remaining HP does not count. Each green
+  spawns exactly 1 mote immediately. Drain heals 33% of HP actually
+  removed (minimum 1); overkill beyond remaining HP does not count.
+  Each green
   healed number shows that hit's actual capped gain when its mote
   arrives; damage numbers are unchanged. Silent. $nodrainhealth or
   $nosecondaryfx opts out (number then shows immediately).

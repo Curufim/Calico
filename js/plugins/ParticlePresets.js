@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.5.7 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.
+ * @plugindesc v2.5.8 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.
  * @help
  * ParticlePresets registers reusable ParticleCore presets and provides
  * start/stop handles for continuous effects.
@@ -4285,7 +4285,8 @@
                 dormantUntil:delay + particleDelay,
                 layer:layer || 'overlay', space:space,
                 blend:blend || 'add', tag:tag,
-                priority:kind === 'death_residue' ? 'residue' : 'low',
+                priority:kind === 'death_residue' ? 'residue' :
+                    kind === 'drain_health' ? 'normal' : 'low',
                 fieldResponse:0,
                 scaleStart:size, scaleEnd:size,
                 opacityStart:0, opacityEnd:0,
@@ -4300,7 +4301,8 @@
                     pp.y = y + oy + pos.y;
                     var fadeIn = Math.min(1, age / 4);
                     var fadeOut = Math.pow(1 - t, 1.6);
-                    pp.opacity = Math.round(peak * fadeIn * fadeOut);
+                    pp.opacity = Math.round(peak * fadeIn *
+                        (pos.opacity != null ? pos.opacity : fadeOut));
                     pp.scaleX = size * (pos.scaleX != null ?
                         pos.scaleX : pos.scale);
                     pp.scaleY = size * (pos.scaleY != null ?
@@ -4501,8 +4503,8 @@
             var dyTotal = destY - y;
             var distTotal = Math.sqrt(dxTotal * dxTotal +
                 dyTotal * dyTotal);
-            var travel = Math.max(18, Math.min(30,
-                Math.round(16 + distTotal / 28)));
+            var travel = Math.max(30, Math.min(42,
+                Math.round(24 + distTotal / 28)));
             var moteCount = Number(opts.moteCount);
             moteCount = isFinite(moteCount) ?
                 Math.max(1, Math.min(4, Math.round(moteCount))) :
@@ -4510,8 +4512,8 @@
             var lastStagger = (moteCount - 1) * 3;
             var perpX = distTotal > 0.001 ? -dyTotal / distTotal : 0;
             var perpY = distTotal > 0.001 ? dxTotal / distTotal : -1;
-            var drainTints = [0xb13e53, 0x5d275d, 0xef7d57,
-                0xb13e53];
+            var drainTints = [0xef7d57, 0xb13e53, 0xffcd75,
+                0xef7d57];
             for (i = 0; i < moteCount; i++) {
                 (function(i) {
                     var startOx = (Math.random() - 0.5) *
@@ -4544,26 +4546,30 @@
                         (function(g) {
                             var lag = g * 0.055;
                             add('glow', 0, 0, travel,
-                                92 - g * 16,
-                                (0.42 - g * 0.055) * scale,
+                                150 - g * 24,
+                                (0.62 - g * 0.07) * scale,
                                 function(t, e) {
                                     var gt = Math.max(0,
                                         Math.min(1, t - lag));
                                     var pos = pointAt(gt);
                                     return {x:pos.x, y:pos.y,
                                         scale:0.55 + 0.45 * gt,
+                                        opacity:gt > 0.86 ?
+                                            Math.max(0, (1 - gt) / 0.14) : 1,
                                         tint:drainTints[i]};
                                 }, 'add', 'overlay', stagger);
                         })(g);
                     }
                     add(['mote','mote_a','mote_b','mote'][i],
-                        0, 0, travel, 235, 0.42 * scale,
+                        0, 0, travel, 255, 0.62 * scale,
                         function(t, e) {
-                            var pos = pointAt(e);
+                            var pos = pointAt(t * t * (3 - 2 * t));
                             return {x:pos.x, y:pos.y,
-                                scale:0.78 + 0.42 *
+                                scale:0.86 + 0.34 *
                                     Math.sin(Math.min(1, t) *
                                         Math.PI),
+                                opacity:t > 0.86 ?
+                                    Math.max(0, (1 - t) / 0.14) : 1,
                                 tint:t > 0.82 ? 0xa7f070 :
                                     drainTints[i]};
                         }, 'add', 'overlay', stagger);
