@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.2.3 Target selection, single/all scope resolution, and floating target cursor controller. Requires BattleEngine.
+ * @plugindesc v1.2.4 Target selection, single/all scope resolution, and floating target cursor controller. Requires BattleEngine.
  * @author
  *
  * Target highlight is the edge snake (red enemy / blue ally) plus
@@ -9,7 +9,7 @@
  * were removed (MAJOR-05).
  *
  * @help
- * BattleTarget.js (v1.2.3)
+ * BattleTarget.js (v1.2.4)
  * ========================
  * Owns target selection state, single/all target scoping (enemies & allies),
  * command/submenu target-selection entry points, and the floating target cursor.
@@ -614,6 +614,13 @@
         this._targetReturnSource = returnSource || 'command';
         this._targetPool = sortedPool;
         this._targetIndex = 0;
+        // Single-ally actions (scope 7) fall back to self, so the
+        // cursor opens on the acting party member instead of the
+        // visually first ally. Other scopes retain pool order.
+        if (scope === 7) {
+            var selfIndex = sortedPool.indexOf(actor);
+            if (selfIndex >= 0) this._targetIndex = selfIndex;
+        }
         // N14: hover movement before this phase must not move selection.
         DoctrineCore.pointer.consumeMoved();
 

@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.6 Ally melee dash-to-target; default attacks stay visible and hold attack row, other melee fades. Requires BattleEngine.
+ * @plugindesc v2.6.1 Ally melee dash-to-target; default attacks stay visible and hold attack row, other melee fades. Requires BattleEngine.
  * @author
  *
  * @help
@@ -371,6 +371,17 @@
                 }
             }
             if (highestHudIndex >= 0) insertIndex = highestHudIndex + 1;
+            // Particle overlay (drain_health motes/trail) must stay
+            // above the dashing ally: never insert dash overlay
+            // above it, even when it sits below HUD surfaces.
+            for (var pcIdx = 0; pcIdx < (scene.children || []).length; pcIdx++) {
+                if (scene.children[pcIdx] &&
+                        scene.children[pcIdx].name ===
+                            'ParticleLayer_Overlay') {
+                    if (insertIndex > pcIdx) insertIndex = pcIdx;
+                    break;
+                }
+            }
             if (scene.addChildAt && scene.children) {
                 scene.addChildAt(overlay, Math.min(
                     insertIndex, scene.children.length));

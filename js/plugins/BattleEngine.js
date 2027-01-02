@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.9.14 Core battle engine: CTB turn flow, action/turn queue mini-phases, damage/heal/multi-hit execution, counter stance, non-turn-consuming items, hit-stop, $magical cast hold, Flee/Escape & DB animation FX bridge.
+ * @plugindesc v2.9.15 Core battle engine: CTB turn flow, action/turn queue mini-phases, damage/heal/multi-hit execution, counter stance, non-turn-consuming items, hit-stop, $magical cast hold, Flee/Escape & DB animation FX bridge.
  * @author
  *
  * @param Idle Frame Frames
@@ -9082,14 +9082,15 @@
             }
             var drainedGain = Math.max(0,
                 (attacker.hp || 0) - attackerHpBefore);
-            if (removed > 0) {
-                // Every draining hit spawns its mote, including
-                // multihit tails and hits that cannot heal a
-                // full-HP attacker; only the green number is
-                // gated on actual HP gained.
+            if (removed > 0 && drainedGain > 0) {
+                // Motes represent healing still to be done. Drain
+                // HP is credited when its mote spawns, so an
+                // in-flight mote that tops the attacker off makes
+                // later multihit tails gain 0; those tails spawn
+                // neither another mote nor a green number.
                 var drainDelay = spawnDrainHealthSecondary(this,
                     attacker, target, hitIndex, totalHits, act);
-                if (drainedGain > 0 && this.spawnDamagePopup) {
+                if (this.spawnDamagePopup) {
                     this.spawnDamagePopup(attacker, drainedGain,
                         'heal', true, drainDelay, hitIndex,
                         totalHits, null);

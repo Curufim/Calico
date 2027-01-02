@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.5.12 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.
+ * @plugindesc v2.5.13 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.
  * @help
  * ParticlePresets registers reusable ParticleCore presets and provides
  * start/stop handles for continuous effects.
@@ -4527,6 +4527,29 @@
             }
         } else if (kind === 'drain_health') {
             installDrainRibbonGuard(pc);
+            // Motes/trail render above ally battlers, including a
+            // dashing attacker raised into BattleDashOverlay:
+            // lift the particle overlay directly above it.
+            var drainScene = (typeof SceneManager !== 'undefined')
+                ? SceneManager._scene : null;
+            var drainOverlay = pc.getLayerContainer ?
+                pc.getLayerContainer('overlay') : null;
+            var dashOverlay = drainScene ?
+                drainScene._dashOverlayLayer : null;
+            if (drainScene && drainOverlay && dashOverlay &&
+                    drainOverlay.parent === drainScene &&
+                    dashOverlay.parent === drainScene &&
+                    drainScene.children &&
+                    drainScene.setChildIndex) {
+                var overlayIdx =
+                    drainScene.children.indexOf(drainOverlay);
+                var dashIdx =
+                    drainScene.children.indexOf(dashOverlay);
+                if (overlayIdx >= 0 && dashIdx >= 0 &&
+                        overlayIdx < dashIdx) {
+                    drainScene.setChildIndex(drainOverlay, dashIdx);
+                }
+            }
             // 1-4 #5d275d motes leave the drained target and
             // fly quickly to the attacker along quadratic Bezier
             // arcs (A26), each leaving a tapered quadratic

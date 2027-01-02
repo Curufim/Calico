@@ -1621,8 +1621,8 @@ Automatic:
   leave the drained target and fly to the attacker along quadratic
   Bezier arcs with 7px tapered quadratic Bezier ribbon trails above
   party sprites, then contract/collapse into the
-  attacker as an absorption ring/glow. on every HP-draining hit (damage type 5) that removes HP;
-  the green number shows only actual HP restored. Single hit spawns 4 motes; each hit of a multihit
+  attacker as an absorption ring/glow. Spawned only on HP-draining hits (damage type 5) that actually restore HP;
+  once an in-flight mote tops the attacker off, later multihit tails spawn no mote or green number. Single hit spawns 4 motes; each healing hit of a multihit
   spawns exactly 1 mote immediately. Drain heals 33% of HP actually
   removed (minimum 1); overkill beyond remaining HP does not count.
   Each green
