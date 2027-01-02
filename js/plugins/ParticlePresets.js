@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.5.9 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.
+ * @plugindesc v2.5.10 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.
  * @help
  * ParticlePresets registers reusable ParticleCore presets and provides
  * start/stop handles for continuous effects.
@@ -459,9 +459,9 @@
             // type-5 drain actually restores attacker HP. Motes
             // travel target -> attacker; arrivalFrame in the
             // returned handle times the green healed number.
-            drain_health: {images:['mote','mote_a','mote_b','glow'],
+            drain_health: {images:['drain_mote'],
                 layer:'overlay',space:'screen',blend:'add',interval:999,burstCount:1,
-                duration:40,maxParticles:20,life:40,scaleStart:0.36,scaleEnd:0.22,
+                duration:40,maxParticles:20,life:40,scaleStart:1,scaleEnd:1,
                 opacityStart:220,opacityEnd:0,colorStart:0xb13e53,colorEnd:0x5d275d,
                 priority:'low',fieldResponse:0},
             // Soft colorless base glow for Pixie pie element glyphs.
@@ -4253,6 +4253,40 @@
     // (-1/+1 away from attacker), delay, scale, tag, space.
     // Silent by design: paired with existing hit/heal/death SE.
     var _secondarySeq = 0;
+    // Drain trails are PIXI.Strip ribbons sampled from each
+    // mote's quadratic Bezier flight curve, not ghost sprites.
+    // Registry + kill/clear guard prevents orphaned strips.
+    var _drainRibbons = [];
+    function cancelDrainRibbons(tag) {
+        var snapshot = _drainRibbons.slice();
+        for (var i = snapshot.length - 1; i >= 0; i--) {
+            if (!tag || snapshot[i].tag === tag)
+                snapshot[i]._cancel();
+        }
+    }
+    function installDrainRibbonGuard(pc) {
+        if (!pc || pc._drainRibbonGuard) return;
+        pc._drainRibbonGuard = true;
+        var origKill = pc.killByTag;
+        if (typeof origKill === 'function') {
+            pc.killByTag = function(tag, force) {
+                cancelDrainRibbons(tag);
+                return origKill.call(pc, tag, force);
+            };
+        }
+        var origClear = pc.clearSceneParticles;
+        if (typeof origClear === 'function') {
+            pc.clearSceneParticles = function() {
+                cancelDrainRibbons(null);
+                return origClear.apply(pc, arguments);
+            };
+        }
+        if (typeof pc.addClearListener === 'function') {
+            pc.addClearListener(function() {
+                cancelDrainRibbons(null);
+            });
+        }
+    }
     function spawnSecondaryFx(kind, x, y, opts) {
         var pc = core(); if (!pc) return null;
         opts = opts || {};
@@ -4491,10 +4525,11 @@
                 })(i);
             }
         } else if (kind === 'drain_health') {
+            installDrainRibbonGuard(pc);
             // 1-4 #b13e53 motes leave the drained target and
             // fly quickly to the attacker along quadratic Bezier
-            // arcs (A26), each shedding soft ghost samples as a
-            // trail. Destination is opts.targetX/targetY in the
+            // arcs (A26), each leaving a tapered quadratic
+            // Bezier ribbon trail. Destination is opts.targetX/targetY in the
             // same space; without it motes converge on spawn.
             var destX = Number(opts.targetX);
             var destY = Number(opts.targetY);
@@ -4541,46 +4576,150 @@
                                 t * t * (dyTotal + endOy)
                         };
                     };
-                    // Soft trail: lagging ghost samples on the
-                    // same Bezier path, smaller and dimmer.
-                    for (var g = 1; g <= 7; g++) {
-                        (function(g) {
-                            var lag = g * 0.045;
-                            add('glow', 0, 0, travel,
-                                235 - g * 18,
-                                (0.86 - g * 0.055) * scale,
-                                function(t, e) {
-                                    var gt = Math.max(0,
-                                        Math.min(1, t - lag));
-                                    var pos = pointAt(gt);
-                                    return {x:pos.x, y:pos.y,
-                                        scale:0.72 + 0.38 * gt,
-                                        opacity:gt > 0.86 ?
-                                            Math.max(0, (1 - gt) / 0.14) : 1,
-                                        tint:drainTints[i]};
-                                }, 'add', 'overlay', stagger);
-                        })(g);
+                    // Quadratic Bezier ribbon trail: prebuilt
+                    // Strip passes sampled from this mote's exact
+                    // flight curve, tapered tail -> head. No
+                    // ghost/sample sprites.
+                    var ribbon = null;
+                    var ribbonBands = 24;
+                    var ribbonPasses = [
+                        {width:9, color:0x5d275d, alpha:0.38},
+                        {width:5.5, color:0xb13e53, alpha:0.82},
+                        {width:1.6, color:0xf4f4f4, alpha:0.75}
+                    ];
+                    if (typeof PIXI !== 'undefined' &&
+                            PIXI.Strip && pc.getLayerContainer) {
+                        var ribbonLayer =
+                            pc.getLayerContainer('overlay');
+                        if (ribbonLayer) {
+                            var strips = [];
+                            for (var rp = 0;
+                                    rp < ribbonPasses.length; rp++) {
+                                var rEntry = ribbonTexture(
+                                    'prismatic',
+                                    ribbonPasses[rp].color,
+                                    ribbonPasses[rp].alpha);
+                                if (!rEntry) { strips = null; break; }
+                                var strip = makeRibbonStrip(
+                                    rEntry.texture, ribbonBands + 1);
+                                strip.zIndex = 80;
+                                for (var rq = 0;
+                                        rq <= ribbonBands; rq++) {
+                                    var ro = rq * 4;
+                                    strip.uvs[ro] = rq / ribbonBands;
+                                    strip.uvs[ro + 1] = 0;
+                                    strip.uvs[ro + 2] = rq / ribbonBands;
+                                    strip.uvs[ro + 3] = 1;
+                                }
+                                ribbonLayer.addChild(strip);
+                                strips.push(strip);
+                            }
+                            if (strips) {
+                                ribbon = {
+                                    tag:tag, strips:strips,
+                                    active:true,
+                                    _cancel:function() {
+                                        if (!this.active) return;
+                                        this.active = false;
+                                        for (var si = 0;
+                                                si < this.strips.length;
+                                                si++) {
+                                            var st = this.strips[si];
+                                            st.visible = false;
+                                            if (st.parent)
+                                                st.parent.removeChild(st);
+                                        }
+                                        var rIdx = _drainRibbons
+                                            .indexOf(this);
+                                        if (rIdx >= 0)
+                                            _drainRibbons.splice(rIdx, 1);
+                                    }
+                                };
+                                _drainRibbons.push(ribbon);
+                            }
+                        }
                     }
-                    add(['mote','mote_a','mote_b','mote'][i],
-                        0, 0, travel + 12, 255, 0.62 * scale,
+                    function drawDrainRibbon(age) {
+                        if (!ribbon || !ribbon.active || age < 0)
+                            return;
+                        if (age >= travel + 12) {
+                            ribbon._cancel();
+                            return;
+                        }
+                        var headRaw = Math.min(1, age / travel);
+                        var head = headRaw * headRaw *
+                            (3 - 2 * headRaw);
+                        var tail = Math.max(0, head - 0.42);
+                        var fade = 1;
+                        if (age > travel) {
+                            var after = (age - travel) / 12;
+                            tail = Math.min(1,
+                                (1 - 0.42) + after * 0.42);
+                            fade = Math.max(0, 1 - after);
+                        }
+                        if (head - tail < 0.004 || fade <= 0) {
+                            for (var hi = 0;
+                                    hi < ribbon.strips.length; hi++)
+                                ribbon.strips[hi].visible = false;
+                            return;
+                        }
+                        for (var pi = 0;
+                                pi < ribbonPasses.length; pi++) {
+                            var pass = ribbonPasses[pi];
+                            var rStrip = ribbon.strips[pi];
+                            var verts = rStrip.vertices;
+                            for (var b = 0; b <= ribbonBands; b++) {
+                                var q = b / ribbonBands;
+                                var u = tail + (head - tail) * q;
+                                var pos = pointAt(u);
+                                var dvx = 2 * (1 - u) *
+                                        (ctrlX - startOx) +
+                                    2 * u * (dxTotal + endOx - ctrlX);
+                                var dvy = 2 * (1 - u) *
+                                        (ctrlY - startOy) +
+                                    2 * u * (dyTotal + endOy - ctrlY);
+                                var dLen = Math.sqrt(dvx * dvx +
+                                    dvy * dvy) || 1;
+                                var nx = -dvy / dLen;
+                                var ny = dvx / dLen;
+                                var w = pass.width *
+                                    Math.pow(q, 0.65);
+                                var o = b * 4;
+                                verts[o] = x + pos.x + nx * w;
+                                verts[o + 1] = y + pos.y + ny * w;
+                                verts[o + 2] = x + pos.x - nx * w;
+                                verts[o + 3] = y + pos.y - ny * w;
+                            }
+                            rStrip.alpha = fade;
+                            rStrip.visible = true;
+                            rStrip.dirty = true;
+                        }
+                    }
+                    // Exact 28px mote (procedural drain_mote at
+                    // scale 1, independent of battler scale) with
+                    // 6px white center; shrink only while being
+                    // absorbed. White tint preserves bitmap colors.
+                    var moteParticle = add('drain_mote',
+                        0, 0, travel + 12, 255, 1,
                         function(t, e) {
+                            var age = t * (travel + 12);
+                            drawDrainRibbon(age);
                             var flightT = Math.min(1,
-                                t * (travel + 12) / travel);
+                                age / travel);
                             var absorbT = Math.max(0, Math.min(1,
-                                (t * (travel + 12) - travel) / 12));
+                                (age - travel) / 12));
                             var pos = pointAt(flightT * flightT *
                                 (3 - 2 * flightT));
                             return {x:pos.x + (dxTotal + endOx -
                                     pos.x) * absorbT,
                                 y:pos.y + (dyTotal + endOy -
                                     pos.y) * absorbT,
-                                scale:(0.86 + 0.34 *
-                                    Math.sin(flightT * Math.PI)) *
-                                    (1 - 0.88 * absorbT *
-                                    absorbT),
+                                scale:1 - 0.88 * absorbT *
+                                    absorbT,
                                 opacity:1 - absorbT,
-                                tint:drainTints[i]};
+                                tint:0xffffff};
                         }, 'add', 'overlay', stagger);
+                    if (!moteParticle && ribbon) ribbon._cancel();
                 })(i);
             }
             // Absorption at the attacker: a #b13e53 ring and

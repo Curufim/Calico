@@ -1616,9 +1616,10 @@ Automatic:
   The poison state note accepts $nopoisonmotes or $nosecondaryfx.
   Manual: ParticlePresets.spawn('poison_motes', x, y,
     {space:'screen', bodyWidth:72, bodyHeight:96, audio:false});
-- drain_health: #b13e53 motes leave the drained target and fly
-  to the attacker along quadratic Bezier arcs with strong ghost
-  trails above party sprites, then contract/collapse into the
+- drain_health: exact 28px #b13e53 motes with 6px white centers
+  leave the drained target and fly to the attacker along quadratic
+  Bezier arcs with tapered quadratic Bezier ribbon trails above
+  party sprites, then contract/collapse into the
   attacker as an absorption ring/glow. only when HP drain (damage type 5) actually restores
   attacker HP. Single hit spawns 4 motes; each hit of a multihit
   spawns exactly 1 mote immediately. Drain heals 33% of HP actually
