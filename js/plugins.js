@@ -46,7 +46,7 @@ var $plugins =
 {"name":"ParticleAtmosphere","status":true,"description":"v1.2.0 Smooth 8-direction rolling mist (cloud1-3) via ParticleAtmosphere.StartMist(dir) and subtle Region 254 ripples.","parameters":{}},
 {"name":"ParticleEffects","status":true,"description":"v1.1.0 Phase 5 effects: God Rays & Spotlights, Swaying Foliage & Wind Drift, Pulse Vignette, and Swarm/Flock Physics.","parameters":{}},
 {"name":"ParticleBattle","status":true,"description":"v2.3.4 Battle particle presets, boss rune orbit, counter-state aura, and stun stars; other skill/status effects are manual-authoring only.","parameters":{}},
-{"name":"ParticlePresets","status":true,"description":"v2.5.8 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.","parameters":{}},
+{"name":"ParticlePresets","status":true,"description":"v2.5.9 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.","parameters":{}},
 {"name":"ParticleMap","status":true,"description":"v1.0.0 Map ambience from note tags: region/terrain/weather/switch/variable gated ParticlePresets emitters.","parameters":{"Enabled":"true","Check Interval":"30"}},
 {"name":"ParticlePreview","status":true,"description":"v1.0.0 In-game particle preset preview overlay: browse, tune, replay and export ParticlePresets configs.","parameters":{"Export Variable ID":"0"}},
 {"name":"ParticleTestGround","status":true,"description":"v3.0.0 Map005 particle testing ground: Phase 1/2 + map ambience, preview, budget, time, seed, audio, validation/debug.","parameters":{}},

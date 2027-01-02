@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.5.8 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.
+ * @plugindesc v2.5.9 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.
  * @help
  * ParticlePresets registers reusable ParticleCore presets and provides
  * start/stop handles for continuous effects.
@@ -453,7 +453,7 @@
                     'bubble_b','droplet_a','droplet_b','ring_a','glow'],
                 layer:'overlay',space:'screen',blend:'add',interval:999,burstCount:1,
                 duration:96,maxParticles:14,life:96,scaleStart:0.36,scaleEnd:0.58,
-                opacityStart:200,opacityEnd:0,colorStart:0xb13e53,colorEnd:0x5d275d,
+                opacityStart:200,opacityEnd:0,colorStart:0xb13e53,colorEnd:0xb13e53,
                 priority:'low',fieldResponse:0},
             // HP-drain transfer: BattleEngine spawns it only when
             // type-5 drain actually restores attacker HP. Motes
@@ -4284,6 +4284,7 @@
                 life:delay + particleDelay + life,
                 dormantUntil:delay + particleDelay,
                 layer:layer || 'overlay', space:space,
+                zIndex:kind === 'drain_health' ? 80 : 0,
                 blend:blend || 'add', tag:tag,
                 priority:kind === 'death_residue' ? 'residue' :
                     kind === 'drain_health' ? 'normal' : 'low',
@@ -4490,7 +4491,7 @@
                 })(i);
             }
         } else if (kind === 'drain_health') {
-            // 1-4 red/purple motes leave the drained target and
+            // 1-4 #b13e53 motes leave the drained target and
             // fly quickly to the attacker along quadratic Bezier
             // arcs (A26), each shedding soft ghost samples as a
             // trail. Destination is opts.targetX/targetY in the
@@ -4503,8 +4504,8 @@
             var dyTotal = destY - y;
             var distTotal = Math.sqrt(dxTotal * dxTotal +
                 dyTotal * dyTotal);
-            var travel = Math.max(30, Math.min(42,
-                Math.round(24 + distTotal / 28)));
+            var travel = Math.max(36, Math.min(50,
+                Math.round(29 + distTotal / 28)));
             var moteCount = Number(opts.moteCount);
             moteCount = isFinite(moteCount) ?
                 Math.max(1, Math.min(4, Math.round(moteCount))) :
@@ -4512,8 +4513,8 @@
             var lastStagger = (moteCount - 1) * 3;
             var perpX = distTotal > 0.001 ? -dyTotal / distTotal : 0;
             var perpY = distTotal > 0.001 ? dxTotal / distTotal : -1;
-            var drainTints = [0xef7d57, 0xb13e53, 0xffcd75,
-                0xef7d57];
+            var drainTints = [0xb13e53, 0xb13e53, 0xb13e53,
+                0xb13e53];
             for (i = 0; i < moteCount; i++) {
                 (function(i) {
                     var startOx = (Math.random() - 0.5) *
@@ -4542,18 +4543,18 @@
                     };
                     // Soft trail: lagging ghost samples on the
                     // same Bezier path, smaller and dimmer.
-                    for (var g = 1; g <= 3; g++) {
+                    for (var g = 1; g <= 7; g++) {
                         (function(g) {
-                            var lag = g * 0.055;
+                            var lag = g * 0.045;
                             add('glow', 0, 0, travel,
-                                150 - g * 24,
-                                (0.62 - g * 0.07) * scale,
+                                235 - g * 18,
+                                (0.86 - g * 0.055) * scale,
                                 function(t, e) {
                                     var gt = Math.max(0,
                                         Math.min(1, t - lag));
                                     var pos = pointAt(gt);
                                     return {x:pos.x, y:pos.y,
-                                        scale:0.55 + 0.45 * gt,
+                                        scale:0.72 + 0.38 * gt,
                                         opacity:gt > 0.86 ?
                                             Math.max(0, (1 - gt) / 0.14) : 1,
                                         tint:drainTints[i]};
@@ -4561,31 +4562,50 @@
                         })(g);
                     }
                     add(['mote','mote_a','mote_b','mote'][i],
-                        0, 0, travel, 255, 0.62 * scale,
+                        0, 0, travel + 12, 255, 0.62 * scale,
                         function(t, e) {
-                            var pos = pointAt(t * t * (3 - 2 * t));
-                            return {x:pos.x, y:pos.y,
-                                scale:0.86 + 0.34 *
-                                    Math.sin(Math.min(1, t) *
-                                        Math.PI),
-                                opacity:t > 0.86 ?
-                                    Math.max(0, (1 - t) / 0.14) : 1,
-                                tint:t > 0.82 ? 0xa7f070 :
-                                    drainTints[i]};
+                            var flightT = Math.min(1,
+                                t * (travel + 12) / travel);
+                            var absorbT = Math.max(0, Math.min(1,
+                                (t * (travel + 12) - travel) / 12));
+                            var pos = pointAt(flightT * flightT *
+                                (3 - 2 * flightT));
+                            return {x:pos.x + (dxTotal + endOx -
+                                    pos.x) * absorbT,
+                                y:pos.y + (dyTotal + endOy -
+                                    pos.y) * absorbT,
+                                scale:(0.86 + 0.34 *
+                                    Math.sin(flightT * Math.PI)) *
+                                    (1 - 0.88 * absorbT *
+                                    absorbT),
+                                opacity:1 - absorbT,
+                                tint:drainTints[i]};
                         }, 'add', 'overlay', stagger);
                 })(i);
             }
-            // Arrival glow at the attacker when the last mote lands.
-            add('glow', dxTotal, dyTotal, 14, 130, 0.72 * scale,
+            // Absorption at the attacker: a #b13e53 ring and
+            // glow contract into the body as motes collapse.
+            add('ring_a', dxTotal, dyTotal, 16, 225, 0.82 * scale,
                 function(t, e) {
                     return {x:0, y:0,
-                        scale:0.55 + 0.75 * e,
-                        tint:0xa7f070};
+                        scaleX:1.35 - 1.05 * e,
+                        scaleY:0.72 - 0.52 * e,
+                        opacity:Math.sin(Math.min(1, t) *
+                            Math.PI),
+                        tint:0xb13e53};
+                }, 'add', 'overlay', travel + lastStagger);
+            add('glow', dxTotal, dyTotal, 16, 190, 0.78 * scale,
+                function(t, e) {
+                    return {x:0, y:0,
+                        scale:1.05 - 0.82 * e,
+                        opacity:Math.sin(Math.min(1, t) *
+                            Math.PI),
+                        tint:0xb13e53};
                 }, 'add', 'overlay', travel + lastStagger);
             var drainHandle = {name:kind, tag:tag,
                 particles:particles,
                 arrivalFrame:delay + travel + lastStagger,
-                duration:delay + travel + lastStagger + 14,
+                duration:delay + travel + lastStagger + 16,
                 active:true};
             return drainHandle;
         } else if (kind === 'death_residue') {
