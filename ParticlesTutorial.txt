@@ -1616,7 +1616,8 @@ Automatic:
   The poison state note accepts $nopoisonmotes or $nosecondaryfx.
   Manual: ParticlePresets.spawn('poison_motes', x, y,
     {space:'screen', bodyWidth:72, bodyHeight:96, audio:false});
-- drain_health: exact 14px soft-edged #b13e53 motes with soft 4px white centers
+- drain_health: exact 14px soft-edged #5d275d motes with soft 4px white centers,
+  at slightly reduced opacity,
   leave the drained target and fly to the attacker along quadratic
   Bezier arcs with 7px tapered quadratic Bezier ribbon trails above
   party sprites, then contract/collapse into the

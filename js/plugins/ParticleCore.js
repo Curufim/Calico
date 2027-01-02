@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v4.1.2 Core particles: fields, collision, depth, map-ready presets, time, seeds, adaptive quality, audio, validation/debug.
+ * @plugindesc v4.1.3 Core particles: fields, collision, depth, map-ready presets, time, seeds, adaptive quality, audio, validation/debug.
  * @author
  *
  * @param Pool Size
@@ -849,7 +849,7 @@
 
         if (clean === 'drain_mote') {
             // Procedural exact drain mote: 14x14 soft-edged
-            // #b13e53 disc with a soft 4px white center. No
+            // #5d275d disc with a soft 4px white center. No
             // git-ignored texture; spawn scale 1 renders 14px.
             var drainMote = new Bitmap(14, 14);
             drainMote.smooth = true;
@@ -857,10 +857,10 @@
                 var dctx = drainMote._context;
                 var outer = dctx.createRadialGradient(
                     7, 7, 0, 7, 7, 7);
-                outer.addColorStop(0, 'rgba(177,62,83,1)');
-                outer.addColorStop(0.62, 'rgba(177,62,83,1)');
-                outer.addColorStop(0.86, 'rgba(177,62,83,0.55)');
-                outer.addColorStop(1, 'rgba(177,62,83,0)');
+                outer.addColorStop(0, 'rgba(93,39,93,1)');
+                outer.addColorStop(0.62, 'rgba(93,39,93,1)');
+                outer.addColorStop(0.86, 'rgba(93,39,93,0.55)');
+                outer.addColorStop(1, 'rgba(93,39,93,0)');
                 dctx.fillStyle = outer;
                 dctx.beginPath();
                 dctx.arc(7, 7, 7, 0, Math.PI * 2);

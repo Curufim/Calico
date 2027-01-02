@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.5.11 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.
+ * @plugindesc v2.5.12 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.
  * @help
  * ParticlePresets registers reusable ParticleCore presets and provides
  * start/stop handles for continuous effects.
@@ -462,7 +462,7 @@
             drain_health: {images:['drain_mote'],
                 layer:'overlay',space:'screen',blend:'add',interval:999,burstCount:1,
                 duration:40,maxParticles:20,life:40,scaleStart:1,scaleEnd:1,
-                opacityStart:220,opacityEnd:0,colorStart:0xb13e53,colorEnd:0x5d275d,
+                opacityStart:195,opacityEnd:0,colorStart:0x5d275d,colorEnd:0x5d275d,
                 priority:'low',fieldResponse:0},
             // Soft colorless base glow for Pixie pie element glyphs.
             // PixiePartyMenu color-codes it per element and scales
@@ -4305,7 +4305,8 @@
         var space = opts.space || 'screen';
         var tint = (opts.tint != null) ? parseTint(opts.tint, 0xffcd75)
             : (kind === 'heal_motes' ? 0xa7f070
-            : kind === 'poison_motes' || kind === 'drain_health' ? 0xb13e53
+            : kind === 'poison_motes' ? 0xb13e53
+            : kind === 'drain_health' ? 0x5d275d
             : kind === 'guard_spark' ? 0x73eff7
             : kind === 'death_residue' ? 0x94b0c2 : 0xffcd75);
         var particles = [];
@@ -4526,7 +4527,7 @@
             }
         } else if (kind === 'drain_health') {
             installDrainRibbonGuard(pc);
-            // 1-4 #b13e53 motes leave the drained target and
+            // 1-4 #5d275d motes leave the drained target and
             // fly quickly to the attacker along quadratic Bezier
             // arcs (A26), each leaving a tapered quadratic
             // Bezier ribbon trail. Destination is opts.targetX/targetY in the
@@ -4548,8 +4549,8 @@
             var lastStagger = (moteCount - 1) * 3;
             var perpX = distTotal > 0.001 ? -dyTotal / distTotal : 0;
             var perpY = distTotal > 0.001 ? dxTotal / distTotal : -1;
-            var drainTints = [0xb13e53, 0xb13e53, 0xb13e53,
-                0xb13e53];
+            var drainTints = [0x5d275d, 0x5d275d, 0x5d275d,
+                0x5d275d];
             for (i = 0; i < moteCount; i++) {
                 (function(i) {
                     var startOx = (Math.random() - 0.5) *
@@ -4585,9 +4586,9 @@
                     // Widths are half-widths: outer pass spans
                     // exactly 7px total at the mote head.
                     var ribbonPasses = [
-                        {width:3.5, color:0x5d275d, alpha:0.38},
-                        {width:2.2, color:0xb13e53, alpha:0.82},
-                        {width:0.7, color:0xf4f4f4, alpha:0.75}
+                        {width:3.5, color:0x5d275d, alpha:0.33},
+                        {width:2.2, color:0x5d275d, alpha:0.72},
+                        {width:0.7, color:0xf4f4f4, alpha:0.66}
                     ];
                     if (typeof PIXI !== 'undefined' &&
                             PIXI.Strip && pc.getLayerContainer) {
@@ -4702,7 +4703,7 @@
                     // with soft 4px white center; shrink only while being
                     // absorbed. White tint preserves bitmap colors.
                     var moteParticle = add('drain_mote',
-                        0, 0, travel + 12, 255, 1,
+                        0, 0, travel + 12, 220, 1,
                         function(t, e) {
                             var age = t * (travel + 12);
                             drawDrainRibbon(age);
@@ -4724,24 +4725,24 @@
                     if (!moteParticle && ribbon) ribbon._cancel();
                 })(i);
             }
-            // Absorption at the attacker: a #b13e53 ring and
+            // Absorption at the attacker: a #5d275d ring and
             // glow contract into the body as motes collapse.
-            add('ring_a', dxTotal, dyTotal, 16, 225, 0.82 * scale,
+            add('ring_a', dxTotal, dyTotal, 16, 198, 0.82 * scale,
                 function(t, e) {
                     return {x:0, y:0,
                         scaleX:1.35 - 1.05 * e,
                         scaleY:0.72 - 0.52 * e,
                         opacity:Math.sin(Math.min(1, t) *
                             Math.PI),
-                        tint:0xb13e53};
+                        tint:0x5d275d};
                 }, 'add', 'overlay', travel + lastStagger);
-            add('glow', dxTotal, dyTotal, 16, 190, 0.78 * scale,
+            add('glow', dxTotal, dyTotal, 16, 167, 0.78 * scale,
                 function(t, e) {
                     return {x:0, y:0,
                         scale:1.05 - 0.82 * e,
                         opacity:Math.sin(Math.min(1, t) *
                             Math.PI),
-                        tint:0xb13e53};
+                        tint:0x5d275d};
                 }, 'add', 'overlay', travel + lastStagger);
             var drainHandle = {name:kind, tag:tag,
                 particles:particles,

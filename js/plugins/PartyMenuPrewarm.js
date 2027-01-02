@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.0 PartyMenuPrewarm: idle-frame prewarm + persistent prebuilt Scene_PartyMenu (assets, display tree, subviews, GPU upload). Load AFTER PartyMenu_RelicGridSubView.
+ * @plugindesc v1.1 PartyMenuPrewarm: idle-frame prewarm + persistent prebuilt Scene_PartyMenu (assets, display tree, subviews, GPU upload). Requires PreloadCore. Load AFTER PartyMenu_RelicGridSubView.
  * @author
  *
  * @param Enabled
@@ -29,7 +29,9 @@
  * @help
  * PartyMenuPrewarm.js
  * ===================
- * Load AFTER PartyMenu_RelicGridSubView.js (last PartyMenu plugin).
+ * Requires PreloadCore.js (shared queue/asset/upload/render
+ * primitives). Load AFTER PartyMenu_RelicGridSubView.js
+ * (last PartyMenu plugin).
  *
  * Goal: opening Scene_PartyMenu never pays construction, asset
  * decode, canvas redraw, or first-render GPU upload cost.
@@ -94,6 +96,10 @@
     if (!window.DoctrineCore) {
         throw new Error('PartyMenuPrewarm requires DoctrineCore');
     }
+    if (!window.PreloadCore) {
+        throw new Error('PartyMenuPrewarm requires PreloadCore');
+    }
+    var PC = window.PreloadCore;
     if (typeof Scene_PartyMenu === 'undefined' ||
             typeof Scene_Map === 'undefined' ||
             typeof SceneManager === 'undefined') {
@@ -142,8 +148,6 @@
     var _listenersAttached = false;
     var _mainDeferred = false;
     var _pendingBuild = null;    // steps collected during create()
-    var _queue = [];             // scheduler jobs {key,label,fn,wait}
-    var _queuedKeys = {};
     var _epoch = 0;
     var _builtEpoch = -1;
     var _dimsW = 0;
@@ -159,13 +163,9 @@
     var _disabledSession = false;
     var _assetMissing = [];
     var _assetBlockedEpoch = -1;
-    var _probeState = {};        // path -> 'pending'|'ok'|'error'
-    var _loadedSpecs = {};       // path -> bitmap (shared cache)
-    var _renderTexture = null;
-    var _contextHooked = false;
-    var _collectStamp = 0;
     var _syncFinish = false;
     var _renderDisabled = false;
+    var _contextCallbackRegistered = false;
     var _uploadDisabled = false;
     var _diag = {
         jobsRun: 0, slices: 0, maxSliceMs: 0, maxSliceLabel: '',
@@ -173,17 +173,35 @@
         opensStock: 0, syncFinishes: 0, lastError: ''
     };
 
-    function nowMs() {
-        if (typeof performance !== 'undefined' && performance.now) {
-            return performance.now();
+    // Shared mechanics live in PreloadCore; this plugin owns
+    // menu state, build steps, and failure policy (C8).
+    var _queue = PC.createQueue({
+        diag: _diag,
+        frame: function() { return _mapFrames; },
+        budgetMs: function() { return CFG.budgetMs; },
+        onError: function(job, err) { handleJobError(job, err); },
+        isActive: function() { return !!_instance || _building; },
+        shouldStopSync: function(job) {
+            return _built && job.key === 'refresh';
+        },
+        setNextEligible: function(frame, onlyLater) {
+            if (!onlyLater || frame > _nextEligibleFrame) {
+                _nextEligibleFrame = frame;
+            }
         }
-        return Date.now();
-    }
+    });
+    var _assets = PC.createAssetLoader({
+        batch: function() { return CFG.assetBatch; },
+        isSync: function() { return _syncFinish; },
+        load: function(dir, name) { return DC.skin.load(dir, name); }
+    });
+
+    function nowMs() { return PC.nowMs(); }
     function phase() {
         if (!CFG.enabled || _disabledSession) return 'disabled';
         if (_active) return 'active';
         if (_building) return 'building';
-        if (_queue.length) return 'warming';
+        if (_queue.length()) return 'warming';
         if (_built) return 'ready';
         if (_assetMissing.length) return 'asset-blocked';
         return 'idle';
@@ -339,98 +357,25 @@
         }
         return specs;
     }
-    function probeSpec(spec) {
-        if (_probeState[spec.path]) return;
-        if (typeof Image === 'undefined') {
-            _probeState[spec.path] = 'ok';
-            return;
-        }
-        _probeState[spec.path] = 'pending';
-        var img = new Image();
-        img.onload = function() {
-            _probeState[spec.path] = 'ok';
-            img.onload = null; img.onerror = null;
-        };
-        img.onerror = function() {
-            _probeState[spec.path] = 'error';
-            img.onload = null; img.onerror = null;
-        };
-        img.src = spec.path;
-    }
-    // Jobs ensuring specs are probed + shared-loaded. onMissing
-    // runs (and remaining asset jobs are dropped) if any probe
-    // fails, before ImageManager ever sees the missing file.
     function queueEnsureAssets(specs, onMissing) {
-        var fresh = [];
-        for (var i = 0; i < specs.length; i++) {
-            if (!_loadedSpecs[specs[i].path]) fresh.push(specs[i]);
-        }
-        if (!fresh.length) return;
-        var idx = 0;
-        pushJob('asset-probe', 'asset-probe', function() {
-            var n = 0;
-            while (idx < fresh.length && n < CFG.assetBatch) {
-                probeSpec(fresh[idx]);
-                idx++; n++;
-            }
-            return idx >= fresh.length;
-        }, 1);
-        var waitFrames = 0;
-        pushJob('asset-probe-wait', 'asset-probe-wait', function() {
-            if (_syncFinish) return true;
-            var pending = 0;
-            var missing = [];
-            for (var j = 0; j < fresh.length; j++) {
-                var st = _probeState[fresh[j].path];
-                if (st === 'error') missing.push(fresh[j].path);
-                else if (st !== 'ok') pending++;
-            }
-            if (missing.length) {
+        _assets.ensure(_queue, specs, {
+            onMissing: function(missing) {
                 _assetMissing = missing;
-                dropJobsByPrefix('asset-');
                 if (onMissing) onMissing(missing);
-                return true;
-            }
-            if (!pending) return true;
-            waitFrames += 4;
-            return waitFrames > 1200; // proceed; load listeners settle
-        }, 4);
-        var loadIdx = 0;
-        pushJob('asset-load', 'asset-load', function() {
-            var n = 0;
-            while (loadIdx < fresh.length && n < CFG.assetBatch) {
-                var spec = fresh[loadIdx];
-                if (_probeState[spec.path] !== 'error') {
-                    _loadedSpecs[spec.path] =
-                        DC.skin.load(spec.dir, spec.name);
-                }
-                loadIdx++; n++;
-            }
-            // Pixie optional art lives in PixiePartyMenu's own
-            // Bitmap.load cache; trigger its exported loaders.
-            if (window.PixiePartyMenu) {
-                if (window.PixiePartyMenu.pointBitmap) {
-                    window.PixiePartyMenu.pointBitmap();
-                }
-                if (window.PixiePartyMenu.gemReady) {
-                    window.PixiePartyMenu.gemReady();
+            },
+            onLoadBatch: function() {
+                // Pixie optional art lives in PixiePartyMenu's
+                // own Bitmap.load cache; trigger its loaders.
+                if (window.PixiePartyMenu) {
+                    if (window.PixiePartyMenu.pointBitmap) {
+                        window.PixiePartyMenu.pointBitmap();
+                    }
+                    if (window.PixiePartyMenu.gemReady) {
+                        window.PixiePartyMenu.gemReady();
+                    }
                 }
             }
-            return loadIdx >= fresh.length;
-        }, 1);
-        var loadWait = 0;
-        pushJob('asset-load-wait', 'asset-load-wait', function() {
-            if (_syncFinish) return true;
-            for (var j = 0; j < fresh.length; j++) {
-                var bmp = _loadedSpecs[fresh[j].path];
-                if (bmp && bmp.isReady && !bmp.isReady() &&
-                        !(bmp.isError && bmp.isError())) {
-                    loadWait += 4;
-                    return loadWait > 1200;
-                }
-            }
-            return true;
-        }, 4);
+        });
     }
 
     // ---------------------------------------------------------------
@@ -741,167 +686,61 @@
     // GPU upload + offscreen warm render
     // ---------------------------------------------------------------
     function collectBitmaps(scene) {
-        var list = [];
-        var stamp = ++_collectStamp;
-        function addBmp(bmp) {
-            if (bmp && bmp._partyPrewarmStamp !== stamp) {
-                bmp._partyPrewarmStamp = stamp;
-                list.push(bmp);
-            }
-        }
-        function walk(node, depth) {
-            if (!node || depth > 28) return;
-            addBmp(node.bitmap);
-            addBmp(node._srcBmp);
-            addBmp(node._innerBmp);
-            addBmp(node._sheet);
-            var kids = node.children;
-            if (kids) {
-                for (var i = 0; i < kids.length; i++) {
-                    walk(kids[i], depth + 1);
-                }
-            }
-        }
-        walk(scene, 0);
-        addBmp(scene._coinBmp);
-        addBmp(scene._arrowSheetBmp);
-        addBmp(scene._arrowFallbackBmp);
-        addBmp(scene._starBgBmp);
-        addBmp(scene._formationNumeralsBmp);
+        var extras = [scene._coinBmp, scene._arrowSheetBmp,
+            scene._arrowFallbackBmp, scene._starBgBmp,
+            scene._formationNumeralsBmp];
         if (scene._statusAssets) {
             for (var k in scene._statusAssets) {
                 if (scene._statusAssets.hasOwnProperty(k)) {
-                    addBmp(scene._statusAssets[k]);
+                    extras.push(scene._statusAssets[k]);
                 }
             }
         }
-        if (scene._pixieBlock) addBmp(scene._pixieBlock._miniPieBitmap);
-        var item = scene._itemSubView;
-        if (item) addBmp(item._coinBmp);
-        var skills = scene._skillsSubView;
-        if (skills) addBmp(skills._elementFrameBmp);
+        if (scene._pixieBlock) {
+            extras.push(scene._pixieBlock._miniPieBitmap);
+        }
+        if (scene._itemSubView) extras.push(scene._itemSubView._coinBmp);
+        if (scene._skillsSubView) {
+            extras.push(scene._skillsSubView._elementFrameBmp);
+        }
         var relic = scene._relicGridSubView;
         if (relic) {
-            addBmp(relic._frameBmp);
-            addBmp(relic._rotateBmp);
-            addBmp(relic._rotateFallbackBmp);
-            addBmp(relic._invBorderBmp);
+            extras.push(relic._frameBmp, relic._rotateBmp,
+                relic._rotateFallbackBmp, relic._invBorderBmp);
         }
         var pixie = scene._pixieSubMenu;
         if (pixie && pixie.visual) {
-            addBmp(pixie.visual._socketBitmap);
-            addBmp(pixie.visual._gemBitmap);
+            extras.push(pixie.visual._socketBitmap,
+                pixie.visual._gemBitmap);
         }
-        for (var path in _loadedSpecs) {
-            if (_loadedSpecs.hasOwnProperty(path)) {
-                addBmp(_loadedSpecs[path]);
-            }
-        }
-        return list;
-    }
-    function uploadBitmap(bmp) {
-        if (typeof Graphics === 'undefined' || !Graphics._renderer ||
-                !Graphics.isWebGL || !Graphics.isWebGL()) return false;
-        var renderer = Graphics._renderer;
-        if (!renderer.updateTexture || !renderer.gl) return false;
-        if (!bmp || !bmp._baseTexture) return false;
-        if (bmp.isReady && !bmp.isReady()) return false;
-        if (!(bmp.width > 0 && bmp.height > 0)) return false;
-        var tex = bmp._baseTexture;
-        if (!tex.hasLoaded) return false;
-        var glId = renderer.gl.id;
-        var needs = !(tex._glTextures && tex._glTextures[glId]) ||
-            (tex._dirty && tex._dirty[glId]);
-        if (!needs) return false;
-        renderer.updateTexture(tex);
-        _diag.uploads++;
-        return true;
+        return PC.collectBitmaps(scene, extras, _assets.loadedSpecs);
     }
     function queueUploadJobs() {
-        if (_uploadDisabled) return;
-        pushJob('upload-collect', 'upload-collect', function() {
-            var list = _instance ? collectBitmaps(_instance) : [];
-            var idx = 0;
-            // One cursor job: each scheduler slice uploads a
-            // pixel-budgeted batch, then yields to the next idle
-            // frame (wait=1). Cursor state survives bitmaps
-            // finishing load (width changes) between slices.
-            var job = {
-                key: 'upload',
-                label: 'upload',
-                wait: 1,
-                fn: function() {
-                    var pixels = 0;
-                    var startIdx = idx;
-                    while (idx < list.length) {
-                        var bmp = list[idx];
-                        var px = (bmp.width || 0) *
-                            (bmp.height || 0);
-                        if (idx > startIdx &&
-                                pixels + px > 360000) break;
-                        uploadBitmap(bmp);
-                        pixels += px;
-                        idx++;
-                        if (idx - startIdx >= 32) break;
-                    }
-                    return idx >= list.length;
-                }
-            };
-            _queue.unshift(job);
-            _queuedKeys[job.key] = true;
-            return true;
+        PC.queueUploadJobs(_queue, function() {
+            return _instance ? collectBitmaps(_instance) : [];
+        }, {
+            diag: _diag,
+            disabled: function() { return _uploadDisabled; }
         });
     }
     function warmRender(scene) {
-        if (!CFG.warmRender || _renderDisabled) return;
-        if (typeof PIXI === 'undefined' || !PIXI.RenderTexture) return;
-        if (typeof Graphics === 'undefined' || !Graphics._renderer) {
-            return;
-        }
-        var w = Graphics.width || 960;
-        var h = Graphics.height || 540;
-        if (!_renderTexture) {
-            _renderTexture = new PIXI.RenderTexture(w, h,
-                Graphics._renderer);
-        } else if (_renderTexture.width !== w ||
-                _renderTexture.height !== h) {
-            if (_renderTexture.resize) _renderTexture.resize(w, h, true);
-        }
-        _renderTexture.render(scene, null, true);
-        // Bitmap.snap precedent: render() flips worldTransform.
-        if (scene.worldTransform && scene.worldTransform.identity) {
-            scene.worldTransform.identity();
-        }
-        scene.worldAlpha = 1;
-        _diag.renders++;
+        PC.warmRender(scene, {
+            enabled: CFG.warmRender,
+            disabled: function() { return _renderDisabled; },
+            diag: _diag
+        });
     }
 
     // ---------------------------------------------------------------
     // Job queue + scheduler (idle Scene_Map slices only)
     // ---------------------------------------------------------------
     function pushJob(key, label, fn, wait) {
-        if (key && _queuedKeys[key]) return false;
-        if (key) _queuedKeys[key] = true;
-        _queue.push({ key: key, label: label || key, fn: fn,
-            wait: wait || 0 });
-        return true;
+        return _queue.push(key, label, fn, wait);
     }
     function dropJobsByPrefix(prefix) {
-        var kept = [];
-        for (var i = 0; i < _queue.length; i++) {
-            var job = _queue[i];
-            if (job.key && job.key.indexOf(prefix) === 0) {
-                delete _queuedKeys[job.key];
-            } else {
-                kept.push(job);
-            }
-        }
-        _queue = kept;
+        _queue.dropByPrefix(prefix);
     }
-    function clearQueue() {
-        _queue = [];
-        _queuedKeys = {};
-    }
+    function clearQueue() { _queue.clear(); }
     function discardInstance(reason) {
         if (_instance) {
             try { detachListeners(_instance); } catch (e) {}
@@ -937,100 +776,22 @@
         if (_failures >= 3) _disabledSession = true;
     }
     function runJobs(budgetMs, sync) {
-        var start = nowMs();
-        var ran = 0;
-        while (_queue.length) {
-            // Shift before running: jobs may unshift follow-up
-            // steps (build steps, upload cursor) at the head.
-            var job = _queue.shift();
-            if (job.key) delete _queuedKeys[job.key];
-            var t0 = nowMs();
-            var done;
-            try {
-                done = job.fn();
-            } catch (err) {
-                handleJobError(job, err);
-                if (!_instance && !_building) break;
-                continue;
-            }
-            var dt = nowMs() - t0;
-            _diag.jobsRun++;
-            _diag.lastSliceMs = dt;
-            if (dt > _diag.maxSliceMs) {
-                _diag.maxSliceMs = dt;
-                _diag.maxSliceLabel = job.label;
-            }
-            ran++;
-            if (!done) {
-                _queue.unshift(job);
-                if (job.key) _queuedKeys[job.key] = true;
-                if (!sync) {
-                    _nextEligibleFrame = _mapFrames +
-                        Math.max(1, job.wait || 4);
-                }
-                break;
-            }
-            if (!sync && nowMs() - start >= budgetMs) break;
-            if (sync && _built && job.key === 'refresh') break;
-        }
-        if (ran) _diag.slices++;
-        var total = nowMs() - start;
-        if (!sync && total > CFG.budgetMs * 2.5) {
-            // One coarse slice (controller construction) overran:
-            // spread following slices over extra idle frames.
-            var cool = Math.min(12,
-                Math.ceil(total / CFG.budgetMs));
-            if (_mapFrames + cool > _nextEligibleFrame) {
-                _nextEligibleFrame = _mapFrames + cool;
-            }
-        }
-        return ran;
+        return _queue.run(budgetMs, sync);
     }
     function idleGate(mapScene, mapUpdateMs) {
-        if (!CFG.enabled || _disabledSession) return false;
-        if (_active || _pendingOpen) return false;
-        if (SceneManager._scene !== mapScene) return false;
-        if (!SceneManager.isCurrentSceneStarted ||
-                !SceneManager.isCurrentSceneStarted()) return false;
-        if (SceneManager.isSceneChanging &&
-                SceneManager.isSceneChanging()) return false;
-        if (SceneManager._nextScene) return false;
-        if (mapScene.menuCalling) return false;
-        if (mapScene.isBusy && mapScene.isBusy()) return false;
-        if (mapScene._encounterEffectDuration > 0) return false;
-        if (typeof Graphics !== 'undefined' && Graphics._skipCount > 0) {
-            return false;
-        }
-        if (mapUpdateMs > 9) return false;
-        if (typeof $gameMessage !== 'undefined' && $gameMessage &&
-                $gameMessage.isBusy && $gameMessage.isBusy()) {
-            return false;
-        }
-        if (typeof $gameMap !== 'undefined' && $gameMap &&
-                $gameMap.isEventRunning &&
-                $gameMap.isEventRunning()) return false;
-        if (typeof $gamePlayer !== 'undefined' && $gamePlayer &&
-                $gamePlayer.isTransferring &&
-                $gamePlayer.isTransferring()) return false;
-        if (typeof $gameParty !== 'undefined' && $gameParty &&
-                $gameParty.inBattle && $gameParty.inBattle()) {
-            return false;
-        }
-        return true;
+        return PC.idleMapGate(mapScene, mapUpdateMs, {
+            enabled: CFG.enabled && !_disabledSession,
+            active: _active || _pendingOpen
+        });
     }
     function hookContextRestored() {
-        if (_contextHooked) return;
-        if (typeof Graphics === 'undefined' || !Graphics._renderer ||
-                !Graphics._renderer.view ||
-                !Graphics._renderer.view.addEventListener) return;
-        _contextHooked = true;
-        Graphics._renderer.view.addEventListener(
-            'webglcontextrestored', function() {
-                // GL textures are invalid; re-upload parked tree
-                // on idle map frames. Tree/state remain valid.
-                _warmedSignature = null;
-                if (_built && !_active) queueRewarm('context');
-            });
+        if (_contextCallbackRegistered) return;
+        _contextCallbackRegistered = PC.hookContextRestored(function() {
+            // GL textures are invalid; re-upload parked tree
+            // on idle map frames. Tree/state remain valid.
+            _warmedSignature = null;
+            if (_built && !_active) queueRewarm('context');
+        });
     }
     function schedulerTick(mapScene, mapUpdateMs) {
         _mapFrames++;
@@ -1046,7 +807,7 @@
                  Graphics.height !== _dimsH)) {
             discardInstance('resolution-change');
         }
-        if (!_queue.length) {
+        if (!_queue.length()) {
             if (!_instance && !_building) {
                 if (_assetBlockedEpoch === _epoch) return;
                 if (_mapFrames - _mapStartFrame < CFG.startDelay) {
@@ -1240,7 +1001,7 @@
     }
     function queueRewarm(reason) {
         if (!_built || _active || !_instance) return;
-        if (_queuedKeys['refresh'] || _queuedKeys['warm-final']) {
+        if (_queue.has('refresh') || _queue.has('warm-final')) {
             return;
         }
         queueEnsureAssets(assetSpecs(), function() {
@@ -1255,7 +1016,7 @@
         queueWarmJobs();
     }
     function queueBuild() {
-        if (_instance || _building || _queue.length) return;
+        if (_instance || _building || _queue.length()) return;
         _assetMissing = [];
         queueEnsureAssets(assetSpecs(), function() {
             _assetBlockedEpoch = _epoch;
@@ -1284,7 +1045,6 @@
             // ahead of refresh/warm jobs already queued.
             for (var i = steps.length - 1; i >= 0; i--) {
                 _queue.unshift(steps[i]);
-                if (steps[i].key) _queuedKeys[steps[i].key] = true;
             }
             return true;
         });
@@ -1393,7 +1153,7 @@
             // No persistent instance yet: cancel pending prebuild
             // so it cannot construct a second menu later; the
             // stock instance is adopted on terminate.
-            if (_queue.length && !_instance) clearQueue();
+            if (_queue.length() && !_instance) clearQueue();
             return null;
         }
         // Warm may have been interrupted mid-subview;
@@ -1529,8 +1289,8 @@
                 building: _building,
                 active: _active,
                 listenersAttached: _listenersAttached,
-                queueLength: _queue.length,
-                queue: _queue.map(function(j) { return j.label; }),
+                queueLength: _queue.length(),
+                queue: _queue.labels(),
                 epoch: _epoch,
                 builtEpoch: _builtEpoch,
                 dims: [_dimsW, _dimsH],
@@ -1568,7 +1328,7 @@
         requestPrewarm: function() {
             _assetBlockedEpoch = -1;
             _cooldownUntilFrame = 0;
-            if (!_instance && !_queue.length) queueBuild();
+            if (!_instance && !_queue.length()) queueBuild();
             else if (_built && !_active) queueRewarm('manual');
         }
     };

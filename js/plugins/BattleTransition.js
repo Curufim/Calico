@@ -1,6 +1,7 @@
 /*:
- * @plugindesc v4.6 Starfield Warp loading screen between Scene_Map and Scene_Battle, with a boss variant.
- * Requires BattleEngine. Load order: after BattleTarget and
+ * @plugindesc v4.7 Starfield Warp loading screen between Scene_Map and Scene_Battle, with a boss variant.
+ * Requires BattleEngine and PreloadCore (shared readiness
+ * primitives). Load order: after BattleTarget and
  * BattleBack, before TopMessageStrip and BattleEndScreen
  * (BattleEndScreen registers last and wraps finishBattle/update/
  * terminate outside this plugin). Wrapper contract: captured
@@ -143,6 +144,10 @@
 (function() {
     'use strict';
 
+    if (!window.PreloadCore) {
+        throw new Error('BattleTransition requires PreloadCore');
+    }
+    var PC = window.PreloadCore;
     var params = PluginManager.parameters('BattleTransition');
 
     function boolParam(name, fallback) {
@@ -897,34 +902,14 @@
         var checks = {
             settleFrames: transition.battleSettleFrame >=
                 transition.battleSettleFramesRequired,
-            imagesReady: !window.ImageManager || ImageManager.isReady(),
+            imagesReady: PC.imagesReady(),
             battleField: !!scene._battleField,
-            startPhaseComplete: !!scene._phase && scene._phase !== 'start',
-            battlersReady: false,
-            battleBackReady: true
+            startPhaseComplete: !!scene._phase &&
+                scene._phase !== 'start',
+            battlersReady: PC.spritesReady(
+                scene._battlerSprites || [], 250),
+            battleBackReady: PC.layersReady(scene._bbLayers)
         };
-
-        var sprites = scene._battlerSprites || [];
-        checks.battlersReady = sprites.length > 0;
-        for (var i = 0; i < sprites.length; i++) {
-            var sprite = sprites[i];
-            if (!sprite) continue;
-            if (sprite.bitmap && sprite.bitmap.isReady && !sprite.bitmap.isReady()) {
-                checks.battlersReady = false;
-            }
-            if (sprite.opacity < 250) checks.battlersReady = false;
-        }
-
-        if (scene._bbLayers) {
-            for (var j = 0; j < scene._bbLayers.length; j++) {
-                var layer = scene._bbLayers[j];
-                if (layer && layer.bitmap && layer.bitmap.isReady &&
-                        !layer.bitmap.isReady()) {
-                    checks.battleBackReady = false;
-                }
-            }
-        }
-
         checks.ready = checks.settleFrames && checks.imagesReady &&
             checks.battleField && checks.startPhaseComplete &&
             checks.battlersReady && checks.battleBackReady;
@@ -932,30 +917,30 @@
     }
 
     function mapReadiness(scene, transition) {
-        var checks = {
-            settleFrames: transition.mapSettleFrame >=
-                transition.mapSettleFramesRequired,
-            imagesReady: !window.ImageManager || ImageManager.isReady(),
-            mapLoaded: !!scene._mapLoaded,
-            spritesetReady: !!scene._spriteset,
-            playerSpriteReady: false,
-            fadeClear: !scene._fadeSprite || scene._fadeSprite.opacity <= 0
-        };
-
+        var playerSpriteReady = false;
         var sprites = scene._spriteset
             ? scene._spriteset._characterSprites
             : null;
         if (sprites) {
             for (var i = 0; i < sprites.length; i++) {
                 var sprite = sprites[i];
-                if (!sprite || sprite._character !== $gamePlayer) continue;
-                checks.playerSpriteReady = !sprite.bitmap ||
-                    !sprite.bitmap.isReady ||
-                    sprite.bitmap.isReady();
+                if (!sprite || sprite._character !== $gamePlayer) {
+                    continue;
+                }
+                playerSpriteReady = PC.bitmapReady(sprite.bitmap);
                 break;
             }
         }
-
+        var checks = {
+            settleFrames: transition.mapSettleFrame >=
+                transition.mapSettleFramesRequired,
+            imagesReady: PC.imagesReady(),
+            mapLoaded: !!scene._mapLoaded,
+            spritesetReady: !!scene._spriteset,
+            playerSpriteReady: playerSpriteReady,
+            fadeClear: !scene._fadeSprite ||
+                scene._fadeSprite.opacity <= 0
+        };
         checks.ready = checks.settleFrames && checks.imagesReady &&
             checks.mapLoaded && checks.spritesetReady &&
             checks.playerSpriteReady && checks.fadeClear;
@@ -963,31 +948,13 @@
     }
 
     function readinessWaitingFor(readiness) {
-        var waiting = [];
-        if (!readiness) return waiting;
-        for (var key in readiness) {
-            if (key !== 'ready' &&
-                    Object.prototype.hasOwnProperty.call(readiness, key) &&
-                    !readiness[key]) {
-                waiting.push(key);
-            }
-        }
-        return waiting;
+        return PC.waitingFor(readiness);
     }
 
     function warnIfReadinessStalled(transition, settleFrame) {
-        if (transition.readinessWarningLogged ||
-                settleFrame < READINESS_WARNING_FRAMES ||
-                !transition.readiness || transition.readiness.ready) {
-            return;
-        }
-        transition.readinessWarningLogged = true;
-        if (window.console && console.warn) {
-            console.warn(
-                'BattleTransition loading screen still waiting for: ' +
-                readinessWaitingFor(transition.readiness).join(', ')
-            );
-        }
+        PC.warnIfStalled(transition, settleFrame,
+            READINESS_WARNING_FRAMES,
+            'BattleTransition loading screen');
     }
 
     function playWarpSe(transition) {
