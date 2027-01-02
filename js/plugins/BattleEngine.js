@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.9.15 Core battle engine: CTB turn flow, action/turn queue mini-phases, damage/heal/multi-hit execution, counter stance, non-turn-consuming items, hit-stop, $magical cast hold, Flee/Escape & DB animation FX bridge.
+ * @plugindesc v2.9.16 Core battle engine: CTB turn flow, action/turn queue mini-phases, damage/heal/multi-hit execution, counter stance, non-turn-consuming items, hit-stop, $magical cast hold, Flee/Escape & DB animation FX bridge.
  * @author
  *
  * @param Idle Frame Frames
@@ -9068,17 +9068,31 @@
         }
         var hpBefore = target.hp || 0;
         target.gainHp(-damage);
-        // HP drain (type 5) heals 33% of HP actually removed,
+        // HP drain heals a percent of HP actually removed,
         // minimum 1: overkill beyond remaining HP never counts.
+        // Innate drain skills (type 5) contribute 33%; relic
+        // <RelicHpDrain: N%> adds N on every HP-damage hit the
+        // wearer deals (action/counter, incl. multihits; never
+        // self-damage or status ticks). Total capped at 100%.
         // The healed number shows the attacker's actual capped
         // gain, green, on drain_health mote arrival. Damage
         // number unchanged.
-        if (dmgType === 5 && attacker && attacker.gainHp) {
+        var relicDrainPct = 0;
+        if (attacker && attacker !== target &&
+                attacker.isActor && attacker.isActor() &&
+                (dmgSource === 'action' || dmgSource === 'counter') &&
+                window.RelicGridCore &&
+                RelicGridCore.getHpDrainPercent) {
+            relicDrainPct = RelicGridCore.getHpDrainPercent(attacker) || 0;
+        }
+        var drainPct = Math.min(100,
+            (dmgType === 5 ? 33 : 0) + relicDrainPct);
+        if (drainPct > 0 && attacker && attacker.gainHp) {
             var removed = Math.max(0, hpBefore - (target.hp || 0));
             var attackerHpBefore = attacker.hp || 0;
             if (removed > 0) {
                 attacker.gainHp(Math.max(1,
-                    Math.floor(removed * 0.33)));
+                    Math.floor(removed * drainPct / 100)));
             }
             var drainedGain = Math.max(0,
                 (attacker.hp || 0) - attackerHpBefore);

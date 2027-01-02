@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.12 DoctrineCore Phase 4 Party Menu Relic Grid Sub-View: fixed relic states, icon-or-color mode, locked fixed relics, equip-mode cell desaturation and neon handling highlights, smooth open transitions, wheel scroll, live snake cursor, and compact tooltip.
+ * @plugindesc v1.12.1 DoctrineCore Phase 4 Party Menu Relic Grid Sub-View: fixed relic states, icon-or-color mode, locked fixed relics, equip-mode cell desaturation and neon handling highlights, smooth open transitions, wheel scroll, live snake cursor, and compact tooltip.
  * @author
  *
  * @param Image Directory
@@ -2929,6 +2929,37 @@
         this._updateDraggedSpritePosition();
     };
 
+    function relicEffectParts(meta) {
+        var parts = [];
+        if (Array.isArray(meta.states)) {
+            for (var i = 0; i < meta.states.length; i++) {
+                var token = String(meta.states[i]);
+                var name = token;
+                if (/^\d+$/.test(token) && window.$dataStates &&
+                        $dataStates[Number(token)]) {
+                    name = $dataStates[Number(token)].name;
+                } else if (window.$dataStates) {
+                    for (var d = 2; d < $dataStates.length; d++) {
+                        var st = $dataStates[d];
+                        if (st && String(st.name || '').toLowerCase() ===
+                                token) { name = st.name; break; }
+                    }
+                    if (name === token) {
+                        name = token.charAt(0).toUpperCase() +
+                            token.slice(1);
+                    }
+                }
+                parts.push('Permanent ' + name);
+            }
+        }
+        if (meta.hpDrainPercent > 0) {
+            parts.push('HP Drain ' +
+                formatRelicPercent(meta.hpDrainPercent).replace(/^\+/, '') +
+                ' of damage');
+        }
+        return parts;
+    }
+
     PartyMenu_RelicGridSubViewController.prototype._formatRelicBonusesText = function(relic) {
         if (!relic || !relic.itemId || !window.RelicGridCore || typeof window.RelicGridCore.getRelicMeta !== 'function') {
             return { lines: [{ text: 'Status: None', color: '#e3e9fc' }] };
@@ -2973,6 +3004,13 @@
             lines.push({
                 text: 'Skill: ' + skillParts.join(', '),
                 color: '#a3eebd'
+            });
+        }
+        var effectParts = relicEffectParts(meta);
+        if (effectParts.length > 0) {
+            lines.push({
+                text: 'Effect: ' + effectParts.join(', '),
+                color: '#ef7d57'
             });
         }
         var attackSkill = meta.attackSkillId && window.$dataSkills ?
@@ -3029,6 +3067,10 @@
             $dataSkills[meta.attackSkillId] : null;
         if (attackSkill && attackSkill.name) {
             parts.push('New basic attack: ' + attackSkill.name);
+        }
+        var compactEffects = relicEffectParts(meta);
+        for (var ce = 0; ce < compactEffects.length; ce++) {
+            parts.push(compactEffects[ce]);
         }
         var result = parts.length === 0 ? 'No Bonus' :
             parts.join(' · ');

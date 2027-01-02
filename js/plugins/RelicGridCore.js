@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v1.3.1 RelicGridCore: pivot-anchored shapes, edge nudging, <=6x6 rotatable shapes, swap checks, stat/skill grants, and PartyMenu_RelicGridSubView bridge.
+ * @plugindesc v1.4.0 RelicGridCore: pivot-anchored shapes, edge nudging, <=6x6 rotatable shapes, swap checks, stat/skill/state/drain grants, and PartyMenu_RelicGridSubView bridge.
  * @author
  *
  * @param Grid Size
@@ -37,6 +37,30 @@
  * the per-cell icon/color.
  * Percent values are additive percentage points across active relics
  * and apply through paramRate to the stock (base + plus) value.
+ * Negative values reduce stats: <RelicParam: agi-3, hp-50%> gives
+ * -3 AGI and half Max HP (hp/maxhp alias mhp). Percent reductions
+ * floor at -100% total; stock parameter minimums still apply.
+ *
+ * <RelicState: regen> or <RelicState: 9> grants a permanent state
+ * while the relic is active (comma-separated for several; token is
+ * a database state ID, state name, or BattleStatus tag such as
+ * regen/haste/immune). It cannot be cured or expire while equipped,
+ * returns after death/revive, and is removed on unequip unless the
+ * state was already present from another source. Death state (ID 1)
+ * and unknown tokens are rejected with a console warning. If both
+ * immune and a negative state are granted, immune wins.
+ * <RelicPermanentState: ...> is an accepted alias.
+ *
+ * <RelicHpDrain: 10%> heals the wearer for 10% of HP actually
+ * removed by every HP-damage hit they deal (basic attacks, skills,
+ * items, counters, multihits; not MP damage, self-damage, or
+ * status ticks). Bare <RelicHpDrain> means 33%, matching innate
+ * HP-drain skills. Percents stack additively across relics and add
+ * to a drain skill's innate 33%, capped at 100% of HP removed;
+ * overkill never counts, minimum heal 1. drain_health motes and
+ * the green arrival number apply as for drain skills.
+ * <RelicDrain: ...> is an accepted alias. Load after BattleStatus
+ * so tagged permanent states use its status bookkeeping.
  */
 
 /*~struct~FixedRelicEntry:
@@ -154,6 +178,7 @@
     var _placementCache = {};
     var _placementCacheSize = 0;
     var _syncSkillCache = {};
+    var _stateTokenWarned = {};
     var _validationCount = 0;
     var _relicDataEpoch = 0;
     var _paramTotalFastMiss = {};
@@ -474,6 +499,8 @@
             params: { mhp: 0, mmp: 0, atk: 0, def: 0, mat: 0, mdf: 0, agi: 0, luk: 0 },
             paramPercents: { mhp: 0, mmp: 0, atk: 0, def: 0, mat: 0, mdf: 0, agi: 0, luk: 0 },
             skills: [],
+            states: [],
+            hpDrainPercent: 0,
             attackSkillId: 0
         };
         if (!item || !item.note) {
@@ -534,6 +561,44 @@
             }
         }
 
+        var stateMatches = note.match(
+            /<Relic(?:Permanent)?State:\s*([^>]+)>/gi);
+        if (stateMatches) {
+            for (var stm = 0; stm < stateMatches.length; stm++) {
+                var innerStates = stateMatches[stm].replace(
+                    /^<Relic(?:Permanent)?State:\s*|\s*>$/gi, '');
+                var stParts = innerStates.split(',');
+                for (var stp = 0; stp < stParts.length; stp++) {
+                    var token = stParts[stp].trim().toLowerCase();
+                    if (token && meta.states.indexOf(token) === -1) {
+                        meta.states.push(token);
+                    }
+                }
+            }
+        }
+
+        var drainMatches = note.match(
+            /<Relic(?:Hp)?Drain(?:\s*:\s*([^>]+))?>/gi);
+        if (drainMatches) {
+            for (var dm = 0; dm < drainMatches.length; dm++) {
+                var drainInner = drainMatches[dm].replace(
+                    /^<Relic(?:Hp)?Drain\s*:?\s*|\s*>$/gi, '').trim();
+                if (!drainInner) {
+                    meta.hpDrainPercent += 33;
+                    continue;
+                }
+                var drainVal = Number(drainInner.replace(/%$/, ''));
+                if (isFinite(drainVal) && drainVal > 0) {
+                    meta.hpDrainPercent += Math.min(100, drainVal);
+                } else if (window.console && console.warn) {
+                    console.warn('[RelicGridCore] Invalid RelicHpDrain "' +
+                        drainInner + '" on item ' + itemId +
+                        '; ignored (use e.g. <RelicHpDrain: 10%>).');
+                }
+            }
+            meta.hpDrainPercent = Math.min(100, meta.hpDrainPercent);
+        }
+
         _metaCache[itemId] = meta;
         return meta;
     }
@@ -552,7 +617,7 @@
         // <relicId:> alone is only an identifier (present on real
         // relics alongside shape/param tags); alone it must not
         // create a phantom 1x1 relic (m2).
-        var result = /<RelicShape|<RelicParam:|<RelicSkill:|<relicStats:|\$attack:\s*\d+/i.test(String(item.note));
+        var result = /<RelicShape|<RelicParam:|<RelicSkill:|<Relic(?:Permanent)?State:|<Relic(?:Hp)?Drain|<relicStats:|\$attack:\s*\d+/i.test(String(item.note));
         if (cacheable) {
             if (_isRelicCacheSize >= ROTATED_CACHE_CAP) {
                 _isRelicCache = {};
@@ -676,6 +741,8 @@
             entry.paramTotalsById = null;
             entry.paramPercentTotalsById = null;
             entry.grantedSkills = null;
+            entry.grantedStates = null;
+            entry.hpDrainPercent = null;
         }
         delete _syncSkillCache[actorId];
         delete _relicsCache[actorId];
@@ -1028,7 +1095,9 @@
                 paramPercentTotals: null,
                 paramTotalsById: null,
                 paramPercentTotalsById: null,
-                grantedSkills: null
+                grantedSkills: null,
+                grantedStates: null,
+                hpDrainPercent: null
             };
         }
         flushPendingInventoryReturns(state);
@@ -1051,6 +1120,7 @@
         _placementCache = {};
         _placementCacheSize = 0;
         _syncSkillCache = {};
+        _stateTokenWarned = {};
         _relicDataEpoch++;
         if (actorId) bumpStateEpoch(actorId);
     };
@@ -1988,6 +2058,94 @@
         return granted;
     };
 
+    function warnStateToken(itemId, token) {
+        var key = itemId + ':' + token;
+        if (_stateTokenWarned[key]) return;
+        _stateTokenWarned[key] = true;
+        if (window.console && console.warn) {
+            console.warn('[RelicGridCore] RelicState "' + token +
+                '" on item ' + itemId + ' does not resolve to a ' +
+                'database state (or is the death state); ignored.');
+        }
+    }
+
+    // Token: state ID, state name, or BattleStatus $tag. Resolved
+    // lazily (database may load after plugin/meta parse) and cached
+    // per validated entry; unknown tokens fail closed (C9).
+    function resolveRelicStateToken(token, itemId) {
+        if (typeof $dataStates === 'undefined' || !$dataStates) return 0;
+        var raw = String(token || '').trim().toLowerCase();
+        if (!raw) return 0;
+        if (/^\d+$/.test(raw)) {
+            var byId = Math.floor(Number(raw));
+            if (byId > 1 && $dataStates[byId]) return byId;
+            warnStateToken(itemId, raw);
+            return 0;
+        }
+        for (var i = 2; i < $dataStates.length; i++) {
+            var st = $dataStates[i];
+            if (!st) continue;
+            if (String(st.name || '').toLowerCase() === raw) return st.id;
+            var note = String(st.note || '');
+            if (new RegExp('\\$' + raw + '(?![\\w:])', 'i').test(note) ||
+                    (raw === 'counter' &&
+                     /\$counter:(?:full|partial)/i.test(note))) {
+                return st.id;
+            }
+        }
+        warnStateToken(itemId, raw);
+        return 0;
+    }
+
+    RelicGridManager.getGrantedStateIds = function(actorOrId) {
+        var state = this.getActorState(actorOrId);
+        if (!state) return [];
+        var entry = _validatedStates[state.actorId];
+        if (entry && entry.grantedStates) {
+            return entry.grantedStates.slice();
+        }
+        var activeIds = this._activeRelicItemIdsRef(actorOrId);
+        var granted = [];
+        for (var i = 0; i < activeIds.length; i++) {
+            var meta = getRelicMeta(activeIds[i]);
+            var tokens = meta.states || [];
+            for (var t = 0; t < tokens.length; t++) {
+                var sid = resolveRelicStateToken(tokens[t], activeIds[i]);
+                if (sid > 1 && granted.indexOf(sid) === -1) {
+                    granted.push(sid);
+                }
+            }
+        }
+        // Immune first so its negative-clearing wins deterministically.
+        if (window.BattleStatus && BattleStatus.getTagForStateId) {
+            granted.sort(function(a, b) {
+                var ai = BattleStatus.getTagForStateId(a) === 'immune' ? 0 : 1;
+                var bi = BattleStatus.getTagForStateId(b) === 'immune' ? 0 : 1;
+                return ai - bi;
+            });
+        }
+        if (entry) entry.grantedStates = granted.slice();
+        return granted;
+    };
+
+    RelicGridManager.getHpDrainPercent = function(actorOrId) {
+        if (!resolveActorId(actorOrId)) return 0;
+        var state = this.getActorState(actorOrId);
+        if (!state) return 0;
+        var entry = _validatedStates[state.actorId];
+        if (entry && entry.hpDrainPercent != null) {
+            return entry.hpDrainPercent;
+        }
+        var activeIds = this._activeRelicItemIdsRef(actorOrId);
+        var total = 0;
+        for (var i = 0; i < activeIds.length; i++) {
+            total += getRelicMeta(activeIds[i]).hpDrainPercent || 0;
+        }
+        total = Math.min(100, total);
+        if (entry) entry.hpDrainPercent = total;
+        return total;
+    };
+
     RelicGridManager.refreshActorGrants = function(actorOrId) {
         var actor = typeof actorOrId === 'object' && actorOrId ? actorOrId : $gameActors.actor(Number(actorOrId));
         if (!actor) return;
@@ -1998,6 +2156,7 @@
     Game_Actor.prototype.initMembers = function() {
         _RGC_Game_Actor_initMembers.call(this);
         this._relicGrantedSkills = [];
+        this._relicGrantedStates = [];
     };
 
     var _RGC_Game_Actor_setup = Game_Actor.prototype.setup;
@@ -2005,6 +2164,7 @@
         _RGC_Game_Actor_setup.call(this, actorId);
         RelicGridManager.getActorState(this);
         this.syncRelicSkills();
+        this.syncRelicStates();
     };
 
     var _RGC_Game_Actor_levelUp = Game_Actor.prototype.levelUp;
@@ -2089,6 +2249,90 @@
         };
     };
 
+    // Permanent relic states: provenance mirrors granted skills.
+    // A state already present from another source is not claimed,
+    // so unequipping never strips a foreign application; once it
+    // expires/is cured, the eraseState hook below re-adds it as
+    // relic-owned. Claimed states are marked permanent in
+    // BattleStatus bookkeeping so turn ticks never expire them.
+    Game_Actor.prototype.syncRelicStates = function() {
+        if (!this._relicGrantedStates) this._relicGrantedStates = [];
+        if (this._relicStateSyncing) return;
+        var target = RelicGridManager.getGrantedStateIds(this);
+        this._relicStateSyncing = true;
+        try {
+            for (var i = this._relicGrantedStates.length - 1; i >= 0; i--) {
+                var oldId = this._relicGrantedStates[i];
+                if (target.indexOf(oldId) === -1) {
+                    this._relicGrantedStates.splice(i, 1);
+                    if (this.isStateAffected(oldId)) {
+                        this.removeState(oldId);
+                    }
+                }
+            }
+            if ((this.hp || 0) <= 0) return;
+            for (var g = 0; g < target.length; g++) {
+                var sid = target[g];
+                if (!this.isStateAffected(sid)) {
+                    // Immune (relic or foreign) blocks negative
+                    // grants; retrying every refresh would churn.
+                    var tag = window.BattleStatus &&
+                        BattleStatus.getTagForStateId ?
+                        BattleStatus.getTagForStateId(sid) : null;
+                    if (tag && BattleStatus.isNegativeTag(tag) &&
+                            this.hasSvStatus && this.hasSvStatus('immune')) {
+                        continue;
+                    }
+                    this.addState(sid);
+                    if (this.isStateAffected(sid) &&
+                            this._relicGrantedStates.indexOf(sid) === -1) {
+                        this._relicGrantedStates.push(sid);
+                    }
+                }
+                if (this._relicGrantedStates.indexOf(sid) >= 0 &&
+                        this._ensureSvStatusData) {
+                    var ownTag = window.BattleStatus &&
+                        BattleStatus.getTagForStateId ?
+                        BattleStatus.getTagForStateId(sid) : null;
+                    if (ownTag) {
+                        this._ensureSvStatusData();
+                        if (!this._svStatusTurns[ownTag]) {
+                            this._svStatusTurns[ownTag] = 9999;
+                        }
+                        this._svStatusPermanent[ownTag] = true;
+                    }
+                }
+            }
+        } finally {
+            this._relicStateSyncing = false;
+        }
+    };
+
+    // Cure/expire/battle-end removal of a relic state reasserts it
+    // immediately (permanent while equipped). Death (hp<=0) and
+    // unequip (target no longer lists it) do not reassert; revive
+    // refresh re-adds. Guard flag prevents recursion via addState.
+    if (Game_BattlerBase.prototype.eraseState) {
+        var _RGC_GBB_eraseState = Game_BattlerBase.prototype.eraseState;
+        Game_BattlerBase.prototype.eraseState = function(stateId) {
+            _RGC_GBB_eraseState.call(this, stateId);
+            if (this.isActor && this.isActor() &&
+                    (this.hp || 0) > 0 && !this._relicStateSyncing &&
+                    this.syncRelicStates &&
+                    RelicGridManager.getGrantedStateIds(this)
+                        .indexOf(stateId) >= 0) {
+                // Removal ended any foreign ownership; claim now.
+                if (!this._relicGrantedStates) {
+                    this._relicGrantedStates = [];
+                }
+                if (this._relicGrantedStates.indexOf(stateId) === -1) {
+                    this._relicGrantedStates.push(stateId);
+                }
+                this.syncRelicStates();
+            }
+        };
+    }
+
     var _RGC_Game_Actor_learnSkill = Game_Actor.prototype.learnSkill;
     Game_Actor.prototype.learnSkill = function(skillId) {
         _RGC_Game_Actor_learnSkill.call(this, skillId);
@@ -2110,6 +2354,7 @@
     var _RGC_Game_Actor_refresh = Game_Actor.prototype.refresh;
     Game_Actor.prototype.refresh = function() {
         this.syncRelicSkills();
+        this.syncRelicStates();
         _RGC_Game_Actor_refresh.call(this);
     };
 
