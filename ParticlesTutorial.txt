@@ -101,7 +101,8 @@ General presets:
   snow, waterfall_mist, torch, chimney_smoke, pollen, fireflies,
   dust_shaft, dust_puff, magical_cast, leaf_drift, poison_bubbles,
   shadow_smoke, ground_splash, impact_sparks, impact_spark,
-  heal_motes, poison_motes, guard_spark, death_residue, residue_heal,
+  heal_motes, poison_motes, drain_health, guard_spark, death_residue,
+  residue_heal,
   soul_departure, beam_sequence, continuous_laser, teleport_out, teleport_in,
   teleport, helix_rise, tri_slash, holy_wings.
 
@@ -1615,6 +1616,19 @@ Automatic:
   The poison state note accepts $nopoisonmotes or $nosecondaryfx.
   Manual: ParticlePresets.spawn('poison_motes', x, y,
     {space:'screen', bodyWidth:72, bodyHeight:96, audio:false});
+- drain_health: red/purple motes leave the drained target and fly
+  quickly to the attacker along quadratic Bezier arcs with soft ghost
+  trails, only when HP drain (damage type 5) actually restores
+  attacker HP. Single hit spawns 4 motes; each hit of a multihit
+  spawns exactly 1 mote immediately. Drain transfers only HP actually
+  removed; overkill beyond remaining HP does not count. Each green
+  healed number shows that hit's actual capped gain when its mote
+  arrives; damage numbers are unchanged. Silent. $nodrainhealth or
+  $nosecondaryfx opts out (number then shows immediately).
+  Manual: ParticlePresets.spawn('drain_health', x, y,
+    {space:'screen', targetX:x2, targetY:y2, moteCount:1,
+     bodyWidth:72, bodyHeight:96, audio:false});
+  handle.arrivalFrame is the last-mote arrival frame.
 - $boss rune orbit (particlebattle_boss_ambience).
 - Counter stance aura (particlebattle_status_counter): battlers with a
   $counter:full/partial state or live counter_stance mirror carry a slow

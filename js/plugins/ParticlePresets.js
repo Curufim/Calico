@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.5.5 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.
+ * @plugindesc v2.5.7 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.
  * @help
  * ParticlePresets registers reusable ParticleCore presets and provides
  * start/stop handles for continuous effects.
@@ -109,7 +109,8 @@
  * Presets: snow, waterfall_mist, torch, chimney_smoke, pollen,
  * fireflies, dust_shaft, dust_puff, magical_cast, leaf_drift,
  * poison_bubbles, shadow_smoke, ground_splash, impact_sparks,
- * impact_spark, heal_motes, poison_motes, pixie_glyph_glow,
+ * impact_spark, heal_motes, poison_motes, drain_health,
+ * pixie_glyph_glow,
  * guard_spark, death_residue,
  * residue_heal, soul_departure, pixie_beneficial_dash,
  * pixie_fire_dash, pixie_chain_heal, pixie_revive,
@@ -453,6 +454,15 @@
                 layer:'overlay',space:'screen',blend:'add',interval:999,burstCount:1,
                 duration:96,maxParticles:14,life:96,scaleStart:0.36,scaleEnd:0.58,
                 opacityStart:200,opacityEnd:0,colorStart:0xb13e53,colorEnd:0x5d275d,
+                priority:'low',fieldResponse:0},
+            // HP-drain transfer: BattleEngine spawns it only when
+            // type-5 drain actually restores attacker HP. Motes
+            // travel target -> attacker; arrivalFrame in the
+            // returned handle times the green healed number.
+            drain_health: {images:['mote','mote_a','mote_b','glow'],
+                layer:'overlay',space:'screen',blend:'add',interval:999,burstCount:1,
+                duration:40,maxParticles:20,life:40,scaleStart:0.36,scaleEnd:0.22,
+                opacityStart:220,opacityEnd:0,colorStart:0xb13e53,colorEnd:0x5d275d,
                 priority:'low',fieldResponse:0},
             // Soft colorless base glow for Pixie pie element glyphs.
             // PixiePartyMenu color-codes it per element and scales
@@ -4261,7 +4271,7 @@
         var space = opts.space || 'screen';
         var tint = (opts.tint != null) ? parseTint(opts.tint, 0xffcd75)
             : (kind === 'heal_motes' ? 0xa7f070
-            : kind === 'poison_motes' ? 0xb13e53
+            : kind === 'poison_motes' || kind === 'drain_health' ? 0xb13e53
             : kind === 'guard_spark' ? 0x73eff7
             : kind === 'death_residue' ? 0x94b0c2 : 0xffcd75);
         var particles = [];
@@ -4477,6 +4487,101 @@
                         }, 'add', 'overlay', 8 + i * 9);
                 })(i);
             }
+        } else if (kind === 'drain_health') {
+            // 1-4 red/purple motes leave the drained target and
+            // fly quickly to the attacker along quadratic Bezier
+            // arcs (A26), each shedding soft ghost samples as a
+            // trail. Destination is opts.targetX/targetY in the
+            // same space; without it motes converge on spawn.
+            var destX = Number(opts.targetX);
+            var destY = Number(opts.targetY);
+            if (!isFinite(destX)) destX = x;
+            if (!isFinite(destY)) destY = y;
+            var dxTotal = destX - x;
+            var dyTotal = destY - y;
+            var distTotal = Math.sqrt(dxTotal * dxTotal +
+                dyTotal * dyTotal);
+            var travel = Math.max(18, Math.min(30,
+                Math.round(16 + distTotal / 28)));
+            var moteCount = Number(opts.moteCount);
+            moteCount = isFinite(moteCount) ?
+                Math.max(1, Math.min(4, Math.round(moteCount))) :
+                (intensity < 0.8 ? 3 : 4);
+            var lastStagger = (moteCount - 1) * 3;
+            var perpX = distTotal > 0.001 ? -dyTotal / distTotal : 0;
+            var perpY = distTotal > 0.001 ? dxTotal / distTotal : -1;
+            var drainTints = [0xb13e53, 0x5d275d, 0xef7d57,
+                0xb13e53];
+            for (i = 0; i < moteCount; i++) {
+                (function(i) {
+                    var startOx = (Math.random() - 0.5) *
+                        bodyW * 0.52;
+                    var startOy = (Math.random() - 0.5) *
+                        bodyH * 0.36;
+                    var endOx = (Math.random() - 0.5) * 18 * scale;
+                    var endOy = (Math.random() - 0.5) * 18 * scale;
+                    var arc = (26 + (i % 2) * 18 +
+                        Math.random() * 14) * scale *
+                        (i % 2 ? -1 : 1);
+                    var ctrlX = dxTotal * 0.5 + perpX * arc;
+                    var ctrlY = dyTotal * 0.5 + perpY * arc -
+                        18 * scale;
+                    var stagger = i * 3;
+                    var pointAt = function(t) {
+                        var u = 1 - t;
+                        return {
+                            x:u * u * startOx +
+                                2 * u * t * ctrlX +
+                                t * t * (dxTotal + endOx),
+                            y:u * u * startOy +
+                                2 * u * t * ctrlY +
+                                t * t * (dyTotal + endOy)
+                        };
+                    };
+                    // Soft trail: lagging ghost samples on the
+                    // same Bezier path, smaller and dimmer.
+                    for (var g = 1; g <= 3; g++) {
+                        (function(g) {
+                            var lag = g * 0.055;
+                            add('glow', 0, 0, travel,
+                                92 - g * 16,
+                                (0.42 - g * 0.055) * scale,
+                                function(t, e) {
+                                    var gt = Math.max(0,
+                                        Math.min(1, t - lag));
+                                    var pos = pointAt(gt);
+                                    return {x:pos.x, y:pos.y,
+                                        scale:0.55 + 0.45 * gt,
+                                        tint:drainTints[i]};
+                                }, 'add', 'overlay', stagger);
+                        })(g);
+                    }
+                    add(['mote','mote_a','mote_b','mote'][i],
+                        0, 0, travel, 235, 0.42 * scale,
+                        function(t, e) {
+                            var pos = pointAt(e);
+                            return {x:pos.x, y:pos.y,
+                                scale:0.78 + 0.42 *
+                                    Math.sin(Math.min(1, t) *
+                                        Math.PI),
+                                tint:t > 0.82 ? 0xa7f070 :
+                                    drainTints[i]};
+                        }, 'add', 'overlay', stagger);
+                })(i);
+            }
+            // Arrival glow at the attacker when the last mote lands.
+            add('glow', dxTotal, dyTotal, 14, 130, 0.72 * scale,
+                function(t, e) {
+                    return {x:0, y:0,
+                        scale:0.55 + 0.75 * e,
+                        tint:0xa7f070};
+                }, 'add', 'overlay', travel + lastStagger);
+            var drainHandle = {name:kind, tag:tag,
+                particles:particles,
+                arrivalFrame:delay + travel + lastStagger,
+                duration:delay + travel + lastStagger + 14,
+                active:true};
+            return drainHandle;
         } else if (kind === 'death_residue') {
             for (i = 0; i < 13; i++) {
                 (function(i) {
@@ -6500,7 +6605,8 @@
             return spawnHolyWings(x == null ? 0 : x, y == null ? 0 : y, opts || {});
         }
         if (key === 'impact_spark' || key === 'heal_motes' ||
-                key === 'poison_motes' || key === 'guard_spark' ||
+                key === 'poison_motes' || key === 'drain_health' ||
+                key === 'guard_spark' ||
                 key === 'death_residue') {
             return spawnSecondaryFx(key, Number(x || 0),
                 Number(y || 0), opts || {});

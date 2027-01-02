@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.9.10 Core battle engine: CTB turn flow, action/turn queue mini-phases, damage/heal/multi-hit execution, counter stance, non-turn-consuming items, hit-stop, $magical cast hold, Flee/Escape & DB animation FX bridge.
+ * @plugindesc v2.9.12 Core battle engine: CTB turn flow, action/turn queue mini-phases, damage/heal/multi-hit execution, counter stance, non-turn-consuming items, hit-stop, $magical cast hold, Flee/Escape & DB animation FX bridge.
  * @author
  *
  * @param Idle Frame Frames
@@ -1289,6 +1289,34 @@
             {space:'screen', scale:pt.scale, intensity:damp,
                 bodyWidth:pt.bodyWidth, bodyHeight:pt.bodyHeight,
                 audio:false});
+    }
+
+    // HP drain (damage type 5): red/purple motes fly from the
+    // drained target to the attacker; the green healed number
+    // is delayed until its mote arrives. Multihits spawn exactly
+    // one immediate mote per draining hit. Returns arrival
+    // delay in frames, or 0 when the preset is opted out /
+    // unavailable so the number shows immediately.
+    function spawnDrainHealthSecondary(scene, attacker, target,
+            hitIndex, totalHits, action) {
+        if (!attacker || !target || !window.ParticlePresets ||
+                !window.ParticlePresets.spawn) return 0;
+        if (secondaryOptOut(action, attacker, 'nodrainhealth')) {
+            return 0;
+        }
+        var from = battlerChestPoint(scene, target);
+        var to = battlerChestPoint(scene, attacker);
+        if (!from || !to) return 0;
+        var hits = Math.max(1, Number(totalHits) || 1);
+        var handle = window.ParticlePresets.spawn('drain_health',
+            from.x, from.y,
+            {space:'screen', scale:from.scale, intensity:1,
+                moteCount:hits > 1 ? 1 : 4,
+                bodyWidth:from.bodyWidth,
+                bodyHeight:from.bodyHeight,
+                targetX:to.x, targetY:to.y, audio:false});
+        return handle && handle.arrivalFrame ?
+            Math.max(0, Math.round(handle.arrivalFrame)) : 0;
     }
 
     // helix_rise on each target of a $helix_rise action: base
@@ -9038,10 +9066,27 @@
             this._applyHitStopForDamage(attacker, target, damage, style, hitIndex, totalHits);
             return;
         }
+        var hpBefore = target.hp || 0;
         target.gainHp(-damage);
-        var drainObj = act ? getActionDatabaseObject(act, attacker) : null;
-        if (drainObj && drainObj.damage && drainObj.damage.type === 5 && attacker && attacker.gainHp) {
-            attacker.gainHp(Math.max(0, damage));
+        // HP drain (type 5) transfers only HP actually removed:
+        // overkill beyond remaining HP never counts. The healed
+        // number shows the attacker's actual capped gain, green,
+        // on drain_health mote arrival. Damage number unchanged.
+        if (dmgType === 5 && attacker && attacker.gainHp) {
+            var removed = Math.max(0, hpBefore - (target.hp || 0));
+            var attackerHpBefore = attacker.hp || 0;
+            if (removed > 0) attacker.gainHp(removed);
+            var drainedGain = Math.max(0,
+                (attacker.hp || 0) - attackerHpBefore);
+            if (drainedGain > 0) {
+                var drainDelay = spawnDrainHealthSecondary(this,
+                    attacker, target, hitIndex, totalHits, act);
+                if (this.spawnDamagePopup) {
+                    this.spawnDamagePopup(attacker, drainedGain,
+                        'heal', true, drainDelay, hitIndex,
+                        totalHits, null);
+                }
+            }
         }
 
         var isAllyAttack = !!(attacker && attacker.isActor && attacker.isActor());
