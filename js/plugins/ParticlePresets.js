@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.5.3 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.
+ * @plugindesc v2.5.5 General particle presets: weather, ambience, residue, fields, collision, depth, seeds and opt-in audio.
  * @help
  * ParticlePresets registers reusable ParticleCore presets and provides
  * start/stop handles for continuous effects.
@@ -54,13 +54,13 @@
  *
  * helix_rise is a sequenced preset (manual, plus BattleEngine
  * skill hookup via the $helix_rise skill note tag): two
- * green lines (#38b764 / #a7f070) draw upward from opposite sides
- * of a 128px-wide base as a narrowing double helix: each
- * line is one continuous tapered ribbon (the pixie_fire_dash
- * missile-tail construction: merged prebuilt strip paths with
- * shared boundaries, soft outer/mid/core/white passes) sampled
- * from chained quadratic Bezier spans, never sampled segment
- * sprites. They touch at the top 144px above the spawn
+ * green particles (#38b764 / #a7f070) travel upward from
+ * opposite sides of a 128px-wide base along the exact narrowing
+ * double-helix paths, each leaving a strong continuous tapered
+ * ribbon trail (the pixie_fire_dash missile-tail construction:
+ * merged prebuilt strip paths with shared boundaries, soft
+ * outer/mid/core/white passes) sampled from chained quadratic
+ * Bezier spans, never sampled segment sprites. They touch at the top 144px above the spawn
  * point after 120f, and burst into 24 motes. The motes flare
  * outward, curve back along quadratic Bezier paths into the
  * battler center, shrink, and are absorbed there (216f total).
@@ -96,10 +96,11 @@
  * See ParticlesTutorial.txt tri_slash section for options.
  *
  * holy_wings is a sequenced preset (manual, plus BattleEngine
- * $holy_wings hookup at each target's feet): 150f total at
- * 60% of the original size. Golden wings fade in partially
- * closed and spread smoothly while rising (hit 54f, full
- * spread); a few loosened feathers and wing-height sparkles
+ * $holy_wings hookup at each target's feet): 150f total.
+ * Authored 8-frame holy_wings_sheet wings start closed/down
+ * and spread slowly and softly to full span while rising
+ * slightly higher than the former pair (hit 54f); loosened
+ * feathers and wing-height sparkles
  * drift/fall gently (hit 96f), then all fades by 150f.
  * $multihit:[13.5:0.5, 24:0.5] lands
  * damage/healing on the hit frames. Saint1/Bell2/Heal2 cues;
@@ -240,7 +241,8 @@
         'dust_a','dust_b','flame_a','flame_b','frost_a','frost_b','bolt_a','bolt_b',
         'halo_a','halo_b','diamond_a','diamond_b','smoke_flip','flame_flip','spark_flip',
         'ring_flip','splash_flip','rune_flip','hexagram','slash_straight','helix_segment',
-        'impact_star','wing_left','wing_right','feather_ray',
+        'impact_star','wing_left','wing_right','holy_wings_sheet',
+        'feather_ray',
         'cross_sparkle'];
     // N95: claw_rake / pierce_lance stay registered as known
     // textures in ParticleCore (future punch/pierce presets) but
@@ -562,12 +564,12 @@
                 colorStart:0xf4f4f4,colorEnd:0x73eff7,fieldResponse:0,
                 audio:{spawn:'Slash1',volume:60,pitch:100,cooldown:0,maxConcurrent:3}},
             // Sequenced in spawnHolyWings; 150f total, hits
-            // 54/96, 36 particles incl. conductor.
-            holy_wings: {images:['wing_left','wing_right',
+            // 54/96, 29 particles incl. conductor.
+            holy_wings: {images:['holy_wings_sheet',
                 'feather_ray','cross_sparkle','mote'],
                 layer:'overlay',space:'world',blend:'normal',
                 interval:999,burstCount:1,duration:150,
-                maxParticles:36,life:158,scaleStart:1,scaleEnd:1,
+                maxParticles:29,life:158,scaleStart:1,scaleEnd:1,
                 opacityStart:235,opacityEnd:0,
                 colorStart:0xffcd75,colorEnd:0xf4f4f4,
                 fieldResponse:0,
@@ -2913,8 +2915,9 @@
                 })(i);
             }
         }
-        // Continuous ribbon lines, same construction as the
-        // pixie_fire_dash / prismatic missile tail: one merged
+        // Strong continuous ribbon trails behind the two head
+        // particles, same construction as the pixie_fire_dash /
+        // prismatic missile tail: one merged
         // prebuilt PIXI.Strip triangle path per soft pass
         // (outer/mid/core/white), longitudinal tail-white fade
         // baked into cached gradient textures. Boundary
@@ -2948,12 +2951,12 @@
             var layer = pc.getLayerContainer('overlay');
             if (!layer) return null;
             var passes = [
-                {scale:2.6, alpha:0.20,
+                {scale:3.2, alpha:0.28,
                     color:helixMixTint(color, 0x262b44, 0.35)},
-                {scale:1.7, alpha:0.34, color:color},
-                {scale:1.0, alpha:0.62,
+                {scale:2.1, alpha:0.48, color:color},
+                {scale:1.25, alpha:0.78,
                     color:helixMixTint(color, white, 0.35)},
-                {scale:0.38, alpha:0.55, color:white}
+                {scale:0.50, alpha:0.70, color:white}
             ];
             var strips = [];
             for (var pi = 0; pi < passes.length; pi++) {
@@ -3104,6 +3107,37 @@
             line(0, primary);
             line(Math.PI, secondary);
         }
+        // The two visible particles drawing the helix. Their
+        // positions use the unchanged headAt/helixPoint path;
+        // ribbons above are only their strong trails. At touch
+        // both heads meet exactly at (touchX, touchY), then fade
+        // with the trails over the existing 16f explosion window.
+        function headParticle(phase, color) {
+            return add({
+                image: 'glow', blend: 'add',
+                life: rise + 17,
+                scaleStart: 1, scaleEnd: 1,
+                onUpdate: function(p) {
+                    var head = headAt(p.age);
+                    var pt = helixPoint(head, phase);
+                    var fade = 1;
+                    if (p.age > rise) {
+                        var ft = clamp01((p.age - rise) / 16);
+                        fade = Math.pow(1 - ft, 1.5);
+                    }
+                    p.x = pt.x; p.y = pt.y;
+                    p.rotation = Math.atan2(
+                        pt.tangent.y, pt.tangent.x);
+                    var sc = 0.58 - 0.30 * head;
+                    p.startScaleX = p.endScaleX = sc * 1.35;
+                    p.startScaleY = p.endScaleY = sc;
+                    p.tint = helixMixTint(color, white, 0.45);
+                    p.opacity = Math.round(255 * fade);
+                }
+            });
+        }
+        headParticle(0, primary);
+        headParticle(Math.PI, secondary);
         // Touch flash: brief white-green glow at the meeting point.
         add({
             image: 'glow', scaleStart: 1, scaleEnd: 1,
@@ -3815,10 +3849,10 @@
         return {x: Number(spr.x), y: Number(spr.y)};
     }
     // holy_wings (sequenced preset; BattleEngine $holy_wings
-    // hookup): 150f, 60% of the original size, no aura ring.
-    //   0-54    wings fade in partially closed, root-pinned
-    //           crop bands spread root-to-tip with rotation
-    //           and scaleX while the pair rises; hit at 54
+    // hookup): 150f, no aura ring.
+    //   0-54    authored 8-frame sheet (4x2, 320x160 cells)
+    //           fades in closed/down and spreads slowly and
+    //           softly to full span while rising; hit at 54
     //           (full spread, soft white flare)
     //   24-96   six loosened feathers detach during the
     //           spread and fall gently with sway; sparkles
@@ -3826,7 +3860,7 @@
     //   96-150  feathers fade out at staggered heights,
     //           wings/sparkles dissolve smoothly
     // Palette: gold #ffcd75, white #f4f4f4 flare/sparkles.
-    // 36 particles incl. conductor.
+    // 29 particles incl. conductor.
     var _holySeq = 0;
     var _holyHandles = [];
     function spawnHolyWings(x, y, opts) {
@@ -3921,65 +3955,51 @@
             var pt = feetAnchorPoint(anchor);
             if (pt) { trackDx = pt.x - x; trackDy = pt.y - y; }
         }
-        // Wing root height above feet/base, before the 60%
-        // scale. The pair rises 22px (authored) as it spreads.
+        // Wing root height above feet/base, before scale.
+        // Raised 12 authored px from the former pair; the
+        // wings rise another 22px as they spread.
         function rootYAt(a) {
-            return lerp(-58, -80, smoother(phase(a, 0, 72))) +
+            return lerp(-70, -92, smoother(phase(a, 0, 72))) +
                 Math.sin(phase(a, 72, 150) * Math.PI) * -2;
         }
-        // Wings: four root-to-tip crop bands per wing
-        // (frameCols 4 over the 160px sheet = exact 40px
-        // bands). A25 audit 2026-12-24: retained — moderate
-        // articulation count, bands reassemble the whole wing;
-        // fewer bands would degrade the approved spread.
-        // Closed state compresses band centers toward
-        // the pinned root, narrows scaleX, rotates the tips
-        // down/inward and hides outer bands; spread reverses
-        // all four smoothly, root band first.
-        for (var wi = 0; wi < 2; wi++) {
-            for (var bi = 0; bi < 4; bi++) {
-                (function(wi, bi) {
-                    var dir = wi === 0 ? -1 : 1;
-                    // bi 0 = root band, 3 = tip band.
-                    var frameIndex = wi === 0 ? 3 - bi : bi;
-                    // Settled band center distance from root:
-                    // root sits 68px from texture center, bands
-                    // are 40px wide.
-                    var settled = 8 + bi * 40;
-                    add({image: wi === 0 ? 'wing_left' : 'wing_right',
-                        dormantUntil: (2 + bi * 4) * timeScale,
-                        frameCols: 4, frameRows: 1,
-                        frameIndex: frameIndex,
-                        protected: true, priority: 'critical',
-                        onUpdate: function(p) {
-                        refreshTrack(p.age);
-                        var a = p.age / timeScale;
-                        var spread = smoother(phase(a,
-                            4 + bi * 5, 54));
-                        var dist = lerp(5 + bi * 7, settled, spread);
-                        var sx = lerp(0.40, 1.06, spread) * scale;
-                        var sy = lerp(0.68, 1, spread) * scale;
-                        p.x = x + dir * (4 + dist * scale) + trackDx;
-                        var settle = Math.sin(phase(a, 54, 118) *
-                            Math.PI * 2) * 1.6 * phase(a, 54, 78) *
-                            (1 - phase(a, 112, 146));
-                        p.y = y + (rootYAt(a) + 10 +
-                            bi * lerp(7, 0, spread) + settle) *
-                            scale + trackDy;
-                        p.rotation = dir * lerp(0.46, 0.02, spread) -
-                            dir * settle * 0.004;
-                        p.startScaleX = p.endScaleX = sx;
-                        p.startScaleY = p.endScaleY = sy;
-                        var flare = Math.max(0, 1 -
-                            Math.abs(a - 54) / 14);
-                        p.tint = flare > 0.6 ? 0xf4f4f4 : tint;
-                        p.opacity = Math.round(245 *
-                            smooth(phase(a, 2 + bi * 4, 30 + bi * 4)) *
-                            (1 - smooth(phase(a, 112, 150))));
-                    }});
-                })(wi, bi);
-            }
-        }
+        // Wings: one authored 8-frame flipbook particle.
+        // Frames advance evenly over 0-54f, so closed/down
+        // opens slowly and softly into the final full-spread
+        // frame exactly on the preserved 54f hit, then holds.
+        // 320px cell at scale*1.125 preserves the former
+        // settled span; fractional scale is transient preset
+        // sizing, as with the former 60% pair.
+        add({image: 'holy_wings_sheet',
+            frameCols: 4, frameRows: 2, frameStart: 0,
+            frameEnd: 7, frameMode: 'once', frameRate: 0,
+            protected: true, priority: 'critical',
+            onUpdate: function(p) {
+            refreshTrack(p.age);
+            var a = p.age / timeScale;
+            var wingFrame = Math.min(7,
+                Math.floor(phase(a, 0, 54) * 7));
+            // ParticleCore derives once-mode frame from
+            // age*animSpeed; retarget the rate so its floor
+            // equals the evenly paced frame above.
+            p.animSpeed = p.age > 0 ?
+                (wingFrame + 0.5) / p.age : 0;
+            var settle = Math.sin(phase(a, 54, 118) *
+                Math.PI * 2) * 1.6 * phase(a, 54, 78) *
+                (1 - phase(a, 112, 146));
+            p.x = x + trackDx;
+            p.y = y + (rootYAt(a) + 10 + settle) * scale +
+                trackDy;
+            p.rotation = -settle * 0.004;
+            var wingScale = scale * 1.125;
+            p.startScaleX = p.endScaleX = wingScale;
+            p.startScaleY = p.endScaleY = wingScale;
+            var flare = Math.max(0, 1 -
+                Math.abs(a - 54) / 14);
+            p.tint = flare > 0.6 ? 0xf4f4f4 : tint;
+            p.opacity = Math.round(245 *
+                smooth(phase(a, 0, 30)) *
+                (1 - smooth(phase(a, 112, 150))));
+        }});
         // Soft center flare at full spread only; no aura ring.
         add({image: 'cross_sparkle', blend: 'add', protected: true,
             priority: 'critical', dormantUntil: 54 * timeScale,

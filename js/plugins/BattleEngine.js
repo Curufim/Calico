@@ -1,5 +1,5 @@
 /*:
- * @plugindesc v2.9.8 Core battle engine: CTB turn flow, action/turn queue mini-phases, damage/heal/multi-hit execution, counter stance, non-turn-consuming items, hit-stop, $magical cast hold, Flee/Escape & DB animation FX bridge.
+ * @plugindesc v2.9.10 Core battle engine: CTB turn flow, action/turn queue mini-phases, damage/heal/multi-hit execution, counter stance, non-turn-consuming items, hit-stop, $magical cast hold, Flee/Escape & DB animation FX bridge.
  * @author
  *
  * @param Idle Frame Frames
@@ -119,6 +119,9 @@
  *                              hits land at frames 54/96;
  *                              $multihit:[13.5:0.5, 24:0.5] matches them
  *                              and is synthesized when absent/invalid.
+ *                              On revive, first hit restores life at
+ *                              exactly 1 HP; later hits share the full
+ *                              heal once by authored tail ratios.
  *   Preset tags spawn for damage/heal actions; $holy_wings also
  *   spawns on revive actions (revive/heal split queued on its
  *   hit frames). Other presets on revive, and every preset on
@@ -836,6 +839,11 @@
     // object replacement and note mutation are caught.
     function battlerParamSignatureInto(battler, paramId, out) {
         out.length = 0;
+        return battlerParamSignatureAppend(battler, paramId, out);
+    }
+    // Append form for composite signatures (dirty-field battler
+    // facts validate mhp/mmp/can-attack inputs in one pass).
+    function battlerParamSignatureAppend(battler, paramId, out) {
         if (!battler) return out;
         out.push(battler, battler._actorId || 0,
             battler._enemyId || 0, battler._level || 0,
@@ -849,9 +857,12 @@
         out.push((battler._classId &&
             typeof $dataClasses !== 'undefined') ?
             $dataClasses[battler._classId] : null);
-        out.push(Array.isArray(battler._paramPlus) ?
+        // paramId < 0: common part only; composite signatures
+        // append the per-parameter paramPlus/buff pairs for
+        // every parameter they validate in one pass.
+        out.push(paramId >= 0 && Array.isArray(battler._paramPlus) ?
             battler._paramPlus[paramId] : null);
-        out.push(Array.isArray(battler._buffs) ?
+        out.push(paramId >= 0 && Array.isArray(battler._buffs) ?
             battler._buffs[paramId] : null);
         var states = battler._states;
         if (Array.isArray(states)) {
@@ -7768,7 +7779,9 @@
     // One revive/heal amount. First queued hit revives a dead
     // target; later queued hits only heal (a target dead again
     // by then is not re-revived by the tail of the split).
-    Scene_Battle.prototype._applyReviveAmount = function(target, animId, healAmount, queuedTail) {
+    // A zero first-hit amount is the holy_wings contract:
+    // setHp(1) below is the entire first-hit restoration.
+    Scene_Battle.prototype._applyReviveAmount = function(target, animId, healAmount, queuedTail, suppressHealFx) {
         if (queuedTail && target.isDead()) return;
         if (target.isDead() || target._wasDeadBeforeEffects) {
             target._wasDeadBeforeEffects = false;
@@ -7796,8 +7809,10 @@
                 BattleDamage.spawnStatusPopup(target, healAmount, true, 'heal');
             }
         }
-        spawnHealSecondary(this, target, 0, 1,
-            this._pendingAction, this._currentBattler);
+        if (!suppressHealFx && healAmount > 0) {
+            spawnHealSecondary(this, target, 0, 1,
+                this._pendingAction, this._currentBattler);
+        }
         this._playBattlerAnimation(target, animId);
     };
 
@@ -7825,11 +7840,54 @@
         // frames (default 54 revive / 96 heal) instead of
         // resolving frame-0 under the wings. Effects already
         // defer to the first trigger and sort before this hit.
+        // First chronological hit revives to exactly 1 HP and
+        // heals nothing. Remaining hits share the full heal
+        // once, preserving their relative authored multipliers
+        // (default 0.5/0.5 therefore becomes 0/full). A lone
+        // authored hit has no tail, so it revives and heals.
         if (multiHitEntries && multiHitEntries.length > 0 && maxTriggerRef) {
-            for (var rIdx = 0; rIdx < multiHitEntries.length; rIdx++) {
-                var rEntry = multiHitEntries[rIdx];
-                var rTrig = multihitTriggerFrame(rEntry, frameStep);
+            var reviveOrder = multiHitEntries.map(function(entry, index) {
+                return {entry: entry, index: index,
+                    triggerFrame: multihitTriggerFrame(entry, frameStep)};
+            }).sort(function(a, b) {
+                return (a.triggerFrame - b.triggerFrame) ||
+                    ((a.entry.hitIndex || 0) -
+                    (b.entry.hitIndex || 0)) || (a.index - b.index);
+            });
+            var tailMultiplierTotal = 0;
+            for (var tailIdx = 1; tailIdx < reviveOrder.length;
+                    tailIdx++) {
+                tailMultiplierTotal += Math.max(0,
+                    Number(reviveOrder[tailIdx].entry.multiplier) || 0);
+            }
+            var allocatedHeal = 0;
+            for (var rIdx = 0; rIdx < reviveOrder.length; rIdx++) {
+                var rOrder = reviveOrder[rIdx];
+                var rEntry = rOrder.entry;
+                var rTrig = rOrder.triggerFrame;
                 if (rTrig > maxTriggerRef.value) maxTriggerRef.value = rTrig;
+                var rHealAmount = 0;
+                if (action._pixiePreset === 'pixie_revive') {
+                    rHealAmount = 0;
+                } else if (reviveOrder.length === 1) {
+                    rHealAmount = healAmount;
+                } else if (rIdx > 0) {
+                    if (tailMultiplierTotal > 0) {
+                        var cumulativeMultiplier = 0;
+                        for (var cumIdx = 1; cumIdx <= rIdx; cumIdx++) {
+                            cumulativeMultiplier += Math.max(0,
+                                Number(reviveOrder[cumIdx].entry.multiplier) || 0);
+                        }
+                        var cumulativeHeal = rIdx ===
+                            reviveOrder.length - 1 ? healAmount :
+                            Math.floor(healAmount *
+                            cumulativeMultiplier / tailMultiplierTotal);
+                        rHealAmount = cumulativeHeal - allocatedHeal;
+                        allocatedHeal = cumulativeHeal;
+                    } else if (rIdx === 1) {
+                        rHealAmount = healAmount;
+                    }
+                }
                 this._hitQueue.push({
                     kind: 'revive',
                     triggerFrame: rTrig,
@@ -7837,10 +7895,11 @@
                     attacker: attacker,
                     action: action,
                     animId: animId,
-                    healAmount: action._pixiePreset === 'pixie_revive' ? 0 :
-                        Math.max(1, Math.floor(healAmount * rEntry.multiplier)),
+                    healAmount: rHealAmount,
                     hitIndex: rEntry.hitIndex,
-                    totalHits: multiHitEntries.length
+                    totalHits: multiHitEntries.length,
+                    queuedTail: rIdx > 0,
+                    suppressHealFx: reviveOrder.length > 1 && rIdx === 0
                 });
             }
             return;
@@ -8715,7 +8774,10 @@
         if (hit.kind === 'revive') {
             // Dead target is the point: no isAlive guard here.
             this._applyReviveAmount(hit.target, hit.animId,
-                hit.healAmount, hit.hitIndex > 0);
+                hit.healAmount,
+                hit.queuedTail != null ? hit.queuedTail :
+                    hit.hitIndex > 0,
+                !!hit.suppressHealFx);
             return;
         }
         if (!hit.target.isAlive()) {
@@ -9247,26 +9309,41 @@
     // validates the current state before routing an intent to the
     // existing command/submenu/target execution hooks.
     //
-    // Frame cache: profiling showed consumers reconstructing the
-    // full presentation roughly twenty times per battle update,
-    // re-reading actor parameters (and therefore relic totals)
-    // hundreds of times. Full facts are built once for the
-    // child/HUD update segment and shared by identity.
-    // Scene_Battle.update invalidates before child updates and
-    // again after the phase mutation. Post-phase dimming, target
-    // input, and render-time cursor reads use selectBattleDimming:
-    // live turn/target/participant facts only, with no battler
-    // fact lists, parameter reads, boss/TP/status facts, or
-    // damage previews. That removes the former second full build
-    // after every phase mutation. Input dispatch still invalidates
+    // Dirty-field cache: profiling showed consumers
+    // reconstructing the full presentation roughly twenty times
+    // per battle update, re-reading actor parameters (and
+    // therefore relic totals) hundreds of times. Every field
+    // group (member lists, per-battler facts, fact lists, boss,
+    // party TP, announcement, target selection, participant
+    // dimming, submenu preview, dimming, presentation) is a
+    // slot validated by a cheap scalar/identity signature on
+    // every assembly: unchanged fields keep their frozen object
+    // identity across frames and invalidation epochs, changed
+    // fields rebuild alone. Signatures capture every input the
+    // builders read (see each signature function); the one
+    // documented residual is in-place mutation of a database
+    // object's traits/params/effects arrays, shared with the
+    // parameter-signature caches. flushFieldCache() is the hard
+    // recovery path if that ever bites.
+    // Segment semantics are preserved on top: within one
+    // scene+frame+epoch segment, select() returns the identical
+    // presentation and battler() the identical facts, so a
+    // segment is one consistent snapshot even if state mutates
+    // mid-segment. Scene_Battle.update invalidates before child
+    // updates and again after the phase mutation; invalidation
+    // now marks every field dirty-for-revalidation instead of
+    // dropping it, so the next assembly reuses whatever the
+    // phase mutation did not touch. Post-phase dimming, target
+    // input, and render-time cursor reads use
+    // selectBattleDimming: live turn/target/participant facts
+    // only, signature-validated per call, with no battler fact
+    // lists, parameter reads, boss/TP/announcement/combo facts,
+    // or damage previews. Input dispatch still invalidates
     // before validation and after its hook runs, so an actual
-    // intent validates against fresh full facts; endBattle
-    // invalidates around the phase change. The
-    // Graphics.frameCount key also drops snapshots taken outside
-    // an update (render/interpolation, modal dialogue) on the
-    // next rendered frame. Code that mutates battle state outside
-    // those boundaries and immediately reads full presentation
-    // facts must call
+    // intent validates against fresh facts; endBattle
+    // invalidates around the phase change. Code that mutates
+    // battle state outside those boundaries and immediately
+    // reads presentation facts must call
     // BattlePresentationSelector.invalidateCache() first.
     // ================================================================
     var _selectorCacheEpoch = 0;
@@ -9311,6 +9388,9 @@
         });
     }
 
+    // Segment snapshot memo: one consistent presentation per
+    // scene+frame+epoch. Field slots below survive segment
+    // changes; the segment only pins identity within itself.
     var _selectorCache = {
         scene: null,
         frame: null,
@@ -9321,6 +9401,98 @@
         battlerFacts: []
     };
 
+    // Dirty-field slots. Each slot stores the frozen value plus
+    // the signature of every input its builder read. Assembly
+    // revalidates the signature against live state; equality
+    // reuses the value by identity, inequality rebuilds that
+    // field alone. Dirty bits name fields awaiting validation
+    // after an invalidation boundary; validation clears the
+    // bit whether the outcome is reuse or rebuild.
+    var FIELD_MEMBERS = 1;
+    var FIELD_BATTLER_FACTS = 2;
+    var FIELD_FACT_LISTS = 4;
+    var FIELD_BOSS = 8;
+    var FIELD_PARTY_TP = 16;
+    var FIELD_ANNOUNCEMENT = 32;
+    var FIELD_TARGET = 64;
+    var FIELD_PARTICIPANT = 128;
+    var FIELD_SUBMENU = 256;
+    var FIELD_DIMMING = 512;
+    var FIELD_PRESENTATION = 1024;
+    var FIELD_ALL = 2047;
+
+    function makeFieldSlot(bit) {
+        return { bit: bit, signature: null, value: null,
+            rebuilds: 0, reuses: 0 };
+    }
+    var _fieldCache = {
+        dirtyMask: FIELD_ALL,
+        invalidations: 0,
+        flushes: 0,
+        partyMembers: makeFieldSlot(FIELD_MEMBERS),
+        battleMembers: makeFieldSlot(FIELD_MEMBERS),
+        troopMembers: makeFieldSlot(FIELD_MEMBERS),
+        partyFacts: makeFieldSlot(FIELD_FACT_LISTS),
+        battlePartyFacts: makeFieldSlot(FIELD_FACT_LISTS),
+        troopFacts: makeFieldSlot(FIELD_FACT_LISTS),
+        boss: makeFieldSlot(FIELD_BOSS),
+        partyTp: makeFieldSlot(FIELD_PARTY_TP),
+        announcement: makeFieldSlot(FIELD_ANNOUNCEMENT),
+        targetLight: makeFieldSlot(FIELD_TARGET),
+        targetFull: makeFieldSlot(FIELD_TARGET),
+        participant: makeFieldSlot(FIELD_PARTICIPANT),
+        submenu: makeFieldSlot(FIELD_SUBMENU),
+        dimming: makeFieldSlot(FIELD_DIMMING),
+        presentation: makeFieldSlot(FIELD_PRESENTATION),
+        battlerEntries: [],
+        battlerRebuilds: 0,
+        battlerReuses: 0
+    };
+    var BATTLER_FACT_CACHE_MAX = 32;
+    var _fieldSigA = [];
+    var _fieldSigB = [];
+
+    function fieldSlotReuse(slot, signature) {
+        _fieldCache.dirtyMask &= ~slot.bit;
+        if (slot.value !== null &&
+                signatureEquals(signature, slot.signature)) {
+            slot.reuses++;
+            return true;
+        }
+        return false;
+    }
+    function fieldSlotStore(slot, signature, value) {
+        _fieldCache.dirtyMask &= ~slot.bit;
+        slot.signature = signature.slice();
+        slot.value = value;
+        slot.rebuilds++;
+        return value;
+    }
+    // Scalar/identity assembly fields (dimming, presentation)
+    // compare field-by-field against the previous frozen
+    // object instead of a signature array.
+    function fieldObjectReuse(slot, candidate) {
+        _fieldCache.dirtyMask &= ~slot.bit;
+        var previous = slot.value;
+        if (!previous) return null;
+        for (var key in candidate) {
+            if (Object.prototype.hasOwnProperty.call(
+                    candidate, key) &&
+                    previous[key] !== candidate[key]) {
+                return null;
+            }
+        }
+        slot.reuses++;
+        return previous;
+    }
+    function fieldObjectStore(slot, candidate) {
+        _fieldCache.dirtyMask &= ~slot.bit;
+        slot.signature = null;
+        slot.value = Object.freeze(candidate);
+        slot.rebuilds++;
+        return slot.value;
+    }
+
     function invalidateBattlePresentationCache() {
         _selectorCacheEpoch++;
         _selectorCache.scene = null;
@@ -9330,6 +9502,68 @@
         _selectorCache.rankedBattlers = null;
         _selectorCache.battlerIdentities.length = 0;
         _selectorCache.battlerFacts.length = 0;
+        // Fields survive for signature revalidation; only the
+        // segment snapshot is dropped.
+        _fieldCache.dirtyMask = FIELD_ALL;
+        _fieldCache.invalidations++;
+    }
+
+    // Hard flush: drops every field value/signature. Recovery
+    // path for the documented in-place database-mutation
+    // residual; normal invalidation never needs it.
+    function flushBattlePresentationFieldCache() {
+        invalidateBattlePresentationCache();
+        var slots = [
+            _fieldCache.partyMembers, _fieldCache.battleMembers,
+            _fieldCache.troopMembers, _fieldCache.partyFacts,
+            _fieldCache.battlePartyFacts, _fieldCache.troopFacts,
+            _fieldCache.boss, _fieldCache.partyTp,
+            _fieldCache.announcement, _fieldCache.targetLight,
+            _fieldCache.targetFull, _fieldCache.participant,
+            _fieldCache.submenu, _fieldCache.dimming,
+            _fieldCache.presentation
+        ];
+        for (var i = 0; i < slots.length; i++) {
+            slots[i].signature = null;
+            slots[i].value = null;
+        }
+        _fieldCache.battlerEntries.length = 0;
+        _fieldCache.flushes++;
+    }
+
+    function fieldCacheStats() {
+        function slotStats(slot) {
+            return Object.freeze({
+                rebuilds: slot.rebuilds, reuses: slot.reuses
+            });
+        }
+        return Object.freeze({
+            dirtyMask: _fieldCache.dirtyMask,
+            invalidations: _fieldCache.invalidations,
+            flushes: _fieldCache.flushes,
+            partyMembers: slotStats(_fieldCache.partyMembers),
+            battleMembers: slotStats(_fieldCache.battleMembers),
+            troopMembers: slotStats(_fieldCache.troopMembers),
+            partyFacts: slotStats(_fieldCache.partyFacts),
+            battlePartyFacts:
+                slotStats(_fieldCache.battlePartyFacts),
+            troopFacts: slotStats(_fieldCache.troopFacts),
+            boss: slotStats(_fieldCache.boss),
+            partyTp: slotStats(_fieldCache.partyTp),
+            announcement: slotStats(_fieldCache.announcement),
+            targetLight: slotStats(_fieldCache.targetLight),
+            targetFull: slotStats(_fieldCache.targetFull),
+            participant: slotStats(_fieldCache.participant),
+            submenu: slotStats(_fieldCache.submenu),
+            dimming: slotStats(_fieldCache.dimming),
+            presentation: slotStats(_fieldCache.presentation),
+            battlerFacts: Object.freeze({
+                rebuilds: _fieldCache.battlerRebuilds,
+                reuses: _fieldCache.battlerReuses,
+                entries: _fieldCache.battlerEntries.length,
+                capacity: BATTLER_FACT_CACHE_MAX
+            })
+        });
     }
 
     function selectorFrameCount() {
@@ -9410,6 +9644,45 @@
 
     function selectorTroopMembers() {
         return troopMembersRef().slice();
+    }
+
+    // Member-list field slots: signature is the exact member
+    // sequence (identity + order). The frozen array is reused
+    // while roster/formation order is unchanged; the public
+    // partyMembers()/troopMembers() helpers still return
+    // caller-owned slices of it.
+    function selectorMemberListCached(slot, source, filterNull) {
+        var signature = _fieldSigA;
+        signature.length = 0;
+        for (var i = 0; i < source.length; i++) {
+            if (filterNull && !source[i]) continue;
+            signature.push(source[i]);
+        }
+        if (fieldSlotReuse(slot, signature)) return slot.value;
+        return fieldSlotStore(slot, signature,
+            Object.freeze(signature.slice()));
+    }
+    function selectorPartyMembersCached() {
+        if (typeof $gameParty === 'undefined' || !$gameParty) {
+            return selectorMemberListCached(
+                _fieldCache.partyMembers, EMPTY_BATTLER_LIST,
+                false);
+        }
+        var source = $gameParty.formationMembersRef ?
+            $gameParty.formationMembersRef() :
+            $gameParty.formationMembers ?
+                $gameParty.formationMembers() :
+                battleMembersRef();
+        return selectorMemberListCached(
+            _fieldCache.partyMembers, source, true);
+    }
+    function selectorBattleMembersCached() {
+        return selectorMemberListCached(
+            _fieldCache.battleMembers, battleMembersRef(), false);
+    }
+    function selectorTroopMembersCached() {
+        return selectorMemberListCached(
+            _fieldCache.troopMembers, troopMembersRef(), false);
     }
 
     // Static battler fact cache (audit item 18, C2/C5):
@@ -9508,9 +9781,12 @@
             relicEpochPair(battler, scratch);
             scratch.push(typeof $dataSkills !== 'undefined' ?
                 $dataSkills : null);
-            scratch.push(entry.basicSkillId &&
+            var currentBasic = entry.basicSkillId &&
                 typeof $dataSkills !== 'undefined' ?
-                $dataSkills[entry.basicSkillId] : null);
+                $dataSkills[entry.basicSkillId] : null;
+            scratch.push(currentBasic);
+            scratch.push(currentBasic ?
+                selectorNumber(currentBasic.iconIndex) : null);
             if (signatureEquals(scratch,
                     entry.basicSignature)) {
                 _staticFactStats.hits++;
@@ -9565,12 +9841,20 @@
         signature.push(typeof $dataSkills !== 'undefined' ?
             $dataSkills : null);
         signature.push(entry.basicSkill || null);
+        signature.push(entry.basicSkill ?
+            selectorNumber(entry.basicSkill.iconIndex) : null);
         entry.basicSignature = signature;
         entry.canSignature = null;
         return entry;
     }
+    // Append form: callers reset `out` when they need a
+    // standalone signature (selectorCanAttack); the dirty-field
+    // battler signature appends it after mhp/mmp inputs.
     function canAttackSignatureInto(battler, entry, out) {
-        battlerParamSignatureInto(battler, 6, out);
+        battlerParamSignatureAppend(battler, 6, out);
+        return canAttackSignatureTailInto(battler, entry, out);
+    }
+    function canAttackSignatureTailInto(battler, entry, out) {
         out.push(battler.isAlive && battler.isAlive() ? 1 : 0);
         out.push(battler.isDead && battler.isDead() ? 1 : 0);
         out.push(battler.hasFled && battler.hasFled() ? 1 : 0);
@@ -9591,11 +9875,12 @@
                 skill.requiredWtypeId1,
                 skill.requiredWtypeId2, skill.occasion);
         }
-        var lists = [battleMembersRef(), troopMembersRef()];
-        for (var l = 0; l < lists.length; l++) {
-            out.push(lists[l]);
-            for (var i = 0; i < lists[l].length; i++) {
-                var member = lists[l][i];
+        for (var l = 0; l < 2; l++) {
+            var list = l === 0 ? battleMembersRef() :
+                troopMembersRef();
+            out.push(list);
+            for (var i = 0; i < list.length; i++) {
+                var member = list[i];
                 out.push(member,
                     member && member.isAlive &&
                         member.isAlive() ? 1 : 0,
@@ -9610,6 +9895,7 @@
     function selectorCanAttack(battler, entry) {
         entry = entry || staticBattlerFacts(battler);
         if (!entry) return false;
+        _canAttackScratch.length = 0;
         var scratch = canAttackSignatureInto(
             battler, entry, _canAttackScratch);
         if (signatureEquals(scratch, entry.canSignature)) {
@@ -10048,16 +10334,10 @@
         return out;
     }
 
-    function selectorBattlerFacts(battler, rankedBattlers, factCache) {
-        if (factCache) {
-            var cachedIndex = factCache.identities.indexOf(battler);
-            if (cachedIndex >= 0) {
-                return factCache.facts[cachedIndex];
-            }
-        }
-        var facts;
-        if (!battler) {
-            facts = Object.freeze({
+    var _nullBattlerFacts = null;
+    function selectorNullBattlerFacts() {
+        if (!_nullBattlerFacts) {
+            _nullBattlerFacts = Object.freeze({
                 battler: null,
                 actorId: 0,
                 enemyId: 0,
@@ -10093,58 +10373,154 @@
                 basicAttackSkill: null,
                 itemUsedThisTurn: false
             });
+        }
+        return _nullBattlerFacts;
+    }
+
+    // Per-battler dirty-field facts: the signature captures
+    // every input the fact builder reads, so an unchanged
+    // battler keeps its frozen facts object across frames and
+    // invalidation epochs, and mhp/mmp parameter chains (relic
+    // totals included) re-run only when a parameter input
+    // actually changed. Parameter inputs enter through the
+    // scalar parameter signatures for mhp (0), mmp (1) and
+    // can-attack (6 + skill/roster/group-TP inputs) instead of
+    // reading the getters during validation. Charge is a fact
+    // field, so a charging battler rebuilds each frame its
+    // charge moves; settled battlers reuse.
+    function selectorBattlerFacts(battler, rankedBattlers, factCache) {
+        if (factCache) {
+            var cachedIndex = factCache.identities.indexOf(battler);
+            if (cachedIndex >= 0) {
+                return factCache.facts[cachedIndex];
+            }
+        }
+        _fieldCache.dirtyMask &= ~FIELD_BATTLER_FACTS;
+        var facts;
+        if (!battler) {
+            facts = selectorNullBattlerFacts();
         } else {
-        var hp = selectorNumber(battler.hp);
-        var mhp = selectorNumber(battler.mhp);
-        var mp = selectorNumber(battler.mp);
-        var mmp = selectorNumber(battler.mmp);
-        var charge = selectorNumber(battler._charge);
-        var hpRatio = selectorRatio(hp, mhp);
-        var dead = !!(battler.isDead && battler.isDead());
-        var alive = !!(battler.isAlive && battler.isAlive());
-        var staticEntry = staticBattlerFacts(battler);
-        selectorStateFacts(battler, staticEntry);
-        var svStatuses = selectorSvStatusFacts(
-            battler, staticEntry);
-        facts = Object.freeze({
-            battler: battler,
-            actorId: selectorNumber(battler._actorId),
-            enemyId: selectorNumber(battler._enemyId),
-            name: battler.name ? String(battler.name()) : '',
-            isActor: staticEntry.isActor,
-            isEnemy: staticEntry.isEnemy,
-            isPixie: !!battler._isPixie,
-            isBoss: staticEntry.isBoss,
-            alive: alive,
-            dead: dead,
-            fled: !!(battler.hasFled && battler.hasFled()),
-            guarding: !!(battler._guarding ||
-                (battler.isGuard && battler.isGuard())),
-            hp: hp,
-            mhp: mhp,
-            hpRatio: hpRatio,
-            lowHp: !dead && hpRatio > 0 && hpRatio <= 0.30,
-            mp: mp,
-            mmp: mmp,
-            mpRatio: selectorRatio(mp, mmp),
-            charge: charge,
-            chargeRatio: Math.max(0, Math.min(1, charge)),
-            chargeFull: charge >= 1,
-            ready: !dead && charge >= 1,
-            queueRank: selectorQueueRank(battler, rankedBattlers),
-            speedState: selectorSpeedState(battler),
-            states: staticEntry.stateFacts,
-            svStatuses: svStatuses,
-            silenced: !!(battler.hasSvStatus &&
-                battler.hasSvStatus('silence')),
-            statusIcons: staticEntry.statusIcons,
-            partyStatusIcons: staticEntry.partyStatusIcons,
-            portraitName: staticEntry.portraitName,
-            canAttack: selectorCanAttack(battler, staticEntry),
-            basicAttackSkill: staticEntry.basicFacts,
-            itemUsedThisTurn: !!(battler.hasUsedItemThisTurn &&
-                battler.hasUsedItemThisTurn())
-        });
+            var hp = selectorNumber(battler.hp);
+            var mp = selectorNumber(battler.mp);
+            var charge = selectorNumber(battler._charge);
+            var dead = !!(battler.isDead && battler.isDead());
+            var alive = !!(battler.isAlive && battler.isAlive());
+            var fled = !!(battler.hasFled && battler.hasFled());
+            var guarding = !!(battler._guarding ||
+                (battler.isGuard && battler.isGuard()));
+            var name = battler.name ? String(battler.name()) : '';
+            var silenced = !!(battler.hasSvStatus &&
+                battler.hasSvStatus('silence'));
+            var itemUsed = !!(battler.hasUsedItemThisTurn &&
+                battler.hasUsedItemThisTurn());
+            var queueRank = selectorQueueRank(
+                battler, rankedBattlers);
+            var speedState = selectorSpeedState(battler);
+            var staticEntry = staticBattlerFacts(battler);
+            selectorStateFacts(battler, staticEntry);
+            var svStatuses = selectorSvStatusFacts(
+                battler, staticEntry);
+            var signature = _fieldSigA;
+            signature.length = 0;
+            signature.push(
+                battler,
+                selectorNumber(battler._actorId),
+                selectorNumber(battler._enemyId),
+                name,
+                staticEntry.isActor, staticEntry.isEnemy,
+                !!battler._isPixie, staticEntry.isBoss,
+                alive, dead, fled, guarding,
+                hp, mp, charge, queueRank, speedState,
+                staticEntry.stateFacts, svStatuses, silenced,
+                staticEntry.statusIcons,
+                staticEntry.partyStatusIcons,
+                staticEntry.portraitName,
+                staticEntry.basicFacts, itemUsed);
+            battlerParamSignatureAppend(battler, -1, signature);
+            signature.push(
+                Array.isArray(battler._paramPlus) ?
+                    battler._paramPlus[0] : null,
+                Array.isArray(battler._buffs) ?
+                    battler._buffs[0] : null,
+                Array.isArray(battler._paramPlus) ?
+                    battler._paramPlus[1] : null,
+                Array.isArray(battler._buffs) ?
+                    battler._buffs[1] : null,
+                Array.isArray(battler._paramPlus) ?
+                    battler._paramPlus[6] : null,
+                Array.isArray(battler._buffs) ?
+                    battler._buffs[6] : null);
+            canAttackSignatureTailInto(
+                battler, staticEntry, signature);
+            var entry = null;
+            var entries = _fieldCache.battlerEntries;
+            for (var i = 0; i < entries.length; i++) {
+                if (entries[i].battler === battler) {
+                    entry = entries[i];
+                    if (i > 0) {
+                        entries.splice(i, 1);
+                        entries.unshift(entry);
+                    }
+                    break;
+                }
+            }
+            if (entry && signatureEquals(
+                    signature, entry.signature)) {
+                _fieldCache.battlerReuses++;
+                facts = entry.facts;
+            } else {
+                var mhp = selectorNumber(battler.mhp);
+                var mmp = selectorNumber(battler.mmp);
+                var hpRatio = selectorRatio(hp, mhp);
+                facts = Object.freeze({
+                    battler: battler,
+                    actorId: selectorNumber(battler._actorId),
+                    enemyId: selectorNumber(battler._enemyId),
+                    name: name,
+                    isActor: staticEntry.isActor,
+                    isEnemy: staticEntry.isEnemy,
+                    isPixie: !!battler._isPixie,
+                    isBoss: staticEntry.isBoss,
+                    alive: alive,
+                    dead: dead,
+                    fled: fled,
+                    guarding: guarding,
+                    hp: hp,
+                    mhp: mhp,
+                    hpRatio: hpRatio,
+                    lowHp: !dead && hpRatio > 0 && hpRatio <= 0.30,
+                    mp: mp,
+                    mmp: mmp,
+                    mpRatio: selectorRatio(mp, mmp),
+                    charge: charge,
+                    chargeRatio: Math.max(0, Math.min(1, charge)),
+                    chargeFull: charge >= 1,
+                    ready: !dead && charge >= 1,
+                    queueRank: queueRank,
+                    speedState: speedState,
+                    states: staticEntry.stateFacts,
+                    svStatuses: svStatuses,
+                    silenced: silenced,
+                    statusIcons: staticEntry.statusIcons,
+                    partyStatusIcons: staticEntry.partyStatusIcons,
+                    portraitName: staticEntry.portraitName,
+                    canAttack: selectorCanAttack(
+                        battler, staticEntry),
+                    basicAttackSkill: staticEntry.basicFacts,
+                    itemUsedThisTurn: itemUsed
+                });
+                _fieldCache.battlerRebuilds++;
+                if (!entry) {
+                    entry = { battler: battler,
+                        signature: null, facts: null };
+                    entries.unshift(entry);
+                    if (entries.length > BATTLER_FACT_CACHE_MAX) {
+                        entries.length = BATTLER_FACT_CACHE_MAX;
+                    }
+                }
+                entry.signature = signature.slice();
+                entry.facts = facts;
+            }
         }
         if (factCache) {
             factCache.identities.push(battler);
@@ -10179,7 +10555,17 @@
             facts = selectorBattlerFacts(
                 boss, rankedBattlers, factCache);
         }
-        return Object.freeze({
+        var revealReady = !scene || !scene._phase ||
+            scene._phase !== 'start';
+        // Boss slot signature: boss identity, its facts object
+        // (name/hpRatio ride inside), reveal phase. A non-boss
+        // troop change leaves this object untouched.
+        var signature = _fieldSigB;
+        signature.length = 0;
+        signature.push(boss, facts, revealReady);
+        var slot = _fieldCache.boss;
+        if (fieldSlotReuse(slot, signature)) return slot.value;
+        return fieldSlotStore(slot, signature, Object.freeze({
             active: !!boss,
             battler: boss,
             facts: facts,
@@ -10187,31 +10573,41 @@
             hpRatio: facts.hpRatio,
             numericLabel: boss ? '??/??' : '',
             exactHpHidden: true,
-            revealReady: !scene || !scene._phase ||
-                scene._phase !== 'start'
-        });
+            revealReady: revealReady
+        }));
     }
 
     function selectorPartyTpFacts() {
         var value = (typeof $gameParty !== 'undefined' && $gameParty &&
             $gameParty.groupTp) ? selectorNumber($gameParty.groupTp()) : 0;
-        return Object.freeze({
+        var signature = _fieldSigB;
+        signature.length = 0;
+        signature.push(value);
+        var slot = _fieldCache.partyTp;
+        if (fieldSlotReuse(slot, signature)) return slot.value;
+        return fieldSlotStore(slot, signature, Object.freeze({
             value: value,
             max: 999,
             ratio: selectorRatio(value, 999),
             segments: value >= 999 ? 3 :
                 value >= 666 ? 2 : value >= 333 ? 1 : 0
-        });
+        }));
     }
 
+    // Fact-list slot: signature is the facts-object sequence.
+    // One battler changing rebuilds only the lists containing
+    // it; the other lists keep identity.
     function selectorBattlerFactList(members, rankedBattlers,
-            factCache) {
+            factCache, slot) {
         var result = [];
         for (var i = 0; i < members.length; i++) {
             result.push(selectorBattlerFacts(
                 members[i], rankedBattlers, factCache));
         }
-        return Object.freeze(result);
+        if (!slot) return Object.freeze(result);
+        if (fieldSlotReuse(slot, result)) return slot.value;
+        return fieldSlotStore(slot, result,
+            Object.freeze(result));
     }
 
     function selectorInputBattler(scene) {
@@ -10389,47 +10785,70 @@
         return Object.freeze(result);
     }
 
+    var _emptySubmenuPreview = null;
     function selectorSubmenuPreview(scene, actor) {
-        var empty = Object.freeze({
-            active: false,
-            actor: null,
-            entryType: null,
-            id: 0,
-            mpCost: 0
-        });
+        if (!_emptySubmenuPreview) {
+            _emptySubmenuPreview = Object.freeze({
+                active: false,
+                actor: null,
+                entryType: null,
+                id: 0,
+                mpCost: 0
+            });
+        }
+        _fieldCache.dirtyMask &= ~FIELD_SUBMENU;
         if (!scene || !actor || !scene._subMenuWindow ||
                 !scene._subMenuWindow.visible ||
                 !scene._subMenuWindow._getSelectedEntry) {
-            return empty;
+            return _emptySubmenuPreview;
         }
         var entry = scene._subMenuWindow._getSelectedEntry();
         if (!entry || entry.type !== 'skill' ||
                 typeof $dataSkills === 'undefined') {
-            return empty;
+            return _emptySubmenuPreview;
         }
         var skill = $dataSkills[entry.id];
-        if (!skill || !skill.mpCost) return empty;
-        return Object.freeze({
+        if (!skill || !skill.mpCost) return _emptySubmenuPreview;
+        // Signature: actor, entry identity/type/id, skill
+        // identity and its live mpCost.
+        var signature = _fieldSigB;
+        signature.length = 0;
+        signature.push(actor, entry, entry.type,
+            selectorNumber(entry.id), skill,
+            selectorNumber(skill.mpCost));
+        var slot = _fieldCache.submenu;
+        if (fieldSlotReuse(slot, signature)) return slot.value;
+        return fieldSlotStore(slot, signature, Object.freeze({
             active: true,
             actor: actor,
             entryType: entry.type,
             id: selectorNumber(entry.id),
             mpCost: selectorNumber(skill.mpCost)
-        });
+        }));
     }
 
     function selectorAnnouncementFacts() {
         var announcement = (typeof BattleManager !== 'undefined' &&
             BattleManager.announcement) ?
             BattleManager.announcement() : null;
-        return Object.freeze({
-            name: announcement && announcement.name ?
-                String(announcement.name) : '',
-            action: announcement && announcement.action ?
-                String(announcement.action) : '',
-            timer: announcement ?
-                selectorNumber(announcement.timer) : 0
-        });
+        var name = announcement && announcement.name ?
+            String(announcement.name) : '';
+        var action = announcement && announcement.action ?
+            String(announcement.action) : '';
+        var timer = announcement ?
+            selectorNumber(announcement.timer) : 0;
+        // Timer is in the signature: it decrements per frame
+        // while the banner runs and gates banner visibility.
+        var signature = _fieldSigB;
+        signature.length = 0;
+        signature.push(name, action, timer);
+        var slot = _fieldCache.announcement;
+        if (fieldSlotReuse(slot, signature)) return slot.value;
+        return fieldSlotStore(slot, signature, Object.freeze({
+            name: name,
+            action: action,
+            timer: timer
+        }));
     }
 
     function selectorIntroRevealDone() {
@@ -10471,32 +10890,85 @@
             BattleManager.canEscape && BattleManager.canEscape());
     }
 
+    // Target-selection field slots (light = dimming/input,
+    // full = presentation with previews). Signature captures
+    // every output input: caster, pending-action snapshot
+    // fields, scope, pool sequence, selected index, return
+    // source, and for the full slot each preview's formula
+    // signature. Inactive output is constant apart from
+    // selectedIndex, so its signature is just those two.
     function selectorTargetSelection(scene, includePreviews) {
         var caster = selectorInputBattler(scene);
-        var pool = scene && Array.isArray(scene._targetPool) ?
-            scene._targetPool.slice() : [];
+        var poolRef = scene && Array.isArray(scene._targetPool) ?
+            scene._targetPool : null;
+        var poolLength = poolRef ? poolRef.length : 0;
         var pending = scene ? scene._pendingTargetAction : null;
-        var active = !!(pending && pool.length > 0 &&
+        var active = !!(pending && poolLength > 0 &&
             (scene._phase === 'target_select' ||
              (scene._phase === 'turn_queue' && scene._activeStep &&
               scene._activeStep.kind === 'action_select_target')));
-        // Phase 04: all-mode derives from the pending action
-        // scope computed here; no duplicate scene latch and no
-        // second scope lookup (S24).
-        var scope = active ? getActionScope(pending, caster) :
-            null;
-        var allMode = !!(active && isAllTargetScope(scope));
-        var selectedIndex = scene && isFinite(scene._targetIndex) ?
-            Math.floor(scene._targetIndex) : 0;
         if (!active && _previewCache.length) {
             _previewCache.length = 0;
         }
-        var selectedTargets = [];
-        if (active) {
-            selectedTargets = allMode ? pool.slice() :
-                [pool[selectedIndex]].filter(Boolean);
+        var selectedIndex = scene && isFinite(scene._targetIndex) ?
+            Math.floor(scene._targetIndex) : 0;
+        var full = includePreviews !== false;
+        var slot = full ? _fieldCache.targetFull :
+            _fieldCache.targetLight;
+        var signature = _fieldSigB;
+        signature.length = 0;
+        var scope = null;
+        var allMode = false;
+        var selectedTargets = null;
+        if (!active) {
+            signature.push(false, selectedIndex);
+        } else {
+            // Phase 04: all-mode derives from the pending action
+            // scope computed here; no duplicate scene latch and no
+            // second scope lookup (S24).
+            scope = getActionScope(pending, caster);
+            allMode = isAllTargetScope(scope);
+            selectedTargets = [];
+            if (allMode) {
+                for (var pi = 0; pi < poolLength; pi++) {
+                    selectedTargets.push(poolRef[pi]);
+                }
+            } else if (poolRef[selectedIndex]) {
+                selectedTargets.push(poolRef[selectedIndex]);
+            }
+            signature.push(true, caster,
+                pending.type || null, pending.skillId || 0,
+                pending.itemId || 0, pending.mpCost || 0,
+                pending.tpCost || 0, pending.source || null,
+                !!pending.basicAttack, pending.label || null,
+                scope, selectedIndex,
+                scene._targetReturnSource || 'command',
+                poolLength);
+            for (var i = 0; i < poolLength; i++) {
+                signature.push(poolRef[i]);
+            }
+            if (full) {
+                var obj = getActionDatabaseObject(pending, caster);
+                signature.push(obj,
+                    obj && obj.damage ? obj.damage : null,
+                    obj && obj.damage ? obj.damage.type : null,
+                    obj && obj.damage ?
+                        String(obj.damage.formula || '') : null,
+                    obj && obj.effects ? obj.effects : null,
+                    selectedTargets.length);
+                for (var ti = 0; ti < selectedTargets.length;
+                        ti++) {
+                    signature.push(selectedTargets[ti],
+                        selectorIsActor(selectedTargets[ti]),
+                        selectorPreviewSignature(pending, caster,
+                            selectedTargets[ti], obj));
+                }
+            }
         }
-        var previews = (active && includePreviews !== false) ?
+        if (fieldSlotReuse(slot, signature)) return slot.value;
+        var pool = active ? poolRef.slice() : [];
+        if (!active) selectedTargets = [];
+        var previews = (active && full) ?
             selectedTargets.map(function(target) {
                 var delta = selectorEstimateActionDelta(
                     pending, caster, target);
@@ -10507,22 +10979,22 @@
                     mpDelta: delta.mp
                 });
             }) : [];
-        return Object.freeze({
+        return fieldSlotStore(slot, signature, Object.freeze({
             active: active,
             caster: active ? caster : null,
             action: active ? selectorActionSnapshot(pending) : null,
             scope: scope,
-            pool: Object.freeze(active ? pool : []),
+            pool: Object.freeze(pool),
             selectedIndex: selectedIndex,
             selectedTargets: Object.freeze(selectedTargets),
             previews: Object.freeze(previews),
             allMode: allMode,
             returnSource: active ?
                 (scene._targetReturnSource || 'command') : null,
-            canMove: !!(active && !allMode && pool.length > 1),
+            canMove: !!(active && !allMode && poolLength > 1),
             canConfirm: !!(active && selectedTargets.length > 0),
             canCancel: active
-        });
+        }));
     }
 
     function selectorCommandAvailable(scene, inputBattler,
@@ -10542,7 +11014,7 @@
              scene._activeStep.battler === inputBattler));
     }
 
-    function selectorParticipantDimming(scene, targetSelection) {
+    function selectorParticipantDimmingBuild(scene, targetSelection) {
         function inactive(caster) {
             return {
                 active: false,
@@ -10637,6 +11109,88 @@
         };
     }
 
+    // Participant-dimming field slot. The signature lists
+    // every scene/step/action input the builder branches on,
+    // including chosen/execute target sequences and the
+    // target-selection fallback, so a participant set that did
+    // not change keeps identity across frames and epochs.
+    function selectorParticipantDimming(scene, targetSelection) {
+        var signature = _fieldSigB;
+        signature.length = 0;
+        var step = scene ? scene._activeStep : null;
+        var queued = scene && !step &&
+            Array.isArray(scene._turnQueue) &&
+            scene._turnQueue.length > 0 ?
+            scene._turnQueue[0] : null;
+        var effectiveStep = step;
+        if (queued && (queued.kind === 'action_execute' ||
+                queued.kind === 'counter_attack')) {
+            effectiveStep = queued;
+        }
+        var chosen = effectiveStep ?
+            effectiveStep._chosenAction : null;
+        var action = effectiveStep && effectiveStep.action ?
+            effectiveStep.action :
+            (scene ? scene._pendingAction : null);
+        var thinkCaster = effectiveStep ?
+            (effectiveStep.battler ||
+                (scene ? scene._currentBattler : null)) : null;
+        var execCaster = effectiveStep ?
+            (effectiveStep.battler ||
+                (action ? action.attacker : null) ||
+                (scene ? scene._currentBattler : null)) : null;
+        signature.push(
+            scene, scene ? scene._phase : null,
+            scene ? scene._currentBattler : null,
+            selectorInputBattler(scene),
+            step, queued, effectiveStep,
+            effectiveStep ? effectiveStep.kind : null,
+            effectiveStep ? effectiveStep.battler : null,
+            effectiveStep ? effectiveStep.counterer : null,
+            effectiveStep ? effectiveStep.originalAttacker : null,
+            effectiveStep ? effectiveStep._forcedTarget : null,
+            chosen, chosen ? chosen.type : null,
+            action, action ? action.type : null,
+            action ? action.source : null,
+            action ? !!action._dimParticipants : false,
+            action ? action.attacker : null,
+            selectorIsEnemy(thinkCaster),
+            !!(thinkCaster && thinkCaster._isPixie),
+            selectorIsEnemy(execCaster),
+            targetSelection.active, targetSelection.caster,
+            targetSelection.selectedTargets.length);
+        var chosenTargets = chosen &&
+            Array.isArray(chosen.targets) ? chosen.targets : null;
+        signature.push(chosenTargets ?
+            chosenTargets.length : -1);
+        if (chosenTargets) {
+            for (var i = 0; i < chosenTargets.length; i++) {
+                signature.push(chosenTargets[i]);
+            }
+        }
+        var actionTargets = action &&
+            Array.isArray(action.targets) ? action.targets : null;
+        signature.push(actionTargets ?
+            actionTargets.length : -1);
+        if (actionTargets) {
+            for (var j = 0; j < actionTargets.length; j++) {
+                signature.push(actionTargets[j]);
+            }
+        }
+        for (var k = 0;
+                k < targetSelection.selectedTargets.length; k++) {
+            signature.push(targetSelection.selectedTargets[k]);
+        }
+        var slot = _fieldCache.participant;
+        if (fieldSlotReuse(slot, signature)) return slot.value;
+        var built = selectorParticipantDimmingBuild(
+            scene, targetSelection);
+        Object.freeze(built.targets);
+        Object.freeze(built.participants);
+        Object.freeze(built);
+        return fieldSlotStore(slot, signature, built);
+    }
+
     function selectorAllySelectionActive(scene) {
         return !!(scene &&
             (scene._phase === 'command' ||
@@ -10671,7 +11225,9 @@
     // combo facts, and no target damage-preview formula eval.
     // Member arrays are the same battleMembers/troopMembers the
     // full presentation exposes; consumers read isAlive/isDead
-    // directly for the dimming skip/dim decision.
+    // directly for the dimming skip/dim decision. All fields
+    // are dirty-field slots validated on every call, so a
+    // post-mutation read never returns a stale dimming object.
     function selectBattleDimming(scene) {
         var turnOwner = scene ? (scene._currentBattler || null) : null;
         var inputBattler = selectorInputBattler(scene);
@@ -10680,10 +11236,7 @@
             selectorAllySelectionActive(scene);
         var participantDimming = selectorParticipantDimming(
             scene, targetSelection);
-        Object.freeze(participantDimming.targets);
-        Object.freeze(participantDimming.participants);
-        Object.freeze(participantDimming);
-        return Object.freeze({
+        var candidate = {
             phase: scene ? (scene._phase || null) : null,
             turnOwner: turnOwner,
             inputBattler: inputBattler,
@@ -10695,11 +11248,25 @@
             turnHighlightBattler: selectorTurnHighlightBattler(
                 scene, turnOwner),
             participantDimming: participantDimming,
-            battleMembers: Object.freeze(selectorBattleMembers()),
-            troopMembers: Object.freeze(selectorTroopMembers())
-        });
+            battleMembers: selectorBattleMembersCached(),
+            troopMembers: selectorTroopMembersCached()
+        };
+        // Every field above is either a reused slot value or a
+        // scalar/identity recomputed this call, so field-wise
+        // equality is exact: reuse keeps dimming identity
+        // stable between input/phase changes while post-mutation
+        // reads still validate live state on every call.
+        var reused = fieldObjectReuse(
+            _fieldCache.dimming, candidate);
+        if (reused) return reused;
+        return fieldObjectStore(_fieldCache.dimming, candidate);
     }
 
+    // Presentation assembly from dirty-field slots. There is
+    // no full-build fallback: scene-less/frame-less reads go
+    // through the same signature validation, and the segment
+    // memo in selectBattlePresentation only pins identity
+    // within one scene+frame+epoch snapshot.
     function buildBattlePresentation(scene, factCache,
             rankedBattlers) {
         var turnOwner = scene ? (scene._currentBattler || null) : null;
@@ -10710,55 +11277,59 @@
             selectorAllySelectionActive(scene);
         var participantDimming = selectorParticipantDimming(
             scene, targetSelection);
-        Object.freeze(participantDimming.targets);
-        Object.freeze(participantDimming.participants);
-        Object.freeze(participantDimming);
-        var partyMembers = selectorPartyMembers();
-        var battleMembers = selectorBattleMembers();
-        var troopMembers = selectorTroopMembers();
+        var partyMembers = selectorPartyMembersCached();
+        var battleMembers = selectorBattleMembersCached();
+        var troopMembers = selectorTroopMembersCached();
         if (!rankedBattlers) {
             rankedBattlers = selectorRankedBattlers();
         }
         var partyFacts = selectorBattlerFactList(
-            partyMembers, rankedBattlers, factCache);
+            partyMembers, rankedBattlers, factCache,
+            _fieldCache.partyFacts);
         var battlePartyFacts = selectorBattlerFactList(
-            battleMembers, rankedBattlers, factCache);
+            battleMembers, rankedBattlers, factCache,
+            _fieldCache.battlePartyFacts);
         var troopFacts = selectorBattlerFactList(
-            troopMembers, rankedBattlers, factCache);
+            troopMembers, rankedBattlers, factCache,
+            _fieldCache.troopFacts);
+        var candidate = {
+            phase: scene ? (scene._phase || null) : null,
+            turnOwner: turnOwner,
+            turnOwnerFacts: selectorBattlerFacts(
+                turnOwner, rankedBattlers, factCache),
+            inputBattler: inputBattler,
+            selectingBattler: selectingBattler,
+            partyChoosingTarget: selectorIsActor(selectingBattler),
+            allySelectionActive: allySelectionActive,
+            commandAvailable: selectorCommandAvailable(
+                scene, inputBattler, targetSelection),
+            targetSelection: targetSelection,
+            activeHighlightAlly: selectorActiveHighlightAlly(
+                scene, turnOwner, allySelectionActive),
+            turnHighlightBattler: selectorTurnHighlightBattler(
+                scene, turnOwner),
+            participantDimming: participantDimming,
+            partyMembers: partyMembers,
+            battleMembers: battleMembers,
+            troopMembers: troopMembers,
+            party: partyFacts,
+            battleParty: battlePartyFacts,
+            troop: troopFacts,
+            boss: selectorBossFacts(
+                scene, rankedBattlers, factCache, troopFacts),
+            partyTp: selectorPartyTpFacts(),
+            announcement: selectorAnnouncementFacts(),
+            introRevealDone: selectorIntroRevealDone(),
+            comboTotal: selectorComboTotal(),
+            canEscape: selectorCanEscape(),
+            submenuPreview: selectorSubmenuPreview(
+                scene, turnOwner)
+        };
+        var reused = fieldObjectReuse(
+            _fieldCache.presentation, candidate);
         return {
-            presentation: Object.freeze({
-                phase: scene ? (scene._phase || null) : null,
-                turnOwner: turnOwner,
-                turnOwnerFacts: selectorBattlerFacts(
-                    turnOwner, rankedBattlers, factCache),
-                inputBattler: inputBattler,
-                selectingBattler: selectingBattler,
-                partyChoosingTarget: selectorIsActor(selectingBattler),
-                allySelectionActive: allySelectionActive,
-                commandAvailable: selectorCommandAvailable(
-                    scene, inputBattler, targetSelection),
-                targetSelection: targetSelection,
-                activeHighlightAlly: selectorActiveHighlightAlly(
-                    scene, turnOwner, allySelectionActive),
-                turnHighlightBattler: selectorTurnHighlightBattler(
-                    scene, turnOwner),
-                participantDimming: participantDimming,
-                partyMembers: Object.freeze(partyMembers),
-                battleMembers: Object.freeze(battleMembers),
-                troopMembers: Object.freeze(troopMembers),
-                party: partyFacts,
-                battleParty: battlePartyFacts,
-                troop: troopFacts,
-                boss: selectorBossFacts(
-                    scene, rankedBattlers, factCache, troopFacts),
-                partyTp: selectorPartyTpFacts(),
-                announcement: selectorAnnouncementFacts(),
-                introRevealDone: selectorIntroRevealDone(),
-                comboTotal: selectorComboTotal(),
-                canEscape: selectorCanEscape(),
-                submenuPreview: selectorSubmenuPreview(
-                    scene, turnOwner)
-            }),
+            presentation: reused || fieldObjectStore(
+                _fieldCache.presentation, candidate),
             rankedBattlers: rankedBattlers
         };
     }
@@ -10866,7 +11437,7 @@
         var presentation = scene ?
             selectorCachedPresentation(scene) : null;
         return presentation ? presentation.partyMembers.slice() :
-            selectorPartyMembers();
+            selectorPartyMembersCached().slice();
     }
 
     function selectorBattleMembersPresentation() {
@@ -10874,7 +11445,7 @@
         var presentation = scene ?
             selectorCachedPresentation(scene) : null;
         return presentation ? presentation.battleMembers.slice() :
-            selectorBattleMembers();
+            selectorBattleMembersCached().slice();
     }
 
     function selectorTroopMembersPresentation() {
@@ -10882,7 +11453,7 @@
         var presentation = scene ?
             selectorCachedPresentation(scene) : null;
         return presentation ? presentation.troopMembers.slice() :
-            selectorTroopMembers();
+            selectorTroopMembersCached().slice();
     }
 
     function selectorIsParticipant(dimming, battler) {
@@ -11066,6 +11637,8 @@
         troopMembers: selectorTroopMembersPresentation,
         isParticipant: selectorIsParticipant,
         invalidateCache: invalidateBattlePresentationCache,
+        flushFieldCache: flushBattlePresentationFieldCache,
+        fieldCacheStats: fieldCacheStats,
         invalidateQueueRank: markQueueRankDirty,
         queueRankCacheStats: queueRankCacheStats,
         previewCacheStats: previewCacheStats,
@@ -11142,6 +11715,9 @@
         selectEnemyGauge: selectorEnemyGauge,
         invalidatePresentationCache:
             invalidateBattlePresentationCache,
+        flushPresentationFieldCache:
+            flushBattlePresentationFieldCache,
+        presentationFieldCacheStats: fieldCacheStats,
         dispatchInputIntent: dispatchBattleInputIntent,
         stateMachine: BattleStateMachine,
         observeBattleState: observeBattleState
